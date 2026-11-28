@@ -6,10 +6,68 @@ const path = require('path');
 const { readCachedPrices, resolveModelRate } = require('./pricing.js');
 
 const _liveTurnStats = new Map();
-let _dashboardCache = null;
+const _activeScanCache = new Map();
+let _sessionIndexHome = null;
+let _sessionIndex = new Map();
+let _sessionIndexLoaded = false;
+let _dirScanAt = 0;
+let _cachedSessionList = null;
+let _indexSaveTimer = null;
+
+const MAX_PLAUSIBLE_TPS = 600;
+const INDEX_CACHE_VERSION = 3;
 
 function getHome() {
     return process.env.REAL_HOME || os.homedir();
+}
+
+function resolveIndexCachePath() {
+    return path.join(getHome(), '.config', 'antigravity', 'usage_index_cache.json');
+}
+
+function ensureSessionIndexLoaded() {
+    const home = getHome();
+    if (_sessionIndexLoaded && _sessionIndexHome === home) return;
+    _sessionIndexHome = home;
+    _sessionIndex = new Map();
+    _cachedSessionList = null;
+    _dirScanAt = 0;
+    _sessionIndexLoaded = true;
+    try {
+        const p = resolveIndexCachePath();
+        if (!fs.existsSync(p)) return;
+        const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+        if (raw && raw.version === INDEX_CACHE_VERSION && raw.entries && typeof raw.entries === 'object') {
+            for (const [cid, entry] of Object.entries(raw.entries)) {
+                if (entry && typeof entry.mtimeMs === 'number' && typeof entry.size === 'number' && entry.data) {
+                    _sessionIndex.set(cid, entry);
+                }
+            }
+        }
+    } catch (_) {}
+}
+
+function scheduleIndexSave() {
+    if (_indexSaveTimer) return;
+    const homeSnap = _sessionIndexHome;
+    _indexSaveTimer = setTimeout(() => {
+        _indexSaveTimer = null;
+        if (homeSnap !== getHome()) return;
+        try {
+            const p = resolveIndexCachePath();
+            const entries = {};
+            for (const [cid, entry] of _sessionIndex.entries()) entries[cid] = entry;
+            const payload = JSON.stringify({ version: INDEX_CACHE_VERSION, entries });
+            fs.promises.mkdir(path.dirname(p), { recursive: true })
+                .then(() => {
+                    const tmp = `${p}.${process.pid}.tmp`;
+                    return fs.promises.writeFile(tmp, payload, 'utf8')
+                        .then(() => fs.promises.rename(tmp, p));
+                })
+                .catch(() => {});
+        } catch (_) {}
+    }, 800);
+    if (_indexSaveTimer.unref) _indexSaveTimer.unref();
 }
 
 function readContextTargetOverride() {
@@ -46,12 +104,23 @@ function loadCascadeBindingsMap() {
     return out;
 }
 
+function computeSafeGenMs(cur, now) {
+    const totalMs = cur.startedAt ? Math.max(1, now - cur.startedAt) : 0;
+    const decodeMs = cur.firstTokenAt ? Math.max(1, now - cur.firstTokenAt) : totalMs;
+    const output = Number(cur.output || 0);
+    if (output <= 0) return totalMs;
+    // Upstream often buffers short responses until headers arrive; if flushed in <350ms or <2 chunks
+    // or implied decode rate exceeds physical model throughput, use full LLM request duration (zero tool wait).
+    const impliedDecodeTps = decodeMs > 0 ? output / (decodeMs / 1000) : Infinity;
+    const isBufferedBurst = cur.tokenChunks < 2 || decodeMs < 350 || impliedDecodeTps > MAX_PLAUSIBLE_TPS;
+    return isBufferedBurst ? Math.max(decodeMs, totalMs) : decodeMs;
+}
+
 function recordStreamStart(cascadeId, requestedModel) {
     if (!cascadeId) return;
     const now = Date.now();
     const prev = _liveTurnStats.get(cascadeId) || {};
     _liveTurnStats.set(cascadeId, {
-        ...prev,
         model: requestedModel || prev.model || null,
         startedAt: now,
         firstTokenAt: null,
@@ -60,40 +129,75 @@ function recordStreamStart(cascadeId, requestedModel) {
         ttftMs: prev.ttftMs || 0,
         tokPerSec: prev.tokPerSec || 0,
         lastTurnDurationMs: prev.lastTurnDurationMs || 0,
+        promptTotal: 0,
+        cacheRead: 0,
+        uncachedInput: 0,
+        candidatesTokens: 0,
+        thoughtsTokens: 0,
+        output: 0,
+        tokenChunks: 0,
+        _tail: '',
         active: true,
+        updatedAt: now,
     });
 }
 
 function recordStreamUsageChunk(cascadeId, chunkStr, requestedModel) {
     if (!cascadeId || !chunkStr) return;
     const now = Date.now();
-    const cur = _liveTurnStats.get(cascadeId) || { startedAt: now };
-    if (!cur.firstTokenAt && (chunkStr.includes('"text"') || chunkStr.includes('"candidatesTokenCount"') || chunkStr.includes('"thoughtsTokenCount"'))) {
+    const cur = _liveTurnStats.get(cascadeId) || {
+        startedAt: now, candidatesTokens: 0, thoughtsTokens: 0, output: 0, tokenChunks: 0, _tail: '',
+    };
+    const scanStr = (cur._tail || '') + chunkStr;
+    cur._tail = scanStr.length > 256 ? scanStr.slice(-256) : scanStr;
+
+    const hasContentToken =
+        scanStr.includes('"text"') ||
+        scanStr.includes('"thought"') ||
+        scanStr.includes('"functionCall"') ||
+        scanStr.includes('"parts"');
+    const hasUsageMeta =
+        scanStr.includes('"candidatesTokenCount"') ||
+        scanStr.includes('"thoughtsTokenCount"');
+
+    if (hasContentToken) cur.tokenChunks = (cur.tokenChunks || 0) + 1;
+    if (!cur.firstTokenAt && (hasContentToken || hasUsageMeta)) {
         cur.firstTokenAt = now;
         if (cur.startedAt) cur.ttftMs = Math.max(1, now - cur.startedAt);
     }
     cur.lastChunkAt = now;
 
-    const mPrompt = chunkStr.match(/"promptTokenCount"\s*:\s*(\d+)/);
-    const mCache = chunkStr.match(/"cachedContentTokenCount"\s*:\s*(\d+)/);
-    const mOut = chunkStr.match(/"candidatesTokenCount"\s*:\s*(\d+)/);
-    const mThink = chunkStr.match(/"thoughtsTokenCount"\s*:\s*(\d+)/);
-    if (mPrompt || mOut) {
-        const promptTotal = Number(mPrompt?.[1] || cur.promptTotal || 0);
-        const cacheRead = Number(mCache?.[1] || cur.cacheRead || 0);
-        const output = Number(mOut?.[1] || 0) + Number(mThink?.[1] || 0);
-        cur.promptTotal = promptTotal;
-        cur.cacheRead = cacheRead;
-        cur.uncachedInput = Math.max(0, promptTotal - cacheRead);
-        cur.output = output;
-        const genAnchor = cur.firstTokenAt || cur.startedAt || now;
-        const genSec = Math.max(0.2, (now - genAnchor) / 1000);
-        if (output > 0) cur.tokPerSec = Math.round((output / genSec) * 10) / 10;
+    const lastMatchNum = (re) => {
+        let last = null;
+        let m;
+        while ((m = re.exec(scanStr)) !== null) last = Number(m[1]);
+        return last;
+    };
+    const pVal = lastMatchNum(/"promptTokenCount"\s*:\s*(\d+)/g);
+    const cVal = lastMatchNum(/"cachedContentTokenCount"\s*:\s*(\d+)/g);
+    const oVal = lastMatchNum(/"candidatesTokenCount"\s*:\s*(\d+)/g);
+    const tVal = lastMatchNum(/"thoughtsTokenCount"\s*:\s*(\d+)/g);
+
+    if (pVal !== null) cur.promptTotal = Math.max(cur.promptTotal || 0, pVal);
+    if (cVal !== null) cur.cacheRead = Math.max(cur.cacheRead || 0, cVal);
+    if (oVal !== null) cur.candidatesTokens = Math.max(cur.candidatesTokens || 0, oVal);
+    if (tVal !== null) cur.thoughtsTokens = Math.max(cur.thoughtsTokens || 0, tVal);
+
+    if (pVal !== null || cVal !== null) {
+        cur.uncachedInput = Math.max(0, (cur.promptTotal || 0) - (cur.cacheRead || 0));
+    }
+    if (oVal !== null || tVal !== null) {
+        const totalOut = (cur.candidatesTokens || 0) + (cur.thoughtsTokens || 0);
+        if (totalOut > (cur.output || 0)) cur.output = totalOut;
+        const genMs = computeSafeGenMs(cur, now);
+        if (cur.output > 0 && genMs >= 200) {
+            const tps = Math.round((cur.output / (genMs / 1000)) * 10) / 10;
+            if (tps > 0 && tps <= MAX_PLAUSIBLE_TPS) cur.tokPerSec = tps;
+        }
     }
     if (requestedModel) cur.model = requestedModel;
     cur.updatedAt = now;
     _liveTurnStats.set(cascadeId, cur);
-    _dashboardCache = null;
 }
 
 function recordStreamEnd(cascadeId) {
@@ -103,32 +207,35 @@ function recordStreamEnd(cascadeId) {
     const now = Date.now();
     cur.endedAt = now;
     cur.active = false;
-    if (cur.startedAt) cur.lastTurnDurationMs = Math.max(1, now - cur.startedAt);
-    const genAnchor = cur.firstTokenAt || cur.startedAt || now;
-    const genMs = Math.max(100, now - genAnchor);
-    if (cur.output > 0) {
-        cur.tokPerSec = Math.round((cur.output / (genMs / 1000)) * 10) / 10;
-        try {
-            const logsDir = path.join(getHome(), '.gemini', 'antigravity', 'brain', cascadeId, '.system_generated', 'logs');
-            if (fs.existsSync(logsDir)) {
-                const entry = {
-                    ts: now,
-                    startedAt: cur.startedAt || 0,
-                    firstTokenAt: cur.firstTokenAt || 0,
-                    endedAt: now,
-                    ttftMs: cur.ttftMs || 0,
-                    genMs,
-                    totalMs: cur.lastTurnDurationMs || genMs,
-                    outputTokens: cur.output,
-                    tokPerSec: cur.tokPerSec,
-                };
-                fs.appendFileSync(path.join(logsDir, 'router_timings.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
-            }
-        } catch (_) {}
+    cur._tail = '';
+    const totalMs = cur.startedAt ? Math.max(1, now - cur.startedAt) : 0;
+    if (totalMs > 0) cur.lastTurnDurationMs = totalMs;
+    const genMs = computeSafeGenMs(cur, now);
+    if (cur.output > 0 && genMs >= 150) {
+        const tps = Math.round((cur.output / (genMs / 1000)) * 10) / 10;
+        if (tps > 0 && tps <= MAX_PLAUSIBLE_TPS) {
+            cur.tokPerSec = tps;
+            try {
+                const logsDir = path.join(getHome(), '.gemini', 'antigravity', 'brain', cascadeId, '.system_generated', 'logs');
+                if (fs.existsSync(logsDir)) {
+                    const entry = {
+                        ts: now,
+                        startedAt: cur.startedAt || 0,
+                        firstTokenAt: cur.firstTokenAt || 0,
+                        endedAt: now,
+                        ttftMs: cur.ttftMs || 0,
+                        genMs,
+                        totalMs: totalMs || genMs,
+                        outputTokens: cur.output,
+                        tokPerSec: cur.tokPerSec,
+                    };
+                    fs.appendFileSync(path.join(logsDir, 'router_timings.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
+                }
+            } catch (_) {}
+        }
     }
     cur.updatedAt = now;
     _liveTurnStats.set(cascadeId, cur);
-    _dashboardCache = null;
 }
 
 function parseIsoMs(ts) {
@@ -152,7 +259,11 @@ function readRouterTimings(logsDir) {
             if (!ln.trim()) continue;
             try {
                 const r = JSON.parse(ln);
-                if (r && Number(r.genMs) > 0 && Number(r.outputTokens) > 0) items.push(r);
+                const genMs = Number(r?.genMs || 0);
+                const out = Number(r?.outputTokens || 0);
+                if (genMs >= 150 && out > 0 && (out / (genMs / 1000)) <= MAX_PLAUSIBLE_TPS) {
+                    items.push(r);
+                }
             } catch (_) {}
         }
     } catch (_) {}
@@ -403,6 +514,160 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
     };
 }
 
+function scanTranscriptSummaryCached(tPath, pricing, contextOverride = 0) {
+    let st;
+    try { st = fs.statSync(tPath); } catch (_) { return null; }
+    let rtMtime = 0, rtSize = 0;
+    try {
+        const rtSt = fs.statSync(path.join(path.dirname(tPath), 'router_timings.jsonl'));
+        rtMtime = rtSt.mtimeMs;
+        rtSize = rtSt.size;
+    } catch (_) {}
+    const pricingKey = pricing?.fetchedAt || 0;
+    const hit = _activeScanCache.get(tPath);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.rtMtime === rtMtime && hit.rtSize === rtSize && hit.pricingKey === pricingKey && hit.contextOverride === contextOverride) {
+        return hit.summary;
+    }
+    const summary = scanTranscriptSummary(tPath, pricing, contextOverride);
+    if (_activeScanCache.size >= 64) {
+        const firstKey = _activeScanCache.keys().next().value;
+        _activeScanCache.delete(firstKey);
+    }
+    _activeScanCache.set(tPath, { mtimeMs: st.mtimeMs, size: st.size, rtMtime, rtSize, pricingKey, contextOverride, summary });
+    return summary;
+}
+
+function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
+    let rawText;
+    try {
+        if (!fs.existsSync(tPath)) return null;
+        rawText = fs.readFileSync(tPath, 'utf8');
+    } catch (_) {
+        return null;
+    }
+    const bucketMap = new Map();
+    const rateCache = new Map();
+    const cacheAnomalies = [];
+    const seen = new Set();
+    let lastModel = 'unknown';
+    let title = '';
+    let prevHit = null;
+    let prevMs = 0;
+    let totalTurns = 0;
+    const fallbackDay = fallbackMs > 0 ? new Date(fallbackMs).toISOString().slice(0, 10) : '';
+
+    const getRate = (m) => {
+        let r = rateCache.get(m);
+        if (!r) {
+            r = resolveModelRate(m, pricing);
+            rateCache.set(m, r);
+        }
+        return r;
+    };
+
+    let pos = 0;
+    const len = rawText.length;
+    while (pos < len) {
+        let nl = rawText.indexOf('\n', pos);
+        if (nl === -1) nl = len;
+        const line = rawText.slice(pos, nl);
+        pos = nl + 1;
+        if (line.length < 4) continue;
+
+        const maybeTok = line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_tokens"');
+        const maybeUser = !title && (line.includes('"USER_INPUT"') || line.includes('"user_input"') || line.includes('"user"'));
+        if (!maybeTok && !maybeUser) continue;
+
+        let row;
+        try { row = JSON.parse(line); } catch (_) { continue; }
+        if (typeof row.model === 'string' && row.model.trim()) lastModel = row.model.trim();
+        const role = String(row.role || '').toLowerCase();
+        const rowType = String(row.type || '').toLowerCase();
+        const isUser = rowType === 'user_input' || role === 'user' || role === 'user_input' || Boolean(row.user_input);
+        if (isUser) {
+            if (!title) {
+                const rawTxt = String(row.user_input || row.text || row.content || '').trim();
+                if (rawTxt && !rawTxt.startsWith('<CONTEXT_SUMMARY>')) {
+                    title = rawTxt.replace(/\s+/g, ' ').slice(0, 72);
+                }
+            }
+            continue;
+        }
+        if (rowType && rowType !== 'planner_response' && role !== 'assistant' && role !== 'model') continue;
+        const hasTok = ('input_tokens' in row) || ('cache_read_tokens' in row) || ('output_tokens' in row);
+        if (!hasTok) continue;
+        const stepKey = row.step_index != null ? row.step_index : line;
+        if (seen.has(stepKey)) continue;
+        seen.add(stepKey);
+
+        const inp = Math.max(0, Number(row.input_tokens || 0));
+        const cr = Math.max(0, Number(row.cache_read_tokens || 0));
+        const out = Math.max(0, Number(row.output_tokens || 0));
+        if (inp === 0 && cr === 0 && out === 0) continue;
+
+        const rate = getRate(lastModel);
+        const turnCost = ((inp * rate.input) + (cr * (rate.cache_read ?? rate.input)) + (out * rate.output)) / 1e6;
+        const turnSave = Math.max(0, (cr * Math.max(0, rate.input - (rate.cache_read ?? rate.input))) / 1e6);
+        const promptTot = inp + cr;
+        const hitPct = promptTot > 0 ? Math.round((cr / promptTot) * 1000) / 10 : 0;
+        const tsMs = parseIsoMs(row.timestamp || row.created_at || row.createdAt || '');
+
+        let anomaly = false;
+        if (prevHit !== null && prevHit >= 50 && hitPct < prevHit - 25 && tsMs > 0 && prevMs > 0 && (tsMs - prevMs) <= 300000) {
+            anomaly = true;
+            cacheAnomalies.push({
+                stepIndex: row.step_index ?? totalTurns,
+                prevHitPct: prevHit,
+                hitPct,
+                dropPct: Math.round((prevHit - hitPct) * 10) / 10,
+                timestamp: row.timestamp || row.created_at || null,
+            });
+        }
+        prevHit = hitPct;
+        if (tsMs > 0) prevMs = tsMs;
+        totalTurns += 1;
+
+        const day = tsMs > 0 ? new Date(tsMs).toISOString().slice(0, 10) : fallbackDay;
+        const bKey = `${day}|${lastModel}`;
+        let b = bucketMap.get(bKey);
+        if (!b) {
+            b = { day, maxTsMs: tsMs, model: lastModel, turns: 0, inp: 0, cache: 0, out: 0, cost: 0, save: 0, anom: 0 };
+            bucketMap.set(bKey, b);
+        }
+        if (tsMs > b.maxTsMs) b.maxTsMs = tsMs;
+        b.turns += 1;
+        b.inp += inp;
+        b.cache += cr;
+        b.out += out;
+        b.cost += turnCost;
+        b.save += turnSave;
+        if (anomaly) b.anom += 1;
+    }
+
+    const buckets = [];
+    for (const b of bucketMap.values()) {
+        buckets.push({
+            day: b.day,
+            maxTsMs: b.maxTsMs,
+            model: b.model,
+            turns: b.turns,
+            inp: b.inp,
+            cache: b.cache,
+            out: b.out,
+            cost: Math.round(b.cost * 1e6) / 1e6,
+            save: Math.round(b.save * 1e6) / 1e6,
+            anom: b.anom,
+        });
+    }
+    return {
+        title,
+        lastModel: lastModel !== 'unknown' ? lastModel : 'unknown',
+        totalTurns,
+        buckets,
+        cacheAnomalies: cacheAnomalies.slice(-20),
+    };
+}
+
 function readSubagentStats(brainDir, cascadeId, pricing, bindingsMap) {
     const subDir = path.join(brainDir, cascadeId, '.system_generated', 'subagents');
     if (!fs.existsSync(subDir)) return [];
@@ -414,7 +679,7 @@ function readSubagentStats(brainDir, cascadeId, pricing, bindingsMap) {
             try {
                 const raw = JSON.parse(fs.readFileSync(path.join(subDir, f), 'utf8'));
                 const subTPath = path.join(brainDir, subId, '.system_generated', 'logs', 'transcript.jsonl');
-                const subSum = scanTranscriptSummary(subTPath, pricing);
+                const subSum = scanTranscriptSummaryCached(subTPath, pricing);
                 out.push({
                     subagentId: subId,
                     role: raw.subagentDescriptor?.role || raw.role || 'Subagent',
@@ -479,7 +744,7 @@ function getActiveCascadeUsage(cascadeId) {
     }
 
     const tPath = path.join(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
-    const scanned = scanTranscriptSummary(tPath, pricing, contextOverride);
+    const scanned = scanTranscriptSummaryCached(tPath, pricing, contextOverride);
     if (scanned) {
         summary.turns = scanned.turns.length;
         summary.totalInputTokens = scanned.totalInput;
@@ -494,9 +759,17 @@ function getActiveCascadeUsage(cascadeId) {
         summary.contextLimit = scanned.contextLimit;
         summary.cacheAnomalies = scanned.cacheAnomalies;
         summary.turnsList = (scanned.visibleTurns && scanned.visibleTurns.length ? scanned.visibleTurns : scanned.turns).slice(-40);
-        const speedTurns = scanned.turns.filter((t) => t.tokPerSec > 0);
-        if (speedTurns.length) {
-            summary.avgTokPerSec = Math.round((speedTurns.reduce((a, b) => a + b.tokPerSec, 0) / speedTurns.length) * 10) / 10;
+        // Token-weighted average speed across timed steps (avoids tiny short bursts skewing average)
+        let timedOut = 0;
+        let timedGenMs = 0;
+        for (const t of scanned.turns) {
+            if (t.tokPerSec > 0 && t.durationMs >= 200 && t.outputTokens > 0 && t.tokPerSec <= MAX_PLAUSIBLE_TPS) {
+                timedOut += t.outputTokens;
+                timedGenMs += t.durationMs;
+            }
+        }
+        if (timedOut > 0 && timedGenMs >= 200) {
+            summary.avgTokPerSec = Math.round((timedOut / (timedGenMs / 1000)) * 10) / 10;
         }
     }
 
@@ -537,35 +810,57 @@ function getRangeCutoffMs(range) {
 }
 
 function scanAllSessionsCached() {
+    ensureSessionIndexLoaded();
     const now = Date.now();
-    if (_dashboardCache && now - _dashboardCache.builtAt < 15000) {
-        return _dashboardCache.sessions;
+    if (_cachedSessionList && now - _dirScanAt < 3000) {
+        return _cachedSessionList;
     }
     const pricing = readCachedPrices();
     const brainDir = path.join(getHome(), '.gemini', 'antigravity', 'brain');
     const bindingsMap = loadCascadeBindingsMap();
     const sessions = [];
+    const seenCids = new Set();
+    let dirty = false;
 
     if (fs.existsSync(brainDir)) {
         for (const cid of fs.readdirSync(brainDir)) {
             const tPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
-            if (!fs.existsSync(tPath)) continue;
-            let mtimeMs = 0;
-            try { mtimeMs = fs.statSync(tPath).mtimeMs; } catch (_) {}
-            const scanned = scanTranscriptSummary(tPath, pricing, 0);
-            if (!scanned || !scanned.turns.length) continue;
+            let st;
+            try { st = fs.statSync(tPath); } catch (_) { continue; }
+            seenCids.add(cid);
+
+            let entry = _sessionIndex.get(cid);
+            if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+                const scanned = scanTranscriptForDashboard(tPath, pricing, st.mtimeMs);
+                entry = {
+                    mtimeMs: st.mtimeMs,
+                    size: st.size,
+                    data: scanned && scanned.buckets.length ? scanned : null,
+                };
+                _sessionIndex.set(cid, entry);
+                dirty = true;
+            }
+            if (!entry.data || !entry.data.buckets || !entry.data.buckets.length) continue;
             sessions.push({
                 cascadeId: cid,
-                title: scanned.title || cid.slice(0, 8),
+                title: entry.data.title || cid.slice(0, 8),
                 accountEmail: bindingsMap[cid] || 'unbound',
-                model: scanned.lastModel || 'unknown',
-                mtimeMs,
-                turns: scanned.turns,
-                cacheAnomalies: scanned.cacheAnomalies,
+                model: entry.data.lastModel || 'unknown',
+                mtimeMs: st.mtimeMs,
+                buckets: entry.data.buckets,
+                cacheAnomalies: entry.data.cacheAnomalies || [],
             });
         }
     }
-    _dashboardCache = { builtAt: now, sessions };
+    for (const cid of Array.from(_sessionIndex.keys())) {
+        if (!seenCids.has(cid)) {
+            _sessionIndex.delete(cid);
+            dirty = true;
+        }
+    }
+    if (dirty) scheduleIndexSave();
+    _dirScanAt = now;
+    _cachedSessionList = sessions;
     return sessions;
 }
 
@@ -592,50 +887,47 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
 
     for (const s of sessions) {
         accountSet.add(s.accountEmail);
-        const filteredTurns = s.turns.filter((t) => cutoff === 0 || (t.tsMs > 0 ? t.tsMs >= cutoff : s.mtimeMs >= cutoff));
+        const matchAcc = (account === 'all' || s.accountEmail === account);
+        let sTurns = 0, sInp = 0, sCache = 0, sOut = 0, sCost = 0, sSave = 0, sAnomCount = 0;
 
-        // Populate 53-week heatmap for selected account (independent of short range filter)
-        if (account === 'all' || s.accountEmail === account) {
-            for (const t of s.turns) {
-                const ms = t.tsMs || s.mtimeMs;
-                if (ms >= heatmapCutoff) {
-                    const day = new Date(ms).toISOString().slice(0, 10);
-                    if (!heatmap[day]) heatmap[day] = { tokens: 0, costUsd: 0, turns: 0 };
-                    heatmap[day].tokens += t.inputTokens + t.cacheReadTokens + t.outputTokens;
-                    heatmap[day].costUsd += t.costUsd;
-                    heatmap[day].turns += 1;
+        for (const b of s.buckets) {
+            const ms = b.maxTsMs || s.mtimeMs;
+            if (matchAcc && ms >= heatmapCutoff && b.day) {
+                let h = heatmap[b.day];
+                if (!h) { h = { tokens: 0, costUsd: 0, turns: 0 }; heatmap[b.day] = h; }
+                h.tokens += b.inp + b.cache + b.out;
+                h.costUsd += b.cost;
+                h.turns += b.turns;
+            }
+            if (cutoff > 0 && ms < cutoff) continue;
+
+            sTurns += b.turns;
+            sInp += b.inp;
+            sCache += b.cache;
+            sOut += b.out;
+            sCost += b.cost;
+            sSave += b.save;
+            sAnomCount += b.anom;
+
+            if (matchAcc) {
+                let m = byModel[b.model];
+                if (!m) {
+                    m = { model: b.model, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0 };
+                    byModel[b.model] = m;
                 }
+                m.turns += b.turns;
+                m.inputTokens += b.inp;
+                m.cacheReadTokens += b.cache;
+                m.outputTokens += b.out;
+                m.costUsd += b.cost;
             }
         }
 
-        if (!filteredTurns.length) continue;
-
-        let sInp = 0, sCache = 0, sOut = 0, sCost = 0, sSave = 0;
-        const sAnomCount = filteredTurns.filter((t) => t.anomaly).length;
-        for (const t of filteredTurns) {
-            sInp += t.inputTokens;
-            sCache += t.cacheReadTokens;
-            sOut += t.outputTokens;
-            sCost += t.costUsd;
-            const r = resolveModelRate(t.model, pricing);
-            sSave += Math.max(0, (t.cacheReadTokens * Math.max(0, r.input - (r.cache_read ?? r.input))) / 1e6);
-
-            if (account === 'all' || s.accountEmail === account) {
-                if (!byModel[t.model]) {
-                    byModel[t.model] = { model: t.model, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0 };
-                }
-                const m = byModel[t.model];
-                m.turns += 1;
-                m.inputTokens += t.inputTokens;
-                m.cacheReadTokens += t.cacheReadTokens;
-                m.outputTokens += t.outputTokens;
-                m.costUsd += t.costUsd;
-            }
-        }
+        if (!sTurns) continue;
 
         const acc = ensureAcc(s.accountEmail);
         acc.sessions += 1;
-        acc.turns += filteredTurns.length;
+        acc.turns += sTurns;
         acc.inputTokens += sInp;
         acc.cacheReadTokens += sCache;
         acc.outputTokens += sOut;
@@ -643,10 +935,10 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         acc.cacheSavingsUsd += sSave;
         acc.anomalies += sAnomCount;
 
-        if (account !== 'all' && s.accountEmail !== account) continue;
+        if (!matchAcc) continue;
 
         totals.sessions += 1;
-        totals.turns += filteredTurns.length;
+        totals.turns += sTurns;
         totals.inputTokens += sInp;
         totals.cacheReadTokens += sCache;
         totals.outputTokens += sOut;
@@ -660,7 +952,7 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
             title: s.title,
             accountEmail: s.accountEmail,
             model: s.model,
-            turns: filteredTurns.length,
+            turns: sTurns,
             totalTokens: sInp + sCache + sOut,
             cacheHitPct: promptTot > 0 ? Math.round((sCache / promptTot) * 1000) / 10 : 0,
             costUsd: Math.round(sCost * 1e6) / 1e6,
@@ -721,29 +1013,45 @@ function searchAllTranscripts(query, limit = 25) {
     if (q.length < 2) return { query: q, results: [] };
     const brainDir = path.join(getHome(), '.gemini', 'antigravity', 'brain');
     if (!fs.existsSync(brainDir)) return { query: q, results: [] };
+    ensureSessionIndexLoaded();
 
     const bindingsMap = loadCascadeBindingsMap();
     const candidates = [];
     for (const cid of fs.readdirSync(brainDir)) {
         const tPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
-        if (!fs.existsSync(tPath)) continue;
         try {
-            candidates.push({ cid, tPath, mtimeMs: fs.statSync(tPath).mtimeMs });
+            const st = fs.statSync(tPath);
+            candidates.push({ cid, tPath, mtimeMs: st.mtimeMs, size: st.size });
         } catch (_) {}
     }
     candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     const results = [];
-    for (const item of candidates) {
-        if (results.length >= limit) break;
+    let scannedBytes = 0;
+    const MAX_SCAN_FILES = 150;
+    const MAX_SCAN_BYTES = 60 * 1024 * 1024;
+    for (let idx = 0; idx < candidates.length && idx < MAX_SCAN_FILES; idx++) {
+        if (results.length >= limit || scannedBytes >= MAX_SCAN_BYTES) break;
+        const item = candidates[idx];
         let text;
         try { text = fs.readFileSync(item.tPath, 'utf8'); } catch (_) { continue; }
+        scannedBytes += item.size || text.length;
         if (!text.toLowerCase().includes(q)) continue;
 
-        let title = '';
+        let title = _sessionIndex.get(item.cid)?.data?.title || '';
         let match = null;
-        for (const line of text.split('\n')) {
-            if (!line.trim()) continue;
+        let pos = 0;
+        const len = text.length;
+        while (pos < len) {
+            let nl = text.indexOf('\n', pos);
+            if (nl === -1) nl = len;
+            const line = text.slice(pos, nl);
+            pos = nl + 1;
+            if (line.length < 4) continue;
+            const lineHasQ = !match && line.toLowerCase().includes(q);
+            const needTitle = !title && (line.includes('"USER_INPUT"') || line.includes('"user_input"') || line.includes('"user"'));
+            if (!lineHasQ && !needTitle) continue;
+
             let row;
             try { row = JSON.parse(line); } catch (_) { continue; }
             const role = String(row.role || row.type || 'message').toLowerCase();
@@ -758,14 +1066,14 @@ function searchAllTranscripts(query, limit = 25) {
                 }
             }
             const joined = bodyParts.join(' ').replace(/\s+/g, ' ');
-            if (!title && (role === 'user' || row.user_input) && joined && !joined.startsWith('<CONTEXT_SUMMARY>')) {
+            if (!title && (role === 'user' || role === 'user_input' || row.user_input) && joined && !joined.startsWith('<CONTEXT_SUMMARY>')) {
                 title = joined.slice(0, 72);
             }
-            if (!match) {
-                const pos = joined.toLowerCase().indexOf(q);
-                if (pos !== -1) {
-                    const s = Math.max(0, pos - 48);
-                    const e = Math.min(joined.length, pos + q.length + 96);
+            if (lineHasQ && !match) {
+                const mPos = joined.toLowerCase().indexOf(q);
+                if (mPos !== -1) {
+                    const s = Math.max(0, mPos - 48);
+                    const e = Math.min(joined.length, mPos + q.length + 96);
                     match = {
                         stepIndex: row.step_index ?? null,
                         role,

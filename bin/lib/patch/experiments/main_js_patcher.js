@@ -128,7 +128,7 @@ function indicatorFactory(React, useConversationState) {
 
         React.useEffect(() => {
             if (!open) return undefined;
-            const box = el('div', 'position:fixed;width:300px;max-height:min(420px,calc(100vh - 24px));overflow-y:auto;box-sizing:border-box;background:var(--popover,var(--card,#18181b));color:var(--foreground,#f4f4f5);border:1px solid var(--border,rgba(255,255,255,.15));border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.35);padding:12px;z-index:99999;font-size:12px;line-height:1.45;direction:ltr');
+            const box = el('div', 'position:fixed;width:300px;max-height:min(420px,calc(100vh - 24px));overflow-y:auto;box-sizing:border-box;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,.22)));border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.35);padding:12px;z-index:99999;font-size:12px;line-height:1.45;direction:ltr');
             box.setAttribute('role', 'dialog');
             document.body.append(box);
             boxRef.current = box;
@@ -156,7 +156,7 @@ function indicatorFactory(React, useConversationState) {
             };
         }, [open]);
 
-        React.useEffect(() => { if (boxRef.current) fillPopover(boxRef.current, info); });
+        React.useEffect(() => { if (boxRef.current) fillPopover(boxRef.current, info); }, [open, info.used, info.max, info.compacted, info.groups.length]);
 
         const pct = info.ratio * 100;
         const label = info.max > 0 ? (pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`) : '0%';

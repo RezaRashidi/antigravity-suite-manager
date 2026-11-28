@@ -382,9 +382,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     upReq.destroy(new Error(`Upstream TTFB timeout (${ttfbTimeoutMs / 1000}s)`));
                 }, ttfbTimeoutMs);
 
+                if (isGen) { try { recordStreamStart(cascadeId, requestedModel); } catch (_) {} }
                 const upReq = upstreamClient.request(upOpts, (upRes) => {
                     if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
-                    if (isGen) { try { recordStreamStart(cascadeId, requestedModel); } catch (_) {} }
 
                     logTraffic(`${isAccountRpc ? (isGen ? (isSub ? 'SubagentGen' : 'ChatGen') : 'AccountRpc') : 'ControlPlane'}: [${cascadeId || 'general'}] <- Upstream Response: ${upRes.statusCode}`);
 
@@ -600,7 +600,8 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         return;
                     }
 
-                    if (isGen) {
+                    const isGenOk = isGen && upRes.statusCode === 200;
+                    if (isGenOk) {
                         const resetStreamIdle = () => {
                             if (streamTimer) clearTimeout(streamTimer);
                             streamTimer = setTimeout(() => {
@@ -610,9 +611,29 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             }, 60000);
                         };
                         resetStreamIdle();
+                        const enc = String(upRes.headers['content-encoding'] || '').toLowerCase();
+                        let usageTap = null;
+                        if (enc.includes('gzip')) {
+                            usageTap = zlib.createGunzip();
+                        } else if (enc.includes('deflate')) {
+                            usageTap = zlib.createInflate();
+                        }
+                        if (usageTap) {
+                            usageTap.on('data', (dec) => {
+                                try { recordStreamUsageChunk(cascadeId, dec.toString('utf8'), requestedModel); } catch (_) {}
+                            });
+                            usageTap.on('error', () => {});
+                        }
                         upRes.on('data', (chunk) => {
                             resetStreamIdle();
-                            try { recordStreamUsageChunk(cascadeId, chunk.toString('utf8'), requestedModel); } catch (_) {}
+                            if (usageTap) {
+                                try { usageTap.write(chunk); } catch (_) {}
+                            } else if (!enc || enc === 'identity') {
+                                try { recordStreamUsageChunk(cascadeId, chunk.toString('utf8'), requestedModel); } catch (_) {}
+                            }
+                        });
+                        upRes.on('end', () => {
+                            if (usageTap) { try { usageTap.end(); } catch (_) {} }
                         });
                     }
 
@@ -638,7 +659,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         }
                     });
                     upRes.pipe(res);
-                    upRes.on('end', () => { settled = true; if (isGen) { try { recordStreamEnd(cascadeId); } catch (_) {} } finishInFlight(); });
+                    upRes.on('end', () => { settled = true; if (isGenOk) { try { recordStreamEnd(cascadeId); } catch (_) {} } finishInFlight(); });
                     upRes.on('close', () => { settled = true; finishInFlight(); });
                 });
                 activeUpReq = upReq;

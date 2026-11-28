@@ -455,7 +455,12 @@
 
             refreshUi();
             attach();
-            const obs = new MutationObserver(() => attach());
+            let attachTimer = null;
+            const obs = new MutationObserver(() => {
+                if (document.getElementById('suite-flags-topbar-wrapper') && document.getElementById('suite-flags-dropdown-panel')) return;
+                if (attachTimer) return;
+                attachTimer = setTimeout(() => { attachTimer = null; attach(); }, 300);
+            });
             if (document.body) obs.observe(document.body, { childList: true, subtree: true });
         }
 

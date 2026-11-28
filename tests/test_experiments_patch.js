@@ -324,6 +324,26 @@ test('sidebar limit, context target patches, multi-account dashboard and fulltex
         assert.strictEqual(active4.turnsList[0].outputTokens, 300);
         assert.strictEqual(active4.cacheAnomalies.length, 0);
 
+        // Verify corrupt burst timings (>600 tok/s) are ignored and buffered bursts do not emit impossible tok/s
+        fs.appendFileSync(path.join(b3, 'router_timings.jsonl'), JSON.stringify({
+            ts: baseTs + 55000,
+            startedAt: baseTs + 54950,
+            endedAt: baseTs + 55000,
+            genMs: 100,
+            outputTokens: 471,
+            tokPerSec: 4710,
+        }) + '\n');
+        const b3AfterCorrupt = usageLive.getActiveCascadeUsage(b3Id);
+        assert.ok(b3AfterCorrupt.avgTokPerSec <= 600);
+
+        // Verify recordStreamStart resets output so previous stream tokens never bleed into next stream
+        usageLive.recordStreamStart(b4Id, 'gemini-4-hydrogen-high');
+        usageLive.recordStreamUsageChunk(b4Id, '{"promptTokenCount":5000,"candidatesTokenCount":300}', 'gemini-4-hydrogen-high');
+        usageLive.recordStreamStart(b4Id, 'gemini-4-hydrogen-high');
+        usageLive.recordStreamUsageChunk(b4Id, '{"promptTokenCount":5100}', 'gemini-4-hydrogen-high');
+        usageLive.recordStreamEnd(b4Id);
+        assert.ok(!fs.existsSync(path.join(b4, 'router_timings.jsonl')), 'empty second stream must not write stale output tokens');
+
         const featCode = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
         const turnMetaSlice = featCode.slice(featCode.indexOf('function updateTurnMeta'));
         assert.ok(!turnMetaSlice.includes('fmtUsd(t.costUsd)'));

@@ -82,6 +82,13 @@
             if (statusEl) statusEl.textContent = 'Chat input not found.';
             return false;
         }
+        const rootScope = box.closest('.surface-composer, [data-testid="composer"]') || document;
+        const activeBtn = rootScope.querySelector('[data-testid="chat-composer-send-wrapper"] button');
+        const activeLabel = (activeBtn?.getAttribute?.('aria-label') || activeBtn?.title || '').toLowerCase();
+        if (activeBtn && /(stop|cancel|abort)/.test(activeLabel)) {
+            if (statusEl) statusEl.textContent = 'Wait for current response to finish first.';
+            return false;
+        }
         const existing = (box.isContentEditable ? (box.innerText || box.textContent || '') : (box.value || '')).trim();
         if (existing && existing !== '/compact') {
             if (statusEl) statusEl.textContent = 'Clear draft text in composer first.';
@@ -102,11 +109,11 @@
         }
         if (statusEl) statusEl.textContent = 'Triggering /compact...';
         setTimeout(() => {
-            const rootScope = box.closest('.surface-composer, [data-testid="composer"]') || document;
             const sendBtn =
                 rootScope.querySelector('[data-testid="chat-composer-send-wrapper"] button:not([disabled])') ||
                 document.querySelector('[data-testid="chat-composer-send-wrapper"] button:not([disabled]), button[aria-label="Send"]:not([disabled])');
-            if (sendBtn && typeof sendBtn.click === 'function') {
+            const sendLabel = (sendBtn?.getAttribute?.('aria-label') || sendBtn?.title || '').toLowerCase();
+            if (sendBtn && typeof sendBtn.click === 'function' && !/(stop|cancel|abort)/.test(sendLabel)) {
                 sendBtn.click();
             } else {
                 box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
@@ -349,7 +356,12 @@
                 timer = setTimeout(() => void runQuery(q, card), 220);
             });
         }
-        setInterval(attachPicker, 500);
+        document.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'p' || e.key === 'K' || e.key === 'P')) {
+                setTimeout(attachPicker, 120);
+            }
+        }, true);
+        setInterval(() => { if (!document.hidden) attachPicker(); }, 1200);
     }
 
     // 4. Multi-Account Usage Dashboard Modal
@@ -818,11 +830,12 @@
         }
         const origRefresh = refresh;
         const wrappedRefresh = async () => {
+            if (document.hidden) return;
             await origRefresh();
             if (lastData && Array.isArray(lastData.turnsList)) updateTurnMeta(lastData.turnsList);
         };
         attach();
-        setInterval(attach, 1500);
+        setInterval(() => { if (!document.hidden) attach(); }, 1500);
         setInterval(wrappedRefresh, 3500);
     }
 
