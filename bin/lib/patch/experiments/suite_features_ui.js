@@ -649,7 +649,7 @@
                 const n = nodes[i];
                 const t = turnsList[offset + i];
                 if (!t) continue;
-                const sig = `${t.model}|${t.outputTokens}|${t.costUsd}|${t.cacheHitPct}|${t.tokPerSec}|${t.anomaly ? 1 : 0}`;
+                const sig = `${t.model}|${t.outputTokens}|${t.cacheHitPct}|${t.tokPerSec}|${t.genMs || 0}|${t.toolWaitMs || 0}|${t.anomaly ? 1 : 0}`;
                 if (n.dataset.suiteTurnMeta === sig) continue;
                 n.dataset.suiteTurnMeta = sig;
                 let badge = n.querySelector(':scope > .suite-turn-telemetry-row');
@@ -662,10 +662,13 @@
                     t.tokPerSec > 0 ? `${t.tokPerSec} t/s` : null,
                     `${fmtTok(t.inputTokens + t.cacheReadTokens)} in / ${fmtTok(t.outputTokens)} out`,
                     `${t.cacheHitPct}% cache`,
-                    fmtUsd(t.costUsd),
                     t.anomaly ? 'cache drop' : null,
                 ].filter(Boolean);
                 badge.textContent = parts.join(' · ');
+                const tipParts = [];
+                if (t.genMs > 0) tipParts.push(`Model gen: ${(t.genMs / 1000).toFixed(1)}s`);
+                if (t.toolWaitMs > 0) tipParts.push(`Excluded tool wait: ${(t.toolWaitMs / 1000).toFixed(1)}s`);
+                badge.title = tipParts.join(' | ');
             }
         }
         const origRefresh = refresh;

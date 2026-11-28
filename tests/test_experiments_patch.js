@@ -273,6 +273,40 @@ test('sidebar limit, context target patches, multi-account dashboard and fulltex
         const searchRes = usageLive.searchAllTranscripts('nginx upstream', 10);
         assert.strictEqual(searchRes.results.length, 1);
         assert.strictEqual(searchRes.results[0].accountEmail, 'user1@example.com');
+
+        // Verify per-turn speed subtracts code/tool execution wait cleanly & pairs router_timings
+        const b3Id = '33333333-3333-3333-3333-333333333333';
+        const b3 = path.join(tmpHome, '.gemini', 'antigravity', 'brain', b3Id, '.system_generated', 'logs');
+        fs.mkdirSync(b3, { recursive: true });
+        const baseTs = Date.now() - 100000;
+        const iso = (offsetMs) => new Date(baseTs + offsetMs).toISOString();
+        fs.writeFileSync(path.join(b3, 'transcript.jsonl'), [
+            JSON.stringify({ step_index: 1, type: 'USER_INPUT', created_at: iso(0), content: 'run tests' }),
+            JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', created_at: iso(1000), model: 'gemini-4-hydrogen-high', input_tokens: 1000, cache_read_tokens: 9000, output_tokens: 500 }),
+            JSON.stringify({ step_index: 3, type: 'GENERIC', created_at: iso(6000), content: `Created At: ${iso(6000)}\nCompleted At: ${iso(46000)}\nCommand exited 0` }),
+            JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', created_at: iso(46000), model: 'gemini-4-hydrogen-high', input_tokens: 1200, cache_read_tokens: 9500, output_tokens: 400 }),
+        ].join('\n'));
+        fs.writeFileSync(path.join(b3, 'router_timings.jsonl'), JSON.stringify({
+            ts: baseTs + 50000,
+            startedAt: baseTs + 46000,
+            endedAt: baseTs + 50000,
+            genMs: 4000,
+            outputTokens: 400,
+            tokPerSec: 100,
+        }) + '\n');
+
+        const active3 = usageLive.getActiveCascadeUsage(b3Id);
+        assert.strictEqual(active3.turnsList.length, 1);
+        const turn0 = active3.turnsList[0];
+        assert.strictEqual(turn0.outputTokens, 900);
+        // Pure genMs = 5000ms (step 2 -> step 3 start) + 4000ms (router_timings step 4) = 9000ms -> 900 / 9 = 100 t/s (NOT 49s!)
+        assert.strictEqual(turn0.genMs, 9000);
+        assert.strictEqual(turn0.tokPerSec, 100);
+        assert.ok(turn0.toolWaitMs >= 39000);
+
+        const featCode = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+        const turnMetaSlice = featCode.slice(featCode.indexOf('function updateTurnMeta'));
+        assert.ok(!turnMetaSlice.includes('fmtUsd(t.costUsd)'));
     } finally {
         if (origHome === undefined) delete process.env.REAL_HOME;
         else process.env.REAL_HOME = origHome;

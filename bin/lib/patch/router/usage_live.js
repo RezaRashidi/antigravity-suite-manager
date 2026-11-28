@@ -104,10 +104,27 @@ function recordStreamEnd(cascadeId) {
     cur.endedAt = now;
     cur.active = false;
     if (cur.startedAt) cur.lastTurnDurationMs = Math.max(1, now - cur.startedAt);
+    const genAnchor = cur.firstTokenAt || cur.startedAt || now;
+    const genMs = Math.max(100, now - genAnchor);
     if (cur.output > 0) {
-        const genAnchor = cur.firstTokenAt || cur.startedAt || now;
-        const genSec = Math.max(0.2, (now - genAnchor) / 1000);
-        cur.tokPerSec = Math.round((cur.output / genSec) * 10) / 10;
+        cur.tokPerSec = Math.round((cur.output / (genMs / 1000)) * 10) / 10;
+        try {
+            const logsDir = path.join(getHome(), '.gemini', 'antigravity', 'brain', cascadeId, '.system_generated', 'logs');
+            if (fs.existsSync(logsDir)) {
+                const entry = {
+                    ts: now,
+                    startedAt: cur.startedAt || 0,
+                    firstTokenAt: cur.firstTokenAt || 0,
+                    endedAt: now,
+                    ttftMs: cur.ttftMs || 0,
+                    genMs,
+                    totalMs: cur.lastTurnDurationMs || genMs,
+                    outputTokens: cur.output,
+                    tokPerSec: cur.tokPerSec,
+                };
+                fs.appendFileSync(path.join(logsDir, 'router_timings.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
+            }
+        } catch (_) {}
     }
     cur.updatedAt = now;
     _liveTurnStats.set(cascadeId, cur);
@@ -120,8 +137,31 @@ function parseIsoMs(ts) {
     return Number.isFinite(ms) ? ms : 0;
 }
 
+function parseToolCompletedMs(row) {
+    const content = typeof row?.content === 'string' ? row.content : '';
+    const m = content.match(/Completed At:\s*(\d{4}-\d{2}-\d{2}T[0-9:.+-Z]+)/);
+    return m ? parseIsoMs(m[1]) : 0;
+}
+
+function readRouterTimings(logsDir) {
+    const tFile = path.join(logsDir, 'router_timings.jsonl');
+    const items = [];
+    try {
+        if (!fs.existsSync(tFile)) return items;
+        for (const ln of fs.readFileSync(tFile, 'utf8').split('\n')) {
+            if (!ln.trim()) continue;
+            try {
+                const r = JSON.parse(ln);
+                if (r && Number(r.genMs) > 0 && Number(r.outputTokens) > 0) items.push(r);
+            } catch (_) {}
+        }
+    } catch (_) {}
+    return items;
+}
+
 function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
     const turns = [];
+    const visibleTurns = [];
     let lastModel = 'unknown';
     let lastTurnContext = 0;
     let lastTurnCost = 0;
@@ -142,24 +182,83 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         return null;
     }
 
-    let prevHit = null;
-    let prevMs = 0;
-    let lastReqMs = 0;
-
+    const rawRows = [];
     for (const line of lines) {
         if (!line.trim()) continue;
-        let row;
-        try { row = JSON.parse(line); } catch (_) { continue; }
-        if (typeof row.model === 'string' && row.model.trim()) lastModel = row.model.trim();
-        const tsMs = parseIsoMs(row.timestamp || row.created_at || row.createdAt || '');
-        const role = String(row.role || row.type || '').toLowerCase();
-        if (!title && (role === 'user' || row.user_input)) {
-            const rawTxt = String(row.user_input || row.text || row.content || '').trim();
-            if (rawTxt && !rawTxt.startsWith('<CONTEXT_SUMMARY>')) {
-                title = rawTxt.replace(/\s+/g, ' ').slice(0, 72);
+        try {
+            const row = JSON.parse(line);
+            rawRows.push({ row, line, tsMs: parseIsoMs(row.timestamp || row.created_at || row.createdAt || '') });
+        } catch (_) {}
+    }
+
+    const timings = readRouterTimings(path.dirname(tPath));
+    const usedTimingIdx = new Set();
+
+    const matchRouterTiming = (tsMs, out) => {
+        if (!timings.length) return null;
+        let bestIdx = -1;
+        let bestDiff = Infinity;
+        for (let k = 0; k < timings.length; k++) {
+            if (usedTimingIdx.has(k)) continue;
+            const rt = timings[k];
+            const refTs = rt.startedAt || rt.ts || 0;
+            const diff = (tsMs > 0 && refTs > 0) ? Math.abs(refTs - tsMs) : Infinity;
+            if (rt.outputTokens === out && diff <= 120000 && diff < bestDiff) {
+                bestIdx = k;
+                bestDiff = diff;
             }
         }
-        if (role === 'user' && tsMs > 0) lastReqMs = tsMs;
+        if (bestIdx >= 0) {
+            usedTimingIdx.add(bestIdx);
+            return timings[bestIdx];
+        }
+        return null;
+    };
+
+    let prevHit = null;
+    let prevMs = 0;
+    let curVisibleTurn = null;
+
+    const flushVisibleTurn = () => {
+        if (!curVisibleTurn || !curVisibleTurn.steps) return;
+        const vt = curVisibleTurn;
+        const pt = vt.totalInput + vt.totalCache;
+        const speed = (vt.timedOutput > 0 && vt.genMs >= 200)
+            ? Math.round((vt.timedOutput / (vt.genMs / 1000)) * 10) / 10
+            : 0;
+        visibleTurns.push({
+            stepIndex: vt.lastStepIndex,
+            model: vt.model,
+            inputTokens: vt.lastInput,
+            cacheReadTokens: vt.lastCache,
+            outputTokens: vt.outputTokens,
+            cacheHitPct: pt > 0 ? Math.round((vt.totalCache / pt) * 1000) / 10 : 0,
+            costUsd: Math.round(vt.costUsd * 1e6) / 1e6,
+            genMs: vt.genMs,
+            toolWaitMs: vt.toolWaitMs,
+            durationMs: vt.genMs,
+            tokPerSec: speed,
+            anomaly: vt.anomaly,
+        });
+        curVisibleTurn = null;
+    };
+
+    for (let i = 0; i < rawRows.length; i++) {
+        const { row, line, tsMs } = rawRows[i];
+        if (typeof row.model === 'string' && row.model.trim()) lastModel = row.model.trim();
+        const role = String(row.role || row.type || '').toLowerCase();
+        const isUser = role === 'user' || role === 'user_input' || Boolean(row.user_input);
+
+        if (isUser) {
+            flushVisibleTurn();
+            if (!title) {
+                const rawTxt = String(row.user_input || row.text || row.content || '').trim();
+                if (rawTxt && !rawTxt.startsWith('<CONTEXT_SUMMARY>')) {
+                    title = rawTxt.replace(/\s+/g, ' ').slice(0, 72);
+                }
+            }
+            continue;
+        }
 
         const hasTok = ('input_tokens' in row) || ('cache_read_tokens' in row) || ('output_tokens' in row);
         if (!hasTok) continue;
@@ -177,8 +276,39 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         const savings = Math.max(0, (cr * Math.max(0, rate.input - (rate.cache_read ?? rate.input))) / 1e6);
         const promptTot = inp + cr;
         const hitPct = promptTot > 0 ? Math.round((cr / promptTot) * 1000) / 10 : 0;
-        const durationMs = (tsMs > 0 && lastReqMs > 0 && tsMs >= lastReqMs) ? (tsMs - lastReqMs) : (Number(row.duration_ms || row.latency_ms || 0) || 0);
-        const tokPerSec = (durationMs >= 200 && out > 0) ? Math.round((out / (durationMs / 1000)) * 10) / 10 : 0;
+
+        // Pure LLM generation time excluding tool/command execution wait
+        let genMs = Number(row.gen_ms || row.duration_ms || row.latency_ms || 0) || 0;
+        let toolWaitMs = 0;
+        const rtMatch = matchRouterTiming(tsMs, out);
+        if (rtMatch) {
+            genMs = rtMatch.genMs;
+        } else if (genMs <= 0 && tsMs > 0) {
+            // Look ahead for tool/generic steps before next PLANNER_RESPONSE or USER_INPUT
+            let firstToolTs = 0;
+            let maxToolEndTs = 0;
+            for (let j = i + 1; j < rawRows.length; j++) {
+                const nxt = rawRows[j];
+                const nRole = String(nxt.row.role || nxt.row.type || '').toLowerCase();
+                const nHasTok = ('input_tokens' in nxt.row) || ('output_tokens' in nxt.row);
+                if (nRole === 'user' || nRole === 'user_input' || nxt.row.user_input || nHasTok) {
+                    if (firstToolTs > 0 && nxt.tsMs > firstToolTs) {
+                        maxToolEndTs = Math.max(maxToolEndTs, nxt.tsMs);
+                    }
+                    break;
+                }
+                if (nxt.tsMs > 0) {
+                    if (!firstToolTs) firstToolTs = nxt.tsMs;
+                    const doneTs = parseToolCompletedMs(nxt.row) || nxt.tsMs;
+                    if (doneTs > maxToolEndTs) maxToolEndTs = doneTs;
+                }
+            }
+            if (firstToolTs > tsMs && firstToolTs - tsMs <= 180000) {
+                genMs = Math.max(500, firstToolTs - tsMs);
+                if (maxToolEndTs > firstToolTs) toolWaitMs = maxToolEndTs - firstToolTs;
+            }
+        }
+        const tokPerSec = (genMs >= 200 && out > 0) ? Math.round((out / (genMs / 1000)) * 10) / 10 : 0;
 
         let anomaly = false;
         if (prevHit !== null && prevHit >= 50 && hitPct < prevHit - 25 && tsMs > 0 && prevMs > 0 && (tsMs - prevMs) <= 300000) {
@@ -210,13 +340,38 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             outputTokens: out,
             cacheHitPct: hitPct,
             costUsd: Math.round(turnCost * 1e6) / 1e6,
-            durationMs,
+            durationMs: genMs,
+            toolWaitMs,
             tokPerSec,
             timestamp: row.timestamp || row.created_at || null,
             tsMs,
             anomaly,
         });
+
+        if (!curVisibleTurn) {
+            curVisibleTurn = {
+                steps: 0, lastStepIndex: 0, model: lastModel,
+                lastInput: 0, lastCache: 0, totalInput: 0, totalCache: 0, outputTokens: 0,
+                costUsd: 0, genMs: 0, timedOutput: 0, toolWaitMs: 0, anomaly: false,
+            };
+        }
+        curVisibleTurn.steps += 1;
+        curVisibleTurn.lastStepIndex = row.step_index ?? turns.length;
+        curVisibleTurn.model = lastModel;
+        curVisibleTurn.lastInput = inp;
+        curVisibleTurn.lastCache = cr;
+        curVisibleTurn.totalInput += inp;
+        curVisibleTurn.totalCache += cr;
+        curVisibleTurn.outputTokens += out;
+        curVisibleTurn.costUsd += turnCost;
+        if (genMs >= 200) {
+            curVisibleTurn.genMs += genMs;
+            curVisibleTurn.timedOutput += out;
+        }
+        curVisibleTurn.toolWaitMs += toolWaitMs;
+        if (anomaly) curVisibleTurn.anomaly = true;
     }
+    flushVisibleTurn();
 
     const rate = resolveModelRate(lastModel, pricing);
     const contextLimit = contextOverride > 0 ? contextOverride : (rate.context_limit || 1048576);
@@ -235,6 +390,7 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         cacheSavings,
         cacheHitPct: totalPrompt > 0 ? Math.round((totalCache / totalPrompt) * 1000) / 10 : 0,
         turns,
+        visibleTurns,
         cacheAnomalies,
         lastTsMs: turns.length ? turns[turns.length - 1].tsMs : parseIsoMs(null),
     };
@@ -330,7 +486,7 @@ function getActiveCascadeUsage(cascadeId) {
         summary.model = scanned.lastModel;
         summary.contextLimit = scanned.contextLimit;
         summary.cacheAnomalies = scanned.cacheAnomalies;
-        summary.turnsList = scanned.turns.slice(-40);
+        summary.turnsList = (scanned.visibleTurns && scanned.visibleTurns.length ? scanned.visibleTurns : scanned.turns).slice(-40);
         const speedTurns = scanned.turns.filter((t) => t.tokPerSec > 0);
         if (speedTurns.length) {
             summary.avgTokPerSec = Math.round((speedTurns.reduce((a, b) => a + b.tokPerSec, 0) / speedTurns.length) * 10) / 10;
