@@ -452,6 +452,14 @@
         });
         document.addEventListener('keydown', (e) => { if (isOpen && e.key === 'Escape') closePanel(); });
 
+        window.addEventListener('suite:experiments-sync', (ev) => {
+            const cfg = ev?.detail?.config;
+            if (cfg && typeof cfg === 'object') {
+                Object.assign(state.config, cfg);
+                syncLocalStorage();
+                syncUi();
+            }
+        });
         tryInsertStatusBar();
         setInterval(tryInsertStatusBar, 1500);
     }

@@ -58,8 +58,11 @@ test('mergeRpcExperimentsResponse handles listExperiments flags and fetchConfig 
     try {
         expRouter.writeExperimentsPatch({
             flags: { 'enable-resource-manager': true, 'enable-context-usage-indicator': false, 'enable-cost-accumulator': true },
-            config: { artifactWidth: 'full' },
+            config: { artifactWidth: 'full', sidebarChatLimit: 20, contextTarget: 500000 },
         });
+        const expPub = expRouter.getPublicExperimentsPayload();
+        assert.strictEqual(expPub.config.sidebarChatLimit, 20);
+        assert.strictEqual(expPub.config.contextTarget, 500000);
         const listRes = JSON.parse(expRouter.mergeRpcExperimentsResponse(JSON.stringify({
             experimentIds: ['1'],
             flags: [{ name: 'enable-context-usage-indicator', boolValue: true }],
@@ -298,15 +301,36 @@ test('sidebar limit, context target patches, multi-account dashboard and fulltex
         const active3 = usageLive.getActiveCascadeUsage(b3Id);
         assert.strictEqual(active3.turnsList.length, 1);
         const turn0 = active3.turnsList[0];
+        assert.strictEqual(turn0.userStepIndex, 1);
         assert.strictEqual(turn0.outputTokens, 900);
         // Pure genMs = 5000ms (step 2 -> step 3 start) + 4000ms (router_timings step 4) = 9000ms -> 900 / 9 = 100 t/s (NOT 49s!)
         assert.strictEqual(turn0.genMs, 9000);
         assert.strictEqual(turn0.tokPerSec, 100);
         assert.ok(turn0.toolWaitMs >= 39000);
 
+        // Verify CHECKPOINT compaction rows do not pollute turnsList or trigger fake cache drop alerts
+        const b4Id = '44444444-4444-4444-4444-444444444444';
+        const b4 = path.join(tmpHome, '.gemini', 'antigravity', 'brain', b4Id, '.system_generated', 'logs');
+        fs.mkdirSync(b4, { recursive: true });
+        fs.writeFileSync(path.join(b4, 'transcript.jsonl'), [
+            JSON.stringify({ step_index: 10, type: 'USER_INPUT', created_at: iso(0), user_input: '/compact' }),
+            JSON.stringify({ step_index: 11, type: 'CHECKPOINT', created_at: iso(1000), input_tokens: 3000, cache_read_tokens: 482000, output_tokens: 3900 }),
+            JSON.stringify({ step_index: 12, type: 'USER_INPUT', created_at: iso(2000), user_input: 'hello after compact' }),
+            JSON.stringify({ step_index: 13, type: 'PLANNER_RESPONSE', created_at: iso(3000), model: 'gemini-4-hydrogen-high', input_tokens: 35000, cache_read_tokens: 0, output_tokens: 300 }),
+        ].join('\n'));
+        const active4 = usageLive.getActiveCascadeUsage(b4Id);
+        assert.strictEqual(active4.turnsList.length, 1);
+        assert.strictEqual(active4.turnsList[0].userStepIndex, 12);
+        assert.strictEqual(active4.turnsList[0].outputTokens, 300);
+        assert.strictEqual(active4.cacheAnomalies.length, 0);
+
         const featCode = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
         const turnMetaSlice = featCode.slice(featCode.indexOf('function updateTurnMeta'));
         assert.ok(!turnMetaSlice.includes('fmtUsd(t.costUsd)'));
+        assert.ok(turnMetaSlice.includes('turnsByUserStep'));
+        assert.ok(featCode.includes('Compact Chat'));
+        assert.ok(featCode.includes('Context Size'));
+        assert.ok(featCode.includes('#78350f') && featCode.includes('#fde68a'));
     } finally {
         if (origHome === undefined) delete process.env.REAL_HOME;
         else process.env.REAL_HOME = origHome;

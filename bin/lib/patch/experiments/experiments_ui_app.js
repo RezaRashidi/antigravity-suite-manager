@@ -427,6 +427,14 @@
                 if (isOpen && e.key === 'Escape') closePanel();
             });
             window.addEventListener('resize', () => { if (isOpen) positionPanel(); });
+            window.addEventListener('suite:experiments-sync', (ev) => {
+                const cfg = ev?.detail?.config;
+                if (cfg && typeof cfg === 'object') {
+                    Object.assign(state.config, cfg);
+                    syncLocalStorage();
+                    refreshUi();
+                }
+            });
 
             function attach() {
                 if (!document.getElementById('suite-flags-topbar-wrapper')) {

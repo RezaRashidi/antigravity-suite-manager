@@ -44,6 +44,78 @@
         return n >= 1 ? '$' + n.toFixed(2) : '$' + n.toFixed(n < 0.01 ? 4 : 3);
     }
 
+    function isDarkSurface(surfaceEl) {
+        const cl = (document.body?.className || '') + ' ' + (document.documentElement?.className || '') + ' ' + (document.body?.dataset?.agyTheme || '');
+        if (/\bdark\b|vscode-dark|dark-theme/i.test(cl)) return true;
+        if (/\blight\b|vscode-light|light-theme/i.test(cl)) return false;
+        try {
+            const bg = getComputedStyle(surfaceEl || document.body).backgroundColor;
+            const m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+            if (m) {
+                const lum = (0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3])) / 255;
+                return lum < 0.5;
+            }
+        } catch (_) {}
+        return true;
+    }
+
+    function getComposerInput() {
+        return document.querySelector('[aria-label="Message input"], [contenteditable="true"][role="textbox"], textarea[placeholder*="Ask"]');
+    }
+
+    async function applyContextTargetSetting(val) {
+        const target = Number(val || 0);
+        globalThis.__SUITE_CONTEXT_TARGET = target;
+        try { window.dispatchEvent(new CustomEvent('suite:experiments-sync', { detail: { config: { contextTarget: target } } })); } catch (_) {}
+        try {
+            await fetch(`${ROUTER_BASE}/api/experiments`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ config: { contextTarget: target } }),
+            });
+        } catch (_) {}
+    }
+
+    function triggerCompactChat(statusEl, onDone) {
+        const box = getComposerInput();
+        if (!box) {
+            if (statusEl) statusEl.textContent = 'Chat input not found.';
+            return false;
+        }
+        const existing = (box.isContentEditable ? (box.innerText || box.textContent || '') : (box.value || '')).trim();
+        if (existing && existing !== '/compact') {
+            if (statusEl) statusEl.textContent = 'Clear draft text in composer first.';
+            return false;
+        }
+        if (!existing) {
+            box.focus();
+            try {
+                if (box.isContentEditable) {
+                    document.execCommand('insertText', false, '/compact');
+                } else {
+                    const proto = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
+                    if (proto && proto.set) proto.set.call(box, '/compact');
+                    else box.value = '/compact';
+                    box.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            } catch (_) {}
+        }
+        if (statusEl) statusEl.textContent = 'Triggering /compact...';
+        setTimeout(() => {
+            const rootScope = box.closest('.surface-composer, [data-testid="composer"]') || document;
+            const sendBtn =
+                rootScope.querySelector('[data-testid="chat-composer-send-wrapper"] button:not([disabled])') ||
+                document.querySelector('[data-testid="chat-composer-send-wrapper"] button:not([disabled]), button[aria-label="Send"]:not([disabled])');
+            if (sendBtn && typeof sendBtn.click === 'function') {
+                sendBtn.click();
+            } else {
+                box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            }
+            if (typeof onDone === 'function') onDone();
+        }, 90);
+        return true;
+    }
+
     function detectActiveCascadeId(refEl) {
         try {
             if (typeof window.__antigravityDetectCascadeId === 'function') {
@@ -332,7 +404,7 @@
         let curRange = '7d';
         let curAccount = initialAccount || 'all';
         const overlay = el('div', 'position:fixed;inset:0;z-index:9999990;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;', null, { id: 'suite-usage-dashboard-overlay' });
-        const modal = el('div', 'width:min(820px,96vw);max-height:88vh;overflow-y:auto;border-radius:12px;background:var(--popover,var(--card,#18181b));color:var(--foreground,#f4f4f5);border:1px solid var(--border,rgba(255,255,255,0.16));box-shadow:0 20px 50px rgba(0,0,0,0.55);padding:16px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;box-sizing:border-box;');
+        const modal = el('div', 'width:min(820px,96vw);max-height:88vh;overflow-y:auto;border-radius:12px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.22)));box-shadow:0 20px 50px rgba(0,0,0,0.55);padding:16px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;box-sizing:border-box;');
         overlay.appendChild(modal);
         document.body.appendChild(overlay);
 
@@ -530,7 +602,11 @@
             }
             if (Array.isArray(d.cacheAnomalies) && d.cacheAnomalies.length > 0) {
                 const lastA = d.cacheAnomalies[d.cacheAnomalies.length - 1];
-                popNode.appendChild(el('div', 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(245,158,11,0.14);color:#fbbf24;font-size:10.5px;', `Cache Drop Alert: ${lastA.prevHitPct}% -> ${lastA.hitPct}% (-${lastA.dropPct}%)`));
+                const dark = isDarkSurface(popNode);
+                const alertCss = dark
+                    ? 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(245,158,11,0.22);border:1px solid rgba(245,158,11,0.48);color:#fde68a;font-size:10.5px;font-weight:500;'
+                    : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#fef3c7;border:1px solid #d97706;color:#78350f;font-size:10.5px;font-weight:600;';
+                popNode.appendChild(el('div', alertCss, `Cache Drop Alert: ${lastA.prevHitPct}% -> ${lastA.hitPct}% (-${lastA.dropPct}%)`));
             }
             if (Array.isArray(d.subagents) && d.subagents.length > 0) {
                 popNode.appendChild(el('div', 'margin-top:7px;font-size:10.5px;font-weight:600;opacity:0.7;', `Subagents (${d.subagents.length})`));
@@ -541,20 +617,55 @@
                     ]));
                 }
             }
-            const dashBtn = el('button', 'margin-top:8px;width:100%;padding:5px;border-radius:6px;border:1px solid var(--border,rgba(255,255,255,0.18));background:rgba(59,130,246,0.14);color:inherit;cursor:pointer;font-size:11px;font-weight:500;', 'Open Multi-Account Usage Dashboard', { type: 'button' });
+
+            // Context Target size switcher inside telemetry popover
+            const activeTarget = Number((d.contextTarget !== undefined ? d.contextTarget : globalThis.__SUITE_CONTEXT_TARGET) || 0);
+            const ctxRow = el('div', 'margin-top:8px;padding-top:7px;border-top:1px solid var(--border,rgba(128,128,128,0.2));display:flex;align-items:center;justify-content:space-between;gap:6px;');
+            ctxRow.appendChild(el('span', 'font-size:10.5px;opacity:0.75;white-space:nowrap;', 'Context Size'));
+            const segWrap = el('div', 'display:flex;gap:3px;');
+            for (const opt of [
+                { v: 0, l: 'Auto' },
+                { v: 256000, l: '256K' },
+                { v: 500000, l: '500K' },
+                { v: 1000000, l: '1M' },
+            ]) {
+                const active = activeTarget === opt.v;
+                const b = el('button', `padding:2px 6px;border-radius:5px;border:1px solid ${active ? '#3b82f6' : 'var(--border,rgba(128,128,128,0.28))'};background:${active ? 'rgba(59,130,246,0.2)' : 'transparent'};color:inherit;cursor:pointer;font-size:10.5px;font-weight:${active ? 600 : 400};`, opt.l, { type: 'button' });
+                b.addEventListener('click', async () => {
+                    await applyContextTargetSetting(opt.v);
+                    if (!lastData) lastData = {};
+                    lastData.contextTarget = opt.v;
+                    renderPop();
+                    void refresh();
+                });
+                segWrap.appendChild(b);
+            }
+            ctxRow.appendChild(segWrap);
+            popNode.appendChild(ctxRow);
+
+            const actionStatus = el('div', 'margin-top:4px;font-size:10px;opacity:0.8;min-height:0;');
+            const actionsRow = el('div', 'margin-top:8px;display:flex;gap:6px;');
+            const compactBtn = el('button', 'padding:5px 9px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,0.28));background:rgba(16,185,129,0.16);color:inherit;cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;', 'Compact Chat', { type: 'button', title: 'Run /compact on active conversation' });
+            compactBtn.addEventListener('click', () => {
+                triggerCompactChat(actionStatus, () => { setTimeout(closePop, 180); });
+            });
+            const dashBtn = el('button', 'flex:1;padding:5px 8px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,0.28));background:rgba(59,130,246,0.16);color:inherit;cursor:pointer;font-size:11px;font-weight:500;', 'Usage Dashboard', { type: 'button' });
             dashBtn.addEventListener('click', () => { closePop(); openUsageDashboardModal(d.accountEmail || 'all'); });
-            popNode.appendChild(dashBtn);
+            actionsRow.appendChild(compactBtn);
+            actionsRow.appendChild(dashBtn);
+            popNode.appendChild(actionsRow);
+            popNode.appendChild(actionStatus);
         }
 
         pill.addEventListener('click', (e) => {
             e.stopPropagation();
             if (popOpen) { closePop(); return; }
             popOpen = true;
-            popNode = el('div', 'position:fixed;z-index:999999;width:280px;padding:10px 12px;border-radius:10px;background:var(--popover,var(--card,#18181b));color:var(--foreground,#f4f4f5);border:1px solid var(--border,rgba(255,255,255,0.16));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;');
+            popNode = el('div', 'position:fixed;z-index:999999;width:300px;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.22)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;');
             document.body.appendChild(popNode);
             renderPop();
             const r = pill.getBoundingClientRect();
-            popNode.style.left = Math.max(8, Math.min(window.innerWidth - 288, r.left)) + 'px';
+            popNode.style.left = Math.max(8, Math.min(window.innerWidth - 308, r.left)) + 'px';
             popNode.style.top = Math.max(8, r.top - popNode.offsetHeight - 8) + 'px';
         });
         document.addEventListener('click', (e) => { if (popOpen && popNode && !popNode.contains(e.target) && !pill.contains(e.target)) closePop(); });
@@ -642,13 +753,47 @@
         }
         function updateTurnMeta(turnsList) {
             if (!isEnabledFn() || !Array.isArray(turnsList) || !turnsList.length) return;
-            const nodes = document.querySelectorAll('[data-testid="agent-response"]');
+            const nodes = Array.from(document.querySelectorAll('[data-testid="agent-response"]'));
             if (!nodes.length) return;
-            const offset = Math.max(0, turnsList.length - nodes.length);
+
+            const turnsByUserStep = new Map();
+            for (const t of turnsList) {
+                if (t && t.userStepIndex != null && Number.isFinite(Number(t.userStepIndex))) {
+                    turnsByUserStep.set(Number(t.userStepIndex), t);
+                }
+            }
+
+            const hasStepAttrs = turnsByUserStep.size > 0 && nodes.some((n) => n.parentElement?.querySelector?.('[data-testid="user-message"][data-step-index]'));
+            let fallbackIdx = 0;
+            const completedNodes = hasStepAttrs ? nodes : nodes.filter((n) => {
+                const h6 = n.querySelector(':scope > h6');
+                const working = h6 && h6.textContent === 'Agent working';
+                const hasSteps = Boolean(n.querySelector('[data-step-rows] > *'));
+                return !(working && !hasSteps);
+            });
+            const fallbackOffset = Math.max(0, turnsList.length - completedNodes.length);
+
             for (let i = 0; i < nodes.length; i++) {
                 const n = nodes[i];
-                const t = turnsList[offset + i];
-                if (!t) continue;
+                let t = null;
+                if (hasStepAttrs) {
+                    const userEl = n.parentElement?.querySelector?.('[data-testid="user-message"][data-step-index]');
+                    const rawIdx = userEl?.getAttribute?.('data-step-index');
+                    const userStepIdx = rawIdx != null ? Number(rawIdx) : NaN;
+                    if (Number.isFinite(userStepIdx)) {
+                        t = turnsByUserStep.get(userStepIdx) || null;
+                    }
+                } else {
+                    const cPos = completedNodes.indexOf(n);
+                    if (cPos >= 0) t = turnsList[fallbackOffset + cPos] || null;
+                }
+
+                if (!t) {
+                    const stale = n.querySelector(':scope > .suite-turn-telemetry-row');
+                    if (stale) stale.remove();
+                    delete n.dataset.suiteTurnMeta;
+                    continue;
+                }
                 const sig = `${t.model}|${t.outputTokens}|${t.cacheHitPct}|${t.tokPerSec}|${t.genMs || 0}|${t.toolWaitMs || 0}|${t.anomaly ? 1 : 0}`;
                 if (n.dataset.suiteTurnMeta === sig) continue;
                 n.dataset.suiteTurnMeta = sig;

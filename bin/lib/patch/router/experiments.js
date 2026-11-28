@@ -5,6 +5,8 @@ const os = require('os');
 const path = require('path');
 const {
     ARTIFACT_WIDTH_OPTIONS,
+    SIDEBAR_LIMIT_OPTIONS,
+    CONTEXT_TARGET_OPTIONS,
     EXPERIMENT_CATALOG,
     MANAGED_FLAG_IDS,
     sanitizeExperimentsPayload,
@@ -65,6 +67,12 @@ function writeExperimentsPatch(patch) {
         const incomingCfg = (patch.config && typeof patch.config === 'object') ? patch.config : {};
         if (typeof incomingCfg.artifactWidth === 'string' && ARTIFACT_WIDTH_OPTIONS.some((o) => o.id === incomingCfg.artifactWidth)) {
             nextConfig.artifactWidth = incomingCfg.artifactWidth;
+        }
+        if (incomingCfg.sidebarChatLimit !== undefined && SIDEBAR_LIMIT_OPTIONS.includes(Number(incomingCfg.sidebarChatLimit))) {
+            nextConfig.sidebarChatLimit = Number(incomingCfg.sidebarChatLimit);
+        }
+        if (incomingCfg.contextTarget !== undefined && CONTEXT_TARGET_OPTIONS.includes(Number(incomingCfg.contextTarget))) {
+            nextConfig.contextTarget = Number(incomingCfg.contextTarget);
         }
         if (typeof patch.uiSeen === 'boolean') {
             uiSeen = patch.uiSeen;

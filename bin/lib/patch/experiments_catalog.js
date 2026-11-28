@@ -265,6 +265,8 @@ function mergeCustomFlagOverrides(existingOverrides, experimentsState) {
 
 module.exports = {
     ARTIFACT_WIDTH_OPTIONS,
+    SIDEBAR_LIMIT_OPTIONS,
+    CONTEXT_TARGET_OPTIONS,
     EXPERIMENT_CATALOG,
     MANAGED_FLAG_IDS,
     DISABLED_LEGACY_DEFAULTS,

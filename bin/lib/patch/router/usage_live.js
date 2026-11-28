@@ -218,6 +218,7 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
     let prevHit = null;
     let prevMs = 0;
     let curVisibleTurn = null;
+    let curUserStepIndex = null;
 
     const flushVisibleTurn = () => {
         if (!curVisibleTurn || !curVisibleTurn.steps) return;
@@ -228,6 +229,7 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             : 0;
         visibleTurns.push({
             stepIndex: vt.lastStepIndex,
+            userStepIndex: vt.userStepIndex,
             model: vt.model,
             inputTokens: vt.lastInput,
             cacheReadTokens: vt.lastCache,
@@ -246,11 +248,13 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
     for (let i = 0; i < rawRows.length; i++) {
         const { row, line, tsMs } = rawRows[i];
         if (typeof row.model === 'string' && row.model.trim()) lastModel = row.model.trim();
-        const role = String(row.role || row.type || '').toLowerCase();
-        const isUser = role === 'user' || role === 'user_input' || Boolean(row.user_input);
+        const role = String(row.role || '').toLowerCase();
+        const rowType = String(row.type || '').toLowerCase();
+        const isUser = rowType === 'user_input' || role === 'user' || role === 'user_input' || Boolean(row.user_input);
 
         if (isUser) {
             flushVisibleTurn();
+            curUserStepIndex = row.step_index != null ? Number(row.step_index) : null;
             if (!title) {
                 const rawTxt = String(row.user_input || row.text || row.content || '').trim();
                 if (rawTxt && !rawTxt.startsWith('<CONTEXT_SUMMARY>')) {
@@ -259,6 +263,9 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             }
             continue;
         }
+
+        // Exclude internal compaction CHECKPOINTs / system banners from visible assistant turns and cache-drop alerts
+        if (rowType && rowType !== 'planner_response' && role !== 'assistant' && role !== 'model') continue;
 
         const hasTok = ('input_tokens' in row) || ('cache_read_tokens' in row) || ('output_tokens' in row);
         if (!hasTok) continue;
@@ -350,7 +357,7 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
 
         if (!curVisibleTurn) {
             curVisibleTurn = {
-                steps: 0, lastStepIndex: 0, model: lastModel,
+                steps: 0, lastStepIndex: 0, userStepIndex: curUserStepIndex, model: lastModel,
                 lastInput: 0, lastCache: 0, totalInput: 0, totalCache: 0, outputTokens: 0,
                 costUsd: 0, genMs: 0, timedOutput: 0, toolWaitMs: 0, anomaly: false,
             };
