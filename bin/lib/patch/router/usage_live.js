@@ -3,7 +3,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { readCachedPrices, resolveModelRate } = require('./pricing.js');
+const { readCachedPrices, resolveModelRate, resolvePlaceholderModel, displayModelName } = require('./pricing.js');
+const { extractRowArtifacts, buildSessionAuditPayload } = require('./audit.js');
 
 const _liveTurnStats = new Map();
 const _activeScanCache = new Map();
@@ -11,11 +12,15 @@ let _sessionIndexHome = null;
 let _sessionIndex = new Map();
 let _sessionIndexLoaded = false;
 let _dirScanAt = 0;
+let _brainDirMtimeMs = 0;
 let _cachedSessionList = null;
 let _indexSaveTimer = null;
 
 const MAX_PLAUSIBLE_TPS = 600;
-const INDEX_CACHE_VERSION = 3;
+const MIN_QUALIFIED_MS = 1000;
+const MIN_QUALIFIED_TOKENS = 30;
+const INDEX_CACHE_VERSION = 5;
+let _titlesCache = { home: null, dbMtime: 0, walMtime: 0, ts: 0, map: {} };
 
 function getHome() {
     return process.env.REAL_HOME || os.homedir();
@@ -102,6 +107,143 @@ function loadCascadeBindingsMap() {
         } catch (_) {}
     }
     return out;
+}
+
+/**
+ * Strip Antigravity XML prompt wrappers (<CONTEXT_SUMMARY>, <USER_REQUEST>, <ADDITIONAL_METADATA>)
+ * to extract a readable fallback conversation title from USER_INPUT text.
+ */
+function cleanTranscriptTitle(rawTxt) {
+    if (typeof rawTxt !== 'string' || !rawTxt) return '';
+    let s = rawTxt.trim();
+    const urMatch = s.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+    if (urMatch && urMatch[1]) {
+        s = urMatch[1];
+    } else {
+        s = s.replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, ' ');
+        s = s.replace(/<ADDITIONAL_METADATA>[\s\S]*$/gi, ' ');
+    }
+    s = s.replace(/<\/?(?:USER_REQUEST|CONTEXT_SUMMARY|ADDITIONAL_METADATA|SYSTEM_MESSAGE)>/gi, ' ');
+    s = s.replace(/\s+/g, ' ').trim();
+    if (!s || /^\/compact\b/i.test(s)) return '';
+    return s.slice(0, 72);
+}
+
+/**
+ * Load official Antigravity conversation titles from ~/.gemini/antigravity/conversation_summaries.db
+ * using Node's built-in SQLite reader with mtime caching.
+ */
+function loadConversationTitlesMap() {
+    const home = getHome();
+    const dbPath = path.join(home, '.gemini', 'antigravity', 'conversation_summaries.db');
+    let dbMtime = 0, walMtime = 0;
+    try { dbMtime = fs.statSync(dbPath).mtimeMs; } catch (_) { return {}; }
+    try { walMtime = fs.statSync(dbPath + '-wal').mtimeMs; } catch (_) {}
+    const now = Date.now();
+    if (
+        _titlesCache.home === home &&
+        _titlesCache.dbMtime === dbMtime &&
+        _titlesCache.walMtime === walMtime &&
+        (now - _titlesCache.ts) < 5000
+    ) {
+        return _titlesCache.map;
+    }
+    const map = {};
+    try {
+        const { DatabaseSync } = require('node:sqlite');
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+            const rows = db.prepare("SELECT conversation_id, title FROM conversation_summaries WHERE title IS NOT NULL AND title != ''").all();
+            for (const r of rows) {
+                if (r && r.conversation_id && r.title) {
+                    map[String(r.conversation_id)] = String(r.title).trim();
+                }
+            }
+        } finally {
+            db.close();
+        }
+    } catch (_) {}
+    _titlesCache = { home, dbMtime, walMtime, ts: now, map };
+    return map;
+}
+
+function classifyRateQuality({ genMs, outputTokens, tokPerSec }) {
+    if (!Number.isFinite(genMs) || !Number.isFinite(outputTokens) || outputTokens <= 0 || genMs <= 0) {
+        return 'nonfinite-rate';
+    }
+    if (tokPerSec > MAX_PLAUSIBLE_TPS) return 'short-outlier';
+    if (genMs < 350) return 'short-burst';
+    if (genMs < MIN_QUALIFIED_MS || outputTokens < MIN_QUALIFIED_TOKENS) return 'short-window';
+    return 'ok';
+}
+
+function computeMedian(values) {
+    if (!Array.isArray(values) || !values.length) return 0;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Compute aggregate Decode t/s, E2E t/s, P50 TTFT, and quarantine count across turns.
+ * Uses MAD outlier filtering once >=5 qualified (>=1s & >=30 out) turns exist.
+ */
+function computeSessionRateMetrics(turnsList) {
+    const qualified = [];
+    const fallback = [];
+    const ttfts = [];
+    let quarantinedCount = 0;
+
+    for (const t of turnsList || []) {
+        const out = Number(t.outputTokens || 0);
+        const genMs = Number(t.genMs != null ? t.genMs : (t.durationMs || 0));
+        const e2eMs = Number(t.e2eMs || (genMs + Number(t.ttftMs || 0)));
+        const tps = (genMs > 0 && out > 0) ? (out / (genMs / 1000)) : Number(t.tokPerSec || 0);
+        const ttft = Number(t.ttftMs || 0);
+        if (ttft > 0 && Number.isFinite(ttft)) ttfts.push(ttft);
+        if (out <= 0 || genMs <= 0) continue;
+
+        const q = classifyRateQuality({ genMs, outputTokens: out, tokPerSec: tps });
+        if (q === 'ok') {
+            qualified.push({ t, tps, out, genMs, e2eMs: Math.max(genMs, e2eMs) });
+        } else {
+            quarantinedCount += 1;
+            if (genMs >= 200 && tps > 0 && tps <= MAX_PLAUSIBLE_TPS) {
+                fallback.push({ t, out, genMs, e2eMs: Math.max(genMs, e2eMs) });
+            }
+        }
+    }
+
+    let kept = qualified;
+    if (qualified.length >= 5) {
+        const rates = qualified.map((s) => s.tps);
+        const center = computeMedian(rates);
+        const mad = computeMedian(rates.map((r) => Math.abs(r - center)));
+        const ceiling = Math.max(center * 3.5, center + 10 * mad);
+        const filtered = [];
+        for (const s of qualified) {
+            if (s.tps > ceiling) {
+                quarantinedCount += 1;
+                if (s.t) s.t.rateQuality = 'mad-outlier';
+            } else {
+                filtered.push(s);
+            }
+        }
+        if (filtered.length > 0) kept = filtered;
+    }
+
+    const active = kept.length ? kept : fallback;
+    let sumOut = 0, sumGen = 0, sumE2e = 0;
+    for (const s of active) {
+        sumOut += s.out;
+        sumGen += s.genMs;
+        sumE2e += s.e2eMs;
+    }
+    const decodeTokPerSec = (sumOut > 0 && sumGen >= 200) ? Math.round((sumOut / (sumGen / 1000)) * 10) / 10 : 0;
+    const e2eTokPerSec = (sumOut > 0 && sumE2e >= 200) ? Math.round((sumOut / (sumE2e / 1000)) * 10) / 10 : decodeTokPerSec;
+    const ttftMedianMs = ttfts.length ? Math.round(computeMedian(ttfts)) : 0;
+
+    return { decodeTokPerSec, e2eTokPerSec, ttftMedianMs, quarantinedCount };
 }
 
 function computeSafeGenMs(cur, now) {
@@ -198,6 +340,8 @@ function recordStreamUsageChunk(cascadeId, chunkStr, requestedModel) {
     if (requestedModel) cur.model = requestedModel;
     cur.updatedAt = now;
     _liveTurnStats.set(cascadeId, cur);
+    _cachedSessionList = null;
+    _dirScanAt = 0;
 }
 
 function recordStreamEnd(cascadeId) {
@@ -215,6 +359,7 @@ function recordStreamEnd(cascadeId) {
         const tps = Math.round((cur.output / (genMs / 1000)) * 10) / 10;
         if (tps > 0 && tps <= MAX_PLAUSIBLE_TPS) {
             cur.tokPerSec = tps;
+            const rateQuality = classifyRateQuality({ genMs, outputTokens: cur.output, tokPerSec: tps });
             try {
                 const logsDir = path.join(getHome(), '.gemini', 'antigravity', 'brain', cascadeId, '.system_generated', 'logs');
                 if (fs.existsSync(logsDir)) {
@@ -228,6 +373,7 @@ function recordStreamEnd(cascadeId) {
                         totalMs: totalMs || genMs,
                         outputTokens: cur.output,
                         tokPerSec: cur.tokPerSec,
+                        rateQuality,
                     };
                     fs.appendFileSync(path.join(logsDir, 'router_timings.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
                 }
@@ -236,6 +382,8 @@ function recordStreamEnd(cascadeId) {
     }
     cur.updatedAt = now;
     _liveTurnStats.set(cascadeId, cur);
+    _cachedSessionList = null;
+    _dirScanAt = 0;
 }
 
 function parseIsoMs(ts) {
@@ -338,19 +486,29 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         const speed = (vt.timedOutput > 0 && vt.genMs >= 200)
             ? Math.round((vt.timedOutput / (vt.genMs / 1000)) * 10) / 10
             : 0;
+        const e2eMs = vt.e2eMs > vt.genMs ? vt.e2eMs : (vt.genMs + vt.ttftMs);
+        const e2eSpeed = (vt.timedOutput > 0 && e2eMs >= 200)
+            ? Math.round((vt.timedOutput / (e2eMs / 1000)) * 10) / 10
+            : speed;
+        const rq = classifyRateQuality({ genMs: vt.genMs, outputTokens: vt.outputTokens, tokPerSec: speed });
         visibleTurns.push({
             stepIndex: vt.lastStepIndex,
             userStepIndex: vt.userStepIndex,
-            model: vt.model,
+            model: displayModelName(vt.model),
+            rawModel: vt.model,
             inputTokens: vt.lastInput,
             cacheReadTokens: vt.lastCache,
             outputTokens: vt.outputTokens,
             cacheHitPct: pt > 0 ? Math.round((vt.totalCache / pt) * 1000) / 10 : 0,
             costUsd: Math.round(vt.costUsd * 1e6) / 1e6,
             genMs: vt.genMs,
+            ttftMs: vt.ttftMs,
+            e2eMs,
             toolWaitMs: vt.toolWaitMs,
             durationMs: vt.genMs,
             tokPerSec: speed,
+            e2eTokPerSec: e2eSpeed,
+            rateQuality: rq,
             anomaly: vt.anomaly,
         });
         curVisibleTurn = null;
@@ -358,7 +516,7 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
 
     for (let i = 0; i < rawRows.length; i++) {
         const { row, line, tsMs } = rawRows[i];
-        if (typeof row.model === 'string' && row.model.trim()) lastModel = row.model.trim();
+        if (typeof row.model === 'string' && row.model.trim()) lastModel = resolvePlaceholderModel(row.model.trim());
         const role = String(row.role || '').toLowerCase();
         const rowType = String(row.type || '').toLowerCase();
         const isUser = rowType === 'user_input' || role === 'user' || role === 'user_input' || Boolean(row.user_input);
@@ -368,9 +526,8 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             curUserStepIndex = row.step_index != null ? Number(row.step_index) : null;
             if (!title) {
                 const rawTxt = String(row.user_input || row.text || row.content || '').trim();
-                if (rawTxt && !rawTxt.startsWith('<CONTEXT_SUMMARY>')) {
-                    title = rawTxt.replace(/\s+/g, ' ').slice(0, 72);
-                }
+                const cleaned = cleanTranscriptTitle(rawTxt);
+                if (cleaned) title = cleaned;
             }
             continue;
         }
@@ -397,10 +554,14 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
 
         // Pure LLM generation time excluding tool/command execution wait
         let genMs = Number(row.gen_ms || row.duration_ms || row.latency_ms || 0) || 0;
+        let ttftMs = Number(row.ttft_ms || 0) || 0;
+        let e2eMs = Number(row.e2e_ms || 0) || 0;
         let toolWaitMs = 0;
         const rtMatch = matchRouterTiming(tsMs, out);
         if (rtMatch) {
             genMs = rtMatch.genMs;
+            ttftMs = Number(rtMatch.ttftMs || 0) || 0;
+            e2eMs = Number(rtMatch.totalMs || 0) || (ttftMs + genMs);
         } else if (genMs <= 0 && tsMs > 0) {
             // Look ahead for tool/generic steps before next PLANNER_RESPONSE or USER_INPUT
             let firstToolTs = 0;
@@ -427,6 +588,9 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             }
         }
         const tokPerSec = (genMs >= 200 && out > 0) ? Math.round((out / (genMs / 1000)) * 10) / 10 : 0;
+        const stepE2eMs = e2eMs > genMs ? e2eMs : (genMs + ttftMs);
+        const e2eTokPerSec = (stepE2eMs >= 200 && out > 0) ? Math.round((out / (stepE2eMs / 1000)) * 10) / 10 : tokPerSec;
+        const rateQuality = classifyRateQuality({ genMs, outputTokens: out, tokPerSec });
 
         let anomaly = false;
         if (prevHit !== null && prevHit >= 50 && hitPct < prevHit - 25 && tsMs > 0 && prevMs > 0 && (tsMs - prevMs) <= 300000) {
@@ -452,15 +616,21 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
 
         turns.push({
             stepIndex: row.step_index ?? turns.length,
-            model: lastModel,
+            model: displayModelName(lastModel),
+            rawModel: lastModel,
             inputTokens: inp,
             cacheReadTokens: cr,
             outputTokens: out,
             cacheHitPct: hitPct,
             costUsd: Math.round(turnCost * 1e6) / 1e6,
+            genMs,
+            ttftMs,
+            e2eMs: stepE2eMs,
             durationMs: genMs,
             toolWaitMs,
             tokPerSec,
+            e2eTokPerSec,
+            rateQuality,
             timestamp: row.timestamp || row.created_at || null,
             tsMs,
             anomaly,
@@ -470,7 +640,7 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             curVisibleTurn = {
                 steps: 0, lastStepIndex: 0, userStepIndex: curUserStepIndex, model: lastModel,
                 lastInput: 0, lastCache: 0, totalInput: 0, totalCache: 0, outputTokens: 0,
-                costUsd: 0, genMs: 0, timedOutput: 0, toolWaitMs: 0, anomaly: false,
+                costUsd: 0, genMs: 0, ttftMs: 0, e2eMs: 0, timedOutput: 0, toolWaitMs: 0, anomaly: false,
             };
         }
         curVisibleTurn.steps += 1;
@@ -484,6 +654,8 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         curVisibleTurn.costUsd += turnCost;
         if (genMs >= 200) {
             curVisibleTurn.genMs += genMs;
+            curVisibleTurn.e2eMs += stepE2eMs;
+            if (ttftMs > 0) curVisibleTurn.ttftMs = ttftMs;
             curVisibleTurn.timedOutput += out;
         }
         curVisibleTurn.toolWaitMs += toolWaitMs;
@@ -494,10 +666,12 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
     const rate = resolveModelRate(lastModel, pricing);
     const contextLimit = contextOverride > 0 ? contextOverride : (rate.context_limit || 1048576);
     const totalPrompt = totalInput + totalCache;
+    const rateMetrics = computeSessionRateMetrics(turns);
 
     return {
         title,
         lastModel: lastModel !== 'unknown' ? lastModel : null,
+        displayModel: lastModel !== 'unknown' ? displayModelName(lastModel) : null,
         contextLimit,
         lastTurnContext,
         lastTurnCost,
@@ -507,6 +681,10 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         sessionCost,
         cacheSavings,
         cacheHitPct: totalPrompt > 0 ? Math.round((totalCache / totalPrompt) * 1000) / 10 : 0,
+        decodeTokPerSec: rateMetrics.decodeTokPerSec,
+        e2eTokPerSec: rateMetrics.e2eTokPerSec,
+        ttftMedianMs: rateMetrics.ttftMedianMs,
+        quarantinedCount: rateMetrics.quarantinedCount,
         turns,
         visibleTurns,
         cacheAnomalies,
@@ -537,6 +715,18 @@ function scanTranscriptSummaryCached(tPath, pricing, contextOverride = 0) {
     return summary;
 }
 
+function readSubagentIdsForCascade(brainDir, cid) {
+    const subDir = path.join(brainDir, cid, '.system_generated', 'subagents');
+    if (!fs.existsSync(subDir)) return [];
+    const ids = [];
+    try {
+        for (const f of fs.readdirSync(subDir)) {
+            if (f.endsWith('.json')) ids.push(f.slice(0, -5));
+        }
+    } catch (_) {}
+    return ids;
+}
+
 function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
     let rawText;
     try {
@@ -549,6 +739,9 @@ function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
     const rateCache = new Map();
     const cacheAnomalies = [];
     const seen = new Set();
+    const toolsCount = {};
+    const skillsCount = {};
+    const projectsCount = {};
     let lastModel = 'unknown';
     let title = '';
     let prevHit = null;
@@ -576,20 +769,28 @@ function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
 
         const maybeTok = line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_tokens"');
         const maybeUser = !title && (line.includes('"USER_INPUT"') || line.includes('"user_input"') || line.includes('"user"'));
-        if (!maybeTok && !maybeUser) continue;
+        const maybeTool = line.includes('"tool_calls"') || line.includes('"VIEW_FILE"') || line.includes('"CODE_ACTION"') || line.includes('"RUN_COMMAND"');
+        if (!maybeTok && !maybeUser && !maybeTool) continue;
 
         let row;
         try { row = JSON.parse(line); } catch (_) { continue; }
-        if (typeof row.model === 'string' && row.model.trim()) lastModel = row.model.trim();
+        if (typeof row.model === 'string' && row.model.trim()) lastModel = resolvePlaceholderModel(row.model.trim());
         const role = String(row.role || '').toLowerCase();
         const rowType = String(row.type || '').toLowerCase();
+
+        if (maybeTool) {
+            const art = extractRowArtifacts(row);
+            for (const t of art.tools) toolsCount[t] = (toolsCount[t] || 0) + 1;
+            for (const sk of art.skills) skillsCount[sk] = (skillsCount[sk] || 0) + 1;
+            for (const pr of art.projects) projectsCount[pr] = (projectsCount[pr] || 0) + 1;
+        }
+
         const isUser = rowType === 'user_input' || role === 'user' || role === 'user_input' || Boolean(row.user_input);
         if (isUser) {
             if (!title) {
                 const rawTxt = String(row.user_input || row.text || row.content || '').trim();
-                if (rawTxt && !rawTxt.startsWith('<CONTEXT_SUMMARY>')) {
-                    title = rawTxt.replace(/\s+/g, ' ').slice(0, 72);
-                }
+                const cleaned = cleanTranscriptTitle(rawTxt);
+                if (cleaned) title = cleaned;
             }
             continue;
         }
@@ -644,6 +845,21 @@ function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
         if (anomaly) b.anom += 1;
     }
 
+    const timings = readRouterTimings(path.dirname(tPath));
+    let timedOut = 0, decodeMs = 0, e2eMs = 0;
+    const ttfts = [];
+    for (const rt of timings) {
+        const g = Number(rt.genMs || 0);
+        const o = Number(rt.outputTokens || 0);
+        const tot = Number(rt.totalMs || 0) || (g + Number(rt.ttftMs || 0));
+        if (rt.ttftMs > 0) ttfts.push(Number(rt.ttftMs));
+        if (g >= MIN_QUALIFIED_MS && o >= MIN_QUALIFIED_TOKENS && (o / (g / 1000)) <= MAX_PLAUSIBLE_TPS) {
+            timedOut += o;
+            decodeMs += g;
+            e2eMs += Math.max(g, tot);
+        }
+    }
+
     const buckets = [];
     for (const b of bucketMap.values()) {
         buckets.push({
@@ -665,6 +881,10 @@ function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
         totalTurns,
         buckets,
         cacheAnomalies: cacheAnomalies.slice(-20),
+        tools: toolsCount,
+        skills: skillsCount,
+        projects: projectsCount,
+        perf: { timedOut, decodeMs, e2eMs, ttfts: ttfts.slice(-30) },
     };
 }
 
@@ -706,6 +926,7 @@ function getActiveCascadeUsage(cascadeId) {
         cascadeId: cascadeId || null,
         accountEmail: (cascadeId && bindingsMap[cascadeId]) || null,
         model: null,
+        displayModel: null,
         contextLimit: contextOverride || 200000,
         contextTarget: contextOverride,
         currentContextTokens: 0,
@@ -719,8 +940,12 @@ function getActiveCascadeUsage(cascadeId) {
         cacheSavingsUsd: 0,
         turns: 0,
         ttftMs: 0,
+        ttftMedianMs: 0,
         tokPerSec: 0,
         avgTokPerSec: 0,
+        decodeTokPerSec: 0,
+        e2eTokPerSec: 0,
+        quarantinedCount: 0,
         lastTurnDurationMs: 0,
         cacheAnomalies: [],
         turnsList: [],
@@ -733,11 +958,17 @@ function getActiveCascadeUsage(cascadeId) {
         if (live) {
             const rate = resolveModelRate(live.model || '', pricing);
             summary.model = live.model;
+            summary.displayModel = live.model ? displayModelName(live.model) : null;
             summary.contextLimit = contextOverride || rate.context_limit || 200000;
             summary.currentContextTokens = live.promptTotal || 0;
             summary.contextPct = Math.min(100, Math.round((summary.currentContextTokens / summary.contextLimit) * 1000) / 10);
             summary.ttftMs = live.ttftMs || 0;
+            summary.ttftMedianMs = live.ttftMs || 0;
             summary.tokPerSec = live.tokPerSec || 0;
+            summary.decodeTokPerSec = live.tokPerSec || 0;
+            summary.e2eTokPerSec = (live.output > 0 && live.lastTurnDurationMs >= 200)
+                ? Math.round((live.output / (live.lastTurnDurationMs / 1000)) * 10) / 10
+                : (live.tokPerSec || 0);
             summary.lastTurnDurationMs = live.lastTurnDurationMs || 0;
         }
         return summary;
@@ -756,26 +987,21 @@ function getActiveCascadeUsage(cascadeId) {
         summary.cacheHitPct = scanned.cacheHitPct;
         summary.currentContextTokens = scanned.lastTurnContext;
         summary.model = scanned.lastModel;
+        summary.displayModel = scanned.displayModel || null;
         summary.contextLimit = scanned.contextLimit;
         summary.cacheAnomalies = scanned.cacheAnomalies;
         summary.turnsList = (scanned.visibleTurns && scanned.visibleTurns.length ? scanned.visibleTurns : scanned.turns).slice(-40);
-        // Token-weighted average speed across timed steps (avoids tiny short bursts skewing average)
-        let timedOut = 0;
-        let timedGenMs = 0;
-        for (const t of scanned.turns) {
-            if (t.tokPerSec > 0 && t.durationMs >= 200 && t.outputTokens > 0 && t.tokPerSec <= MAX_PLAUSIBLE_TPS) {
-                timedOut += t.outputTokens;
-                timedGenMs += t.durationMs;
-            }
-        }
-        if (timedOut > 0 && timedGenMs >= 200) {
-            summary.avgTokPerSec = Math.round((timedOut / (timedGenMs / 1000)) * 10) / 10;
-        }
+        summary.decodeTokPerSec = scanned.decodeTokPerSec || 0;
+        summary.avgTokPerSec = scanned.decodeTokPerSec || 0;
+        summary.e2eTokPerSec = scanned.e2eTokPerSec || 0;
+        summary.ttftMedianMs = scanned.ttftMedianMs || 0;
+        summary.quarantinedCount = scanned.quarantinedCount || 0;
     }
 
     if (live) {
         if (!summary.model && live.model) {
             summary.model = live.model;
+            summary.displayModel = displayModelName(live.model);
             const rate = resolveModelRate(live.model, pricing);
             summary.contextLimit = contextOverride || rate.context_limit || 1048576;
         }
@@ -783,11 +1009,13 @@ function getActiveCascadeUsage(cascadeId) {
             summary.currentContextTokens = Math.max(summary.currentContextTokens, live.promptTotal);
         }
         summary.ttftMs = live.ttftMs || 0;
-        summary.tokPerSec = live.tokPerSec || summary.avgTokPerSec || 0;
+        if (!summary.ttftMedianMs && live.ttftMs > 0) summary.ttftMedianMs = live.ttftMs;
+        summary.tokPerSec = live.tokPerSec || summary.decodeTokPerSec || 0;
         summary.lastTurnDurationMs = live.lastTurnDurationMs || 0;
     } else if (summary.turnsList.length) {
         const lastT = summary.turnsList[summary.turnsList.length - 1];
-        summary.tokPerSec = lastT.tokPerSec || summary.avgTokPerSec || 0;
+        summary.tokPerSec = lastT.tokPerSec || summary.decodeTokPerSec || 0;
+        summary.ttftMs = lastT.ttftMs || summary.ttftMedianMs || 0;
         summary.lastTurnDurationMs = lastT.durationMs || 0;
     }
 
@@ -812,17 +1040,22 @@ function getRangeCutoffMs(range) {
 function scanAllSessionsCached() {
     ensureSessionIndexLoaded();
     const now = Date.now();
-    if (_cachedSessionList && now - _dirScanAt < 3000) {
+    const brainDir = path.join(getHome(), '.gemini', 'antigravity', 'brain');
+    let curDirMtime = 0;
+    try { curDirMtime = fs.statSync(brainDir).mtimeMs; } catch (_) {}
+    if (_cachedSessionList && (now - _dirScanAt < 3000) && curDirMtime === _brainDirMtimeMs) {
         return _cachedSessionList;
     }
     const pricing = readCachedPrices();
-    const brainDir = path.join(getHome(), '.gemini', 'antigravity', 'brain');
     const bindingsMap = loadCascadeBindingsMap();
+    const titlesMap = loadConversationTitlesMap();
     const sessions = [];
     const seenCids = new Set();
+    const subagentIds = new Set();
     let dirty = false;
 
     if (fs.existsSync(brainDir)) {
+        _brainDirMtimeMs = curDirMtime;
         for (const cid of fs.readdirSync(brainDir)) {
             const tPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
             let st;
@@ -832,25 +1065,38 @@ function scanAllSessionsCached() {
             let entry = _sessionIndex.get(cid);
             if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
                 const scanned = scanTranscriptForDashboard(tPath, pricing, st.mtimeMs);
+                const subCids = readSubagentIdsForCascade(brainDir, cid);
                 entry = {
                     mtimeMs: st.mtimeMs,
                     size: st.size,
+                    subCids,
                     data: scanned && scanned.buckets.length ? scanned : null,
                 };
                 _sessionIndex.set(cid, entry);
                 dirty = true;
             }
+            if (Array.isArray(entry.subCids)) {
+                for (const sc of entry.subCids) subagentIds.add(sc);
+            }
             if (!entry.data || !entry.data.buckets || !entry.data.buckets.length) continue;
             sessions.push({
                 cascadeId: cid,
-                title: entry.data.title || cid.slice(0, 8),
+                title: titlesMap[cid] || entry.data.title || cid.slice(0, 8),
                 accountEmail: bindingsMap[cid] || 'unbound',
                 model: entry.data.lastModel || 'unknown',
                 mtimeMs: st.mtimeMs,
                 buckets: entry.data.buckets,
                 cacheAnomalies: entry.data.cacheAnomalies || [],
+                tools: entry.data.tools || {},
+                skills: entry.data.skills || {},
+                projects: entry.data.projects || {},
+                perf: entry.data.perf || { timedOut: 0, decodeMs: 0, e2eMs: 0, ttfts: [] },
+                subCids: entry.subCids || [],
             });
         }
+    }
+    for (const s of sessions) {
+        s.isSubagent = subagentIds.has(s.cascadeId);
     }
     for (const cid of Array.from(_sessionIndex.keys())) {
         if (!seenCids.has(cid)) {
@@ -864,15 +1110,73 @@ function scanAllSessionsCached() {
     return sessions;
 }
 
+function computeQuotaPace() {
+    const out = [];
+    let accounts = [];
+    try {
+        const mar = require('../multi_account_router.js');
+        if (typeof mar?.loadAllAccountsWithQuotasSync === 'function') {
+            accounts = mar.loadAllAccountsWithQuotasSync() || [];
+        }
+    } catch (_) {
+        return out;
+    }
+    const now = Date.now();
+    for (const acc of accounts) {
+        if (!acc || !acc.email || !Array.isArray(acc.quotas) || !acc.quotas.length) continue;
+        const buckets = [];
+        for (const q of acc.quotas) {
+            const pct = Math.max(0, Math.min(100, Number(q.percent ?? Math.round((q.fraction ?? 1) * 100))));
+            const usedPct = 100 - pct;
+            const winMs = q.window === '5h' ? 5 * 3600 * 1000 : 7 * 86400 * 1000;
+            const resetMs = q.reset_time ? parseIsoMs(q.reset_time) : 0;
+            const remainingMs = resetMs > now ? (resetMs - now) : 0;
+            const elapsedMs = remainingMs > 0 ? Math.max(60000, winMs - remainingMs) : 0;
+            const elapsedPct = elapsedMs > 0 ? (elapsedMs / winMs) * 100 : 0;
+            const paceRatio = (elapsedPct >= 2 && usedPct > 0) ? Math.round((usedPct / elapsedPct) * 100) / 100 : 0;
+            let paceStatus = 'idle';
+            if (pct <= 0) paceStatus = 'exhausted';
+            else if (paceRatio > 1.25) paceStatus = 'fast';
+            else if (paceRatio >= 0.7) paceStatus = 'on-pace';
+            else if (usedPct > 0) paceStatus = 'cool';
+            buckets.push({
+                family: q.family || 'other',
+                window: q.window || 'weekly',
+                percent: pct,
+                usedPct,
+                resetInMs: remainingMs,
+                paceRatio,
+                paceStatus,
+            });
+        }
+        out.push({
+            email: acc.email,
+            tier: acc.tier_type || acc.tier || 'PRO',
+            buckets,
+        });
+    }
+    return out;
+}
+
 function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
     const cutoff = getRangeCutoffMs(range);
     const sessions = scanAllSessionsCached();
     const accountSet = new Set();
     const byAccount = {};
     const byModel = {};
+    const dailyMap = {};
     const heatmap = {};
     const recentSessions = [];
     const anomalies = [];
+    const toolsAgg = {};
+    const skillsAgg = {};
+    const projectsAgg = {};
+    const splitStats = {
+        main: { sessions: 0, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0 },
+        swarm: { sessions: 0, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0 },
+    };
+    let aggTimedOut = 0, aggDecodeMs = 0, aggE2eMs = 0;
+    const aggTtfts = [];
 
     const ensureAcc = (em) => {
         if (!byAccount[em]) {
@@ -881,7 +1185,11 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         return byAccount[em];
     };
 
-    const totals = { sessions: 0, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0, cacheSavingsUsd: 0, cacheHitPct: 0, anomalies: 0 };
+    const totals = {
+        sessions: 0, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0,
+        costUsd: 0, cacheSavingsUsd: 0, cacheHitPct: 0, anomalies: 0,
+        decodeTokPerSec: 0, e2eTokPerSec: 0, ttftMedianMs: 0,
+    };
     const pricing = readCachedPrices();
     const heatmapCutoff = Date.now() - 371 * 86400000;
 
@@ -892,6 +1200,7 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
 
         for (const b of s.buckets) {
             const ms = b.maxTsMs || s.mtimeMs;
+            const modDisplay = displayModelName(b.model);
             if (matchAcc && ms >= heatmapCutoff && b.day) {
                 let h = heatmap[b.day];
                 if (!h) { h = { tokens: 0, costUsd: 0, turns: 0 }; heatmap[b.day] = h; }
@@ -910,16 +1219,30 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
             sAnomCount += b.anom;
 
             if (matchAcc) {
-                let m = byModel[b.model];
+                let m = byModel[modDisplay];
                 if (!m) {
-                    m = { model: b.model, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0 };
-                    byModel[b.model] = m;
+                    m = { model: modDisplay, rawModel: b.model, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0 };
+                    byModel[modDisplay] = m;
                 }
                 m.turns += b.turns;
                 m.inputTokens += b.inp;
                 m.cacheReadTokens += b.cache;
                 m.outputTokens += b.out;
                 m.costUsd += b.cost;
+
+                if (b.day) {
+                    let ds = dailyMap[b.day];
+                    if (!ds) {
+                        ds = { day: b.day, inp: 0, cache: 0, out: 0, costUsd: 0, turns: 0, models: {} };
+                        dailyMap[b.day] = ds;
+                    }
+                    ds.inp += b.inp;
+                    ds.cache += b.cache;
+                    ds.out += b.out;
+                    ds.costUsd += b.cost;
+                    ds.turns += b.turns;
+                    ds.models[modDisplay] = (ds.models[modDisplay] || 0) + b.cost;
+                }
             }
         }
 
@@ -946,12 +1269,33 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         totals.cacheSavingsUsd += sSave;
         totals.anomalies += sAnomCount;
 
+        const bucketRole = s.isSubagent ? splitStats.swarm : splitStats.main;
+        bucketRole.sessions += 1;
+        bucketRole.turns += sTurns;
+        bucketRole.inputTokens += sInp;
+        bucketRole.cacheReadTokens += sCache;
+        bucketRole.outputTokens += sOut;
+        bucketRole.costUsd += sCost;
+
+        for (const [k, v] of Object.entries(s.tools || {})) toolsAgg[k] = (toolsAgg[k] || 0) + v;
+        for (const [k, v] of Object.entries(s.skills || {})) skillsAgg[k] = (skillsAgg[k] || 0) + v;
+        for (const [k, v] of Object.entries(s.projects || {})) projectsAgg[k] = (projectsAgg[k] || 0) + v;
+        if (s.perf) {
+            aggTimedOut += Number(s.perf.timedOut || 0);
+            aggDecodeMs += Number(s.perf.decodeMs || 0);
+            aggE2eMs += Number(s.perf.e2eMs || 0);
+            if (Array.isArray(s.perf.ttfts)) {
+                for (const t of s.perf.ttfts) if (t > 0) aggTtfts.push(t);
+            }
+        }
+
         const promptTot = sInp + sCache;
         recentSessions.push({
             cascadeId: s.cascadeId,
             title: s.title,
             accountEmail: s.accountEmail,
-            model: s.model,
+            model: displayModelName(s.model),
+            isSubagent: Boolean(s.isSubagent),
             turns: sTurns,
             totalTokens: sInp + sCache + sOut,
             cacheHitPct: promptTot > 0 ? Math.round((sCache / promptTot) * 1000) / 10 : 0,
@@ -971,6 +1315,22 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
     totals.cacheHitPct = totalPrompt > 0 ? Math.round((totals.cacheReadTokens / totalPrompt) * 1000) / 10 : 0;
     totals.costUsd = Math.round(totals.costUsd * 1e6) / 1e6;
     totals.cacheSavingsUsd = Math.round(totals.cacheSavingsUsd * 1e6) / 1e6;
+    totals.decodeTokPerSec = (aggTimedOut > 0 && aggDecodeMs >= 200) ? Math.round((aggTimedOut / (aggDecodeMs / 1000)) * 10) / 10 : 0;
+    totals.e2eTokPerSec = (aggTimedOut > 0 && aggE2eMs >= 200) ? Math.round((aggTimedOut / (aggE2eMs / 1000)) * 10) / 10 : totals.decodeTokPerSec;
+    totals.ttftMedianMs = aggTtfts.length ? Math.round(computeMedian(aggTtfts)) : 0;
+
+    const finalizeSplit = (sp) => {
+        const pt = sp.inputTokens + sp.cacheReadTokens;
+        return {
+            sessions: sp.sessions,
+            turns: sp.turns,
+            totalTokens: pt + sp.outputTokens,
+            cacheHitPct: pt > 0 ? Math.round((sp.cacheReadTokens / pt) * 1000) / 10 : 0,
+            costUsd: Math.round(sp.costUsd * 1e6) / 1e6,
+        };
+    };
+
+    const topSorted = (obj, lim) => Object.entries(obj).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, lim);
 
     const accountsList = Object.values(byAccount).map((a) => {
         const pt = a.inputTokens + a.cacheReadTokens;
@@ -993,6 +1353,14 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         };
     }).sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
 
+    const dailySeries = Object.values(dailyMap)
+        .sort((a, b) => a.day.localeCompare(b.day))
+        .slice(-30)
+        .map((d) => ({
+            ...d,
+            costUsd: Math.round(d.costUsd * 1e6) / 1e6,
+        }));
+
     recentSessions.sort((a, b) => b.updatedAt - a.updatedAt);
     return {
         range,
@@ -1001,11 +1369,45 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         totals,
         accounts: accountsList,
         models: modelsList,
+        dailySeries,
+        orchestratorVsSwarm: { main: finalizeSplit(splitStats.main), swarm: finalizeSplit(splitStats.swarm) },
+        topTools: topSorted(toolsAgg, 15),
+        topSkills: topSorted(skillsAgg, 15),
+        topProjects: topSorted(projectsAgg, 12),
+        quotaPace: computeQuotaPace(),
         heatmap,
         recentSessions: recentSessions.slice(0, 25),
         anomalies: anomalies.slice(-15).reverse(),
         pricingSource: pricing.source,
     };
+}
+
+function getSessionAudit(cascadeId) {
+    const cid = String(cascadeId || '').trim();
+    if (!cid) return { error: 'Missing cascadeId' };
+    const brainDir = path.join(getHome(), '.gemini', 'antigravity', 'brain');
+    const tPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!fs.existsSync(tPath)) return { error: 'Transcript not found', cascadeId: cid };
+    const pricing = readCachedPrices();
+    const contextOverride = readContextTargetOverride();
+    const bindingsMap = loadCascadeBindingsMap();
+    const titlesMap = loadConversationTitlesMap();
+    let rawText = '';
+    try { rawText = fs.readFileSync(tPath, 'utf8'); } catch (_) { return { error: 'Failed to read transcript', cascadeId: cid }; }
+    const summary = scanTranscriptSummaryCached(tPath, pricing, contextOverride);
+    const sessions = scanAllSessionsCached();
+    const matchedSess = sessions.find((s) => s.cascadeId === cid);
+    const payload = buildSessionAuditPayload({
+        cascadeId: cid,
+        rawText,
+        summary,
+        accountEmail: bindingsMap[cid] || null,
+        isSubagent: Boolean(matchedSess?.isSubagent),
+        displayModelFn: displayModelName,
+    });
+    if (titlesMap[cid]) payload.title = titlesMap[cid];
+    payload.subagents = readSubagentStats(brainDir, cid, pricing, bindingsMap);
+    return payload;
 }
 
 function searchAllTranscripts(query, limit = 25) {
@@ -1016,6 +1418,7 @@ function searchAllTranscripts(query, limit = 25) {
     ensureSessionIndexLoaded();
 
     const bindingsMap = loadCascadeBindingsMap();
+    const titlesMap = loadConversationTitlesMap();
     const candidates = [];
     for (const cid of fs.readdirSync(brainDir)) {
         const tPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
@@ -1038,7 +1441,7 @@ function searchAllTranscripts(query, limit = 25) {
         scannedBytes += item.size || text.length;
         if (!text.toLowerCase().includes(q)) continue;
 
-        let title = _sessionIndex.get(item.cid)?.data?.title || '';
+        let title = titlesMap[item.cid] || _sessionIndex.get(item.cid)?.data?.title || '';
         let match = null;
         let pos = 0;
         const len = text.length;
@@ -1104,5 +1507,6 @@ module.exports = {
     recordStreamEnd,
     getActiveCascadeUsage,
     getMultiAccountDashboard,
+    getSessionAudit,
     searchAllTranscripts,
 };

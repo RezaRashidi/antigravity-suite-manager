@@ -344,12 +344,152 @@ test('sidebar limit, context target patches, multi-account dashboard and fulltex
         usageLive.recordStreamEnd(b4Id);
         assert.ok(!fs.existsSync(path.join(b4, 'router_timings.jsonl')), 'empty second stream must not write stale output tokens');
 
+        const pricingMod = pricing;
+        assert.strictEqual(pricingMod.resolvePlaceholderModel('model_placeholder_m525'), 'gemini-4-hydrogen-high');
+        assert.strictEqual(pricingMod.displayModelName('model_placeholder_m525'), 'Gemini 4 Hydrogen (High)');
+        assert.strictEqual(pricingMod.displayModelName('model_placeholder_m537'), 'Orchestrator');
+        const neonPlaceholderRate = pricingMod.resolveModelRate('model_placeholder_m532');
+        assert.strictEqual(neonPlaceholderRate.input, 2.0);
+        assert.strictEqual(neonPlaceholderRate.output, 12.0);
+
+        // Priority 1: Decode vs E2E speed, TTFT P50 median, and MAD outlier quarantine (>=5 qualified samples)
+        const b5Id = '55555555-5555-5555-5555-555555555555';
+        const b5 = path.join(tmpHome, '.gemini', 'antigravity', 'brain', b5Id, '.system_generated', 'logs');
+        fs.mkdirSync(b5, { recursive: true });
+        const b5Rows = [];
+        const b5Timings = [];
+        const sub5Id = '66666666-6666-6666-6666-666666666666';
+        const sub5Dir = path.join(tmpHome, '.gemini', 'antigravity', 'brain', b5Id, '.system_generated', 'subagents');
+        fs.mkdirSync(sub5Dir, { recursive: true });
+        fs.writeFileSync(path.join(sub5Dir, `${sub5Id}.json`), JSON.stringify({ role: 'Researcher', state: 'DONE' }));
+        const b6 = path.join(tmpHome, '.gemini', 'antigravity', 'brain', sub5Id, '.system_generated', 'logs');
+        fs.mkdirSync(b6, { recursive: true });
+        fs.writeFileSync(path.join(b6, 'transcript.jsonl'), [
+            JSON.stringify({ step_index: 1, type: 'USER_INPUT', created_at: iso(0), user_input: 'swarm child' }),
+            JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', created_at: iso(1000), model: 'model_placeholder_m525', input_tokens: 500, cache_read_tokens: 1500, output_tokens: 150 }),
+        ].join('\n'));
+
+        const sampleSpecs = [
+            { out: 200, genMs: 2000, ttftMs: 1000 }, // 100 dec
+            { out: 210, genMs: 2000, ttftMs: 2000 }, // 105 dec
+            { out: 190, genMs: 2000, ttftMs: 3000 }, // 95 dec (median TTFT among these)
+            { out: 200, genMs: 2000, ttftMs: 4000 }, // 100 dec
+            { out: 200, genMs: 2000, ttftMs: 5000 }, // 100 dec
+            { out: 1100, genMs: 2000, ttftMs: 500 }, // 550 dec -> MAD outlier (should be quarantined!)
+            { out: 15, genMs: 500, ttftMs: 500 },   // short-window (<1s & <30 out -> quarantined!)
+        ];
+        sampleSpecs.forEach((sp, idx) => {
+            const st = baseTs + idx * 10000;
+            const stepU = idx * 2 + 1;
+            const stepP = idx * 2 + 2;
+            const toolCalls = idx === 0 ? [
+                { name: 'read_file', args: { Path: '/home/dev/projects/myapp/skills/surgical-patch/SKILL.md', StartLine: 1, EndLine: 50 } },
+                { name: 'read_file', args: { Path: '/home/dev/projects/myapp/src/app.js', StartLine: 1, EndLine: 40 } },
+                { name: 'read_file', args: { Path: '/home/dev/projects/myapp/src/app.js', StartLine: 41, EndLine: 80 } },
+                { name: 'edit_file', args: { Path: '/home/dev/projects/myapp/src/app.js' } },
+                { name: 'run_command', args: { CommandLine: 'npm test', Cwd: '/home/dev/projects/myapp' } },
+            ] : undefined;
+            b5Rows.push(JSON.stringify({ step_index: stepU, type: 'USER_INPUT', created_at: new Date(st).toISOString(), user_input: `turn ${idx}` }));
+            b5Rows.push(JSON.stringify({
+                step_index: stepP,
+                type: 'PLANNER_RESPONSE',
+                created_at: new Date(st + 100).toISOString(),
+                model: 'model_placeholder_m525',
+                input_tokens: 1000,
+                cache_read_tokens: 9000,
+                output_tokens: sp.out,
+                ...(toolCalls ? { tool_calls: toolCalls } : {}),
+            }));
+            if (idx === 0) {
+                b5Rows.push(JSON.stringify({
+                    step_index: stepP + 100,
+                    type: 'RUN_COMMAND',
+                    created_at: new Date(st + 100).toISOString(),
+                    exit_code: 0,
+                    content: `Created At: ${new Date(st + 100).toISOString()}\nCompleted At: ${new Date(st + 1600).toISOString()}\nCommand exited with code 0`,
+                }));
+            }
+            b5Timings.push(JSON.stringify({
+                ts: st + 100 + sp.ttftMs + sp.genMs,
+                startedAt: st + 100,
+                firstTokenAt: st + 100 + sp.ttftMs,
+                endedAt: st + 100 + sp.ttftMs + sp.genMs,
+                ttftMs: sp.ttftMs,
+                genMs: sp.genMs,
+                totalMs: sp.ttftMs + sp.genMs,
+                outputTokens: sp.out,
+                tokPerSec: Math.round((sp.out / (sp.genMs / 1000)) * 10) / 10,
+            }));
+        });
+        fs.writeFileSync(path.join(b5, 'transcript.jsonl'), b5Rows.join('\n'));
+        fs.writeFileSync(path.join(b5, 'router_timings.jsonl'), b5Timings.join('\n') + '\n');
+
+        const active5 = usageLive.getActiveCascadeUsage(b5Id);
+        assert.strictEqual(active5.displayModel, 'Gemini 4 Hydrogen (High)');
+        assert.strictEqual(active5.decodeTokPerSec, 100, 'MAD outlier (550 t/s) and short-window must be quarantined');
+        assert.ok(active5.e2eTokPerSec > 0 && active5.e2eTokPerSec < active5.decodeTokPerSec, 'E2E rate includes TTFT overhead');
+        assert.strictEqual(active5.ttftMedianMs, 2000, 'P50 TTFT median matches sorted middle element');
+        assert.strictEqual(active5.quarantinedCount, 2);
+
+        // Priority 2: Session Audit extraction (reads, repeated reads, edits, commands, tools, skills)
+        const audit5 = usageLive.getSessionAudit(b5Id);
+        assert.strictEqual(audit5.summary.uniqueFilesRead, 2);
+        assert.strictEqual(audit5.summary.repeatedReadsCount, 1);
+        assert.strictEqual(audit5.repeatedFileReads[0].filePath, '/home/dev/projects/myapp/src/app.js');
+        assert.strictEqual(audit5.repeatedFileReads[0].count, 2);
+        assert.strictEqual(audit5.summary.filesEditedCount, 1);
+        assert.strictEqual(audit5.summary.commandsCount, 1);
+        assert.strictEqual(audit5.commands[0].exitCode, 0);
+        assert.strictEqual(audit5.commands[0].durationMs, 1500);
+        assert.ok(audit5.skills.some((s) => s.name === 'surgical-patch'));
+        assert.ok(audit5.projects.some((p) => p.name === 'myapp'));
+
+        // Priority 3: Dashboard stacked daily series, Orchestrator vs Swarm split, and Tool/Skill rankings
+        const dashV2 = usageLive.getMultiAccountDashboard({ range: 'all', account: 'all' });
+        assert.ok(Array.isArray(dashV2.dailySeries) && dashV2.dailySeries.length >= 1);
+        assert.ok(dashV2.orchestratorVsSwarm.main.sessions >= 1);
+        assert.ok(dashV2.orchestratorVsSwarm.swarm.sessions >= 1);
+        assert.ok(dashV2.models.some((m) => m.model === 'Gemini 4 Hydrogen (High)'));
+        assert.ok(dashV2.topTools.some((t) => t.name === 'read_file' && t.count >= 3));
+        assert.ok(dashV2.topSkills.some((s) => s.name === 'surgical-patch'));
+
+        // Verify clean conversation titles from <USER_REQUEST> tags & conversation_summaries.db
+        const b7Id = '77777777-7777-7777-7777-777777777777';
+        const b7 = path.join(tmpHome, '.gemini', 'antigravity', 'brain', b7Id, '.system_generated', 'logs');
+        fs.mkdirSync(b7, { recursive: true });
+        fs.writeFileSync(path.join(b7, 'transcript.jsonl'), [
+            JSON.stringify({
+                step_index: 1,
+                type: 'USER_INPUT',
+                created_at: iso(0),
+                content: '<CONTEXT_SUMMARY>old summary</CONTEXT_SUMMARY>\n<USER_REQUEST>\nFix nginx proxy timeouts cleanly\n</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
+            }),
+            JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', created_at: iso(1000), model: 'gemini-4-hydrogen-high', input_tokens: 1000, cache_read_tokens: 2000, output_tokens: 200 }),
+        ].join('\n'));
+        const { DatabaseSync } = require('node:sqlite');
+        const db = new DatabaseSync(path.join(tmpHome, '.gemini', 'antigravity', 'conversation_summaries.db'));
+        db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT)');
+        db.prepare('INSERT INTO conversation_summaries (conversation_id, title) VALUES (?, ?)').run(b5Id, 'Official DB Chat Title');
+        db.close();
+
+        const dashTitles = usageLive.getMultiAccountDashboard({ range: 'all', account: 'all' });
+        const s5 = dashTitles.recentSessions.find((s) => s.cascadeId === b5Id);
+        const s7 = dashTitles.recentSessions.find((s) => s.cascadeId === b7Id);
+        assert.strictEqual(s5.title, 'Official DB Chat Title');
+        assert.strictEqual(s7.title, 'Fix nginx proxy timeouts cleanly');
+        assert.strictEqual(usageLive.getSessionAudit(b5Id).title, 'Official DB Chat Title');
+        assert.strictEqual(usageLive.getSessionAudit(b7Id).title, 'Fix nginx proxy timeouts cleanly');
+
         const featCode = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
         const turnMetaSlice = featCode.slice(featCode.indexOf('function updateTurnMeta'));
         assert.ok(!turnMetaSlice.includes('fmtUsd(t.costUsd)'));
         assert.ok(turnMetaSlice.includes('turnsByUserStep'));
         assert.ok(featCode.includes('Compact Chat'));
         assert.ok(featCode.includes('Context Size'));
+        assert.ok(featCode.includes('Session Audit'));
+        assert.ok(featCode.includes('Insights'));
+        assert.ok(featCode.includes('renderStackedDailySvg'));
+        assert.ok(featCode.includes("modal.addEventListener('click', (e) => { e.stopPropagation(); })"));
         assert.ok(featCode.includes('#78350f') && featCode.includes('#fde68a'));
     } finally {
         if (origHome === undefined) delete process.env.REAL_HOME;

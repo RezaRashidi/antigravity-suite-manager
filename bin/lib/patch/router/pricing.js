@@ -28,7 +28,60 @@ const FALLBACK_RATES = {
     'claude-opus-4-6': { name: 'Claude Opus 4.6', input: 5.0, output: 25.0, cache_read: 0.5, context_limit: 200000 },
     'claude-haiku-4-5': { name: 'Claude Haiku 4.5', input: 1.0, output: 5.0, cache_read: 0.1, context_limit: 200000 },
     'gpt-oss-120b': { name: 'GPT OSS 120B', input: 0.15, output: 0.6, cache_read: 0.15, context_limit: 131072 },
+    'internal-orchestrator': { name: 'Orchestrator', input: 0, output: 0, cache_read: 0, context_limit: 1048576 },
 };
+
+// Host internal placeholder model IDs -> readable canonical names
+const MODEL_PLACEHOLDER_MAP = {
+    model_placeholder_m525: 'gemini-4-hydrogen-high',
+    model_placeholder_m526: 'gemini-4-hydrogen-medium',
+    model_placeholder_m527: 'gemini-4-hydrogen-low',
+    model_placeholder_m528: 'gemini-4-hydrogen-xhigh',
+    model_placeholder_m529: 'gemini-4-hydrogen-minimal',
+    model_placeholder_m532: 'gemini-4-neon-high',
+    model_placeholder_m533: 'gemini-4-neon-medium',
+    model_placeholder_m534: 'gemini-4-neon-low',
+    model_placeholder_m535: 'gemini-4-neon-xhigh',
+    model_placeholder_m417: 'gemini-4-argon',
+    model_placeholder_m418: 'gemini-4-argon-low',
+    model_placeholder_m419: 'gemini-4-argon-high',
+    model_placeholder_m427: 'gemini-4-carbon',
+    model_placeholder_m437: 'gemini-4-carbon-low',
+    model_placeholder_m438: 'gemini-4-carbon-high',
+    model_placeholder_m537: 'internal-orchestrator',
+    model_placeholder_m667: 'internal-orchestrator',
+    model_placeholder_m681: 'internal-orchestrator',
+};
+
+/** Resolve internal host model_placeholder_m* identifiers to readable model slugs. */
+function resolvePlaceholderModel(name) {
+    if (typeof name !== 'string' || !name) return 'unknown';
+    const trimmed = name.trim();
+    const mapped = MODEL_PLACEHOLDER_MAP[trimmed.toLowerCase()];
+    return mapped || trimmed;
+}
+
+/** Format a raw or placeholder model name into a clean, readable display title. */
+function displayModelName(name) {
+    const resolved = resolvePlaceholderModel(name);
+    if (!resolved || resolved === 'unknown') return 'Unknown';
+    if (resolved === 'internal-orchestrator') return 'Orchestrator';
+    let s = resolved.replace(/^.*\//, '').replace(/@.*$/, '');
+    s = s.replace(/^model_(?:vertex|anthropic|openai|google)_/i, '').replace(/^model_/i, '');
+    s = s.replace(/_/g, '-');
+    const variantMatch = s.match(/-(minimal|low|medium|high|xhigh)$/i);
+    const variant = variantMatch ? variantMatch[1] : null;
+    if (variantMatch) s = s.slice(0, -variantMatch[0].length);
+    const parts = s.split('-').filter(Boolean).map((p) => {
+        if (/^(gpt|oss|llm)$/i.test(p)) return p.toUpperCase();
+        if (/^\d+(\.\d+)?$/.test(p)) return p;
+        return p.charAt(0).toUpperCase() + p.slice(1).toLowerCase();
+    });
+    const base = parts.join(' ').replace(/\b(\d+) (\d+)\b/g, '$1.$2');
+    if (!variant) return base || resolved;
+    const vLabel = variant.toLowerCase() === 'xhigh' ? 'XHigh' : variant.charAt(0).toUpperCase() + variant.slice(1).toLowerCase();
+    return `${base} (${vLabel})`;
+}
 
 function getCacheFile() {
     const rh = process.env.REAL_HOME || os.homedir();
@@ -37,7 +90,7 @@ function getCacheFile() {
 
 function normalizeModelKey(name) {
     if (typeof name !== 'string' || !name) return 'unknown';
-    let s = name.trim().toLowerCase();
+    let s = resolvePlaceholderModel(name).trim().toLowerCase();
     s = s.replace(/^.*\//, '').replace(/@.*$/, '');
     while (true) {
         const next = s.replace(/\s*\([^()]*\)\s*$/, '');
@@ -188,7 +241,10 @@ function resolveModelRate(modelName, priceData = readCachedPrices()) {
 
 module.exports = {
     FALLBACK_RATES,
+    MODEL_PLACEHOLDER_MAP,
     getCacheFile,
+    resolvePlaceholderModel,
+    displayModelName,
     normalizeModelKey,
     readCachedPrices,
     triggerBackgroundRefresh,

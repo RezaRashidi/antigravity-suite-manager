@@ -96,6 +96,20 @@ function handleApiRequest(req, res, bodyStr) {
         }
         return true;
     }
+
+    if (url.startsWith('/api/usage/audit')) {
+        try {
+            const { getSessionAudit } = require('./usage_live.js');
+            const u = new URL(url, 'http://127.0.0.1');
+            const cid = u.searchParams.get('cascadeId') || '';
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(getSessionAudit(cid)));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: err && err.message ? err.message : 'audit error' }));
+        }
+        return true;
+    }
     if (req.url === '/ui_bundle.js' || req.url === '/api/multi-account/bundle.js') {
         try {
             const fs = require('fs'), path = require('path'), b = path.join(__dirname, '..');
