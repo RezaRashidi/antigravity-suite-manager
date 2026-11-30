@@ -11,8 +11,11 @@ set_history_mode() {
 
     local profile_gemini=""
     if [ "$itype" = "app" ]; then
-        profile_gemini="${REAL_HOME}/.antigravity-profile2/.gemini/antigravity"
-        [ "$iid" != "2" ] && profile_gemini="${REAL_HOME}/.antigravity-profile-app-${iid}/.gemini/antigravity"
+        if [ "$iid" = "acc2" ] || { [ "$iid" = "2" ] && [ ! -d "${REAL_HOME}/.antigravity-profile-app-2" ] && [ -d "${PROFILE2_DIR:-${REAL_HOME}/.antigravity-profile2}" ]; }; then
+            profile_gemini="${PROFILE2_DIR:-${REAL_HOME}/.antigravity-profile2}/.gemini/antigravity"
+        else
+            profile_gemini="${REAL_HOME}/.antigravity-profile-app-${iid}/.gemini/antigravity"
+        fi
     elif [ "$itype" = "ide" ]; then
         profile_gemini="${REAL_HOME}/.gemini/antigravity-ide"
         [ "$iid" != "1" ] && [ "$iid" != "default" ] && profile_gemini="${REAL_HOME}/.antigravity-ide-profile-${iid}/.gemini/antigravity-ide"
@@ -63,9 +66,9 @@ set_history_mode() {
         else
             [ -L "$profile_gemini" ] && rm -f "$profile_gemini"
             mkdir -p "${profile_gemini}/conversations" "${profile_gemini}/brain"
-            cp -n "${SHARED_CONV_DIR}/conversations"/*.db* "${profile_gemini}/conversations/" 2>/dev/null || true
-            cp -rn "${SHARED_CONV_DIR}/brain"/* "${profile_gemini}/brain/" 2>/dev/null || true
-            cp -n "${SHARED_CONV_DIR}"/*summaries* "${profile_gemini}/" 2>/dev/null || true
+            for cj in mcp_config.json custom_models.json; do
+                [ -f "${SHARED_CONV_DIR}/${cj}" ] && ln -sfn "${SHARED_CONV_DIR}/${cj}" "${profile_gemini}/${cj}"
+            done
         fi
         log_success "${itype^^} '${iid}' now has ISOLATED private history."
     else

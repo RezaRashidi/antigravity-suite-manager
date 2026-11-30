@@ -224,6 +224,27 @@ function handleApiRequest(req, res, bodyStr) {
         } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
         return true;
     }
+    if (req.url === '/api/multi-account/reorder' && req.method === 'POST') {
+        try {
+            const data = JSON.parse(bodyStr || '{}');
+            if (!Array.isArray(data.order)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: 'order array required' }));
+                return true;
+            }
+            const mar = require('../multi_account_router.js');
+            const order = mar.setAccountOrder
+                ? mar.setAccountOrder(data.order)
+                : require('./accounts.js').setAccountOrder(data.order);
+            const accounts = mar.loadAllAccountsWithQuotasSync();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true, order, accounts }));
+        } catch (_) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'bad json' }));
+        }
+        return true;
+    }
     if (req.url === '/api/multi-account/remove' && req.method === 'POST') {
         try {
             const data = JSON.parse(bodyStr);

@@ -106,7 +106,7 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
 }
 .agy-acc-dropdown {
     position: fixed;
-    width: 270px;
+    width: 296px;
     background: var(--agy-dropdown-bg);
     border: 1px solid var(--agy-dropdown-border);
     border-radius: 8px;
@@ -185,6 +185,9 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
     cursor: pointer;
     transition: background 0.12s ease;
     position: relative;
+    user-select: none;
+    -webkit-user-drag: none;
+    touch-action: none;
 }
 .agy-acc-item:hover {
     background: var(--agy-dropdown-hover);
@@ -248,6 +251,36 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
 .agy-view-usage-link:hover {
     opacity: 1;
     background: rgba(59, 130, 246, 0.1);
+}
+.agy-drag-handle {
+    cursor: grab;
+    opacity: 0.4;
+    font-size: 11px;
+    line-height: 1;
+    letter-spacing: -1px;
+    padding: 2px 3px 2px 0;
+    color: var(--agy-dropdown-subtext);
+    user-select: none;
+    -webkit-user-drag: none;
+    flex-shrink: 0;
+    transition: opacity 0.12s ease;
+}
+.agy-acc-item:hover .agy-drag-handle {
+    opacity: 0.85;
+}
+.agy-acc-list.agy-list-dragging,
+.agy-acc-list.agy-list-dragging * {
+    user-select: none !important;
+    cursor: grabbing !important;
+}
+.agy-acc-item.agy-dragging {
+    opacity: 0.45;
+}
+.agy-acc-item.agy-drop-above {
+    box-shadow: inset 0 2px 0 0 #3b82f6;
+}
+.agy-acc-item.agy-drop-below {
+    box-shadow: inset 0 -2px 0 0 #3b82f6;
 }
 .agy-usage-flyout {
     position: fixed;

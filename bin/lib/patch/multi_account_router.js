@@ -1,6 +1,6 @@
 // Multi-Account Router: Gateway and Facade Module
 const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail } = require('./router/bindings.js');
-const { loadAllAccounts, setPrimaryAccount, isAccountHealthy, markAccountUnhealthy, clearAccountUnhealthy, writeJsonAtomic } = require('./router/accounts.js');
+const { loadAllAccounts, setPrimaryAccount, isAccountHealthy, markAccountUnhealthy, clearAccountUnhealthy, writeJsonAtomic, getAccountOrder, setAccountOrder: persistAccountOrder, sortAccountsList } = require('./router/accounts.js');
 const { fetchLanguageServerTelemetry, fetchDirectAccountQuotas, _quotaCache } = require('./router/telemetry.js');
 const { startMultiAccountRouter, setLastCascadeId } = require('./router/server.js');
 
@@ -189,7 +189,19 @@ function loadAllAccountsWithQuotasSync() {
         const rawEmails = new Set(rawList.map(a => (a.email || '').toLowerCase()));
         _quotaCache.accounts = _quotaCache.accounts.filter(a => rawEmails.has((a.email || '').toLowerCase()));
     }
-    return _quotaCache.accounts && _quotaCache.accounts.length ? _quotaCache.accounts : rawList;
+    if (_quotaCache.accounts && _quotaCache.accounts.length) {
+        _quotaCache.accounts = sortAccountsList(_quotaCache.accounts);
+        return _quotaCache.accounts;
+    }
+    return sortAccountsList(rawList);
+}
+
+function setAccountOrder(order) {
+    const clean = persistAccountOrder(order);
+    if (_quotaCache?.accounts?.length) {
+        _quotaCache.accounts = sortAccountsList(_quotaCache.accounts);
+    }
+    return clean;
 }
 
 async function loadAllAccountsWithQuotas() {
@@ -254,6 +266,9 @@ module.exports = {
     setBinding,
     setActiveAccount,
     setPrimaryAccount,
+    getAccountOrder,
+    setAccountOrder,
+    sortAccountsList,
     setLastCascadeId,
     getActiveAccountEmail: () => getActiveAccountEmail(loadAllAccounts()),
     getAuthenticUserAgent: require('./router/ua.js').getAuthenticUserAgent,

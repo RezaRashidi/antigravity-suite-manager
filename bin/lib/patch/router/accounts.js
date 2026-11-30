@@ -397,7 +397,56 @@ function readTokenFromKeyring() {
 }
 
 function isAccountJsonFile(f) {
-    return f.endsWith('.json') && f !== 'bindings.json' && f !== 'oauth_credentials.json' && f !== 'subagent_policy.json';
+    return f.endsWith('.json') && f !== 'bindings.json' && f !== 'oauth_credentials.json' && f !== 'subagent_policy.json' && f !== 'account_order.json';
+}
+
+function normalizeOrderList(order) {
+    if (!Array.isArray(order)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const item of order) {
+        const em = String(item || '').trim().toLowerCase();
+        if (em && !seen.has(em)) {
+            seen.add(em);
+            out.push(em);
+        }
+    }
+    return out;
+}
+
+function getAccountOrder() {
+    try {
+        const fp = path.join(ACCOUNTS_DIR, 'account_order.json');
+        if (fs.existsSync(fp)) {
+            const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+            const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.order) ? parsed.order : []);
+            return normalizeOrderList(arr);
+        }
+    } catch (_) {}
+    return [];
+}
+
+function setAccountOrder(order) {
+    const clean = normalizeOrderList(order);
+    ensureAccountsDir();
+    writeJsonAtomic(path.join(ACCOUNTS_DIR, 'account_order.json'), clean);
+    logTraffic(`[ORDER] Account order updated (${clean.length} accounts)`);
+    return clean;
+}
+
+function sortAccountsList(list) {
+    if (!Array.isArray(list) || list.length <= 1) return Array.isArray(list) ? list : [];
+    const order = getAccountOrder();
+    if (!order.length) return list;
+    const rank = new Map();
+    order.forEach((em, idx) => rank.set(em, idx));
+    return list
+        .map((acc, origIdx) => {
+            const k = String(acc?.email || '').toLowerCase();
+            return { acc, origIdx, r: rank.has(k) ? rank.get(k) : Number.MAX_SAFE_INTEGER };
+        })
+        .sort((a, b) => (a.r !== b.r ? a.r - b.r : a.origIdx - b.origIdx))
+        .map(x => x.acc);
 }
 
 function loadAllAccounts() {
@@ -461,7 +510,12 @@ function loadAllAccounts() {
             } catch (_) {}
         }
     }
-    return accounts;
+    const sorted = sortAccountsList(Object.values(accounts));
+    const ordered = {};
+    for (const acc of sorted) {
+        if (acc && acc.email) ordered[acc.email.toLowerCase()] = acc;
+    }
+    return ordered;
 }
 
 function setPrimaryAccount(email) {
@@ -557,6 +611,9 @@ module.exports = {
     loadAllAccounts,
     setPrimaryAccount,
     markAccountBypassed,
+    getAccountOrder,
+    setAccountOrder,
+    sortAccountsList,
     UNHEALTHY_STATUSES,
     classifyHttpError,
     markAccountUnhealthy,

@@ -11,7 +11,7 @@ const path = require('path');
 const { execFile } = require('child_process');
 
 const SAFE_STR_RE = /^[\p{L}\p{N} ._-]{0,64}$/u;
-const CONFIG_FILE = path.join(os.homedir(), '.antigravity-rtl.json');
+const CONFIG_FILE = path.join(process.env.REAL_HOME || os.homedir(), '.antigravity-rtl.json');
 
 function sanitizeConfigPatch(obj) {
     const clean = {};

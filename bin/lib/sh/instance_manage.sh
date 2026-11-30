@@ -18,7 +18,7 @@ remove_instance() {
     local wm_class="" profile_dir="" launcher="" desktop=""
 
     if [ "$itype" = "app" ]; then
-        if [ "$iid" = "2" ] || [ "$iid" = "acc2" ]; then
+        if [ "$iid" = "acc2" ] || { [ "$iid" = "2" ] && [ ! -d "${REAL_HOME}/.antigravity-profile-app-2" ] && [ -d "${PROFILE2_DIR}" ]; }; then
             wm_class="antigravity-2" profile_dir="${PROFILE2_DIR}"
             launcher="${LOCAL_BIN}/antigravity-acc2" desktop="${LOCAL_APPS}/antigravity-2.desktop"
         else

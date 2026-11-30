@@ -73,6 +73,14 @@ cd "\${REAL_HOME}" || cd /tmp
 [ "\$OZONE_PLATFORM" = "x11" ] && ! pgrep -f "antigravity-apply-icon.py --daemon" >/dev/null 2>&1 && python3 "${LOCAL_BIN}/antigravity-apply-icon.py" --daemon >/dev/null 2>&1 &
 disown -a 2>/dev/null || true
 [ -n "${pstore}" ] && { mkdir -p "\${PROFILE}/.gemini/cache"; touch "\${PROFILE}/.gemini/cache/antigravity-keyring-unavailable"; }
+if [ "\${PROFILE}" != "\${REAL_HOME}" ]; then
+    mkdir -p "\${PROFILE}/.config" "\${PROFILE}/.gemini" "\${REAL_HOME}/.config/antigravity"
+    if [ -L "\${PROFILE}/.config/antigravity" ] || [ ! -e "\${PROFILE}/.config/antigravity" ]; then
+        ln -sfn "\${REAL_HOME}/.config/antigravity" "\${PROFILE}/.config/antigravity"
+    fi
+    [ -e "\${REAL_HOME}/.antigravity-rtl.json" ] && ln -sfn "\${REAL_HOME}/.antigravity-rtl.json" "\${PROFILE}/.antigravity-rtl.json"
+    [ -e "\${REAL_HOME}/.gemini/jetski-standalone-oauth-token" ] && ln -sfn "\${REAL_HOME}/.gemini/jetski-standalone-oauth-token" "\${PROFILE}/.gemini/jetski-standalone-oauth-token"
+fi
 
 SANDBOX_FLAG=""
 if [ -f "${APP_INSTALL_DIR}/chrome-sandbox" ]; then

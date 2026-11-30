@@ -69,26 +69,39 @@ function registerIpcHandlers(storageManager) {
         assert.ok(patchedIpc.includes("electron_1.ipcMain.handle('multi-account:start-login'"), "Should inject into legacy signature");
         console.log('✓ Legacy signature IPC patch passed');
 
-        // Test 3: HTTP API /api/multi-account/login endpoint
+        // Test 3: HTTP API /api/multi-account/login endpoint (mock spawn so tests never open browser)
+        const cp = require('child_process');
+        const origSpawn = cp.spawn;
+        let spawnArgs = null;
+        cp.spawn = (cmd, args, opts) => {
+            spawnArgs = { cmd, args, opts };
+            return { unref: () => {} };
+        };
         let statusCode = 0;
         let responseBody = '';
-        const mockReq = {
-            url: '/api/multi-account/login',
-            method: 'POST',
-            setHeader: () => {}
-        };
-        const mockRes = {
-            setHeader: () => {},
-            writeHead: (code) => { statusCode = code; },
-            end: (data) => { responseBody = data; }
-        };
+        try {
+            const mockReq = {
+                url: '/api/multi-account/login',
+                method: 'POST',
+                setHeader: () => {}
+            };
+            const mockRes = {
+                setHeader: () => {},
+                writeHead: (code) => { statusCode = code; },
+                end: (data) => { responseBody = data; }
+            };
 
-        const handled = handleApiRequest(mockReq, mockRes, '');
-        assert.strictEqual(handled, true, "handleApiRequest should handle /api/multi-account/login");
-        assert.strictEqual(statusCode, 200, "Should return HTTP 200");
-        const parsed = JSON.parse(responseBody);
-        assert.strictEqual(parsed.ok, true, "Response payload should have { ok: true }");
-        console.log('✓ HTTP API /api/multi-account/login test passed');
+            const handled = handleApiRequest(mockReq, mockRes, '');
+            assert.strictEqual(handled, true, "handleApiRequest should handle /api/multi-account/login");
+            assert.strictEqual(statusCode, 200, "Should return HTTP 200");
+            const parsed = JSON.parse(responseBody);
+            assert.strictEqual(parsed.ok, true, "Response payload should have { ok: true }");
+            assert.ok(spawnArgs && Array.isArray(spawnArgs.args), "Should invoke child_process.spawn");
+            assert.deepStrictEqual(spawnArgs.args, ['-m', 'antigravity_suite.multi_account.cli', 'login']);
+        } finally {
+            cp.spawn = origSpawn;
+        }
+        console.log('✓ HTTP API /api/multi-account/login test passed (mocked, no browser launched)');
 
         console.log('All Multi-Account IPC & Login tests passed successfully!');
         process.exit(0);

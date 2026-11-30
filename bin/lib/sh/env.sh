@@ -13,8 +13,10 @@ if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
 else
     REAL_USER="${USER:-$(whoami)}"
 fi
-REAL_HOME=$(getent passwd "$REAL_USER" 2>/dev/null | cut -d: -f6)
-REAL_HOME="${REAL_HOME:-$HOME}"
+if [ -z "${ANTIGRAVITY_TEST:-}" ] || [ -z "${REAL_HOME:-}" ]; then
+    REAL_HOME=$(getent passwd "$REAL_USER" 2>/dev/null | cut -d: -f6)
+    REAL_HOME="${REAL_HOME:-$HOME}"
+fi
 export REAL_USER REAL_HOME
 
 PATHS_CONF="${REAL_HOME}/.config/antigravity/paths.conf"

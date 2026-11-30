@@ -72,7 +72,6 @@ create_instance() {
 
     local prof_display="${REAL_HOME}/.antigravity-profile-app-${iid}"
     [ "$itype" = "ide" ] && prof_display="${REAL_HOME}/.antigravity-ide-profile-${iid}"
-    [ "$itype" = "app" ] && [ "$iid" = "2" ] && prof_display="${PROFILE2_DIR}"
 
     log_success "Instance '${iid}' (${itype^^}) created successfully!"
     echo -e "  • Launcher:       ${BOLD}${LOCAL_BIN}/antigravity-${itype}-${iid}${NC}"

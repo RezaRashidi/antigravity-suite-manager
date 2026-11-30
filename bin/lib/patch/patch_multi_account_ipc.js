@@ -42,6 +42,13 @@ function patchIpcAndPreload(distDir) {
             return false;
         } catch (_) { return false; }
     });
+    electron_1.ipcMain.handle('multi-account:reorder', async (_event, order) => {
+        try {
+            const router = require('./multi_account_router.js');
+            if (router.setAccountOrder && Array.isArray(order)) return router.setAccountOrder(order);
+            return false;
+        } catch (_) { return false; }
+    });
     electron_1.ipcMain.handle('multi-account:start-login', async () => {
         try {
             const { spawn } = require('child_process');
@@ -101,7 +108,7 @@ function patchIpcAndPreload(distDir) {
     if (fs.existsSync(preloadPath)) {
         let code = fs.readFileSync(preloadPath, 'utf8');
         if (!code.includes("'antigravityMultiAccount'")) {
-            const snippet = `\nconst multiAccountAPI = { getState: () => electron_1.ipcRenderer.invoke('multi-account:get-state'), bindCascade: (c, e, m) => electron_1.ipcRenderer.invoke('multi-account:bind-cascade', c, e, m), setActiveAccount: (e) => electron_1.ipcRenderer.invoke('multi-account:set-active-account', e), setPrimary: (e) => electron_1.ipcRenderer.invoke('multi-account:set-primary', e), removeAccount: (e) => electron_1.ipcRenderer.invoke('multi-account:remove-account', e), startLogin: () => electron_1.ipcRenderer.invoke('multi-account:start-login'), log: (m) => electron_1.ipcRenderer.invoke('multi-account:log', m), relaunchApp: () => electron_1.ipcRenderer.invoke('suite:relaunch-app') };\nelectron_1.contextBridge.exposeInMainWorld('antigravityMultiAccount', multiAccountAPI);\n`;
+            const snippet = `\nconst multiAccountAPI = { getState: () => electron_1.ipcRenderer.invoke('multi-account:get-state'), bindCascade: (c, e, m) => electron_1.ipcRenderer.invoke('multi-account:bind-cascade', c, e, m), setActiveAccount: (e) => electron_1.ipcRenderer.invoke('multi-account:set-active-account', e), setPrimary: (e) => electron_1.ipcRenderer.invoke('multi-account:set-primary', e), reorder: (o) => electron_1.ipcRenderer.invoke('multi-account:reorder', o), removeAccount: (e) => electron_1.ipcRenderer.invoke('multi-account:remove-account', e), startLogin: () => electron_1.ipcRenderer.invoke('multi-account:start-login'), log: (m) => electron_1.ipcRenderer.invoke('multi-account:log', m), relaunchApp: () => electron_1.ipcRenderer.invoke('suite:relaunch-app') };\nelectron_1.contextBridge.exposeInMainWorld('antigravityMultiAccount', multiAccountAPI);\n`;
             fs.writeFileSync(preloadPath, code + snippet, 'utf8');
         }
     }

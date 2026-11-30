@@ -1,18 +1,53 @@
 #!/usr/bin/env bash
 # Dynamic setup and configuration for Antigravity App instances (1, 2, N).
 
-setup_app_profile_symlinks() {
+setup_app_shared_config_links() {
     local prof="$1"
-    mkdir -p "${prof}/.gemini/cache" "${prof}/.local/share"
+    mkdir -p "${prof}/.gemini/cache" "${prof}/.local/share" "${prof}/.config"
     touch "${prof}/.gemini/cache/antigravity-keyring-unavailable"
     ln -sfn "$LOCAL_APPS" "${prof}/.local/share/applications"
     ln -sfn "$LOCAL_ICONS" "${prof}/.local/share/icons"
-    ln -sfn "$SHARED_CONV_DIR" "${prof}/.gemini/antigravity"
     ln -sfn "$SHARED_CONFIG_DIR" "${prof}/.gemini/config"
-    [ -f "$SHARED_GEMINI_DIR/GEMINI.md" ] && ln -sfn "$SHARED_GEMINI_DIR/GEMINI.md" "${prof}/.gemini/GEMINI.md"
+    mkdir -p "${REAL_HOME}/.config/antigravity"
+    if [ -L "${prof}/.config/antigravity" ] || [ ! -e "${prof}/.config/antigravity" ]; then
+        ln -sfn "${REAL_HOME}/.config/antigravity" "${prof}/.config/antigravity"
+    fi
+    if [ -e "${REAL_HOME}/.antigravity-rtl.json" ]; then
+        ln -sfn "${REAL_HOME}/.antigravity-rtl.json" "${prof}/.antigravity-rtl.json"
+    fi
+    if [ -e "${SHARED_GEMINI_DIR}/jetski-standalone-oauth-token" ]; then
+        ln -sfn "${SHARED_GEMINI_DIR}/jetski-standalone-oauth-token" "${prof}/.gemini/jetski-standalone-oauth-token"
+    fi
+    if [ -f "$SHARED_GEMINI_DIR/GEMINI.md" ]; then
+        ln -sfn "$SHARED_GEMINI_DIR/GEMINI.md" "${prof}/.gemini/GEMINI.md"
+    fi
     for sj in projects.json settings.json .env state.json trustedFolders.json; do
-        [ -f "$SHARED_GEMINI_DIR/$sj" ] && ln -sfn "$SHARED_GEMINI_DIR/$sj" "${prof}/.gemini/$sj"
+        if [ -f "$SHARED_GEMINI_DIR/$sj" ]; then
+            ln -sfn "$SHARED_GEMINI_DIR/$sj" "${prof}/.gemini/$sj"
+        fi
     done
+    return 0
+}
+
+setup_app_isolated_profile() {
+    local prof="$1"
+    setup_app_shared_config_links "$prof"
+    if [ -L "${prof}/.gemini/antigravity" ]; then
+        rm -f "${prof}/.gemini/antigravity"
+    fi
+    mkdir -p "${prof}/.gemini/antigravity/conversations" "${prof}/.gemini/antigravity/brain"
+    for cj in mcp_config.json custom_models.json; do
+        if [ -f "${SHARED_CONV_DIR}/${cj}" ]; then
+            ln -sfn "${SHARED_CONV_DIR}/${cj}" "${prof}/.gemini/antigravity/${cj}"
+        fi
+    done
+    return 0
+}
+
+setup_app_profile_symlinks() {
+    local prof="$1"
+    setup_app_shared_config_links "$prof"
+    ln -sfn "$SHARED_CONV_DIR" "${prof}/.gemini/antigravity"
 }
 
 setup_app_instance() {

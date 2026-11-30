@@ -1,7 +1,7 @@
 // Antigravity Multi-Account UI Injector: Main Controller
 (function initUI() {
     if (window.__antigravityRenderSelector) { window.__antigravityRenderSelector(); return; }
-    let state = { accounts: [], bindings: {} }, cascadeId = "default", rTimer = null, lastF = 0, lastActiveEmail = null, lastSavedModels = {}, isRestoring = false, restoreSeq = 0, lastUserModelClickTs = 0, lastUserModelClickCid = null, lastTypingTs = 0, inFlightRefresh = null, inFlightByEmail = {}, lastAccRefresh = {};
+    let state = { accounts: [], bindings: {} }, cascadeId = "default", rTimer = null, lastF = 0, lastActiveEmail = null, lastSavedModels = {}, isRestoring = false, restoreSeq = 0, lastUserModelClickTs = 0, lastUserModelClickCid = null, lastTypingTs = 0, lastDragEndTs = 0, inFlightRefresh = null, inFlightByEmail = {}, lastAccRefresh = {};
     const isDraftId = (id) => !id || id === "default" || id.startsWith("chat_") || id.startsWith("draft_");
     const isTypingEl = (el) => Boolean(el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable || el.closest?.('[contenteditable], .monaco-editor, [data-lexical-editor], [role="textbox"]')));
     function notifyAccountSwitch(em, cid, reason) {
@@ -181,10 +181,36 @@
         if (!btn || !dd || !dd.classList.contains("open")) return;
         const b = btn.getBoundingClientRect();
         if (!b.width || !b.height || b.top < 0 || b.bottom > window.innerHeight) { dd.classList.remove("open"); fly?.classList.remove("visible"); return; }
-        const w = b.left + 270 > window.innerWidth;
+        const w = b.left + 296 > window.innerWidth;
         dd.style.bottom = b.top >= 260 ? (window.innerHeight - b.top + 6) + "px" : "auto";
         dd.style.top = b.top < 260 ? (b.bottom + 6) + "px" : "auto";
         dd.style.left = w ? "auto" : b.left + "px"; dd.style.right = w ? (window.innerWidth - b.right) + "px" : "auto";
+    }
+    function buildAccItemsHtml(accounts, activeEmail) {
+        const list = accounts || [];
+        return list.map((a) => {
+            const isSel = a.email?.toLowerCase() === activeEmail?.toLowerCase(), isPrim = !!a.is_primary;
+            const isBad = a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
+            const statusTag = `<span class="agy-status-slot">${buildStatusBadge(a)}</span>`;
+            const star = isPrim ? '<span style="color:#eab308;font-size:11px;" title="Primary Account">★</span>' : '';
+            const tierTag = `<span class="agy-tier-slot">${buildTierBadge(a)}</span>`;
+            return `<div class="agy-acc-item ${isSel ? "selected" : ""}" data-email="${a.email}" style="${isBad ? 'opacity:0.65;' : ''}"><div class="agy-acc-item-left" style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;"><span class="agy-drag-handle" title="Drag to reorder">⋮⋮</span><div class="agy-acc-avatar-sm">${(a.email || "G")[0].toUpperCase()}</div><div class="agy-acc-text-col" style="display:flex;flex-direction:column;min-width:0;flex:1;"><div style="display:flex;align-items:center;gap:4px;overflow:hidden;"><span class="agy-acc-email-text">${a.email.split("@")[0]}</span>${star}${tierTag}${statusTag}</div><span class="agy-acc-email-sub">${a.email}</span></div></div><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">${isSel ? '<span style="color:#3b82f6;font-size:12px;font-weight:bold;">✓</span>' : ''}<span class="agy-view-usage-link" data-email="${a.email}" title="View details and usage">›</span></div></div>`;
+        }).join("");
+    }
+    async function persistAccountOrder(emails) {
+        try {
+            if (window.antigravityMultiAccount?.reorder) {
+                await window.antigravityMultiAccount.reorder(emails);
+                return;
+            }
+        } catch (_) {}
+        try {
+            await fetch(apiH() + "/api/multi-account/reorder", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ order: emails })
+            });
+        } catch (_) {}
     }
     function render() {
         try {
@@ -250,17 +276,10 @@
             const renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${accountsSig}`;
             if (pill.dataset.renderSig === renderSig && pill.innerHTML) return;
             pill.dataset.email = active.email; pill.dataset.cid = cascadeId; pill.dataset.renderSig = renderSig;
-            (window.__antigravitySetHtml || ((e, s) => e.innerHTML = s))(pill, `<button class="agy-acc-pill-btn flex cursor-pointer items-center h-7 gap-1 rounded-full pl-2 pr-1 text-xs text-secondary-foreground select-none outline-none hover:bg-secondary transition-colors" type="button" id="agy-acc-btn" title="${active.email}"><span class="truncate max-w-[130px] font-medium">${handle}</span><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" class="shrink-0" aria-hidden="true"><path d="M480-357.85L253.85-584L296-626.15l184,184l184-184L706.15-584L480-357.85Z"/></svg></button><div class="agy-acc-dropdown" id="agy-acc-dd"><div class="agy-acc-header">Google Accounts</div><div class="agy-acc-list">${(state.accounts || []).map(a => {
-                const isSel = a.email?.toLowerCase() === active.email?.toLowerCase(), isPrim = !!a.is_primary;
-                const isBad = a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
-                const statusTag = `<span class="agy-status-slot">${buildStatusBadge(a)}</span>`;
-                const star = isPrim ? '<span style="color:#eab308;font-size:11px;" title="Primary Account">★</span>' : '';
-                const tierTag = `<span class="agy-tier-slot">${buildTierBadge(a)}</span>`;
-                return `<div class="agy-acc-item ${isSel ? "selected" : ""}" data-email="${a.email}" style="${isBad ? 'opacity:0.65;' : ''}"><div class="agy-acc-item-left" style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;"><div class="agy-acc-avatar-sm">${(a.email || "G")[0].toUpperCase()}</div><div class="agy-acc-text-col" style="display:flex;flex-direction:column;min-width:0;flex:1;"><div style="display:flex;align-items:center;gap:4px;overflow:hidden;"><span class="agy-acc-email-text">${a.email.split("@")[0]}</span>${star}${tierTag}${statusTag}</div><span class="agy-acc-email-sub">${a.email}</span></div></div><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">${isSel ? '<span style="color:#3b82f6;font-size:12px;font-weight:bold;">✓</span>' : ''}<span class="agy-view-usage-link" data-email="${a.email}" title="View details and usage">›</span></div></div>`;
-            }).join("")}</div><div class="agy-acc-footer"><button class="agy-acc-btn-action" id="agy-acc-add">+ Add Account</button><button class="agy-acc-btn-action" id="agy-acc-ref">Refresh</button></div><div class="agy-usage-flyout" id="agy-flyout"></div></div>`);
+            (window.__antigravitySetHtml || ((e, s) => e.innerHTML = s))(pill, `<button class="agy-acc-pill-btn flex cursor-pointer items-center h-7 gap-1 rounded-full pl-2 pr-1 text-xs text-secondary-foreground select-none outline-none hover:bg-secondary transition-colors" type="button" id="agy-acc-btn" title="${active.email}"><span class="truncate max-w-[130px] font-medium">${handle}</span><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" class="shrink-0" aria-hidden="true"><path d="M480-357.85L253.85-584L296-626.15l184,184l184-184L706.15-584L480-357.85Z"/></svg></button><div class="agy-acc-dropdown" id="agy-acc-dd"><div class="agy-acc-header">Google Accounts</div><div class="agy-acc-list">${buildAccItemsHtml(state.accounts, active.email)}</div><div class="agy-acc-footer"><button class="agy-acc-btn-action" id="agy-acc-add">+ Add Account</button><button class="agy-acc-btn-action" id="agy-acc-ref">Refresh</button></div><div class="agy-usage-flyout" id="agy-flyout"></div></div>`);
             const btn = document.getElementById("agy-acc-btn"), dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout");
             if (btn && dd) btn.onclick = (e) => { e.stopPropagation(); if (!dd.classList.toggle("open")) return fly?.classList.remove("visible"); updateDdPos(); };
-            let hTimer = null;
+            let hTimer = null, dragEmail = null;
             if (fly) fly.onclick = async (e) => {
                 const cp = e.target.closest(".agy-flyout-copy-url");
                 if (cp) {
@@ -296,50 +315,148 @@
                     }
                 }
             };
-            pill.querySelectorAll(".agy-acc-item").forEach(item => {
-                const em = item.getAttribute("data-email");
-                const showFly = () => {
-                    if (hTimer) clearTimeout(hTimer);
-                    if (fly) fly.dataset.email = em || '';
-                    const a = state.accounts?.find(x => x.email === em);
-                    window.__antigravityShowFlyout?.(fly, a, dd, item);
-                    const emKey = (em || '').toLowerCase();
-                    if (emKey && (!lastAccRefresh[emKey] || Date.now() - lastAccRefresh[emKey] > 15000)) {
-                        void fetchState(true, true, em);
-                    }
-                };
-                item.onmouseenter = showFly; item.onmouseleave = () => { hTimer = setTimeout(() => fly?.classList.remove("visible"), 350); };
-                item.querySelector(".agy-view-usage-link")?.addEventListener("click", (e) => { e.stopPropagation(); if (hTimer) clearTimeout(hTimer); if (em) delete lastAccRefresh[em.toLowerCase()]; showFly(); });
-                item.onclick = async (e) => {
-                    if (e.target.closest(".agy-view-usage-link, .agy-usage-flyout")) return; e.stopPropagation();
-                    if (em) {
-                        let bindRes = null;
-                        const b = state.bindings?.[cascadeId];
-                        const curMod = (typeof b === "object" ? b?.model : null) || lastSavedModels[cascadeId] || '';
-                        try {
-                            const r = await fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId, email: em, model: curMod, active: true }) });
-                            bindRes = await r.json();
-                        } catch (_) {}
-                        if (bindRes && bindRes.skipped && bindRes.unhealthy) {
-                            toast(`⚠ ${em.split("@")[0]}: ${bindRes.reason || 'unhealthy'} (auto-routing kept)`);
-                            await fetchState();
-                        } else {
-                            try { if (window.antigravityMultiAccount) await Promise.race([window.antigravityMultiAccount.bindCascade?.(cascadeId, em), new Promise(r => setTimeout(r, 200))]); } catch (_) {}
-                            if (!state.bindings) state.bindings = {};
-                            state.bindings[cascadeId] = { email: em, model: curMod };
-                            state.active_default = em; state.bindings.__active_account = em;
-                            lastActiveEmail = em;
-                            window.dispatchEvent(new CustomEvent('antigravity:account-switched', { detail: { email: em, cascadeId } }));
-                            try { if (window.__antigravityRefreshModels) void window.__antigravityRefreshModels(); } catch (_) {}
-                            render(); toast(`✓ Switched chat to ${em.split("@")[0]}`);
-                            setTimeout(() => {
-                                void handleChatModelRestoration(cascadeId);
-                            }, 250);
+            const applyOrderUpdate = (nextAccounts) => {
+                state.accounts = nextAccounts;
+                const nextSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}`).join('|');
+                pill.dataset.renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${nextSig}`;
+                const listEl = dd?.querySelector(".agy-acc-list");
+                if (listEl) {
+                    (window.__antigravitySetHtml || ((e, s) => e.innerHTML = s))(listEl, buildAccItemsHtml(state.accounts, getActive()?.email));
+                    bindAccountItems();
+                }
+                void persistAccountOrder((state.accounts || []).map(a => a.email).filter(Boolean));
+            };
+            const bindAccountItems = () => {
+                pill.querySelectorAll(".agy-acc-item").forEach(item => {
+                    const em = item.getAttribute("data-email");
+                    const showFly = () => {
+                        if (hTimer) clearTimeout(hTimer);
+                        if (fly) fly.dataset.email = em || '';
+                        const a = state.accounts?.find(x => x.email === em);
+                        window.__antigravityShowFlyout?.(fly, a, dd, item);
+                        const emKey = (em || '').toLowerCase();
+                        if (emKey && (!lastAccRefresh[emKey] || Date.now() - lastAccRefresh[emKey] > 15000)) {
+                            void fetchState(true, true, em);
                         }
-                    }
-                    dd.classList.remove("open"); fly?.classList.remove("visible");
-                };
-            });
+                    };
+                    item.onmouseenter = () => { if (!dragEmail) showFly(); };
+                    item.onmouseleave = () => { hTimer = setTimeout(() => fly?.classList.remove("visible"), 350); };
+                    item.querySelector(".agy-view-usage-link")?.addEventListener("click", (e) => { e.stopPropagation(); if (hTimer) clearTimeout(hTimer); if (em) delete lastAccRefresh[em.toLowerCase()]; showFly(); });
+                    item.addEventListener("dragstart", (e) => { e.preventDefault(); e.stopPropagation(); });
+                    item.addEventListener("pointerdown", (e) => {
+                        if (e.button !== 0 || e.target.closest(".agy-view-usage-link, .agy-usage-flyout")) return;
+                        if ((state.accounts || []).length < 2) return;
+                        const onHandle = Boolean(e.target.closest(".agy-drag-handle"));
+                        const threshold = onHandle ? 2 : 5;
+                        const startY = e.clientY;
+                        let activeDrag = false;
+                        let targetEm = null;
+                        let insertAbove = true;
+                        const listEl = dd?.querySelector(".agy-acc-list");
+                        const clearDropMarks = () => {
+                            pill.querySelectorAll(".agy-acc-item").forEach(el => el.classList.remove("agy-dragging", "agy-drop-above", "agy-drop-below"));
+                            listEl?.classList.remove("agy-list-dragging");
+                        };
+                        const onMove = (mv) => {
+                            const dy = Math.abs(mv.clientY - startY);
+                            if (!activeDrag) {
+                                if (dy < threshold) return;
+                                activeDrag = true;
+                                dragEmail = em;
+                                fly?.classList.remove("visible");
+                                item.classList.add("agy-dragging");
+                                listEl?.classList.add("agy-list-dragging");
+                            }
+                            mv.preventDefault();
+                            mv.stopPropagation();
+                            const rows = Array.from(pill.querySelectorAll(".agy-acc-item"));
+                            targetEm = null;
+                            rows.forEach(el => el.classList.remove("agy-drop-above", "agy-drop-below"));
+                            for (const row of rows) {
+                                const r = row.getBoundingClientRect();
+                                if (mv.clientY >= r.top && mv.clientY <= r.bottom) {
+                                    const rowEm = row.getAttribute("data-email");
+                                    if (rowEm && rowEm.toLowerCase() !== em?.toLowerCase()) {
+                                        targetEm = rowEm;
+                                        insertAbove = (mv.clientY - r.top) < (r.height / 2);
+                                        row.classList.toggle("agy-drop-above", insertAbove);
+                                        row.classList.toggle("agy-drop-below", !insertAbove);
+                                    }
+                                    break;
+                                }
+                            }
+                        };
+                        const cleanup = () => {
+                            window.removeEventListener("pointermove", onMove, true);
+                            window.removeEventListener("pointerup", onUp, true);
+                            window.removeEventListener("pointercancel", onCancel, true);
+                        };
+                        const onCancel = () => {
+                            cleanup();
+                            if (activeDrag) lastDragEndTs = Date.now();
+                            dragEmail = null;
+                            clearDropMarks();
+                        };
+                        const onUp = (up) => {
+                            cleanup();
+                            const wasDrag = activeDrag;
+                            const dropTarget = targetEm;
+                            const dropAbove = insertAbove;
+                            const srcEm = dragEmail;
+                            dragEmail = null;
+                            clearDropMarks();
+                            if (!wasDrag) return;
+                            up.preventDefault();
+                            up.stopPropagation();
+                            lastDragEndTs = Date.now();
+                            if (!srcEm || !dropTarget || srcEm.toLowerCase() === dropTarget.toLowerCase()) return;
+                            const list = [...(state.accounts || [])];
+                            const fromIdx = list.findIndex(x => x.email?.toLowerCase() === srcEm.toLowerCase());
+                            if (fromIdx < 0) return;
+                            const [moved] = list.splice(fromIdx, 1);
+                            let toIdx = list.findIndex(x => x.email?.toLowerCase() === dropTarget.toLowerCase());
+                            if (toIdx < 0) toIdx = list.length;
+                            else if (!dropAbove) toIdx += 1;
+                            list.splice(toIdx, 0, moved);
+                            applyOrderUpdate(list);
+                        };
+                        window.addEventListener("pointermove", onMove, true);
+                        window.addEventListener("pointerup", onUp, true);
+                        window.addEventListener("pointercancel", onCancel, true);
+                    });
+                    item.onclick = async (e) => {
+                        if (Date.now() - lastDragEndTs < 250) { e.stopPropagation(); e.preventDefault(); return; }
+                        if (e.target.closest(".agy-view-usage-link, .agy-usage-flyout, .agy-drag-handle")) return; e.stopPropagation();
+                        if (em) {
+                            let bindRes = null;
+                            const b = state.bindings?.[cascadeId];
+                            const curMod = (typeof b === "object" ? b?.model : null) || lastSavedModels[cascadeId] || '';
+                            try {
+                                const r = await fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId, email: em, model: curMod, active: true }) });
+                                bindRes = await r.json();
+                            } catch (_) {}
+                            if (bindRes && bindRes.skipped && bindRes.unhealthy) {
+                                toast(`⚠ ${em.split("@")[0]}: ${bindRes.reason || 'unhealthy'} (auto-routing kept)`);
+                                await fetchState();
+                            } else {
+                                try { if (window.antigravityMultiAccount) await Promise.race([window.antigravityMultiAccount.bindCascade?.(cascadeId, em), new Promise(r => setTimeout(r, 200))]); } catch (_) {}
+                                if (!state.bindings) state.bindings = {};
+                                state.bindings[cascadeId] = { email: em, model: curMod };
+                                state.active_default = em; state.bindings.__active_account = em;
+                                lastActiveEmail = em;
+                                window.dispatchEvent(new CustomEvent('antigravity:account-switched', { detail: { email: em, cascadeId } }));
+                                try { if (window.__antigravityRefreshModels) void window.__antigravityRefreshModels(); } catch (_) {}
+                                render(); toast(`✓ Switched chat to ${em.split("@")[0]}`);
+                                setTimeout(() => {
+                                    void handleChatModelRestoration(cascadeId);
+                                }, 250);
+                            }
+                        }
+                        dd.classList.remove("open"); fly?.classList.remove("visible");
+                    };
+                });
+            };
+            bindAccountItems();
             if (fly) { fly.onmouseenter = () => { if (hTimer) clearTimeout(hTimer); }; fly.onmouseleave = () => { hTimer = setTimeout(() => fly?.classList.remove("visible"), 350); }; }
             document.getElementById("agy-acc-add")?.addEventListener("click", async (e) => {
                 e.stopPropagation();
@@ -403,6 +520,7 @@
     }, true);
     function scheduleRender() { if (!rTimer) rTimer = setTimeout(() => { rTimer = null; render(); }, 60); } window.__antigravityRenderSelector = scheduleRender;
     document.addEventListener("click", (e) => {
+        if (Date.now() - lastDragEndTs < 250) return;
         const dd = document.getElementById("agy-acc-dd"), pill = document.getElementById("antigravity-account-pill");
         if (dd && pill && !pill.contains(e.target)) { dd.classList.remove("open"); document.getElementById("agy-flyout")?.classList.remove("visible"); }
         const isNavClick = Boolean(e.target?.closest?.('[data-testid*="conversation"], [class*="sidebar"], [data-testid="new-conversation-button"], [aria-label*="New Chat" i], [title*="New Chat" i]'));

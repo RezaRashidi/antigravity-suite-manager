@@ -12,7 +12,7 @@ import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const CONFIG_FILE = path.join(os.homedir(), '.antigravity-rtl.json');
+const CONFIG_FILE = path.join(process.env.REAL_HOME || os.homedir(), '.antigravity-rtl.json');
 const SAFE_STR_RE = /^[\p{L}\p{N} ._-]{0,64}$/u;
 
 function sanitizeConfigPatch(obj) {

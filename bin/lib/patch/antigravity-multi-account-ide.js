@@ -149,6 +149,7 @@ function getInjectionScripts() {
             bindCascade: (c, e, m) => fetch('http://127.0.0.1:41999/api/multi-account/bind', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:c,email:e,model:m})}).then(r => r.json()),
             setActiveAccount: (e) => fetch('http://127.0.0.1:41999/api/multi-account/bind', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:'__default__',email:e,active:true})}).then(r => r.json()),
             setPrimary: (e) => fetch('http://127.0.0.1:41999/api/multi-account/set-primary', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
+            reorder: (o) => fetch('http://127.0.0.1:41999/api/multi-account/reorder', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order:o})}).then(r => r.json()),
             removeAccount: (e) => fetch('http://127.0.0.1:41999/api/multi-account/remove', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
             startLogin: () => fetch('http://127.0.0.1:41999/api/multi-account/login', {method:'POST'}).then(r => r.json())
         };
@@ -174,7 +175,7 @@ function getInjectionScripts() {
             const fontBase64 = fs.existsSync(fontPath) ? fs.readFileSync(fontPath).toString('base64') : '';
             let rtlCfg = { faFont: '', enFont: '', codeFont: '', lh: '1.6', fs: '16', fw: '', isRTL: true, forceRTL: false };
             try {
-                const cfgPath = path.join(os.homedir(), '.antigravity-rtl.json');
+                const cfgPath = path.join(process.env.REAL_HOME || os.homedir(), '.antigravity-rtl.json');
                 if (fs.existsSync(cfgPath)) {
                     const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
                     for (const k of ['faFont', 'enFont', 'codeFont', 'lh', 'fs', 'fw']) {
