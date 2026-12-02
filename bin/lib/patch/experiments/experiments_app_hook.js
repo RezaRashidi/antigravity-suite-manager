@@ -5,10 +5,21 @@
  * Attached inside dist/utils.js invokeWindowLoadUrl alongside rtl_app_hook.js.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { app, shell } = require('electron');
+
+const BLOCKED_OPEN_EXTS = new Set([
+    '.desktop', '.sh', '.bash', '.zsh', '.ksh', '.csh', '.fish', '.command',
+    '.appimage', '.exe', '.bat', '.cmd', '.com', '.msi', '.run', '.bin', '.elf', '.so', '.dll',
+]);
+const SAFE_OPEN_EXTS = new Set([
+    '.txt', '.md', '.markdown', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.ini', '.conf', '.cfg', '.env', '.log',
+    '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.go', '.rs', '.java', '.c', '.cc', '.cpp', '.h', '.hpp',
+    '.html', '.htm', '.css', '.scss', '.xml', '.svg', '.csv', '.tsv', '.sql', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.webm', '.mp3', '.wav',
+]);
 
 let _expRouter = null;
 try { _expRouter = require('../router/experiments.js'); } catch (_) {}
@@ -70,16 +81,37 @@ function getUiCode() {
     return cachedUiCode;
 }
 
+function isSafeOpenTarget(fp) {
+    try {
+        const st = fs.statSync(fp);
+        if (st.isDirectory()) return true;
+        if (!st.isFile()) return false;
+        const ext = path.extname(fp).toLowerCase();
+        if (BLOCKED_OPEN_EXTS.has(ext)) return false;
+        if (SAFE_OPEN_EXTS.has(ext)) return true;
+        // Avoid executing arbitrary chmod +x binaries with unknown/no extension via shell.openPath
+        if ((st.mode & 0o111) !== 0) return false;
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 function handleFileAction(rawJson) {
     try {
         const data = JSON.parse(rawJson);
         let fp = String(data?.filePath || '').trim();
-        if (!fp || fp.includes('\0')) return;
-        fp = fp.replace(/^file:\/\//i, '').replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
-        try { fp = decodeURIComponent(fp); } catch (_) {}
         if (!fp) return;
-        if (data.action === 'reveal') shell.showItemInFolder(fp);
-        else if (data.action === 'open') void shell.openPath(fp);
+        fp = fp.replace(/^file:\/\//i, '').replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
+        try { fp = decodeURIComponent(fp); } catch (_) { return; }
+        if (!fp || fp.includes('\0') || /[\r\n]/.test(fp)) return;
+        if (!path.isAbsolute(fp) || !fs.existsSync(fp)) return;
+        if (data.action === 'reveal') {
+            shell.showItemInFolder(fp);
+        } else if (data.action === 'open') {
+            if (isSafeOpenTarget(fp)) void shell.openPath(fp);
+            else shell.showItemInFolder(fp);
+        }
     } catch (_) {}
 }
 
@@ -87,15 +119,19 @@ module.exports = function attachAppExperimentsHook(win) {
     if (!win || !win.webContents || win._antigravitySuiteExperimentsAttached) return;
     win._antigravitySuiteExperimentsAttached = true;
     const bootFlags = getBootFlags();
+    const bridgeToken = crypto.randomBytes(16).toString('hex');
+    const savePrefix = `SAVE_EXPERIMENTS_CONFIG|${bridgeToken}|`;
+    const filePrefix = `SUITE_FILE_ACTION|${bridgeToken}|`;
+    const relaunchMsg = `SUITE_RELAUNCH_APP|${bridgeToken}`;
 
     win.webContents.on('console-message', (_event, ...args) => {
         const message = (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) ? args[0].message : args[1];
         if (typeof message !== 'string') return;
-        if (message.startsWith('SAVE_EXPERIMENTS_CONFIG|')) {
-            saveConfig(message.substring('SAVE_EXPERIMENTS_CONFIG|'.length));
-        } else if (message.startsWith('SUITE_FILE_ACTION|')) {
-            handleFileAction(message.substring('SUITE_FILE_ACTION|'.length));
-        } else if (message === 'SUITE_RELAUNCH_APP') {
+        if (message.startsWith(savePrefix)) {
+            saveConfig(message.substring(savePrefix.length));
+        } else if (message.startsWith(filePrefix)) {
+            handleFileAction(message.substring(filePrefix.length));
+        } else if (message === relaunchMsg) {
             try {
                 require('./relaunch_helper.js').scheduleCleanRelaunch(app);
             } catch (_) {
@@ -114,7 +150,7 @@ module.exports = function attachAppExperimentsHook(win) {
             const currentURL = typeof target.getURL === 'function' ? target.getURL() : (target.url || '');
             if (!currentURL || !/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+/i.test(currentURL)) return;
             const cfg = loadConfig();
-            const boot = `${getUiCode()}\n;\nif (window.__antigravityMountAppExperiments) { window.__antigravityMountAppExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe)}); }`;
+            const boot = `${getUiCode()}\n;\nif (window.__antigravityMountAppExperiments) { window.__antigravityMountAppExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe)}, ${JSON.stringify(bridgeToken)}); }`;
             if (typeof target.executeJavaScript === 'function') {
                 void target.executeJavaScript(boot).catch(() => {});
             }

@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Environment, configuration paths, colors, and logging helpers.
 
-CACHE_DIR="${ANTIGRAVITY_CACHE_DIR:-/tmp/antigravity-cache}"
 APP_INSTALL_DIR="${ANTIGRAVITY_APP_DIR:-}"
 IDE_INSTALL_DIR="${ANTIGRAVITY_IDE_DIR:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -18,6 +17,7 @@ if [ -z "${ANTIGRAVITY_TEST:-}" ] || [ -z "${REAL_HOME:-}" ]; then
     REAL_HOME="${REAL_HOME:-$HOME}"
 fi
 export REAL_USER REAL_HOME
+CACHE_DIR="${ANTIGRAVITY_CACHE_DIR:-${XDG_CACHE_HOME:-${REAL_HOME}/.cache}/antigravity-suite}"
 
 PATHS_CONF="${REAL_HOME}/.config/antigravity/paths.conf"
 [ -f "$PATHS_CONF" ] && source "$PATHS_CONF" 2>/dev/null || true
@@ -73,6 +73,7 @@ log_warn() { echo -e "${YELLOW}[WARN]${NC} $1" >&2; }
 log_err() { echo -e "${RED}[ERROR]${NC} $1" >&2; }
 
 mkdir -p "$LOCAL_BIN" "$LOCAL_APPS" "$LOCAL_ICONS" "$SHARED_CONV_DIR" "$SHARED_CONFIG_DIR" "$CACHE_DIR"
+chmod 700 "$CACHE_DIR" 2>/dev/null || true
 
 detect_ozone_platform() {
     if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then

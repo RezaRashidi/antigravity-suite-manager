@@ -2,12 +2,23 @@
  * Antigravity IDE Main-Process Experiment Flags Hook.
  * Prepended as `import './antigravity-experiments-main.js';` in resources/app/out/main.js.
  */
+import crypto from 'crypto';
 import { app, shell } from 'electron';
 import fs from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+
+const BLOCKED_OPEN_EXTS = new Set([
+    '.desktop', '.sh', '.bash', '.zsh', '.ksh', '.csh', '.fish', '.command',
+    '.appimage', '.exe', '.bat', '.cmd', '.com', '.msi', '.run', '.bin', '.elf', '.so', '.dll',
+]);
+const SAFE_OPEN_EXTS = new Set([
+    '.txt', '.md', '.markdown', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.ini', '.conf', '.cfg', '.env', '.log',
+    '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.go', '.rs', '.java', '.c', '.cc', '.cpp', '.h', '.hpp',
+    '.html', '.htm', '.css', '.scss', '.xml', '.svg', '.csv', '.tsv', '.sql', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.webm', '.mp3', '.wav',
+]);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,28 +61,53 @@ function getClientCode() {
     return cachedClient;
 }
 
+function isSafeOpenTarget(fp) {
+    try {
+        const st = fs.statSync(fp);
+        if (st.isDirectory()) return true;
+        if (!st.isFile()) return false;
+        const ext = path.extname(fp).toLowerCase();
+        if (BLOCKED_OPEN_EXTS.has(ext)) return false;
+        if (SAFE_OPEN_EXTS.has(ext)) return true;
+        if ((st.mode & 0o111) !== 0) return false;
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 function handleFileAction(rawJson) {
     try {
         const data = JSON.parse(rawJson);
         let fp = String(data?.filePath || '').trim();
-        if (!fp || fp.includes('\0')) return;
-        fp = fp.replace(/^file:\/\//i, '').replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
-        try { fp = decodeURIComponent(fp); } catch (_) {}
         if (!fp) return;
-        if (data.action === 'reveal') shell.showItemInFolder(fp);
-        else if (data.action === 'open') void shell.openPath(fp);
+        fp = fp.replace(/^file:\/\//i, '').replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?::\d+)?$/, '');
+        try { fp = decodeURIComponent(fp); } catch (_) { return; }
+        if (!fp || fp.includes('\0') || /[\r\n]/.test(fp)) return;
+        if (!path.isAbsolute(fp) || !fs.existsSync(fp)) return;
+        if (data.action === 'reveal') {
+            shell.showItemInFolder(fp);
+        } else if (data.action === 'open') {
+            if (isSafeOpenTarget(fp)) void shell.openPath(fp);
+            else shell.showItemInFolder(fp);
+        }
     } catch (_) {}
 }
 
 app.on('browser-window-created', (_event, win) => {
+    const bridgeToken = crypto.randomBytes(16).toString('hex');
+    const savePrefix = `SAVE_EXPERIMENTS_CONFIG|${bridgeToken}|`;
+    const filePrefix = `SUITE_FILE_ACTION|${bridgeToken}|`;
+    const relaunchMsg = `SUITE_RELAUNCH_IDE|${bridgeToken}`;
+
     win.webContents.on('console-message', (_e, ...args) => {
         const msg = (args.length === 1 && typeof args[0] === 'object' && args[0] !== null) ? args[0].message : args[1];
         if (typeof msg !== 'string') return;
-        if (msg.startsWith('SAVE_EXPERIMENTS_CONFIG|')) {
-            saveConfig(msg.substring('SAVE_EXPERIMENTS_CONFIG|'.length));
-        } else if (msg.startsWith('SUITE_FILE_ACTION|')) {
-            handleFileAction(msg.substring('SUITE_FILE_ACTION|'.length));
-        } else if (msg === 'SUITE_RELAUNCH_IDE') {
+        if (msg.startsWith(savePrefix)) {
+            saveConfig(msg.substring(savePrefix.length));
+        } else if (msg.startsWith(filePrefix)) {
+            handleFileAction(msg.substring(filePrefix.length));
+        } else if (msg === relaunchMsg) {
             try {
                 require('./experiments/relaunch_helper.js').scheduleCleanRelaunch(app);
             } catch (_) {
@@ -98,7 +134,7 @@ app.on('browser-window-created', (_event, win) => {
             const uiCode = getClientCode();
             if (!uiCode) return;
             const cfg = loadConfig();
-            const payload = `${uiCode}\n;\nif (window.__antigravityMountIdeExperiments) { window.__antigravityMountIdeExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe || isWebview)}); }`;
+            const payload = `${uiCode}\n;\nif (window.__antigravityMountIdeExperiments) { window.__antigravityMountIdeExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe || isWebview)}, ${JSON.stringify(bridgeToken)}); }`;
             if (typeof target.executeJavaScript === 'function') {
                 await target.executeJavaScript(payload);
             }

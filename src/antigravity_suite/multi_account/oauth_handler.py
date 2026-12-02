@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hmac
+import html
 import http.server
 import urllib.parse
 from typing import TYPE_CHECKING
@@ -46,6 +48,15 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         qs = urllib.parse.parse_qs(url.query)
         if "code" in qs:
+            expected_state = getattr(self.server, "expected_state", None)
+            if expected_state:
+                got_state = qs.get("state", [""])[0]
+                if not got_state or not hmac.compare_digest(got_state, expected_state):
+                    self.send_response(400)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(_FAIL_HTML.encode("utf-8"))
+                    return
             from antigravity_suite.multi_account.oauth_exchange import exchange_auth_code
             code = qs["code"][0]
             self.server.auth_code = code  # type: ignore
@@ -58,7 +69,7 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
-                self.wfile.write(_SUCCESS_HTML.format(email=rec.email).encode("utf-8"))
+                self.wfile.write(_SUCCESS_HTML.format(email=html.escape(rec.email)).encode("utf-8"))
             else:
                 self.send_response(500)
                 self.send_header("Content-Type", "text/html; charset=utf-8")

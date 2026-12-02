@@ -5,9 +5,9 @@ get_installed_version() {
     local name="$1"
     local target_dir="$2"
     if [ "$name" = "Antigravity-App" ]; then
-        python3 -c "
-import struct, json, os, re
-asar = os.path.join('${target_dir}', 'resources', 'app.asar')
+        python3 - "$target_dir" <<'PYEOF' 2>/dev/null || true
+import struct, json, os, re, sys
+asar = os.path.join(sys.argv[1], 'resources', 'app.asar')
 if os.path.isfile(asar):
     try:
         with open(asar, 'rb') as f:
@@ -20,21 +20,21 @@ if os.path.isfile(asar):
                 pkg = json.loads(raw)
                 if 'version' in pkg: print(pkg['version'])
             except Exception:
-                m = re.search(r'\"version\"\s*:\s*\"([^\"]+)\"', raw)
+                m = re.search(r'"version"\s*:\s*"([^"]+)"', raw)
                 if m: print(m.group(1))
     except Exception: pass
-" 2>/dev/null || true
+PYEOF
     elif [ "$name" = "Antigravity-IDE" ]; then
-        python3 -c "
-import json, os
-p = os.path.join('${target_dir}', 'resources', 'app', 'product.json')
+        python3 - "$target_dir" <<'PYEOF' 2>/dev/null || true
+import json, os, sys
+p = os.path.join(sys.argv[1], 'resources', 'app', 'product.json')
 if os.path.isfile(p):
     try:
         with open(p, 'r') as f:
             d = json.load(f)
             print(d.get('ideVersion') or d.get('version') or '')
     except Exception: pass
-" 2>/dev/null || true
+PYEOF
     fi
 }
 

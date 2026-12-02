@@ -3,7 +3,9 @@
 
 step_3_compile_resampler() {
     echo -e "\n${BLUE}[Step 3/8] $(get_step_name 3)...${NC}"
-    mkdir -p "$TARGET_BIN" "$TARGET_ICONS" "$TARGET_CONF" "/tmp/antigravity-cache"
+    local safe_cache="${CACHE_DIR:-${XDG_CACHE_HOME:-${REAL_HOME:-$HOME}/.cache}/antigravity-suite}"
+    mkdir -p "$TARGET_BIN" "$TARGET_ICONS" "$TARGET_CONF" "$safe_cache"
+    chmod 700 "$safe_cache" 2>/dev/null || true
     if [ -f "${SCRIPT_DIR}/src/scale_icon.c" ]; then
         gcc -O3 -Wall "${SCRIPT_DIR}/src/scale_icon.c" -lm -o "${TARGET_BIN}/scale_icon"
         chmod +x "${TARGET_BIN}/scale_icon"

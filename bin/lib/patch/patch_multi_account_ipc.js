@@ -14,10 +14,16 @@ function patchIpcAndPreload(distDir) {
             const router = require('./multi_account_router.js');
             let accounts = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
             if (!accounts || !accounts.length) accounts = Object.values(router.loadAllAccounts());
+            const safeAccounts = router.sanitizeAccountForClient ? accounts.map(router.sanitizeAccountForClient) : accounts;
             const bindings = router.getBindings();
-            return { accounts, bindings, active_default: router.getActiveAccountEmail ? router.getActiveAccountEmail() : bindings.__active_account, proxy_running: true };
+            return { accounts: safeAccounts, bindings, active_default: router.getActiveAccountEmail ? router.getActiveAccountEmail() : bindings.__active_account, proxy_running: true };
         } catch (_) {
-            try { const router = require('./multi_account_router.js'); return { accounts: Object.values(router.loadAllAccounts()), bindings: router.getBindings() }; } catch (e) { return { accounts: [], bindings: {} }; }
+            try {
+                const router = require('./multi_account_router.js');
+                const raw = Object.values(router.loadAllAccounts());
+                const safeAccounts = router.sanitizeAccountForClient ? raw.map(router.sanitizeAccountForClient) : raw;
+                return { accounts: safeAccounts, bindings: router.getBindings() };
+            } catch (e) { return { accounts: [], bindings: {} }; }
         }
     });
     electron_1.ipcMain.handle('multi-account:bind-cascade', async (_event, cascadeId, email, model) => {

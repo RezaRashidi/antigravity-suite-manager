@@ -34,13 +34,13 @@ prompt_select_version() {
     local lines=()
     while IFS= read -r line; do
         [ -n "$line" ] && lines+=("$line")
-    done < <(python3 "$resolver" list "$comp" "${CACHE_DIR:-/tmp/antigravity-cache}")
+    done < <(python3 "$resolver" list "$comp" "${CACHE_DIR:-${XDG_CACHE_HOME:-${REAL_HOME:-$HOME}/.cache}/antigravity-suite}")
 
     if [ ${#lines[@]} -eq 0 ]; then
         log_warn "No releases discovered from endpoints or cache."
         read -rp "Enter target version number or download URL: " manual_ver
         if [ -n "$manual_ver" ]; then
-            python3 "$resolver" resolve "$comp" "$manual_ver" "$curr_ver" "${CACHE_DIR:-/tmp/antigravity-cache}"
+            python3 "$resolver" resolve "$comp" "$manual_ver" "$curr_ver" "${CACHE_DIR:-${XDG_CACHE_HOME:-${REAL_HOME:-$HOME}/.cache}/antigravity-suite}"
             return 0
         fi
         return 1
@@ -73,7 +73,7 @@ prompt_select_version() {
         [cC])
             read -rp "Enter target version number or download URL: " manual_ver
             if [ -n "$manual_ver" ]; then
-                python3 "$resolver" resolve "$comp" "$manual_ver" "$curr_ver" "${CACHE_DIR:-/tmp/antigravity-cache}"
+                python3 "$resolver" resolve "$comp" "$manual_ver" "$curr_ver" "${CACHE_DIR:-${XDG_CACHE_HOME:-${REAL_HOME:-$HOME}/.cache}/antigravity-suite}"
                 return 0
             fi
             return 1
@@ -125,7 +125,7 @@ downgrade_app() {
     elif [ -z "$target_url" ]; then
         if [ -n "$resolver" ] && [ -f "$resolver" ]; then
             local resolved
-            resolved=$(python3 "$resolver" resolve "app" "$target_ver" "$current_installed" "${CACHE_DIR:-/tmp/antigravity-cache}" 2>/dev/null || true)
+            resolved=$(python3 "$resolver" resolve "app" "$target_ver" "$current_installed" "${CACHE_DIR:-${XDG_CACHE_HOME:-${REAL_HOME:-$HOME}/.cache}/antigravity-suite}" 2>/dev/null || true)
             if [ -n "$resolved" ]; then
                 IFS='|' read -r target_ver target_url <<< "$resolved"
             fi
@@ -207,7 +207,7 @@ downgrade_ide() {
     elif [ -z "$target_url" ]; then
         if [ -n "$resolver" ] && [ -f "$resolver" ]; then
             local resolved
-            resolved=$(python3 "$resolver" resolve "ide" "$target_ver" "$current_installed" "${CACHE_DIR:-/tmp/antigravity-cache}" 2>/dev/null || true)
+            resolved=$(python3 "$resolver" resolve "ide" "$target_ver" "$current_installed" "${CACHE_DIR:-${XDG_CACHE_HOME:-${REAL_HOME:-$HOME}/.cache}/antigravity-suite}" 2>/dev/null || true)
             if [ -n "$resolved" ]; then
                 IFS='|' read -r target_ver target_url <<< "$resolved"
             fi

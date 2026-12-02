@@ -3,6 +3,7 @@
  * Prepend-imported at the top of resources/app/out/main.js
  * Non-blocking async font discovery, async serialized config writes, zero log-file bloat.
  */
+import crypto from 'crypto';
 import { app } from 'electron';
 import fs from 'fs';
 import path from 'path';
@@ -175,12 +176,15 @@ function saveRtlConfig(rawJson) {
 }
 
 app.on('browser-window-created', (_event, win) => {
+    const bridgeToken = crypto.randomBytes(16).toString('hex');
+    const savePrefix = `SAVE_RTL_CONFIG|${bridgeToken}|`;
+
     win.webContents.on('console-message', (_e, ...args) => {
         const msg = (args.length === 1 && typeof args[0] === 'object' && args[0] !== null)
             ? args[0].message
             : args[1];
-        if (typeof msg === 'string' && msg.startsWith('SAVE_RTL_CONFIG|')) {
-            saveRtlConfig(msg.substring(16));
+        if (typeof msg === 'string' && msg.startsWith(savePrefix)) {
+            saveRtlConfig(msg.substring(savePrefix.length));
         }
     });
 
@@ -199,9 +203,10 @@ app.on('browser-window-created', (_event, win) => {
             const fontBase64 = getFontBase64();
             const rtlConfig = loadRtlConfig();
             const systemFonts = await getSystemFontsAsync();
-            const tplWithMode = (isSubframe || isWebview)
-                ? tpl.replace('__SYSTEM_FONTS__);', '__SYSTEM_FONTS__, true);')
-                : tpl;
+            const tplWithMode = tpl.replace(
+                '__SYSTEM_FONTS__);',
+                `__SYSTEM_FONTS__, ${Boolean(isSubframe || isWebview)}, ${JSON.stringify(bridgeToken)});`
+            );
             const clientCode = tplWithMode
                 .replaceAll('__FONT_BASE64__', fontBase64)
                 .replaceAll('__RTL_CONFIG__', () => JSON.stringify(rtlConfig))

@@ -32,7 +32,7 @@ def main() -> None:
     ide_url = sys.argv[5] if len(sys.argv) > 5 else ""
     targ_app_ver = sys.argv[6] if len(sys.argv) > 6 else ""
     targ_ide_ver = sys.argv[7] if len(sys.argv) > 7 else ""
-    cache_dir = sys.argv[8] if len(sys.argv) > 8 else "/tmp/antigravity-cache"
+    cache_dir = sys.argv[8] if len(sys.argv) > 8 else os.path.join(os.path.expanduser("~"), ".cache", "antigravity-suite")
     real_user = sys.argv[9] if len(sys.argv) > 9 else os.environ.get("USER", "user")
     acc1_theme = sys.argv[10] if len(sys.argv) > 10 else "black"
     acc2_theme = sys.argv[11] if len(sys.argv) > 11 else "black"

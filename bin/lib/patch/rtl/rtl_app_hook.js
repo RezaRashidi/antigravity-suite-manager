@@ -5,6 +5,7 @@
  */
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -178,13 +179,15 @@ void getSystemFontsAsync();
 module.exports = function attachAppRtlHook(win) {
     if (!win || !win.webContents || win._antigravitySuiteRtlAttached) return;
     win._antigravitySuiteRtlAttached = true;
+    const bridgeToken = crypto.randomBytes(16).toString('hex');
+    const savePrefix = `SAVE_RTL_CONFIG|${bridgeToken}|`;
 
     win.webContents.on('console-message', (_event, ...args) => {
         const message = (args.length === 1 && typeof args[0] === 'object' && args[0] !== null)
             ? args[0].message
             : args[1];
-        if (typeof message === 'string' && message.startsWith('SAVE_RTL_CONFIG|')) {
-            saveRtlConfig(message.substring(16));
+        if (typeof message === 'string' && message.startsWith(savePrefix)) {
+            saveRtlConfig(message.substring(savePrefix.length));
         }
     });
 
@@ -198,7 +201,7 @@ module.exports = function attachAppRtlHook(win) {
             const fontBase64 = getFontBase64();
             const rtlConfig = loadRtlConfig();
             const systemFonts = await getSystemFontsAsync();
-            const bootCode = `${getClientBundle()}\n;\nwindow.__AGY_RTL_FONTS__ = ${JSON.stringify(systemFonts)};\nif (window.__antigravityMountAppRtl) { window.__antigravityMountAppRtl(${JSON.stringify(fontBase64)}, ${JSON.stringify(rtlConfig)}, ${JSON.stringify(systemFonts)}, ${Boolean(isSubframe)}); }`;
+            const bootCode = `${getClientBundle()}\n;\nwindow.__AGY_RTL_FONTS__ = ${JSON.stringify(systemFonts)};\nif (window.__antigravityMountAppRtl) { window.__antigravityMountAppRtl(${JSON.stringify(fontBase64)}, ${JSON.stringify(rtlConfig)}, ${JSON.stringify(systemFonts)}, ${Boolean(isSubframe)}, ${JSON.stringify(bridgeToken)}); }`;
             if (typeof target.executeJavaScript === 'function') {
                 void target.executeJavaScript(bootCode).catch((err) => {
                     console.error('[Antigravity RTL] Inject error:', err && err.message ? err.message : String(err));

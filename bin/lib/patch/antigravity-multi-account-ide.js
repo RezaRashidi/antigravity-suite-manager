@@ -42,7 +42,7 @@ function relaxCsp(ses) {
                     const arr = Array.isArray(cspList) ? cspList : [cspList];
                     responseHeaders[key] = arr.map(csp => {
                         if (/connect-src/i.test(csp)) {
-                            return csp.replace(/connect-src\s+/i, "connect-src http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ");
+                            return csp.replace(/connect-src\s+/i, "connect-src http://127.0.0.1:41999 http://localhost:41999 ");
                         }
                         return csp;
                     });
@@ -88,7 +88,8 @@ function registerIpc() {
         const router = getRouter();
         if (!router) return;
         ipcMain.handle('multi-account:get-state', async () => {
-            const accounts = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
+            const raw = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
+            const accounts = router.sanitizeAccountForClient ? raw.map(router.sanitizeAccountForClient) : raw;
             return { accounts, bindings: router.getBindings(), active_default: router.getActiveAccountEmail?.() };
         });
         ipcMain.handle('multi-account:bind-cascade', async (_e, c, em, m) => {
@@ -102,6 +103,10 @@ function registerIpc() {
         });
         ipcMain.handle('multi-account:set-primary', async (_e, em) => {
             if (router.setPrimaryAccount) return router.setPrimaryAccount(em);
+            return false;
+        });
+        ipcMain.handle('multi-account:reorder', async (_e, order) => {
+            if (router.setAccountOrder && Array.isArray(order)) return router.setAccountOrder(order);
             return false;
         });
         ipcMain.handle('multi-account:remove-account', async (_e, em) => {
@@ -132,7 +137,8 @@ function getInjectionScripts() {
     let initialData = { accounts: [], bindings: {}, active_default: null };
     try {
         if (router) {
-            const accounts = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
+            const raw = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
+            const accounts = router.sanitizeAccountForClient ? raw.map(router.sanitizeAccountForClient) : raw;
             initialData = { accounts, bindings: router.getBindings(), active_default: router.getActiveAccountEmail?.() };
         }
     } catch (_) {}

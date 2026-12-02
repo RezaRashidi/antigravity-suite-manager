@@ -13,7 +13,7 @@ const {
     markModelUnsupported,
 } = require('./accounts.js');
 const { refreshGoogleToken } = require('./oauth.js');
-const { handleApiRequest, tryInterceptCommand } = require('./api.js');
+const { handleApiRequest, tryInterceptCommand, isOriginRequestBlocked } = require('./api.js');
 const { getProxyAgent, resetProxyAgent } = require('./proxy_agent.js');
 const { getAuthenticUserAgent } = require('./ua.js');
 const { getSubagentPolicy, isSubagent, trackInFlight, allocateAccountForSubagent, releaseSubagentLease } = require('./subagent_allocator.js');
@@ -22,6 +22,8 @@ const { mergeRpcExperimentsResponse } = require('./experiments.js');
 const { recordStreamStart, recordStreamUsageChunk, recordStreamEnd } = require('./usage_live.js');
 
 const DEFAULT_PORT = 41999;
+const MAX_API_BODY_BYTES = 1 * 1024 * 1024;
+const MAX_PROXY_BODY_BYTES = 64 * 1024 * 1024;
 const UPSTREAM_HOST = 'daily-cloudcode-pa.googleapis.com';
 const AICODE_UPSTREAM_HOST = 'aicode.googleapis.com';
 const MAX_FAILOVER_ATTEMPTS = 6;
@@ -184,13 +186,35 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
     const useProxyAgent = options.upstreamProtocol !== 'http:';
 
     const srv = http.createServer((req, res) => {
+        if (isOriginRequestBlocked(req)) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ error: 'Forbidden origin' }));
+        }
         if (req.url === '/healthz') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'ok', proxy: 'antigravity-multi-account-node' }));
         }
+        const isLocalApi = req.url && (req.url.startsWith('/api/multi-account') || req.url.startsWith('/api/experiments') || req.url.startsWith('/api/usage') || req.url === '/ui_bundle.js');
+        const maxBytes = isLocalApi ? MAX_API_BODY_BYTES : MAX_PROXY_BODY_BYTES;
         const chunks = [];
-        req.on('data', chunk => chunks.push(chunk));
+        let totalBytes = 0;
+        let aborted = false;
+        req.on('data', chunk => {
+            if (aborted) return;
+            totalBytes += chunk.length;
+            if (totalBytes > maxBytes) {
+                aborted = true;
+                if (!res.headersSent) {
+                    res.writeHead(413, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: 'Payload too large' }));
+                }
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
         req.on('end', async () => {
+          if (aborted) return;
           try {
             const body = Buffer.concat(chunks);
             const bodyStr = body.toString('utf8');
@@ -695,7 +719,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
     });
 
     srv.on('error', (err) => { if (err.code !== 'EADDRINUSE') console.error('[MultiAccountRouter] Error:', err.message); });
-    const host = options.host || process.env.ANTIGRAVITY_ROUTER_HOST || '0.0.0.0';
+    const host = options.host || process.env.ANTIGRAVITY_ROUTER_HOST || '127.0.0.1';
     srv.listen(port, host, () => logTraffic(`MultiAccountRouter started on ${host}:${port}`));
     if (!options.allowNewInstance) _server = srv;
     return srv;

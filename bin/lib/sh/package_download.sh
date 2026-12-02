@@ -40,8 +40,9 @@ get_or_download_package() {
     local cache_file="${CACHE_DIR}/${name}-${ver}.tar.gz"
 
     mkdir -p "$CACHE_DIR"
+    chmod 700 "$CACHE_DIR" 2>/dev/null || true
 
-    if [ "$USE_CACHE" = true ] && [ -f "$cache_file" ]; then
+    if [ "$USE_CACHE" = true ] && [ -f "$cache_file" ] && [ ! -L "$cache_file" ] && [ -O "$cache_file" ]; then
         log_info "Verifying cached archive: ${cache_file}..."
         if tar -tzf "$cache_file" >/dev/null 2>&1; then
             log_success "Cached package valid. Skipping download!"
@@ -51,18 +52,22 @@ get_or_download_package() {
             log_warn "Cached archive appears corrupt. Removing and re-downloading..."
             rm -f "$cache_file"
         fi
+    elif [ -L "$cache_file" ] || ([ -f "$cache_file" ] && [ ! -O "$cache_file" ]); then
+        log_warn "Ignoring untrusted cache file (symlink or wrong owner): ${cache_file}"
+        rm -f "$cache_file" 2>/dev/null || true
     fi
 
     log_info "Downloading ${name} (v${ver}) from: ${url}"
-    local tmp_download="${cache_file}.part"
-    rm -f "$tmp_download"
+    local tmp_download
+    tmp_download=$(mktemp "${CACHE_DIR}/${name}-${ver}.XXXXXX.part")
     curl -fL --progress-bar "$url" -o "$tmp_download"
     if [ ! -f "$tmp_download" ] || [ ! -s "$tmp_download" ]; then
         log_err "Download failed or package is empty for ${name} from ${url}"
         rm -f "$tmp_download"
         return 1
     fi
-    mv "$tmp_download" "$cache_file"
+    chmod 600 "$tmp_download" 2>/dev/null || true
+    mv -f "$tmp_download" "$cache_file"
 
     log_success "Package downloaded and saved to cache: ${cache_file}"
     echo "$cache_file"

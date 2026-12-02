@@ -26,7 +26,12 @@ def version_tuple(ver: str) -> List[Any]:
     return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", norm)]
 
 
-def get_releases(comp: str, cache_dir: str = "/tmp/antigravity-cache") -> List[Dict[str, Any]]:
+def _default_cache_dir() -> str:
+    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"), "antigravity-suite")
+
+
+def get_releases(comp: str, cache_dir: str | None = None) -> List[Dict[str, Any]]:
+    cache_dir = cache_dir or _default_cache_dir()
     comp = comp.lower().strip()
     releases: Dict[str, Dict[str, Any]] = {}
 
@@ -96,8 +101,9 @@ def resolve_release(
     comp: str,
     target: str,
     current_ver: Optional[str] = None,
-    cache_dir: str = "/tmp/antigravity-cache"
+    cache_dir: Optional[str] = None
 ) -> Tuple[str, str]:
+    cache_dir = cache_dir or _default_cache_dir()
     comp = comp.lower().strip()
     target = (target or "").strip()
     norm_cur = normalize_version(current_ver or "")
@@ -149,7 +155,7 @@ def main() -> None:
 
     if action == "list":
         comp = sys.argv[2] if len(sys.argv) > 2 else "app"
-        cache_dir = sys.argv[3] if len(sys.argv) > 3 else "/tmp/antigravity-cache"
+        cache_dir = sys.argv[3] if len(sys.argv) > 3 else _default_cache_dir()
         releases = get_releases(comp, cache_dir)
         for r in releases:
             cached_flag = "1" if r["cached"] else "0"
@@ -160,7 +166,7 @@ def main() -> None:
         comp = sys.argv[2] if len(sys.argv) > 2 else "app"
         target = sys.argv[3] if len(sys.argv) > 3 else ""
         current_ver = sys.argv[4] if len(sys.argv) > 4 else ""
-        cache_dir = sys.argv[5] if len(sys.argv) > 5 else "/tmp/antigravity-cache"
+        cache_dir = sys.argv[5] if len(sys.argv) > 5 else _default_cache_dir()
 
         ver, url = resolve_release(comp, target, current_ver, cache_dir)
         if not ver or not url:

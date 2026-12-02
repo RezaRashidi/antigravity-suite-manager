@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.server
+import secrets
 import urllib.parse
 import webbrowser
 from typing import Optional
@@ -30,6 +31,8 @@ def start_login_flow(open_browser: bool = True, timeout: int = 180) -> Optional[
     srv.timeout = timeout
     srv.auth_code = None  # type: ignore
     srv.account_record = None  # type: ignore
+    state = secrets.token_urlsafe(32)
+    srv.expected_state = state  # type: ignore
     try:
         port = srv.server_port
         redirect_uri = f"http://127.0.0.1:{port}/callback"
@@ -46,6 +49,7 @@ def start_login_flow(open_browser: bool = True, timeout: int = 180) -> Optional[
         params = {
             "client_id": cid, "redirect_uri": redirect_uri, "response_type": "code",
             "scope": scopes, "access_type": "offline", "prompt": "select_account consent",
+            "state": state,
         }
         url = f"https://accounts.google.com/o/oauth2/v2/auth?{urllib.parse.urlencode(params)}"
         if open_browser:

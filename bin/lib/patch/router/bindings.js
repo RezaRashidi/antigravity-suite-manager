@@ -12,14 +12,15 @@ let _activeAccountEmail = null;
 
 function ensureAccountsDir() {
     try {
-        if (!fs.existsSync(ACCOUNTS_DIR)) fs.mkdirSync(ACCOUNTS_DIR, { recursive: true });
+        if (!fs.existsSync(ACCOUNTS_DIR)) fs.mkdirSync(ACCOUNTS_DIR, { recursive: true, mode: 0o700 });
+        try { fs.chmodSync(ACCOUNTS_DIR, 0o700); } catch (_) {}
     } catch (_) {}
 }
 
 function logTraffic(message) {
     try {
         ensureAccountsDir();
-        fs.appendFileSync(TRAFFIC_LOG, `[${new Date().toISOString()}] ${message}\n`, 'utf8');
+        fs.appendFileSync(TRAFFIC_LOG, `[${new Date().toISOString()}] ${message}\n`, { encoding: 'utf8', mode: 0o600 });
     } catch (_) {}
 }
 
@@ -40,7 +41,8 @@ function setActiveAccount(email) {
     b.__active_account = email;
     try {
         const tmp = BINDINGS_FILE + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify(b, null, 2), 'utf8');
+        fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
+        try { fs.chmodSync(tmp, 0o600); } catch (_) {}
         fs.renameSync(tmp, BINDINGS_FILE);
         logTraffic(`[ACTIVE] Active account set to: ${email}`);
     } catch (_) {}
@@ -113,7 +115,8 @@ function setBinding(cascadeId, email = null, model = null) {
     }
     try {
         const tmp = BINDINGS_FILE + '.tmp';
-        fs.writeFileSync(tmp, JSON.stringify(b, null, 2), 'utf8');
+        fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
+        try { fs.chmodSync(tmp, 0o600); } catch (_) {}
         fs.renameSync(tmp, BINDINGS_FILE);
         logTraffic(`[BIND] Chat: ${cascadeId} bound to account: ${finalEmail}${finalModel ? ' | model: ' + finalModel : ''}`);
     } catch (e) {

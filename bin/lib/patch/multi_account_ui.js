@@ -113,28 +113,49 @@
         }
         await run;
     }
-    function buildTierBadge(a) {
-        if (!a) return '';
-        const isBad = a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
-        if (isBad) return '';
-        const tt = String(a.tier_type || a.tier || '');
-        if (tt === 'Paid Pro') return '<span class="agy-tier-badge-sm paid">PAID PRO</span>';
-        if (tt === 'Free Pro') return '<span class="agy-tier-badge-sm free">FREE PRO</span>';
-        if (tt === 'PRO' || tt === 'TEAMS_TIER_PRO') return '<span class="agy-tier-badge-sm free">PRO</span>';
-        if (tt === 'Free' || tt === 'FREE') return '<span class="agy-tier-badge-sm free">FREE</span>';
-        return '';
-    }
-    function buildStatusBadge(a) {
-        if (!a) return '';
-        const tip = String(a.license_message || a.refresh_error || '').replace(/"/g, '&quot;');
-        if (a.license_status === 'verify_required') return `<span style="font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;" title="${tip || 'Verification Required'}">VERIFY</span>`;
-        if (a.license_status === 'auth_failed') return `<span style="font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;" title="${tip || 'Logged Out / Session Expired'}">LOGGED OUT</span>`;
-        if (a.license_status === 'no_license') return `<span style="font-size:9px;color:#f59e0b;border:1px solid rgba(245,158,11,0.4);padding:0 4px;border-radius:3px;font-weight:600;" title="${tip || 'No License'}">NO LIC</span>`;
-        if (a.license_status === 'exhausted') return `<span style="font-size:9px;color:#f59e0b;border:1px solid rgba(245,158,11,0.4);padding:0 4px;border-radius:3px;font-weight:600;" title="${tip || 'Resource Exhausted'}">LIMIT</span>`;
-        if (a.license_status === 'refresh_failed' || a.license_status === 'network_error' || a.license_status === 'forbidden_transient' || a.refresh_error) {
-            return `<span style="font-size:9px;color:#f97316;border:1px solid rgba(249,115,22,0.4);padding:0 4px;border-radius:3px;font-weight:600;" title="${tip || 'Refresh Failed'}">ERR</span>`;
+    function uiEl(tag, opts, children) {
+        const node = document.createElement(tag);
+        if (opts) {
+            if (opts.id) node.id = opts.id;
+            if (opts.className) node.className = opts.className;
+            if (opts.style && node.style) node.style.cssText = opts.style;
+            if (opts.text !== undefined) node.textContent = String(opts.text);
+            if (opts.attrs && typeof node.setAttribute === 'function') {
+                for (const [k, v] of Object.entries(opts.attrs)) {
+                    if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+                }
+            }
         }
-        return '';
+        if (Array.isArray(children) && typeof node.appendChild === 'function') {
+            for (const c of children) {
+                if (c === null || c === undefined || c === false) continue;
+                node.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+            }
+        }
+        return node;
+    }
+    function buildTierBadgeEl(a) {
+        if (!a) return null;
+        const isBad = a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
+        if (isBad) return null;
+        const tt = String(a.tier_type || a.tier || '');
+        if (tt === 'Paid Pro') return uiEl('span', { className: 'agy-tier-badge-sm paid', text: 'PAID PRO' });
+        if (tt === 'Free Pro') return uiEl('span', { className: 'agy-tier-badge-sm free', text: 'FREE PRO' });
+        if (tt === 'PRO' || tt === 'TEAMS_TIER_PRO') return uiEl('span', { className: 'agy-tier-badge-sm free', text: 'PRO' });
+        if (tt === 'Free' || tt === 'FREE') return uiEl('span', { className: 'agy-tier-badge-sm free', text: 'FREE' });
+        return null;
+    }
+    function buildStatusBadgeEl(a) {
+        if (!a) return null;
+        const tip = String(a.license_message || a.refresh_error || '');
+        if (a.license_status === 'verify_required') return uiEl('span', { style: 'font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'VERIFY', attrs: { title: tip || 'Verification Required' } });
+        if (a.license_status === 'auth_failed') return uiEl('span', { style: 'font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'LOGGED OUT', attrs: { title: tip || 'Logged Out / Session Expired' } });
+        if (a.license_status === 'no_license') return uiEl('span', { style: 'font-size:9px;color:#f59e0b;border:1px solid rgba(245,158,11,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'NO LIC', attrs: { title: tip || 'No License' } });
+        if (a.license_status === 'exhausted') return uiEl('span', { style: 'font-size:9px;color:#f59e0b;border:1px solid rgba(245,158,11,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'LIMIT', attrs: { title: tip || 'Resource Exhausted' } });
+        if (a.license_status === 'refresh_failed' || a.license_status === 'network_error' || a.license_status === 'forbidden_transient' || a.refresh_error) {
+            return uiEl('span', { style: 'font-size:9px;color:#f97316;border:1px solid rgba(249,115,22,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'ERR', attrs: { title: tip || 'Refresh Failed' } });
+        }
+        return null;
     }
     function updateOpenDropdownUI() {
         try {
@@ -142,20 +163,27 @@
             const dd = document.getElementById("agy-acc-dd");
             const fly = document.getElementById("agy-flyout");
             if (!pill || !dd || !dd.classList.contains("open")) return;
-            const setH = window.__antigravitySetHtml || ((e, s) => e.innerHTML = s);
             pill.querySelectorAll(".agy-acc-item").forEach(item => {
                 const em = item.getAttribute("data-email");
                 const a = state.accounts?.find(x => x.email?.toLowerCase() === em?.toLowerCase());
                 if (!a) return;
                 const badgeSlot = item.querySelector(".agy-tier-slot");
-                if (badgeSlot) {
-                    const nextHtml = buildTierBadge(a);
-                    if (badgeSlot.innerHTML !== nextHtml) setH(badgeSlot, nextHtml);
+                if (badgeSlot && typeof badgeSlot.replaceChildren === 'function') {
+                    const bEl = buildTierBadgeEl(a);
+                    const nextKey = bEl ? `${bEl.className}:${bEl.textContent}` : '';
+                    if (badgeSlot.dataset.sig !== nextKey) {
+                        badgeSlot.dataset.sig = nextKey;
+                        badgeSlot.replaceChildren(...(bEl ? [bEl] : []));
+                    }
                 }
                 const statusSlot = item.querySelector(".agy-status-slot");
-                if (statusSlot) {
-                    const nextSt = buildStatusBadge(a);
-                    if (statusSlot.innerHTML !== nextSt) setH(statusSlot, nextSt);
+                if (statusSlot && typeof statusSlot.replaceChildren === 'function') {
+                    const sEl = buildStatusBadgeEl(a);
+                    const nextSt = sEl ? `${sEl.textContent}:${sEl.getAttribute('title') || ''}` : '';
+                    if (statusSlot.dataset.sig !== nextSt) {
+                        statusSlot.dataset.sig = nextSt;
+                        statusSlot.replaceChildren(...(sEl ? [sEl] : []));
+                    }
                 }
             });
             if (fly && fly.classList.contains("visible") && fly.dataset.email) {
@@ -186,16 +214,53 @@
         dd.style.top = b.top < 260 ? (b.bottom + 6) + "px" : "auto";
         dd.style.left = w ? "auto" : b.left + "px"; dd.style.right = w ? (window.innerWidth - b.right) + "px" : "auto";
     }
-    function buildAccItemsHtml(accounts, activeEmail) {
+    function buildAccItemNodes(accounts, activeEmail) {
         const list = accounts || [];
         return list.map((a) => {
-            const isSel = a.email?.toLowerCase() === activeEmail?.toLowerCase(), isPrim = !!a.is_primary;
-            const isBad = a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
-            const statusTag = `<span class="agy-status-slot">${buildStatusBadge(a)}</span>`;
-            const star = isPrim ? '<span style="color:#eab308;font-size:11px;" title="Primary Account">★</span>' : '';
-            const tierTag = `<span class="agy-tier-slot">${buildTierBadge(a)}</span>`;
-            return `<div class="agy-acc-item ${isSel ? "selected" : ""}" data-email="${a.email}" style="${isBad ? 'opacity:0.65;' : ''}"><div class="agy-acc-item-left" style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;"><span class="agy-drag-handle" title="Drag to reorder">⋮⋮</span><div class="agy-acc-avatar-sm">${(a.email || "G")[0].toUpperCase()}</div><div class="agy-acc-text-col" style="display:flex;flex-direction:column;min-width:0;flex:1;"><div style="display:flex;align-items:center;gap:4px;overflow:hidden;"><span class="agy-acc-email-text">${a.email.split("@")[0]}</span>${star}${tierTag}${statusTag}</div><span class="agy-acc-email-sub">${a.email}</span></div></div><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">${isSel ? '<span style="color:#3b82f6;font-size:12px;font-weight:bold;">✓</span>' : ''}<span class="agy-view-usage-link" data-email="${a.email}" title="View details and usage">›</span></div></div>`;
-        }).join("");
+            const em = String(a?.email || '');
+            const isSel = em.toLowerCase() === String(activeEmail || '').toLowerCase();
+            const isPrim = !!a?.is_primary;
+            const isBad = a?.license_status === 'verify_required' || a?.license_status === 'no_license' || a?.license_status === 'auth_failed';
+            const tierEl = buildTierBadgeEl(a);
+            const statusEl = buildStatusBadgeEl(a);
+            return uiEl('div', {
+                className: `agy-acc-item ${isSel ? 'selected' : ''}`,
+                style: isBad ? 'opacity:0.65;' : '',
+                attrs: { 'data-email': em },
+            }, [
+                uiEl('div', { className: 'agy-acc-item-left', style: 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;' }, [
+                    uiEl('span', { className: 'agy-drag-handle', text: '⋮⋮', attrs: { title: 'Drag to reorder' } }),
+                    uiEl('div', { className: 'agy-acc-avatar-sm', text: (em || 'G')[0].toUpperCase() }),
+                    uiEl('div', { className: 'agy-acc-text-col', style: 'display:flex;flex-direction:column;min-width:0;flex:1;' }, [
+                        uiEl('div', { style: 'display:flex;align-items:center;gap:4px;overflow:hidden;' }, [
+                            uiEl('span', { className: 'agy-acc-email-text', text: em.split('@')[0] }),
+                            isPrim ? uiEl('span', { style: 'color:#eab308;font-size:11px;', text: '★', attrs: { title: 'Primary Account' } }) : null,
+                            uiEl('span', { className: 'agy-tier-slot' }, tierEl ? [tierEl] : []),
+                            uiEl('span', { className: 'agy-status-slot' }, statusEl ? [statusEl] : []),
+                        ]),
+                        uiEl('span', { className: 'agy-acc-email-sub', text: em }),
+                    ]),
+                ]),
+                uiEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-shrink:0;' }, [
+                    isSel ? uiEl('span', { style: 'color:#3b82f6;font-size:12px;font-weight:bold;', text: '✓' }) : null,
+                    uiEl('span', { className: 'agy-view-usage-link', text: '›', attrs: { 'data-email': em, title: 'View details and usage' } }),
+                ]),
+            ]);
+        });
+    }
+    function buildChevronSvg() {
+        if (typeof document.createElementNS !== 'function') return null;
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '14');
+        svg.setAttribute('height', '14');
+        svg.setAttribute('viewBox', '0 -960 960 960');
+        svg.setAttribute('fill', 'currentColor');
+        svg.setAttribute('class', 'shrink-0');
+        svg.setAttribute('aria-hidden', 'true');
+        const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        p.setAttribute('d', 'M480-357.85L253.85-584L296-626.15l184,184l184-184L706.15-584L480-357.85Z');
+        svg.appendChild(p);
+        return svg;
     }
     async function persistAccountOrder(emails) {
         try {
@@ -274,9 +339,28 @@
             if (ddOld?.classList.contains("open") && pill.dataset.email === active.email && pill.dataset.cid === cascadeId) return;
             const accountsSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}`).join('|');
             const renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${accountsSig}`;
-            if (pill.dataset.renderSig === renderSig && pill.innerHTML) return;
-            pill.dataset.email = active.email; pill.dataset.cid = cascadeId; pill.dataset.renderSig = renderSig;
-            (window.__antigravitySetHtml || ((e, s) => e.innerHTML = s))(pill, `<button class="agy-acc-pill-btn flex cursor-pointer items-center h-7 gap-1 rounded-full pl-2 pr-1 text-xs text-secondary-foreground select-none outline-none hover:bg-secondary transition-colors" type="button" id="agy-acc-btn" title="${active.email}"><span class="truncate max-w-[130px] font-medium">${handle}</span><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 -960 960 960" fill="currentColor" class="shrink-0" aria-hidden="true"><path d="M480-357.85L253.85-584L296-626.15l184,184l184-184L706.15-584L480-357.85Z"/></svg></button><div class="agy-acc-dropdown" id="agy-acc-dd"><div class="agy-acc-header">Google Accounts</div><div class="agy-acc-list">${buildAccItemsHtml(state.accounts, active.email)}</div><div class="agy-acc-footer"><button class="agy-acc-btn-action" id="agy-acc-add">+ Add Account</button><button class="agy-acc-btn-action" id="agy-acc-ref">Refresh</button></div><div class="agy-usage-flyout" id="agy-flyout"></div></div>`);
+            if (pill.dataset.renderSig === renderSig && (pill.childElementCount > 0 || pill.dataset.rendered === '1')) return;
+            pill.dataset.email = active.email; pill.dataset.cid = cascadeId; pill.dataset.renderSig = renderSig; pill.dataset.rendered = '1';
+            if (typeof pill.replaceChildren === 'function') {
+                const btnEl = uiEl('button', {
+                    id: 'agy-acc-btn',
+                    className: 'agy-acc-pill-btn flex cursor-pointer items-center h-7 gap-1 rounded-full pl-2 pr-1 text-xs text-secondary-foreground select-none outline-none hover:bg-secondary transition-colors',
+                    attrs: { type: 'button', title: active.email || 'Account' },
+                }, [
+                    uiEl('span', { className: 'truncate max-w-[130px] font-medium', text: handle }),
+                    buildChevronSvg(),
+                ]);
+                const ddEl = uiEl('div', { id: 'agy-acc-dd', className: 'agy-acc-dropdown' }, [
+                    uiEl('div', { className: 'agy-acc-header', text: 'Google Accounts' }),
+                    uiEl('div', { className: 'agy-acc-list' }, buildAccItemNodes(state.accounts, active.email)),
+                    uiEl('div', { className: 'agy-acc-footer' }, [
+                        uiEl('button', { id: 'agy-acc-add', className: 'agy-acc-btn-action', text: '+ Add Account', attrs: { type: 'button' } }),
+                        uiEl('button', { id: 'agy-acc-ref', className: 'agy-acc-btn-action', text: 'Refresh', attrs: { type: 'button' } }),
+                    ]),
+                    uiEl('div', { id: 'agy-flyout', className: 'agy-usage-flyout' }),
+                ]);
+                pill.replaceChildren(btnEl, ddEl);
+            }
             const btn = document.getElementById("agy-acc-btn"), dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout");
             if (btn && dd) btn.onclick = (e) => { e.stopPropagation(); if (!dd.classList.toggle("open")) return fly?.classList.remove("visible"); updateDdPos(); };
             let hTimer = null, dragEmail = null;
@@ -294,7 +378,7 @@
                 if (vl) {
                     e.stopPropagation();
                     const u = vl.getAttribute("data-url") || vl.getAttribute("href");
-                    if (u) { try { window.open(u, "_blank", "noopener,noreferrer"); } catch (_) {} }
+                    if (u && /^https:\/\//i.test(u)) { try { window.open(u, "_blank", "noopener,noreferrer"); } catch (_) {} }
                     return;
                 }
                 const lb = e.target.closest(".agy-flyout-logout-btn");
@@ -320,8 +404,8 @@
                 const nextSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}`).join('|');
                 pill.dataset.renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${nextSig}`;
                 const listEl = dd?.querySelector(".agy-acc-list");
-                if (listEl) {
-                    (window.__antigravitySetHtml || ((e, s) => e.innerHTML = s))(listEl, buildAccItemsHtml(state.accounts, getActive()?.email));
+                if (listEl && typeof listEl.replaceChildren === 'function') {
+                    listEl.replaceChildren(...buildAccItemNodes(state.accounts, getActive()?.email));
                     bindAccountItems();
                 }
                 void persistAccountOrder((state.accounts || []).map(a => a.email).filter(Boolean));

@@ -5,9 +5,10 @@
 (function (root) {
     'use strict';
 
-    function mountIdeExperiments(catalog, initialPayload, bootFlags, headless) {
+    function mountIdeExperiments(catalog, initialPayload, bootFlags, headless, bridgeToken) {
         if (window.__ANTIGRAVITY_SUITE_IDE_EXPERIMENTS_LOADED__) return;
         window.__ANTIGRAVITY_SUITE_IDE_EXPERIMENTS_LOADED__ = true;
+        const _tok = typeof bridgeToken === 'string' ? bridgeToken : '';
 
         const LIST = Array.isArray(catalog) ? catalog : [];
         const WIDTH_CSS = { default: '56rem', wide: '80rem', full: 'none' };
@@ -81,7 +82,7 @@
             const flush = () => {
                 saveTimer = null;
                 const payload = { flags: state.flags, config: state.config, uiSeen: state.uiSeen };
-                try { console.log('SAVE_EXPERIMENTS_CONFIG|' + JSON.stringify(payload)); } catch (_) {}
+                try { if (_tok) console.log('SAVE_EXPERIMENTS_CONFIG|' + _tok + '|' + JSON.stringify(payload)); } catch (_) {}
                 try {
                     fetch('http://127.0.0.1:41999/api/experiments', {
                         method: 'POST',
@@ -97,14 +98,17 @@
 
         function triggerRestart() {
             saveConfig(true);
-            try { console.log('SUITE_RELAUNCH_IDE'); } catch (_) {}
+            try { if (_tok) console.log('SUITE_RELAUNCH_IDE|' + _tok); } catch (_) {}
         }
 
         syncLocalStorage();
         applyArtifactWidthStyle();
         if (feat) {
             feat.applyCompactLayout(Boolean(state.flags['enable-compact-layout']));
-            feat.mountFileContextMenu(() => state.flags['enable-file-context-menu'] !== false);
+            feat.mountFileContextMenu(
+                () => state.flags['enable-file-context-menu'] !== false,
+                (action, filePath) => { if (_tok) console.log('SUITE_FILE_ACTION|' + _tok + '|' + JSON.stringify({ action, filePath })); }
+            );
             feat.mountFullTextSearch(() => state.flags['enable-fulltext-search'] !== false);
             feat.mountSpeedTelemetry(() => state.flags['enable-speed-telemetry'] !== false);
         }

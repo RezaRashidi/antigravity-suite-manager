@@ -28,15 +28,19 @@ check_and_prep_ide_ls() {
     log_info "Attempting automatic recovery of language_server_linux_x64 from archives..."
 
     local recovered=0 cand_archives=()
-    [ -d "${CACHE_DIR:-/tmp/antigravity-cache}" ] && while IFS= read -r f; do [ -n "$f" ] && cand_archives+=("$f"); done < <(find "${CACHE_DIR:-/tmp/antigravity-cache}" -type f \( -name "*Antigravity-IDE*.tar.gz" -o -name "*antigravity*.tar.gz" \) 2>/dev/null || true)
-    while IFS= read -r f; do [ -n "$f" ] && cand_archives+=("$f"); done < <(find /tmp -maxdepth 2 -type f -name "*Antigravity-IDE*.tar.gz" 2>/dev/null || true)
+    local safe_cache="${CACHE_DIR:-${XDG_CACHE_HOME:-${REAL_HOME:-$HOME}/.cache}/antigravity-suite}"
+    if [ -d "$safe_cache" ] && [ ! -L "$safe_cache" ] && [ -O "$safe_cache" ]; then
+        while IFS= read -r f; do
+            [ -n "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] && cand_archives+=("$f")
+        done < <(find "$safe_cache" -type f \( -name "*Antigravity-IDE*.tar.gz" -o -name "*antigravity*.tar.gz" \) 2>/dev/null || true)
+    fi
 
     for arch in "${cand_archives[@]}"; do
-        if [ -f "$arch" ]; then
+        if [ -f "$arch" ] && [ ! -L "$arch" ] && [ -O "$arch" ]; then
             local in_arch; in_arch=$(tar -ztf "$arch" 2>/dev/null | grep -m1 "bin/language_server_linux_x64$" || true)
             if [ -n "$in_arch" ]; then
                 log_info "Extracting language_server_linux_x64 from ${arch}..."
-                local tmp_rec; tmp_rec=$(mktemp -d /tmp/ls_recover_XXXXXX)
+                local tmp_rec; tmp_rec=$(mktemp -d "${safe_cache}/ls_recover_XXXXXX")
                 if tar -zxf "$arch" -C "$tmp_rec" "$in_arch" 2>/dev/null; then
                     if [ -f "${tmp_rec}/${in_arch}" ]; then
                         cp -f "${tmp_rec}/${in_arch}" "$ls_bin"

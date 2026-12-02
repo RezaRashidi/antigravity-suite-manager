@@ -260,10 +260,11 @@
         }
     }
 
-    function mountFileContextMenu(isEnabledFn) {
+    function mountFileContextMenu(isEnabledFn, sendFileActionFn) {
         if (window.__SUITE_FILE_MENU_MOUNTED__) return;
         window.__SUITE_FILE_MENU_MOUNTED__ = true;
         let menuNode = null;
+        const dispatchAction = typeof sendFileActionFn === 'function' ? sendFileActionFn : null;
         function closeMenu() {
             if (menuNode) { menuNode.remove(); menuNode = null; }
         }
@@ -290,8 +291,8 @@
                 { label: `Attach to Chat (@${info.cleanPath.split('/').pop()}${info.lineAnchor})`, fn: () => insertTextIntoComposer('@' + info.fullRef) },
                 { label: 'Copy Path', fn: () => navigator.clipboard?.writeText(info.cleanPath) },
                 info.lineAnchor ? { label: `Copy Path (${info.lineAnchor})`, fn: () => navigator.clipboard?.writeText(info.fullRef) } : null,
-                { label: 'Reveal in Folder', fn: () => console.log('SUITE_FILE_ACTION|' + JSON.stringify({ action: 'reveal', filePath: info.cleanPath })) },
-                { label: 'Open Externally', fn: () => console.log('SUITE_FILE_ACTION|' + JSON.stringify({ action: 'open', filePath: info.cleanPath })) },
+                dispatchAction ? { label: 'Reveal in Folder', fn: () => dispatchAction('reveal', info.cleanPath) } : null,
+                dispatchAction ? { label: 'Open Externally', fn: () => dispatchAction('open', info.cleanPath) } : null,
             ].filter(Boolean);
 
             for (const it of items) {

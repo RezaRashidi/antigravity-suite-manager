@@ -11,9 +11,9 @@ get_ide_installed_version() {
         done
     fi
     [ -z "$target_ide" ] && return 1
-    python3 -c "
-import json, os
-target = '${target_ide}'
+    python3 - "$target_ide" <<'PYEOF' 2>/dev/null || true
+import json, os, sys
+target = sys.argv[1]
 v = None
 prod = os.path.join(target, 'resources', 'app', 'product.json')
 if os.path.isfile(prod):
@@ -31,7 +31,7 @@ if not v:
                 v = d.get('version')
         except Exception: pass
 print(v or '')
-" 2>/dev/null || true
+PYEOF
 }
 
 check_ide_min_version() {
@@ -59,14 +59,15 @@ check_ide_min_version() {
     fi
 
     local is_ge
-    is_ge=$(python3 -c "
+    is_ge=$(python3 - "$ide_ver" "$min_ver" <<'PYEOF' 2>/dev/null && echo "yes" || echo "no"
 import re, sys
 def parse(s):
     nums = [int(x) for x in re.findall(r'\d+', str(s))]
     while len(nums) < 3: nums.append(0)
     return tuple(nums)
-sys.exit(0 if parse('${ide_ver}') >= parse('${min_ver}') else 1)
-" 2>/dev/null && echo "yes" || echo "no")
+sys.exit(0 if parse(sys.argv[1]) >= parse(sys.argv[2]) else 1)
+PYEOF
+)
 
     if [ "$is_ge" != "yes" ]; then
         log_err "Antigravity IDE v${min_ver}+ is required for patching (detected: v${ide_ver} at ${target_ide})."

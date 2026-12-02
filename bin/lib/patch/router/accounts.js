@@ -103,10 +103,31 @@ function accountSupportsModel(acc, modelName, accountsMap = null, parentAcc = nu
     return true;
 }
 
+function isValidEmailIdentifier(email) {
+    if (!email || typeof email !== 'string') return false;
+    const trimmed = email.trim();
+    if (!trimmed || trimmed.length > 254) return false;
+    if (trimmed.includes('..') || trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0')) return false;
+    return /^[^/\\\0\s@]+@[^/\\\0\s@]+$/.test(trimmed);
+}
+
+function sanitizeAccountForClient(acc) {
+    if (!acc || typeof acc !== 'object') return acc;
+    const out = { ...acc };
+    delete out.token;
+    delete out.access_token;
+    delete out.refresh_token;
+    delete out.id_token;
+    delete out.client_secret;
+    delete out.oauth_token;
+    return out;
+}
+
 function writeJsonAtomic(filePath, dataObj) {
     ensureAccountsDir();
     const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-    fs.writeFileSync(tmp, JSON.stringify(dataObj, null, 2), 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(dataObj, null, 2), { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch (_) {}
     fs.renameSync(tmp, filePath);
 }
 
@@ -160,14 +181,18 @@ function classifyHttpError(statusCode, bodyStr = '') {
 }
 
 function findAccountJsonPath(email) {
-    if (!email) return null;
+    if (!isValidEmailIdentifier(email)) return null;
     ensureAccountsDir();
-    const direct = path.join(ACCOUNTS_DIR, `${email}.json`);
-    if (fs.existsSync(direct)) return direct;
+    const baseDir = path.resolve(ACCOUNTS_DIR);
+    const direct = path.resolve(ACCOUNTS_DIR, `${email}.json`);
+    if (direct.startsWith(baseDir + path.sep) && fs.existsSync(direct)) return direct;
     try {
         const lower = `${email.toLowerCase()}.json`;
         for (const f of fs.readdirSync(ACCOUNTS_DIR)) {
-            if (f.toLowerCase() === lower) return path.join(ACCOUNTS_DIR, f);
+            if (f.toLowerCase() === lower) {
+                const candidate = path.resolve(ACCOUNTS_DIR, f);
+                if (candidate.startsWith(baseDir + path.sep)) return candidate;
+            }
         }
     } catch (_) {}
     return null;
@@ -551,8 +576,10 @@ function setPrimaryAccount(email) {
         for (const dName of ['.gemini', '.gemide']) {
             const pDir = path.join(testHome, dName);
             try {
-                fs.mkdirSync(pDir, { recursive: true });
-                fs.writeFileSync(path.join(pDir, 'jetski-standalone-oauth-token'), JSON.stringify(tokenData, null, 2), 'utf8');
+                fs.mkdirSync(pDir, { recursive: true, mode: 0o700 });
+                const tf = path.join(pDir, 'jetski-standalone-oauth-token');
+                fs.writeFileSync(tf, JSON.stringify(tokenData, null, 2), { encoding: 'utf8', mode: 0o600 });
+                try { fs.chmodSync(tf, 0o600); } catch (_) {}
             } catch (_) {}
         }
     } else {
@@ -571,7 +598,9 @@ function setPrimaryAccount(email) {
         for (const pDir of pDirs) {
             if (fs.existsSync(pDir)) {
                 try {
-                    fs.writeFileSync(path.join(pDir, 'jetski-standalone-oauth-token'), JSON.stringify(tokenData, null, 2), 'utf8');
+                    const tf = path.join(pDir, 'jetski-standalone-oauth-token');
+                    fs.writeFileSync(tf, JSON.stringify(tokenData, null, 2), { encoding: 'utf8', mode: 0o600 });
+                    try { fs.chmodSync(tf, 0o600); } catch (_) {}
                 } catch (_) {}
             }
         }
@@ -606,6 +635,8 @@ function markAccountBypassed(email, isBypassed = true) {
 }
 
 module.exports = {
+    isValidEmailIdentifier,
+    sanitizeAccountForClient,
     writeJsonAtomic,
     findPrimaryTokenFiles,
     loadAllAccounts,

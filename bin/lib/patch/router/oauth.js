@@ -220,10 +220,17 @@ async function refreshGoogleToken(account, forceRefresh = false) {
             }
             if (account.email) {
                 try {
-                    const fp = path.join(ACCOUNTS_DIR, `${account.email}.json`);
-                    const tmp = `${fp}.tmp.${process.pid}.${Date.now()}`;
-                    fs.writeFileSync(tmp, JSON.stringify(account, null, 2), 'utf8');
-                    fs.renameSync(tmp, fp);
+                    const { isValidEmailIdentifier } = require('./accounts.js');
+                    if (isValidEmailIdentifier(account.email)) {
+                        const baseDir = path.resolve(ACCOUNTS_DIR);
+                        const fp = path.resolve(ACCOUNTS_DIR, `${account.email}.json`);
+                        if (fp.startsWith(baseDir + path.sep)) {
+                            const tmp = `${fp}.tmp.${process.pid}.${Date.now()}`;
+                            fs.writeFileSync(tmp, JSON.stringify(account, null, 2), { encoding: 'utf8', mode: 0o600 });
+                            try { fs.chmodSync(tmp, 0o600); } catch (_) {}
+                            fs.renameSync(tmp, fp);
+                        }
+                    }
                 } catch (_) {}
             }
             if (account.is_primary) {
@@ -240,7 +247,8 @@ async function refreshGoogleToken(account, forceRefresh = false) {
                             } else {
                                 cur.token = d.access_token;
                             }
-                            fs.writeFileSync(pFile, JSON.stringify(cur, null, 2), 'utf8');
+                            fs.writeFileSync(pFile, JSON.stringify(cur, null, 2), { encoding: 'utf8', mode: 0o600 });
+                            try { fs.chmodSync(pFile, 0o600); } catch (_) {}
                         }
                     }
                 } catch (_) {}

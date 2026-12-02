@@ -49,7 +49,7 @@ if [[ "$PROXY_ENDPOINT" == *"41999"* ]]; then
     if ! (exec 3<>/dev/tcp/127.0.0.1/41999) 2>/dev/null; then
         ROUTER_SCRIPT="$DIR/../../out/multi_account_router.cjs"
         if [ -f "$ROUTER_SCRIPT" ]; then
-            (node -e "require('$ROUTER_SCRIPT').startMultiAccountRouter(41999)" >/dev/null 2>&1 &)
+            (node -e "require(process.argv[1]).startMultiAccountRouter(41999)" -- "$ROUTER_SCRIPT" >/dev/null 2>&1 &)
             for i in {1..20}; do
                 (exec 3<>/dev/tcp/127.0.0.1/41999) 2>/dev/null && break
                 sleep 0.1

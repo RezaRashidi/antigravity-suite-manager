@@ -974,7 +974,10 @@ function getActiveCascadeUsage(cascadeId) {
         return summary;
     }
 
-    const tPath = path.join(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!isValidCascadeId(cascadeId)) return summary;
+    const baseBrain = path.resolve(brainDir);
+    const tPath = path.resolve(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!tPath.startsWith(baseBrain + path.sep)) return summary;
     const scanned = scanTranscriptSummaryCached(tPath, pricing, contextOverride);
     if (scanned) {
         summary.turns = scanned.turns.length;
@@ -1382,11 +1385,20 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
     };
 }
 
+function isValidCascadeId(cid) {
+    if (!cid || typeof cid !== 'string') return false;
+    if (cid.length > 128 || cid.includes('..') || cid.includes('/') || cid.includes('\\') || cid.includes('\0')) return false;
+    return /^[A-Za-z0-9._-]+$/.test(cid);
+}
+
 function getSessionAudit(cascadeId) {
     const cid = String(cascadeId || '').trim();
     if (!cid) return { error: 'Missing cascadeId' };
+    if (!isValidCascadeId(cid)) return { error: 'Invalid cascadeId' };
     const brainDir = path.join(getHome(), '.gemini', 'antigravity', 'brain');
-    const tPath = path.join(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
+    const baseBrain = path.resolve(brainDir);
+    const tPath = path.resolve(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
+    if (!tPath.startsWith(baseBrain + path.sep)) return { error: 'Invalid cascadeId' };
     if (!fs.existsSync(tPath)) return { error: 'Transcript not found', cascadeId: cid };
     const pricing = readCachedPrices();
     const contextOverride = readContextTargetOverride();

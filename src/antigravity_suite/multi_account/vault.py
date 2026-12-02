@@ -17,8 +17,42 @@ def get_accounts_dir() -> Path:
     else:
         real_h = Path(os.environ["REAL_HOME"]) if "REAL_HOME" in os.environ else Path.home()
         p = real_h / ".config" / "antigravity" / "accounts"
-    p.mkdir(parents=True, exist_ok=True)
+    p.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(p, 0o700)
+    except OSError:
+        pass
     return p
+
+
+def _safe_account_path(email: str) -> Path:
+    cleaned = (email or "").strip()
+    if not cleaned or len(cleaned) > 254 or "/" in cleaned or "\\" in cleaned or ".." in cleaned or "\x00" in cleaned or "@" not in cleaned:
+        raise ValueError(f"Invalid account email identifier: {email!r}")
+    base = get_accounts_dir().resolve()
+    target = (base / f"{cleaned}.json").resolve()
+    if target.parent != base:
+        raise ValueError(f"Unsafe account path for email: {email!r}")
+    return target
+
+
+def _write_json_0600(target: Path, payload: dict) -> None:
+    tmp = target.with_suffix(".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(target)
 
 
 def load_account_from_file(path: Path) -> Optional[AccountRecord]:
@@ -52,7 +86,7 @@ def load_account_from_file(path: Path) -> Optional[AccountRecord]:
 
 
 def save_account_to_vault(rec: AccountRecord) -> Path:
-    target = get_accounts_dir() / f"{rec.email}.json"
+    target = _safe_account_path(rec.email)
     data = {
         "email": rec.email,
         "name": rec.name,
@@ -66,17 +100,14 @@ def save_account_to_vault(rec: AccountRecord) -> Path:
         "is_primary": rec.is_primary,
         "is_bypassed": getattr(rec, "is_bypassed", False),
     }
-    tmp = target.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    tmp.replace(target)
+    _write_json_0600(target, data)
     return target
 
 
 def list_vault_accounts() -> List[AccountRecord]:
     accounts: Dict[str, AccountRecord] = {}
     for p in get_accounts_dir().glob("*.json"):
-        if p.name != "bindings.json" and p.name != "oauth_credentials.json":
+        if p.name not in ("bindings.json", "oauth_credentials.json", "subagent_policy.json", "account_order.json"):
             acc = load_account_from_file(p)
             if acc:
                 accounts[acc.email] = acc
@@ -94,7 +125,10 @@ def list_vault_accounts() -> List[AccountRecord]:
 
 
 def remove_account_from_vault(email: str) -> bool:
-    target = get_accounts_dir() / f"{email}.json"
+    try:
+        target = _safe_account_path(email)
+    except ValueError:
+        return False
     if target.is_file():
         target.unlink()
         return True
@@ -134,10 +168,7 @@ def set_primary_account(email: str) -> bool:
             if tok_dir.is_dir():
                 tok_file = tok_dir / "jetski-standalone-oauth-token"
                 try:
-                    tmp = tok_file.with_suffix(".tmp")
-                    with open(tmp, "w", encoding="utf-8") as f:
-                        json.dump(token_data, f, indent=2)
-                    tmp.replace(tok_file)
+                    _write_json_0600(tok_file, token_data)
                 except Exception:
                     pass
 
@@ -149,10 +180,7 @@ def set_primary_account(email: str) -> bool:
             with open(bindings_file, "r", encoding="utf-8") as f:
                 bindings = json.load(f)
         bindings["__active_account"] = target.email
-        tmp_b = bindings_file.with_suffix(".tmp")
-        with open(tmp_b, "w", encoding="utf-8") as f:
-            json.dump(bindings, f, indent=2)
-        tmp_b.replace(bindings_file)
+        _write_json_0600(bindings_file, bindings)
     except Exception:
         pass
 

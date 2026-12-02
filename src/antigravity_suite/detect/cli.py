@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 
 from antigravity_suite.detect.clones_scan import scan_clones
 from antigravity_suite.detect.configure_paths import configure_paths_interactive
@@ -67,8 +68,8 @@ def main() -> None:
         conf_app, conf_ide, custom_paths = load_paths_config(app_p, ide_p)
         final_app = conf_app if (conf_app and os.path.isdir(conf_app)) else (app_p or "/opt/Antigravity-x64")
         final_ide = conf_ide if (conf_ide and os.path.isdir(conf_ide)) else (ide_p or "/opt/antigravity-ide")
-        print(f'ANTIGRAVITY_DETECTED_APP="{final_app}"\nANTIGRAVITY_DETECTED_APP_VER="{app_v}"')
-        print(f'ANTIGRAVITY_DETECTED_IDE="{final_ide}"\nANTIGRAVITY_DETECTED_IDE_VER="{ide_v}"')
-        if custom_paths: print(f'ANTIGRAVITY_CUSTOM_PATHS="{":".join(custom_paths)}"')
+        print(f"ANTIGRAVITY_DETECTED_APP={shlex.quote(final_app)}\nANTIGRAVITY_DETECTED_APP_VER={shlex.quote(app_v)}")
+        print(f"ANTIGRAVITY_DETECTED_IDE={shlex.quote(final_ide)}\nANTIGRAVITY_DETECTED_IDE_VER={shlex.quote(ide_v)}")
+        if custom_paths: print(f"ANTIGRAVITY_CUSTOM_PATHS={shlex.quote(':'.join(custom_paths))}")
     else:
         print_table(installs)

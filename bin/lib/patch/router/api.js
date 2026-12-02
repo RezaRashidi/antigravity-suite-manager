@@ -1,14 +1,46 @@
 // Multi-Account Router: Web API and In-Chat Remote Control Interceptor
 const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, logTraffic } = require('./bindings.js');
-const { loadAllAccounts, isAccountHealthy, pickHealthyFallbackAccount } = require('./accounts.js');
+const { loadAllAccounts, isAccountHealthy, pickHealthyFallbackAccount, isValidEmailIdentifier, sanitizeAccountForClient } = require('./accounts.js');
+
+function isAllowedOrigin(origin) {
+    if (!origin) return true;
+    const o = String(origin).trim();
+    if (!o || o.toLowerCase() === 'null') return false;
+    return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(o)
+        || /^vscode-(?:file|webview):\/\//i.test(o)
+        || /^app:\/\//i.test(o);
+}
+
+function isOriginRequestBlocked(req) {
+    const headers = req && req.headers ? req.headers : {};
+    const origin = headers.origin || headers.Origin || '';
+    if (origin && !isAllowedOrigin(origin)) return true;
+    const secFetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
+    if (secFetchSite === 'cross-site' && (!origin || !isAllowedOrigin(origin))) return true;
+    return false;
+}
+
+function applyCorsHeaders(req, res) {
+    const headers = req && req.headers ? req.headers : {};
+    const origin = headers.origin || headers.Origin || '';
+    if (origin && isAllowedOrigin(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    }
+}
 
 function handleApiRequest(req, res, bodyStr) {
     const url = req.url || '';
     if (!url.startsWith('/api/multi-account') && !url.startsWith('/api/experiments') && !url.startsWith('/api/usage') && url !== '/ui_bundle.js') return false;
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', '*');
-    if (req.method === 'OPTIONS') { res.writeHead(200); res.end(); return true; }
+    if (isOriginRequestBlocked(req)) {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Forbidden origin' }));
+        return true;
+    }
+    applyCorsHeaders(req, res);
+    if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }
 
     if (url.startsWith('/api/experiments')) {
         try {
@@ -138,7 +170,7 @@ function handleApiRequest(req, res, bodyStr) {
                 .catch(() => {})
                 .finally(() => {
                     const accountsMap = loadAllAccounts();
-                    const accounts = mar.loadAllAccountsWithQuotasSync(), bindings = getBindings();
+                    const accounts = mar.loadAllAccountsWithQuotasSync().map(sanitizeAccountForClient), bindings = getBindings();
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(accountsMap) }));
                 });
@@ -146,7 +178,7 @@ function handleApiRequest(req, res, bodyStr) {
         }
         if (wantsRefresh) mar.refreshQuotasAsync(true, targetEmail).catch(() => {});
         const accountsMap = loadAllAccounts();
-        const accounts = mar.loadAllAccountsWithQuotasSync(), bindings = getBindings();
+        const accounts = mar.loadAllAccountsWithQuotasSync().map(sanitizeAccountForClient), bindings = getBindings();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(accountsMap) }));
         return true;
@@ -236,7 +268,7 @@ function handleApiRequest(req, res, bodyStr) {
             const order = mar.setAccountOrder
                 ? mar.setAccountOrder(data.order)
                 : require('./accounts.js').setAccountOrder(data.order);
-            const accounts = mar.loadAllAccountsWithQuotasSync();
+            const accounts = mar.loadAllAccountsWithQuotasSync().map(sanitizeAccountForClient);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: true, order, accounts }));
         } catch (_) {
@@ -248,7 +280,12 @@ function handleApiRequest(req, res, bodyStr) {
     if (req.url === '/api/multi-account/remove' && req.method === 'POST') {
         try {
             const data = JSON.parse(bodyStr);
-            if (data.email) require('../multi_account_router').removeAccount?.(data.email);
+            if (!isValidEmailIdentifier(data.email)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: 'invalid email' }));
+                return true;
+            }
+            require('../multi_account_router').removeAccount?.(data.email);
             res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true }));
         } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
         return true;
@@ -314,4 +351,4 @@ function tryInterceptCommand(req, res, bodyStr, cascadeId) {
     return true;
 }
 
-module.exports = { handleApiRequest, tryInterceptCommand };
+module.exports = { handleApiRequest, tryInterceptCommand, isAllowedOrigin, isOriginRequestBlocked };

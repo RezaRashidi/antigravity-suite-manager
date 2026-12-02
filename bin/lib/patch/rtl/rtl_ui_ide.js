@@ -6,12 +6,13 @@
 (function (root) {
     'use strict';
 
-    function mountIdeRtl(fontBase64, rtlConfig, systemFonts, headless) {
+    function mountIdeRtl(fontBase64, rtlConfig, systemFonts, headless, bridgeToken) {
         if (systemFonts && Array.isArray(systemFonts.all) && systemFonts.all.length > 0) {
             window.__AGY_RTL_FONTS__ = systemFonts;
         }
         if (window.__antigravity_rtl_injected) return;
         window.__antigravity_rtl_injected = true;
+        const _rtlTok = typeof bridgeToken === 'string' ? bridgeToken : '';
 
         const engine = window.__antigravityRtlEngine;
         const styles = window.__antigravityRtlStyles;
@@ -55,7 +56,7 @@
         function saveConfig(immediate) {
             const flush = () => {
                 saveTimer = null;
-                try { console.log('SAVE_RTL_CONFIG|' + JSON.stringify(state)); } catch (_) {}
+                try { if (_rtlTok) console.log('SAVE_RTL_CONFIG|' + _rtlTok + '|' + JSON.stringify(state)); } catch (_) {}
             };
             if (saveTimer) clearTimeout(saveTimer);
             if (immediate) flush();

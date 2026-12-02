@@ -1,6 +1,6 @@
 // Multi-Account Router: Gateway and Facade Module
 const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail } = require('./router/bindings.js');
-const { loadAllAccounts, setPrimaryAccount, isAccountHealthy, markAccountUnhealthy, clearAccountUnhealthy, writeJsonAtomic, getAccountOrder, setAccountOrder: persistAccountOrder, sortAccountsList } = require('./router/accounts.js');
+const { loadAllAccounts, setPrimaryAccount, isAccountHealthy, markAccountUnhealthy, clearAccountUnhealthy, writeJsonAtomic, getAccountOrder, setAccountOrder: persistAccountOrder, sortAccountsList, isValidEmailIdentifier, sanitizeAccountForClient } = require('./router/accounts.js');
 const { fetchLanguageServerTelemetry, fetchDirectAccountQuotas, _quotaCache } = require('./router/telemetry.js');
 const { startMultiAccountRouter, setLastCascadeId } = require('./router/server.js');
 
@@ -212,13 +212,14 @@ async function loadAllAccountsWithQuotas() {
 }
 
 function removeAccount(email) {
-    if (!email) return;
+    if (!isValidEmailIdentifier(email)) return false;
     try {
         const fs = require('fs'), path = require('path');
         const { ACCOUNTS_DIR } = require('./router/bindings.js');
         const { findPrimaryTokenFiles } = require('./router/accounts.js');
-        const target = path.join(ACCOUNTS_DIR, `${email}.json`);
-        if (fs.existsSync(target)) fs.unlinkSync(target);
+        const baseDir = path.resolve(ACCOUNTS_DIR);
+        const target = path.resolve(ACCOUNTS_DIR, `${email}.json`);
+        if (target.startsWith(baseDir + path.sep) && fs.existsSync(target)) fs.unlinkSync(target);
 
         try {
             for (const f of fs.readdirSync(ACCOUNTS_DIR)) {
@@ -269,6 +270,8 @@ module.exports = {
     getAccountOrder,
     setAccountOrder,
     sortAccountsList,
+    isValidEmailIdentifier,
+    sanitizeAccountForClient,
     setLastCascadeId,
     getActiveAccountEmail: () => getActiveAccountEmail(loadAllAccounts()),
     getAuthenticUserAgent: require('./router/ua.js').getAuthenticUserAgent,
