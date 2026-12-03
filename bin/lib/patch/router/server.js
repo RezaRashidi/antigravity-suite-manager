@@ -877,7 +877,12 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
 
     srv.on('error', (err) => { if (err.code !== 'EADDRINUSE') console.error('[MultiAccountRouter] Error:', err.message); });
     const host = options.host || process.env.ANTIGRAVITY_ROUTER_HOST || '127.0.0.1';
-    srv.listen(port, host, () => logTraffic(`MultiAccountRouter started on ${host}:${port}`));
+    srv.listen(port, host, () => {
+        logTraffic(`MultiAccountRouter started on ${host}:${port}`);
+        if (!options.allowNewInstance && process.env.ANTIGRAVITY_TEST !== '1' && !process.env.NODE_TEST_CONTEXT) {
+            try { require('./share_gateway.js').initPersistedShares(); } catch (_) {}
+        }
+    });
     if (!options.allowNewInstance) _server = srv;
     return srv;
 }

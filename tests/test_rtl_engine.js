@@ -7,6 +7,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 
 const engine = require('../bin/lib/patch/rtl/rtl_engine.js');
 const styles = require('../bin/lib/patch/rtl/rtl_styles.js');
@@ -490,11 +491,185 @@ async function invokeWindowLoadUrl(win, url) {
             assert.strictEqual(streamP.getAttribute('dir'), 'rtl', 'Streaming chunk must flip block to RTL even while chat input is focused');
             watcher.disconnect();
 
+            // 5. Runtime execution test for rtl_ui_app.js (catches ReferenceErrors like statusDot & verifies fonts + prompt input RTL)
+            const rtlUiSrc = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/rtl/rtl_ui_app.js'), 'utf8');
+            const makeUiNode = (tag) => {
+                const attrs = new Map();
+                const listenersMap = new Map();
+                const clsSet = new Set();
+                const node = {
+                    nodeType: 1,
+                    tagName: String(tag || 'DIV').toUpperCase(),
+                    id: '',
+                    value: '',
+                    textContent: '',
+                    style: { cssText: '' },
+                    dataset: {},
+                    children: [],
+                    childNodes: [],
+                    parentElement: null,
+                    isConnected: true,
+                    get className() { return Array.from(clsSet).join(' '); },
+                    set className(v) {
+                        clsSet.clear();
+                        for (const p of String(v || '').split(/\s+/).filter(Boolean)) clsSet.add(p);
+                    },
+                    classList: {
+                        add: (...a) => a.forEach((c) => clsSet.add(c)),
+                        remove: (...a) => a.forEach((c) => clsSet.delete(c)),
+                        toggle: (c, force) => (force === undefined ? (clsSet.has(c) ? clsSet.delete(c) : clsSet.add(c)) : (force ? clsSet.add(c) : clsSet.delete(c))),
+                        contains: (c) => clsSet.has(c),
+                    },
+                    setAttribute: (k, v) => {
+                        attrs.set(k, String(v));
+                        if (k === 'id') node.id = String(v);
+                        if (k === 'class') node.className = String(v);
+                    },
+                    getAttribute: (k) => (k === 'class' ? node.className : (k === 'id' ? node.id : (attrs.has(k) ? attrs.get(k) : null))),
+                    hasAttribute: (k) => attrs.has(k),
+                    removeAttribute: (k) => attrs.delete(k),
+                    addEventListener: (ev, fn) => { listenersMap.set(ev, fn); },
+                    dispatchEvent: (evObj) => { const fn = listenersMap.get(evObj?.type); if (fn) fn(evObj); },
+                    appendChild: (ch) => {
+                        if (!ch) return ch;
+                        ch.parentElement = node;
+                        if (!node.children.includes(ch)) node.children.push(ch);
+                        if (!node.childNodes.includes(ch)) node.childNodes.push(ch);
+                        return ch;
+                    },
+                    append: (...items) => { items.forEach((it) => typeof it === 'object' && node.appendChild(it)); },
+                    replaceChildren: (...items) => { node.children = []; node.childNodes = []; items.forEach((it) => typeof it === 'object' && node.appendChild(it)); },
+                    contains: (t) => t === node || node.children.some((c) => c.contains(t)),
+                    getBoundingClientRect: () => ({ top: 0, right: 100, bottom: 26, left: 0, width: 60, height: 26 }),
+                    closest: (sel) => {
+                        let cur = node;
+                        while (cur) {
+                            if (sel.split(',').some((s) => cur.matches(s.trim()))) return cur;
+                            cur = cur.parentElement;
+                        }
+                        return null;
+                    },
+                    matches: (sel) => {
+                        if (!sel) return false;
+                        for (const raw of sel.split(',').map((s) => s.trim())) {
+                            if (raw === 'p' && node.tagName === 'P') return true;
+                            if (raw === '[contenteditable="true"]' && node.getAttribute('contenteditable') === 'true') return true;
+                            if (raw === '[contenteditable="true"] p' && node.tagName === 'P' && node.parentElement?.getAttribute('contenteditable') === 'true') return true;
+                            if (raw.startsWith('#') && node.id === raw.slice(1)) return true;
+                        }
+                        return false;
+                    },
+                    querySelectorAll: (sel) => {
+                        const res = [];
+                        const walk = (cur) => {
+                            for (const c of cur.children || []) {
+                                if (c.matches(sel)) res.push(c);
+                                walk(c);
+                            }
+                        };
+                        walk(node);
+                        return res;
+                    },
+                    querySelector: (sel) => node.querySelectorAll(sel)[0] || null,
+                };
+                return node;
+            };
+            const simDoc = makeUiNode('document');
+            const simHead = makeUiNode('head');
+            const simBody = makeUiNode('body');
+            const simRoot = makeUiNode('div'); simRoot.id = 'root';
+            const simToolbar = makeUiNode('div');
+            const simAnchor = makeUiNode('button'); simAnchor.setAttribute('data-testid', 'titlebar-more-actions');
+            const simPrompt = makeUiNode('div'); simPrompt.setAttribute('contenteditable', 'true');
+            const simPromptFaP = makeUiNode('p'); simPromptFaP.textContent = 'سلام بررسی کن';
+            const simPromptEnP = makeUiNode('p'); simPromptEnP.textContent = 'https://example.org:43001/';
+            simPrompt.appendChild(simPromptFaP);
+            simPrompt.appendChild(simPromptEnP);
+            simToolbar.appendChild(simAnchor);
+            simRoot.appendChild(simToolbar);
+            simBody.appendChild(simRoot);
+            simBody.appendChild(simPrompt);
+            simDoc.appendChild(simHead);
+            simDoc.appendChild(simBody);
+            simDoc.head = simHead;
+            simDoc.body = simBody;
+            simDoc.documentElement = simDoc;
+            simDoc.createElement = (t) => makeUiNode(t);
+            simDoc.getElementById = (id) => {
+                const walk = (n) => {
+                    if (n.id === id) return n;
+                    for (const c of n.children || []) { const f = walk(c); if (f) return f; }
+                    return null;
+                };
+                return walk(simDoc);
+            };
+            simDoc.querySelector = (sel) => {
+                if (sel.includes('#root')) return simRoot;
+                if (sel.includes('titlebar-more-actions')) return simAnchor;
+                return simDoc.querySelectorAll(sel)[0] || null;
+            };
+            const simWin = {
+                innerWidth: 1280,
+                document: simDoc,
+                __antigravityRtlEngine: engine,
+                __antigravityRtlStyles: styles,
+                addEventListener: () => {},
+            };
+            simDoc.defaultView = simWin;
+            vm.runInNewContext(rtlUiSrc, {
+                window: simWin,
+                document: simDoc,
+                navigator: { userAgent: 'Linux', platform: 'Linux' },
+                setTimeout, clearTimeout, setInterval, clearInterval,
+                MutationObserver: MockObserver,
+                console,
+            });
+            simWin.__antigravityMountAppRtl('AA==', false, { isRTL: true, forceRTL: false });
+
+            const injectedRtlStyle = simDoc.getElementById('antigravity-rtl-style');
+            const injectedFontStyle = simDoc.getElementById('antigravity-rtl-base-font');
+            const rtlTopBtn = simDoc.getElementById('rtl-topbar-btn');
+            assert.ok(injectedRtlStyle && injectedRtlStyle.textContent.includes('PersianOnlyFont'), 'Runtime RTL mount must inject Persian font stylesheet');
+            assert.ok(injectedFontStyle && injectedFontStyle.textContent.includes('@font-face'), 'Runtime RTL mount must inject base font');
+            assert.ok(rtlTopBtn && rtlTopBtn.className.includes('hover:bg-muted/60'), 'Runtime RTL mount must attach #rtl-topbar-btn cleanly');
+            assert.strictEqual(simPromptFaP.getAttribute('dir'), 'rtl', 'Persian prompt paragraph must get dir="rtl"');
+            assert.strictEqual(simPromptEnP.getAttribute('dir'), 'ltr', 'URL prompt paragraph must get dir="ltr"');
+
+            // 6. Immediate (0ms) 1-char Persian direction switch & Lexical dir="auto" overwrite self-healing
+            let lastDirObsCb = null;
+            class DirAttrMockObserver {
+                constructor(cb) { lastDirObsCb = cb; }
+                observe() {}
+                disconnect() {}
+            }
+            const rtDoc = makeUiNode('body');
+            rtDoc.body = rtDoc;
+            const rtListeners = {};
+            rtDoc.addEventListener = (ev, cb) => { rtListeners[ev] = cb; };
+            rtDoc.defaultView = { MutationObserver: DirAttrMockObserver };
+            const rtCe = makeUiNode('div'); rtCe.setAttribute('contenteditable', 'true');
+            const rtP = makeUiNode('p');
+            rtCe.appendChild(rtP);
+            rtDoc.appendChild(rtCe);
+            rtDoc.activeElement = rtCe;
+            const rtWatcher = engine.createWatcher(rtDoc, () => ({ isRTL: true, forceRTL: false }));
+            // User types just ONE single Persian character -> input event flips direction synchronously (0ms)
+            rtP.textContent = 'س';
+            rtListeners.input({ target: rtP });
+            assert.strictEqual(rtP.getAttribute('dir'), 'rtl', 'Single 1st Persian char must become dir="rtl" immediately at 0ms');
+            // Simulate Lexical resetting dir="auto" right after commit -> MutationObserver heals back to rtl
+            rtP.setAttribute('dir', 'auto');
+            lastDirObsCb([{ type: 'attributes', attributeName: 'dir', target: rtP, addedNodes: [] }]);
+            assert.strictEqual(rtP.getAttribute('dir'), 'rtl', 'Observer must heal Lexical dir="auto" overwrite back to rtl on first char');
+            rtWatcher.disconnect();
+
             console.log('✓ Weighted code-stripped direction detection verified');
             console.log('✓ Streaming chat update while input focused verified');
             console.log('✓ Persian/LTR table column reversal & .md-table-host protection verified');
             console.log('✓ CSS zero-:has() & Tailwind safety verified');
             console.log('✓ Legacy migration + Multi-Account UI preservation verified');
+            console.log('✓ Runtime UI mount, Vazirmatn font injection & prompt input bidi verified');
+            console.log('✓ Zero-latency 1st-char Persian RTL & Lexical dir self-healing verified');
             console.log('All Antigravity Internal RTL tests passed successfully!');
         } catch (err) {
             console.error(err);

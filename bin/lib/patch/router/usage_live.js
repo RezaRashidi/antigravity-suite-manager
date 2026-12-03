@@ -1707,4 +1707,5 @@ module.exports = {
     getMultiAccountDashboard,
     getSessionAudit,
     searchAllTranscripts,
+    loadConversationTitlesMap,
 };

@@ -1,5 +1,7 @@
 'use strict';
 
+process.env.ANTIGRAVITY_SHARE_PERSIST = '0';
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
@@ -11,7 +13,7 @@ const wsProxy = require('../bin/lib/patch/router/ws_proxy.js');
 
 function reqHttp(port, method, reqPath, headers = {}, body = null, extra = {}) {
     return new Promise((resolve, reject) => {
-        const opts = { hostname: '127.0.0.1', port, path: reqPath, method, headers: { ...headers }, ...extra };
+        const opts = { hostname: '127.0.0.1', port, path: reqPath, method, agent: false, headers: { ...headers }, ...extra };
         const buf = body === null ? null : (Buffer.isBuffer(body) ? body : Buffer.from(String(body), 'utf8'));
         if (buf) opts.headers['Content-Length'] = buf.length;
         const req = http.request(opts, (res) => {
@@ -244,10 +246,19 @@ test('LAN Share Gateway enforces single-chat isolation, guest permissions, accou
         assert.equal((await reqHttp(gwPort, 'POST', '/exa.language_server_pb.LanguageServerService/StartCascade', { Cookie: fullCookie, 'Content-Type': 'application/json' }, '{}')).status, 200);
         assert.equal((await reqHttp(gwPort, 'POST', '/exa.language_server_pb.LanguageServerService/RunCommand', { Cookie: fullCookie, 'Content-Type': 'application/json' }, '{}')).status, 200);
         assert.equal((await reqHttp(gwPort, 'GET', '/auth/mint', { Cookie: fullCookie })).status, 403);
+        assert.equal((await reqHttp(gwPort, 'GET', '/api/share/register-ls', { Cookie: fullCookie })).status, 403);
+        // Full Access allows /api/share/list when allowShare=true (default) and blocks it once toggled OFF
+        const faListOn = await reqHttp(gwPort, 'GET', '/api/share/list', { Cookie: fullCookie });
+        assert.equal(faListOn.status, 200);
+        const faListJson = JSON.parse(faListOn.body);
+        assert.equal(faListJson.counts.full, 1);
+        shareGw.updateShare(fullCreated.share.token, { allowShare: false });
         assert.equal((await reqHttp(gwPort, 'GET', '/api/share/list', { Cookie: fullCookie })).status, 403);
     } finally {
         shareGw.clearAllSharesForTest();
+        gw.server.closeAllConnections?.();
         gw.server.close();
+        mockLs.closeAllConnections?.();
         mockLs.close();
     }
 });
@@ -273,15 +284,19 @@ function connectRawWs(port, reqPath, headers = {}) {
     return new Promise((resolve, reject) => {
         const sock = net.connect({ host: '127.0.0.1', port }, () => {
             const key = crypto.randomBytes(16).toString('base64');
+            const hostVal = headers.Host || headers.host || `127.0.0.1:${port}`;
             const lines = [
                 `GET ${reqPath} HTTP/1.1`,
-                `Host: 127.0.0.1:${port}`,
+                `Host: ${hostVal}`,
                 'Upgrade: websocket',
                 'Connection: Upgrade',
                 `Sec-WebSocket-Key: ${key}`,
                 'Sec-WebSocket-Version: 13',
             ];
-            for (const [k, v] of Object.entries(headers)) lines.push(`${k}: ${v}`);
+            for (const [k, v] of Object.entries(headers)) {
+                if (k.toLowerCase() === 'host') continue;
+                lines.push(`${k}: ${v}`);
+            }
             lines.push('', '');
             sock.write(lines.join('\r\n'));
         });
@@ -556,7 +571,9 @@ test('LAN Share Gateway WebSocket RPC Firewall proxies /connect-websocket safely
         ]);
     } finally {
         shareGw.clearAllSharesForTest();
+        gw.server.closeAllConnections?.();
         gw.server.close();
+        mockLs.closeAllConnections?.();
         mockLs.close();
     }
 });
@@ -788,7 +805,9 @@ test('LAN Share Gateway Security Audit: blocks sensitive host paths, URL/RPC enc
         assert.equal(got429, true, '/s/ endpoint must rate-limit repeated invalid token guesses with 429');
     } finally {
         shareGw.clearAllSharesForTest();
+        gw.server.closeAllConnections?.();
         gw.server.close();
+        mockLs.closeAllConnections?.();
         mockLs.close();
     }
 });
@@ -972,7 +991,931 @@ test('LAN Share Gateway enforces 1-Device/IP Lock (maxViewers=1), browser bindin
         assert.equal(v2Check.status, 401);
     } finally {
         shareGw.clearAllSharesForTest();
+        gw.server.closeAllConnections?.();
         gw.server.close();
+        mockLs.closeAllConnections?.();
         mockLs.close();
+    }
+});
+
+test('LAN Share Gateway persists shares/sessions across restarts, enforces allowShare, reports Limited vs Full counts, and syncs host UI prefs cleanly', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    shareGw.clearAllSharesForTest();
+
+    const ALLOWED_CID = '11111111-2222-3333-4444-555555555555';
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-share-persist-'));
+    const sharesFile = path.join(tmpDir, 'shares.json');
+    const appStorageFile = path.join(tmpDir, 'app_storage.json');
+
+    fs.writeFileSync(appStorageFile, JSON.stringify({
+        projectsGroupBy: 'none',
+        pinned_conversations_order: JSON.stringify([ALLOWED_CID]),
+        sidebarWidth: '280',
+        'agy.onboarding.lastLoginUsername': 'user1@example.com',
+        'jetski.browser.history.persist:hub': 'https://private.example.org/secret',
+    }), 'utf8');
+
+    const mockLs = http.createServer((req, res) => {
+        if (req.url === '/auth/mint' && req.method === 'POST') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ bootstrapToken: 'boot-persist-1' }));
+            return;
+        }
+        if (req.url === '/') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<!doctype html><html><head><title>Jetski Web</title></head><body><div id="root"></div></body></html>');
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((r) => mockLs.listen(0, '127.0.0.1', r));
+    const lsPort = mockLs.address().port;
+
+    let gw = shareGw.ensureShareGatewayRunning(0, {
+        allowNewInstance: true,
+        host: '127.0.0.1',
+        upstreamProtocol: 'http:',
+        lsAuthOverride: { port: lsPort, csrfToken: 'persist-csrf' },
+        sharesFile,
+        appStorageFile,
+    });
+    await new Promise((r) => gw.server.once('listening', r));
+    let gwPort = gw.server.address().port;
+
+    try {
+        // 1. Test cross-process LS bridge fallback registration
+        shareGw.setBridgeLsAuth({ port: lsPort, csrfToken: 'bridge-tok-123', pid: process.pid });
+        assert.equal(shareGw.listShares().lsConnected, true);
+
+        // 2. Initialize persistence & create both 1 Limited (Single Chat) and 1 Full Access share
+        shareGw.initPersistedShares({ sharesFile, skipServerStart: true });
+        const sLimited = shareGw.createShare({
+            cascadeId: ALLOWED_CID,
+            title: 'Persisted Limited Chat',
+            mode: 'readonly',
+            oneTime: true,
+            lockFirstDevice: true,
+            lanIp: '127.0.0.1',
+            ttlMinutes: 60,
+        }, { skipServerStart: true, sharesFile });
+        const sFull = shareGw.createShare({
+            scope: 'full',
+            allowShare: true,
+            lanIp: '127.0.0.1',
+            ttlMinutes: 60,
+        }, { skipServerStart: true, sharesFile });
+        assert.equal(sLimited.ok, true);
+        assert.equal(sFull.ok, true);
+        assert.equal(sFull.share.allowShare, true);
+
+        // Verify share counts breakdown in listShares()
+        const beforeRestartList = shareGw.listShares();
+        assert.deepEqual(beforeRestartList.counts, { total: 2, limited: 1, full: 1, server: 0 });
+
+        // Guest #1 opens One-Time 1-Device link and receives bound cookie
+        const entryL = await reqHttp(gwPort, 'GET', `/s/${sLimited.share.token}`, { 'User-Agent': 'GuestPersistBrowser/1.0' });
+        assert.equal(entryL.status, 302);
+        const cookieL = String(entryL.headers['set-cookie'] || '').split(';')[0];
+
+        // 3. Simulate Antigravity Restart: wipe in-memory maps, close server, reload from disk
+        shareGw.resetSharesMemoryForTest();
+        gw.server.close();
+        const restoredCount = shareGw.initPersistedShares({ sharesFile, skipServerStart: true, forceReload: true });
+        assert.equal(restoredCount, 2, 'Both persisted shares must survive Antigravity restart');
+
+        // Rebind test gateway pointing to same sharesFile & appStorageFile
+        gw = shareGw.ensureShareGatewayRunning(0, {
+            allowNewInstance: true,
+            host: '127.0.0.1',
+            upstreamProtocol: 'http:',
+            lsAuthOverride: { port: lsPort, csrfToken: 'persist-csrf' },
+            sharesFile,
+            appStorageFile,
+        });
+        await new Promise((r) => gw.server.once('listening', r));
+        gwPort = gw.server.address().port;
+
+        // Verify counts, one-time consumed lock, and existing cookie session all survived restart
+        const afterRestartList = shareGw.listShares();
+        assert.deepEqual(afterRestartList.counts, { total: 2, limited: 1, full: 1, server: 0 });
+        assert.equal((await reqHttp(gwPort, 'GET', `/s/${sLimited.share.token}`, { 'User-Agent': 'Intruder/2.0' })).status, 403);
+        assert.equal((await reqHttp(gwPort, 'GET', `/c/${ALLOWED_CID}`, { Cookie: cookieL, 'User-Agent': 'GuestPersistBrowser/1.0' })).status, 200);
+
+        // 4. Full Access opens, syncs safe UI settings (projectsGroupBy=none) without leaking PII, and can manage shares when allowShare=true
+        const entryF = await reqHttp(gwPort, 'GET', `/s/${sFull.share.token}`, { 'User-Agent': 'OwnerPhone/1.0' });
+        assert.equal(entryF.status, 302);
+        const cookieF = String(entryF.headers['set-cookie'] || '').split(';')[0];
+
+        const fullPage = await reqHttp(gwPort, 'GET', '/', { Cookie: cookieF, 'User-Agent': 'OwnerPhone/1.0' });
+        assert.equal(fullPage.status, 200);
+        assert.ok(fullPage.body.includes('"projectsGroupBy":"none"'), 'Full Access must sync projectsGroupBy=none from host app_storage.json');
+        assert.ok(fullPage.body.includes('__AGY_SHARE_GATEWAY_CONFIG__'));
+        assert.ok(!fullPage.body.includes('user1@example.com'), 'Sensitive onboarding email must NOT be synced into UI prefs');
+        assert.ok(!fullPage.body.includes('private.example.org'), 'Browser history URLs must NOT be synced into UI prefs');
+
+        // Full Access creates a new Limited chat via /api/share/create (allowed when allowShare=true)
+        const faCreate = await reqHttp(
+            gwPort, 'POST', '/api/share/create',
+            { Cookie: cookieF, 'User-Agent': 'OwnerPhone/1.0', 'Content-Type': 'application/json' },
+            JSON.stringify({ cascadeId: ALLOWED_CID, mode: 'readonly', lanIp: '127.0.0.1' })
+        );
+        assert.equal(faCreate.status, 200);
+        const faCreateJson = JSON.parse(faCreate.body);
+        assert.equal(faCreateJson.ok, true);
+        assert.deepEqual(shareGw.listShares().counts, { total: 3, limited: 2, full: 1, server: 0 });
+
+        // Cross-origin CSRF against /api/share/create on Full Access MUST fail 403
+        const faCsrf = await reqHttp(
+            gwPort, 'POST', '/api/share/create',
+            { Cookie: cookieF, Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+            JSON.stringify({ cascadeId: ALLOWED_CID })
+        );
+        assert.equal(faCsrf.status, 403);
+
+        // Toggle allowShare OFF on Full Access -> /api/share/* returns 403 and /_suite/experiments.js advertises allowShare=false
+        const disabledRes = shareGw.updateShare(sFull.share.token, { allowShare: false });
+        assert.equal(disabledRes.ok, true);
+        assert.equal(disabledRes.share.allowShare, false);
+        assert.equal((await reqHttp(gwPort, 'GET', '/api/share/list', { Cookie: cookieF })).status, 403);
+        const expJs = await reqHttp(gwPort, 'GET', '/_suite/experiments.js', { Cookie: cookieF });
+        assert.equal(expJs.status, 200);
+        assert.ok(expJs.body.includes('"allowShare":false'));
+
+        // Verify local router /api/share/register-ls guards against browser Origin headers
+        const apiRouter = require('../bin/lib/patch/router/api.js');
+        let registerStatus = 0;
+        const fakeRes = {
+            headers: {},
+            setHeader() {},
+            writeHead(code) { registerStatus = code; },
+            end() {},
+        };
+        apiRouter.handleApiRequest(
+            { url: '/api/share/register-ls', method: 'POST', headers: { origin: 'http://127.0.0.1:41999' }, socket: { remoteAddress: '127.0.0.1' } },
+            fakeRes,
+            JSON.stringify({ port: lsPort, csrfToken: 'x' })
+        );
+        assert.equal(registerStatus, 403, 'Browser-originated /api/share/register-ls must be blocked');
+    } finally {
+        shareGw.clearAllSharesForTest();
+        gw.server.closeAllConnections?.();
+        gw.server.close();
+        mockLs.closeAllConnections?.();
+        mockLs.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('Server Mode enforces scrypt password auth, custom domain/DNS-rebinding protection, reverse proxy HTTPS headers, brute-force lockout, privilege separation, and restart persistence', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    shareGw.clearAllSharesForTest();
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-server-mode-'));
+    const sharesFile = path.join(tmpDir, 'shares.json');
+    const serverConfigFile = path.join(tmpDir, 'server_config.json');
+    const appStorageFile = path.join(tmpDir, 'app_storage.json');
+    fs.writeFileSync(appStorageFile, JSON.stringify({ projectsGroupBy: 'none' }), 'utf8');
+
+    const mockLs = http.createServer((req, res) => {
+        if (req.url === '/auth/mint' && req.method === 'POST') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ bootstrapToken: 'boot-srv-99' }));
+            return;
+        }
+        if (req.url === '/') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<!doctype html><html><head><title>Jetski Web</title></head><body><div id="root"></div></body></html>');
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+    });
+    mockLs.on('upgrade', (req, sock) => {
+        sock.on('error', () => {});
+        sock.on('end', () => { try { sock.destroy(); } catch (_) {} });
+        sock.resume();
+        const key = req.headers['sec-websocket-key'];
+        sock.write([
+            'HTTP/1.1 101 Switching Protocols',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            `Sec-WebSocket-Accept: ${wsProxy.computeWsAccept(key)}`,
+            '', '',
+        ].join('\r\n'));
+    });
+    await new Promise((r) => mockLs.listen(0, '127.0.0.1', r));
+    const lsPort = mockLs.address().port;
+
+    let gw = shareGw.ensureShareGatewayRunning(0, {
+        allowNewInstance: true,
+        host: '127.0.0.1',
+        upstreamProtocol: 'http:',
+        lsAuthOverride: { port: lsPort, csrfToken: 'srv-ls-csrf' },
+        sharesFile,
+        serverConfigFile,
+        appStorageFile,
+    });
+    await new Promise((r) => gw.server.once('listening', r));
+    let gwPort = gw.server.address().port;
+
+    try {
+        shareGw.initPersistedShares({ sharesFile, serverConfigFile, skipServerStart: true });
+
+        // 1. Weak password must be rejected
+        const weak = shareGw.updateServerConfig({ enabled: true, username: 'admin', password: '123' }, { skipServerStart: true, serverConfigFile, sharesFile });
+        assert.equal(weak.ok, false);
+
+        // 2. Enable Server Mode with custom domain + scrypt password
+        const SECRET_PASS = 'Str0ngServerP@ss!';
+        const cfgRes = shareGw.updateServerConfig({
+            enabled: true,
+            username: 'admin',
+            password: SECRET_PASS,
+            domain: 'https://agy.example.com/',
+            bindIp: '127.0.0.1',
+            port: gwPort,
+            trustProxy: true,
+            strictDomainOnly: true,
+            lockFirstDevice: false,
+        }, { skipServerStart: true, serverConfigFile, sharesFile });
+        assert.equal(cfgRes.ok, true);
+        assert.equal(cfgRes.server.enabled, true);
+        assert.equal(cfgRes.server.domain, 'agy.example.com');
+        assert.equal(cfgRes.server.hasPassword, true);
+        assert.equal(cfgRes.server.passwordHash, undefined, 'Never leak passwordHash to API/client');
+        assert.equal(cfgRes.server.passwordSalt, undefined, 'Never leak passwordSalt to API/client');
+        assert.equal(shareGw.listShares().counts.server, 1);
+
+        // Plaintext password MUST NEVER be persisted on disk
+        const rawDisk = fs.readFileSync(serverConfigFile, 'utf8');
+        assert.ok(!rawDisk.includes(SECRET_PASS), 'Plaintext server password must never touch disk');
+        assert.ok(rawDisk.includes('passwordHash'));
+
+        // 3. DNS Rebinding & Strict Domain check: unknown Host or direct IP (under strictDomainOnly) must fail 403
+        const rebindRes = await reqHttp(gwPort, 'GET', '/', { Host: 'evil.example:42999', Accept: 'text/html' });
+        assert.equal(rebindRes.status, 403);
+        const directIpStrict = await reqHttp(gwPort, 'GET', '/_auth/login', { Host: `127.0.0.1:${gwPort}` });
+        assert.equal(directIpStrict.status, 403);
+
+        // 4. Unauthenticated HTML request redirects 302 to /_auth/login; API returns 401
+        const unauthHtml = await reqHttp(gwPort, 'GET', '/c/11111111-2222-3333-4444-555555555555', {
+            Host: 'agy.example.com',
+            Accept: 'text/html',
+        });
+        assert.equal(unauthHtml.status, 302);
+        assert.ok(unauthHtml.headers.location.startsWith('/_auth/login'));
+
+        const unauthApi = await reqHttp(gwPort, 'GET', '/api/multi-account/state', { Host: 'agy.example.com', Accept: 'application/json' });
+        assert.equal(unauthApi.status, 401);
+
+        const loginPage = await reqHttp(gwPort, 'GET', '/_auth/login?next=//evil.example', { Host: 'agy.example.com', 'X-Forwarded-Proto': 'https' });
+        assert.equal(loginPage.status, 200);
+        assert.equal(loginPage.headers['x-frame-options'], 'DENY');
+        assert.ok(loginPage.headers['strict-transport-security']);
+        assert.ok(!loginPage.body.includes('//evil.example'), 'Open redirect in ?next= must be sanitized');
+
+        // 5. Cross-site login CSRF rejected 403
+        const loginCsrf = await reqHttp(
+            gwPort, 'POST', '/_auth/login',
+            { Host: 'agy.example.com', Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+            JSON.stringify({ username: 'admin', password: SECRET_PASS })
+        );
+        assert.equal(loginCsrf.status, 403);
+
+        // 6. Wrong password triggers rate-limit 429 after 8 attempts
+        for (let i = 0; i < 8; i++) {
+            const bad = await reqHttp(
+                gwPort, 'POST', '/_auth/login',
+                { Host: 'agy.example.com', Origin: 'https://agy.example.com', 'X-Real-IP': '198.51.100.10', 'Content-Type': 'application/json' },
+                JSON.stringify({ username: 'admin', password: 'wrong-password' })
+            );
+            assert.equal(bad.status, 401);
+        }
+        const locked429 = await reqHttp(
+            gwPort, 'POST', '/_auth/login',
+            { Host: 'agy.example.com', Origin: 'https://agy.example.com', 'X-Real-IP': '198.51.100.10', 'Content-Type': 'application/json' },
+            JSON.stringify({ username: 'admin', password: SECRET_PASS })
+        );
+        assert.equal(locked429.status, 429);
+
+        // 7. Valid login from clean IP over HTTPS reverse proxy sets HttpOnly + Secure cookie
+        const goodLogin = await reqHttp(
+            gwPort, 'POST', '/_auth/login',
+            { Host: 'agy.example.com', Origin: 'https://agy.example.com', 'X-Real-IP': '198.51.100.25', 'X-Forwarded-Proto': 'https', 'User-Agent': 'ServerAdminUA/1.0', 'Content-Type': 'application/json' },
+            JSON.stringify({ username: 'admin', password: SECRET_PASS })
+        );
+        assert.equal(goodLogin.status, 200);
+        const setCookie = String(goodLogin.headers['set-cookie'] || '');
+        assert.ok(setCookie.includes('agy_srv_sid='));
+        assert.ok(setCookie.includes('HttpOnly'));
+        assert.ok(setCookie.includes('Secure'), 'Cookie must automatically get Secure flag behind HTTPS reverse proxy');
+        const srvCookie = setCookie.split(';')[0];
+
+        // 8. Authenticated Server Mode gets Full Workspace + UI prefs + server config + custom-domain WS
+        const srvHome = await reqHttp(gwPort, 'GET', '/', {
+            Host: 'agy.example.com',
+            Cookie: srvCookie,
+            'X-Real-IP': '198.51.100.25',
+            'User-Agent': 'ServerAdminUA/1.0',
+        });
+        assert.equal(srvHome.status, 200);
+        assert.ok(srvHome.body.includes('"isServerSession":true'));
+        assert.ok(srvHome.body.includes('"projectsGroupBy":"none"'));
+
+        // Server Admin can manage shares AND inspect /api/share/server/config
+        const srvCfgGet = await reqHttp(gwPort, 'GET', '/api/share/server/config', {
+            Host: 'agy.example.com', Cookie: srvCookie, 'X-Real-IP': '198.51.100.25',
+        });
+        assert.equal(srvCfgGet.status, 200);
+        assert.equal(JSON.parse(srvCfgGet.body).server.domain, 'agy.example.com');
+
+        // Privilege separation: a temporary Full Access share link CANNOT view/edit /api/share/server/config
+        const fullLink = shareGw.createShare({ scope: 'full', lanIp: '127.0.0.1' }, { skipServerStart: true, sharesFile });
+        const fullEntry = await reqHttp(gwPort, 'GET', `/s/${fullLink.share.token}`, { Host: `127.0.0.1:${gwPort}` });
+        const fullLinkCookie = String(fullEntry.headers['set-cookie'] || '').split(';')[0];
+        const privCheck = await reqHttp(gwPort, 'GET', '/api/share/server/config', { Host: 'agy.example.com', Cookie: fullLinkCookie });
+        assert.equal(privCheck.status, 403, 'Full Access share link must NOT access Server Mode admin config');
+
+        // Custom-domain CSWSH check on WS upgrade: matching domain succeeds, foreign origin rejected
+        const srvWs = await connectRawWs(gwPort, '/connect-websocket', {
+            Host: 'agy.example.com',
+            Origin: 'https://agy.example.com',
+            Cookie: srvCookie,
+            'X-Real-IP': '198.51.100.25',
+        });
+        assert.equal(srvWs.status, 101);
+        srvWs.sock.destroy();
+        const evilWs = await connectRawWs(gwPort, '/connect-websocket', {
+            Host: 'agy.example.com',
+            Origin: 'https://evil.example',
+            Cookie: srvCookie,
+            'X-Real-IP': '198.51.100.25',
+        });
+        assert.equal(evilWs.status, 403);
+
+        // 9. Restart persistence: reset RAM, reload server_config.json + shares.json, verify cookie still valid
+        shareGw.resetSharesMemoryForTest();
+        gw.server.closeAllConnections?.();
+        gw.server.close();
+        shareGw.initPersistedShares({ sharesFile, serverConfigFile, skipServerStart: true, forceReload: true });
+        gw = shareGw.ensureShareGatewayRunning(0, {
+            allowNewInstance: true,
+            host: '127.0.0.1',
+            upstreamProtocol: 'http:',
+            lsAuthOverride: { port: lsPort, csrfToken: 'srv-ls-csrf' },
+            sharesFile,
+            serverConfigFile,
+            appStorageFile,
+        });
+        await new Promise((r) => gw.server.once('listening', r));
+        gwPort = gw.server.address().port;
+
+        assert.equal(shareGw.getServerConfig().enabled, true);
+        assert.equal((await reqHttp(gwPort, 'GET', '/', { Host: 'agy.example.com', Cookie: srvCookie, 'X-Real-IP': '198.51.100.25' })).status, 200);
+
+        // 10. Lock Server Access to 1 Device rejects another UA/IP, and Logout invalidates session
+        shareGw.updateServerConfig({ lockFirstDevice: true }, { skipServerStart: true, serverConfigFile, sharesFile });
+        assert.equal((await reqHttp(gwPort, 'GET', '/', { Host: 'agy.example.com', Cookie: srvCookie, 'X-Real-IP': '198.51.100.25', 'User-Agent': 'OtherBrowser/9.0' })).status, 403);
+        const logoutRes = await reqHttp(gwPort, 'POST', '/_auth/logout', { Host: 'agy.example.com', Origin: 'https://agy.example.com', Cookie: srvCookie });
+        assert.equal(logoutRes.status, 200);
+        assert.equal((await reqHttp(gwPort, 'GET', '/api/multi-account/state', { Host: 'agy.example.com', Cookie: srvCookie })).status, 401);
+    } finally {
+        shareGw.clearAllSharesForTest();
+        gw.server.closeAllConnections?.();
+        gw.server.close();
+        mockLs.closeAllConnections?.();
+        mockLs.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('Remote Google OAuth Relay completes 127.0.0.1 redirect flows securely for Server Mode (CSRF state check + pasted URL & direct callback)', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const oauth = require('../bin/lib/patch/router/oauth.js');
+    oauth.clearRemoteOAuthSessionsForTest();
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-remote-oauth-'));
+    const accountsDir = path.join(tmpDir, 'accounts');
+    const primaryTokFile = path.join(tmpDir, 'jetski-standalone-oauth-token');
+    const fakeJwt = (claims) => [
+        Buffer.from('{"alg":"none"}').toString('base64url'),
+        Buffer.from(JSON.stringify(claims)).toString('base64url'),
+        'sig',
+    ].join('.');
+
+    let lastCodeSeen = '';
+    const mockTokenSrv = http.createServer((req, res) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+            const qs = new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+            lastCodeSeen = qs.get('code') || '';
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                access_token: `access-${lastCodeSeen}`,
+                refresh_token: `refresh-${lastCodeSeen}`,
+                expires_in: 3600,
+                token_type: 'Bearer',
+                id_token: fakeJwt({ email: `${lastCodeSeen}@example.com`, name: 'Test User', sub: 'sub-123' }),
+            }));
+        });
+    });
+    await new Promise((r) => mockTokenSrv.listen(0, '127.0.0.1', r));
+    const tokenEndpointUrl = `http://127.0.0.1:${mockTokenSrv.address().port}/token`;
+
+    try {
+        // 1. Pasted callback URL flow (remote laptop/phone behind custom domain)
+        const s1 = await oauth.startRemoteOAuthSession();
+        assert.equal(s1.ok, true);
+        assert.equal(s1.remote, true);
+        assert.ok(s1.authUrl.startsWith('https://accounts.google.com/o/oauth2/v2/auth?'));
+        const realState = new URL(s1.authUrl).searchParams.get('state');
+        assert.ok(realState && realState.length >= 16);
+
+        // Wrong CSRF state must fail
+        const badStateRes = await oauth.completeRemoteOAuthSession(
+            s1.sessionId,
+            `http://127.0.0.1:${s1.redirectPort}/callback?state=forged-state&code=user1`,
+            { accountsDir, tokenEndpointUrl, skipWarmup: true, primaryTokenFile: primaryTokFile }
+        );
+        assert.equal(badStateRes.ok, false);
+        assert.ok(badStateRes.error.includes('state mismatch'));
+
+        // Valid pasted full callback URL completes exchange and saves 0600 account + primary token
+        const goodPasteRes = await oauth.completeRemoteOAuthSession(
+            s1.sessionId,
+            `http://127.0.0.1:${s1.redirectPort}/callback?state=${encodeURIComponent(realState)}&code=user1&scope=openid`,
+            { accountsDir, tokenEndpointUrl, skipWarmup: true, primaryTokenFile: primaryTokFile }
+        );
+        assert.equal(goodPasteRes.ok, true);
+        assert.equal(goodPasteRes.email, 'user1@example.com');
+        assert.equal(oauth.getRemoteOAuthStatus(s1.sessionId).status, 'success');
+
+        const accPath = path.join(accountsDir, 'user1@example.com.json');
+        assert.equal(fs.existsSync(accPath), true);
+        assert.equal((fs.statSync(accPath).mode & 0o777), 0o600);
+        const saved = JSON.parse(fs.readFileSync(accPath, 'utf8'));
+        assert.equal(saved.token.refresh_token, 'refresh-user1');
+        assert.equal(fs.existsSync(primaryTokFile), true);
+
+        // 2. Direct loopback HTTP callback (local or SSH -L tunnel) completes session cleanly too
+        const s2 = await oauth.startRemoteOAuthSession();
+        const st2 = new URL(s2.authUrl).searchParams.get('state');
+        // Note completeRemoteOAuthSession uses custom tokenEndpointUrl; test parseOAuthCallbackInput + direct listener rejection on bad state
+        const directBad = await reqHttp(s2.redirectPort, 'GET', `/callback?state=bad&code=user2`);
+        assert.equal(directBad.status, 400);
+        const directDone = await oauth.completeRemoteOAuthSession(
+            s2.sessionId,
+            `?state=${encodeURIComponent(st2)}&code=user2`,
+            { accountsDir, tokenEndpointUrl, skipWarmup: true, primaryTokenFile: primaryTokFile }
+        );
+        assert.equal(directDone.ok, true);
+        assert.equal(directDone.email, 'user2@example.com');
+    } finally {
+        oauth.clearRemoteOAuthSessionsForTest();
+        mockTokenSrv.closeAllConnections?.();
+        mockTokenSrv.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('Live connection status + real client IP behind Nginx, share domain URLs, audit history (created/connected/expired/revoked), and remote-only OAuth gate', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    shareGw.clearAllSharesForTest();
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hist-live-'));
+    const sharesFile = path.join(tmpDir, 'shares.json');
+    const serverConfigFile = path.join(tmpDir, 'server_config.json');
+    const CID = '22222222-3333-4444-5555-666666666666';
+
+    const mockLs = http.createServer((req, res) => {
+        if (req.url === '/auth/mint' && req.method === 'POST') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ bootstrapToken: 'boot-hist-1' }));
+            return;
+        }
+        if (req.url === '/') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<!doctype html><html><head><title>Jetski Web</title></head><body><div id="root"></div></body></html>');
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+    });
+    mockLs.on('upgrade', (req, sock) => {
+        sock.on('error', () => {});
+        sock.on('end', () => { try { sock.destroy(); } catch (_) {} });
+        sock.resume();
+        const key = req.headers['sec-websocket-key'];
+        sock.write([
+            'HTTP/1.1 101 Switching Protocols',
+            'Upgrade: websocket',
+            'Connection: Upgrade',
+            `Sec-WebSocket-Accept: ${wsProxy.computeWsAccept(key)}`,
+            '', '',
+        ].join('\r\n'));
+    });
+    await new Promise((r) => mockLs.listen(0, '127.0.0.1', r));
+    const lsPort = mockLs.address().port;
+
+    let gw = shareGw.ensureShareGatewayRunning(0, {
+        allowNewInstance: true,
+        host: '127.0.0.1',
+        upstreamProtocol: 'http:',
+        lsAuthOverride: { port: lsPort, csrfToken: 'hist-csrf' },
+        sharesFile,
+        serverConfigFile,
+    });
+    await new Promise((r) => gw.server.once('listening', r));
+    let gwPort = gw.server.address().port;
+
+    try {
+        shareGw.initPersistedShares({ sharesFile, serverConfigFile, skipServerStart: true });
+
+        // 1. Configure Nginx custom domain + Server Mode
+        const cfg = shareGw.updateServerConfig({
+            enabled: true,
+            username: 'admin',
+            password: 'AnotherStrongPassword!99',
+            domain: 'https://agy.example.com',
+            bindIp: '127.0.0.1',
+            port: gwPort,
+            trustProxy: true,
+        }, { skipServerStart: true, serverConfigFile, sharesFile });
+        assert.equal(cfg.ok, true);
+
+        // 2. Create share behind Nginx domain with 1-Device Lock
+        const shRes = shareGw.createShare({
+            cascadeId: CID,
+            title: 'Real Sprint Planning',
+            lanIp: 'domain',
+            useDomain: true,
+            maxViewers: 1,
+            ttlMinutes: 60,
+        }, { skipServerStart: true, sharesFile });
+        assert.equal(shRes.ok, true);
+        assert.equal(shRes.share.url, `https://agy.example.com/s/${shRes.share.token}`);
+        assert.equal(shRes.share.domainUrl, `https://agy.example.com/s/${shRes.share.token}`);
+        assert.equal(shRes.share.isConnected, false);
+        assert.deepEqual(shRes.share.connectedIps, []);
+
+        // 3. Guest opens /s/<token> behind Nginx proxy with X-Real-IP: 203.0.113.42
+        const entryA = await reqHttp(gwPort, 'GET', `/s/${shRes.share.token}`, {
+            Host: 'agy.example.com',
+            'X-Real-IP': '203.0.113.42',
+            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0',
+        });
+        assert.equal(entryA.status, 302);
+        const cookieA = String(entryA.headers['set-cookie'] || '').split(';')[0];
+
+        // Second device behind Nginx with different real IP MUST be blocked 403 by 1-Device Lock
+        const entryB = await reqHttp(gwPort, 'GET', `/s/${shRes.share.token}`, {
+            Host: 'agy.example.com',
+            'X-Real-IP': '198.51.100.77',
+            'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Safari/605.1',
+        });
+        assert.equal(entryB.status, 403);
+
+        // Live snapshot immediately reflects Connected + real Nginx client IP 203.0.113.42
+        let listed = shareGw.listShares();
+        assert.equal(listed.shares[0].isConnected, true);
+        assert.deepEqual(listed.shares[0].connectedIps, ['203.0.113.42']);
+        assert.equal(listed.shares[0].lastIp, '203.0.113.42');
+        assert.equal(listed.shares[0].connections[0].ua, 'Chrome / Linux');
+
+        // 4. WebSocket connect & disconnect flips liveWsCount and Connected/Offline status instantly
+        const wrongUaWs = await connectRawWs(gwPort, '/connect-websocket', {
+            Host: 'agy.example.com',
+            Origin: 'https://agy.example.com',
+            Cookie: cookieA,
+            'X-Real-IP': '203.0.113.42',
+            'User-Agent': 'OtherBrowser/1.0',
+        });
+        assert.equal(wrongUaWs.status, 403, '1-Device Lock must also block WS from mismatched User-Agent');
+        const ws = await connectRawWs(gwPort, '/connect-websocket', {
+            Host: 'agy.example.com',
+            Origin: 'https://agy.example.com',
+            Cookie: cookieA,
+            'X-Real-IP': '203.0.113.42',
+            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/131.0',
+        });
+        assert.equal(ws.status, 101);
+        listed = shareGw.listShares();
+        assert.equal(listed.shares[0].liveWsCount, 1);
+        assert.equal(listed.shares[0].isConnected, true);
+
+        ws.sock.destroy();
+        await new Promise((r) => setTimeout(r, 80));
+        listed = shareGw.listShares();
+        assert.equal(listed.shares[0].liveWsCount, 0);
+        assert.equal(listed.shares[0].isConnected, false, 'Disconnecting last WS must immediately flip access to Offline');
+        assert.equal(listed.shares[0].lastIp, '203.0.113.42');
+
+        // 5. Server Mode login + WS + per-session revocation (sessionKey never exposes raw cookie)
+        const loginRes = await reqHttp(
+            gwPort, 'POST', '/_auth/login',
+            { Host: 'agy.example.com', Origin: 'https://agy.example.com', 'X-Real-IP': '198.51.100.99', 'User-Agent': 'Mozilla/5.0 Chrome/131.0', 'Content-Type': 'application/json' },
+            JSON.stringify({ username: 'admin', password: 'AnotherStrongPassword!99' })
+        );
+        assert.equal(loginRes.status, 200);
+        const srvCookie = String(loginRes.headers['set-cookie'] || '').split(';')[0];
+        const rawSrvSid = decodeURIComponent(srvCookie.split('=')[1]);
+        const srvCfg = shareGw.getServerConfig();
+        assert.equal(srvCfg.isConnected, true);
+        assert.deepEqual(srvCfg.connectedIps, ['198.51.100.99']);
+        assert.equal(srvCfg.sessions.length, 1);
+        assert.ok(srvCfg.sessions[0].sessionKey && srvCfg.sessions[0].sessionKey !== rawSrvSid);
+
+        // Remote asset config reflects isRemoteClient=true on Nginx domain vs false on 127.0.0.1 localhost
+        const expRemote = await reqHttp(gwPort, 'GET', '/_suite/experiments.js', { Host: 'agy.example.com', Origin: 'https://agy.example.com', Cookie: srvCookie, 'X-Real-IP': '198.51.100.99' });
+        assert.equal(expRemote.status, 200);
+        assert.ok(expRemote.body.includes('"isRemoteClient":true'));
+
+        // Verify Desktop local electron non-http protocol is NOT misclassified as remote in multi_account_ui.js & no SSH hint
+        const uiCode = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/multi_account_ui.js'), 'utf8');
+        assert.ok(!uiCode.includes('Optional SSH tunnel'), 'Remote OAuth modal must only show Paste URL flow');
+        assert.ok(uiCode.includes('isHttpProto') && uiCode.includes('gwCfg'), 'Desktop electron protocol must stay non-remote');
+
+        // Single-session revoke by sessionKey
+        const revSrv = shareGw.revokeAllServerSessions({ serverConfigFile, sharesFile }, srvCfg.sessions[0].sessionKey);
+        assert.equal(revSrv.ok, true);
+        assert.equal(revSrv.server.activeSessions, 0);
+
+        // 6. Revoke & Expiration audit history + restart persistence
+        shareGw.revokeShare(shRes.share.token);
+        const rawSharesJson = JSON.parse(fs.readFileSync(sharesFile, 'utf8'));
+        const expiredMockToken = 'expired-mock-token-123456';
+        rawSharesJson.shares.push({
+            token: expiredMockToken,
+            scope: 'chat',
+            cascadeId: CID,
+            title: 'Expired Yesterday Chat',
+            mode: 'readonly',
+            lanIp: '127.0.0.1',
+            createdAt: Date.now() - 120000,
+            expiresAt: Date.now() - 5000,
+            lastIp: '203.0.113.55',
+            viewers: ['203.0.113.55'],
+            sessions: [],
+        });
+        fs.writeFileSync(sharesFile, JSON.stringify(rawSharesJson, null, 2), 'utf8');
+
+        shareGw.resetSharesMemoryForTest();
+        gw.server.closeAllConnections?.();
+        gw.server.close();
+        shareGw.initPersistedShares({ sharesFile, serverConfigFile, skipServerStart: true, forceReload: true });
+
+        const hist = shareGw.listShares().history;
+        const types = new Set(hist.map((e) => e.type));
+        assert.ok(types.has('created'), 'History must include creation events');
+        assert.ok(types.has('connected'), 'History must include connection events with IP');
+        assert.ok(types.has('revoked'), 'History must include revoke events');
+        assert.ok(types.has('expired'), 'History must include expired events');
+        const connEvt = hist.find((e) => e.type === 'connected' && e.targetType === 'share');
+        assert.equal(connEvt.ip, '203.0.113.42');
+        const expEvt = hist.find((e) => e.type === 'expired' && e.cascadeId === CID);
+        assert.equal(expEvt.title, 'Expired Yesterday Chat');
+    } finally {
+        shareGw.clearAllSharesForTest();
+        gw.server.closeAllConnections?.();
+        gw.server.close();
+        mockLs.closeAllConnections?.();
+        mockLs.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('Separate ports per mode (Single Chat, Full Access, Server Mode) enforce strict cross-port isolation, expose device URLs, and match subtle topbar styling', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    shareGw.clearAllSharesForTest();
+
+    const getFreePort = () => new Promise((resolve, reject) => {
+        const s = net.createServer();
+        s.once('error', reject);
+        s.listen(0, '127.0.0.1', () => {
+            const p = s.address().port;
+            s.close(() => resolve(p));
+        });
+    });
+
+    const pChat = await getFreePort();
+    const pFull = await getFreePort();
+    const pServer = await getFreePort();
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-3ports-'));
+    const sharesFile = path.join(tmpDir, 'shares.json');
+    const serverConfigFile = path.join(tmpDir, 'server_config.json');
+    const CID = '33333333-4444-5555-6666-777777777777';
+
+    const mockLs = http.createServer((req, res) => {
+        if (req.url === '/auth/mint' && req.method === 'POST') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ bootstrapToken: 'boot-3ports' }));
+            return;
+        }
+        if (req.url === '/') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<!doctype html><html><head><title>Jetski Web</title></head><body><div id="root"></div></body></html>');
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+    });
+    await new Promise((r) => mockLs.listen(0, '127.0.0.1', r));
+    const lsPort = mockLs.address().port;
+
+    try {
+        shareGw.initPersistedShares({ sharesFile, serverConfigFile, skipServerStart: true });
+        shareGw.setLanguageServerAuthProvider(() => ({ port: lsPort, csrfToken: 'ls-3p' }));
+
+        // Duplicate mode port must be rejected
+        const dup = shareGw.updateModePorts({ chat: pChat, full: pChat, server: pServer }, { sharesFile, serverConfigFile });
+        assert.equal(dup.ok, false);
+
+        const portCfg = shareGw.updateModePorts({ chat: pChat, full: pFull, server: pServer }, { sharesFile, serverConfigFile });
+        assert.equal(portCfg.ok, true);
+        assert.deepEqual(portCfg.ports, { chat: pChat, full: pFull, server: pServer });
+
+        const chRes = shareGw.createShare({
+            scope: 'chat',
+            cascadeId: CID,
+            title: 'Chat Mode Port',
+            lanIp: '127.0.0.1',
+            ttlMinutes: 60,
+        }, { sharesFile, upstreamProtocol: 'http:' });
+        const fullRes = shareGw.createShare({
+            scope: 'full',
+            lanIp: '127.0.0.1',
+            ttlMinutes: 60,
+        }, { sharesFile, upstreamProtocol: 'http:' });
+        const srvRes = shareGw.updateServerConfig({
+            enabled: true,
+            username: 'admin',
+            password: 'ThreePortsPassword!1',
+            bindIp: '127.0.0.1',
+            port: pServer,
+        }, { sharesFile, serverConfigFile, upstreamProtocol: 'http:' });
+
+        assert.equal(chRes.ok, true);
+        assert.equal(fullRes.ok, true);
+        assert.equal(srvRes.ok, true);
+        assert.equal(chRes.share.port, pChat);
+        assert.equal(fullRes.share.port, pFull);
+        assert.equal(srvRes.server.port, pServer);
+        assert.ok(Array.isArray(srvRes.server.urls) && srvRes.server.urls.some((u) => u.url.includes(`:${pServer}`)));
+
+        await new Promise((r) => setTimeout(r, 80));
+
+        // Cross-mode port isolation checks
+        assert.equal((await reqHttp(pChat, 'GET', `/s/${fullRes.share.token}`)).status, 403);
+        assert.equal((await reqHttp(pFull, 'GET', `/s/${chRes.share.token}`)).status, 403);
+        assert.equal((await reqHttp(pServer, 'GET', `/s/${chRes.share.token}`)).status, 403);
+        assert.equal((await reqHttp(pChat, 'GET', '/_auth/login')).status, 404);
+        assert.equal((await reqHttp(pFull, 'GET', '/_auth/login')).status, 404);
+        assert.equal((await reqHttp(pServer, 'GET', '/_auth/login')).status, 200);
+
+        // Server cookie only works on Server Mode port, NOT Chat/Full ports
+        const srvLogin = await reqHttp(
+            pServer, 'POST', '/_auth/login',
+            { 'Content-Type': 'application/json' },
+            JSON.stringify({ username: 'admin', password: 'ThreePortsPassword!1' })
+        );
+        assert.equal(srvLogin.status, 200);
+        const srvCookie = String(srvLogin.headers['set-cookie'] || '').split(';')[0];
+        assert.equal((await reqHttp(pServer, 'GET', '/', { Cookie: srvCookie })).status, 200);
+        assert.equal((await reqHttp(pChat, 'GET', '/', { Cookie: srvCookie })).status, 401);
+        assert.equal((await reqHttp(pFull, 'GET', '/', { Cookie: srvCookie })).status, 401);
+
+        // Chat cookie works on pChat and Full cookie works on pFull cleanly with independent cookie names
+        const chEntry = await reqHttp(pChat, 'GET', `/s/${chRes.share.token}`);
+        assert.equal(chEntry.status, 302);
+        assert.ok(String(chEntry.headers['set-cookie'] || '').startsWith('agy_chat_sid='));
+        const fullEntry = await reqHttp(pFull, 'GET', `/s/${fullRes.share.token}`);
+        assert.equal(fullEntry.status, 302);
+        assert.ok(String(fullEntry.headers['set-cookie'] || '').startsWith('agy_full_sid='));
+
+        // Revoking chat share stops ONLY chat listener while full & server remain running
+        shareGw.revokeShare(chRes.share.token);
+        assert.deepEqual(shareGw.listShares().runningModes, { chat: false, full: true, server: true });
+
+        // Topbar RTL button matches Usage/Flags/Share flat pill styling (no thick border box)
+        const rtlUi = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/rtl/rtl_ui_app.js'), 'utf8');
+        assert.ok(!rtlUi.includes('border border-border'), '#rtl-topbar-btn must not use highlighted bordered box style');
+        assert.ok(rtlUi.includes('hover:bg-muted/60') && rtlUi.includes('height:26px;'), '#rtl-topbar-btn must match subtle Usage pill style');
+    } finally {
+        shareGw.setLanguageServerAuthProvider(null);
+        shareGw.clearAllSharesForTest();
+        mockLs.closeAllConnections?.();
+        mockLs.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('Topbar button typography matches Usage/Share and Server Mode activation & login Show/Hide UI work', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    shareGw.clearAllSharesForTest();
+
+    const expUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/experiments/experiments_ui_app.js'), 'utf8');
+    const rtlUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/rtl/rtl_ui_app.js'), 'utf8');
+    const featUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+
+    // No !important font-family / line-height overrides on Flags or RTL topbar buttons, and no orphaned statusDot
+    assert.ok(!expUi.includes('#suite-flags-topbar-btn {'), 'Flags topbar button must inherit native app font/line-height like Usage');
+    assert.ok(!rtlUi.includes('#rtl-topbar-btn {'), 'RTL topbar button must inherit native app font/line-height like Usage');
+    assert.ok(!rtlUi.includes('rtl-status-dot') && !rtlUi.includes('statusDot'), 'RTL topbar button must not reference removed statusDot');
+    assert.ok(expUi.includes('.ag-exp-dot { position: absolute;'), 'Flags pending dot must use absolute positioning');
+    assert.ok(!featUi.includes('`Copied: ') && featUi.includes('flashBtnLabel('), 'Copy actions must show inline button feedback instead of writing Copied URL to bottom statusMsg');
+
+    // Server Mode form has 1-click Start/Stop buttons and password Show/Hide + non-ASCII warning
+    assert.ok(featUi.includes('Enable & Start Server Mode'), 'Server tab must provide 1-click Enable & Start Server Mode CTA');
+    assert.ok(featUi.includes('Stop Server Mode') && featUi.includes('Save Server Changes'), 'Server tab must expose Save Server Changes and Stop Server Mode buttons');
+    assert.ok(featUi.includes('Toggle password visibility') && featUi.includes('Non-ASCII characters detected'), 'Server password box must offer Show/Hide and non-ASCII hint');
+
+    // Live /_auth/login page renders Show/Hide password toggle + non-ASCII keyboard hint + verifies login with synthetic password
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-server-ux-'));
+    const sharesFile = path.join(tmpDir, 'shares.json');
+    const serverConfigFile = path.join(tmpDir, 'server_config.json');
+    const mockLs = http.createServer((req, res) => {
+        if (req.url === '/auth/mint' && req.method === 'POST') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ bootstrapToken: 'fresh-boot-tok-99' }));
+            return;
+        }
+        if (req.url === '/') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<!doctype html><html><head><script>window.__APP_CONFIG__={"csrfToken":""};</script></head><body><div id="root"></div></body></html>');
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise((r) => mockLs.listen(0, '127.0.0.1', r));
+    const lsPort = mockLs.address().port;
+
+    const gw = shareGw.ensureShareGatewayRunning(0, {
+        allowNewInstance: true,
+        host: '127.0.0.1',
+        upstreamProtocol: 'http:',
+        lsAuthOverride: { port: lsPort, csrfToken: 'ux-ls-csrf' },
+        sharesFile,
+        serverConfigFile,
+    });
+    await new Promise((r) => gw.server.once('listening', r));
+    const gwPort = gw.server.address().port;
+    const base = `http://127.0.0.1:${gwPort}`;
+
+    try {
+        shareGw.initPersistedShares({ sharesFile, serverConfigFile, skipServerStart: true });
+        const rUpdate = shareGw.updateServerConfig({
+            enabled: true,
+            username: 'admin',
+            password: 'ExamplePass_123!',
+            bindIp: '127.0.0.1',
+            port: gwPort,
+        }, { skipServerStart: true, serverConfigFile, sharesFile });
+        assert.equal(rUpdate.ok, true);
+
+        const loginHtmlRes = await reqHttp(gwPort, 'GET', '/_auth/login', { Host: `127.0.0.1:${gwPort}` });
+        assert.equal(loginHtmlRes.status, 200);
+        assert.ok(loginHtmlRes.body.includes('id="pwToggle"') && loginHtmlRes.body.includes('id="kbHint"'), 'Server login HTML must include Show/Hide password toggle and non-ASCII hint');
+
+        const authOk = await reqHttp(
+            gwPort,
+            'POST',
+            '/_auth/login',
+            { Host: `127.0.0.1:${gwPort}`, 'Content-Type': 'application/json', Origin: base },
+            JSON.stringify({ username: 'admin', password: 'ExamplePass_123!', next: '/' })
+        );
+        assert.equal(authOk.status, 200);
+        assert.equal(JSON.parse(authOk.body).ok, true);
+        const srvCookie = String(authOk.headers['set-cookie'] || '').split(';')[0];
+        assert.ok(srvCookie.startsWith('agy_srv_sid='), 'Login must issue agy_srv_sid cookie');
+
+        // Re-opening GET / directly with saved cookie (without /_auth/login redirect #t=) must mint fresh bootstrap token for Jetski Web
+        const directPageRes = await reqHttp(gwPort, 'GET', '/', { Host: `127.0.0.1:${gwPort}`, Cookie: srvCookie, Accept: 'text/html' });
+        assert.equal(directPageRes.status, 200);
+        assert.ok(directPageRes.body.includes('fresh-boot-tok-99'), 'Full Access/Server GET / HTML must auto-inject minted bootstrapToken');
+        assert.ok(directPageRes.body.includes('agy_session_csrf_token'), 'Server GET / HTML must refresh stale agy_session_csrf_token before main.js boots');
+        assert.ok(!directPageRes.body.includes('ux-ls-csrf'), 'Must never expose raw upstream LS CSRF token in HTML');
+    } finally {
+        shareGw.clearAllSharesForTest();
+        gw.server.closeAllConnections?.();
+        gw.server.close();
+        mockLs.closeAllConnections?.();
+        mockLs.close();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });

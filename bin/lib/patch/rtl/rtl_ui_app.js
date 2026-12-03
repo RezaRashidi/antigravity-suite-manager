@@ -56,10 +56,6 @@
                 widgetStyle = document.createElement('style');
                 widgetStyle.id = 'rtl-widget-style';
                 widgetStyle.textContent = `
-                    #rtl-topbar-btn {
-                        font-family: ui-sans-serif, system-ui, -apple-system, sans-serif !important;
-                        line-height: 1 !important;
-                    }
                     #rtl-dropdown-panel.ag-rtl-panel {
                         position: fixed;
                         z-index: 999999;
@@ -235,44 +231,14 @@
                 return node;
             }
 
-            // First-visit dot disappears permanently once the RTL panel is opened
-            const statusDot = el('span', {
-                id: 'rtl-status-dot',
-                className: `absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${(!state.panelSeen && state.isRTL) ? 'bg-sky-400' : 'hidden'}`
-            });
-
-            const svgNS = 'http://www.w3.org/2000/svg';
-            const globeSvg = document.createElementNS(svgNS, 'svg');
-            globeSvg.setAttribute('width', '14');
-            globeSvg.setAttribute('height', '14');
-            globeSvg.setAttribute('viewBox', '0 0 24 24');
-            globeSvg.setAttribute('fill', 'none');
-            globeSvg.setAttribute('stroke', 'currentColor');
-            globeSvg.setAttribute('stroke-width', '2');
-            globeSvg.setAttribute('stroke-linecap', 'round');
-            globeSvg.setAttribute('stroke-linejoin', 'round');
-            for (const attrs of [
-                ['circle', { cx: '12', cy: '12', r: '10' }],
-                ['path', { d: 'M2 12h20' }],
-                ['path', { d: 'M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z' }]
-            ]) {
-                const shape = document.createElementNS(svgNS, attrs[0]);
-                for (const ak of Object.keys(attrs[1])) shape.setAttribute(ak, attrs[1][ak]);
-                globeSvg.appendChild(shape);
-            }
-
             const topbarBtn = el('button', {
                 id: 'rtl-topbar-btn',
                 type: 'button',
                 title: 'Antigravity RTL (Alt+R)',
-                className: 'inline-flex items-center font-medium transition-colors select-none outline-none cursor-pointer justify-center disabled:opacity-50 border border-border bg-transparent text-secondary-foreground hover:text-foreground hover:bg-secondary h-7 rounded-md gap-1.5 px-2.5 text-[13px] whitespace-nowrap',
-                style: 'app-region: no-drag;'
+                className: 'focus-visible:outline-hidden relative inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs transition-colors hover:bg-muted/60',
+                style: 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;'
             }, [
-                el('div', {
-                    className: 'relative flex items-center justify-center shrink-0',
-                    style: 'width: 14px; height: 14px;'
-                }, [globeSvg, statusDot]),
-                el('span', { text: 'RTL' })
+                el('span', { text: 'RTL', style: 'opacity:0.88;' })
             ]);
 
             const widgetWrapper = el('div', {
@@ -396,7 +362,6 @@
                 forceBtn.setAttribute('aria-checked', state.forceRTL ? 'true' : 'false');
                 forceRow.classList.toggle('ag-rtl-disabled', !state.isRTL);
                 settingsWrapper.classList.toggle('ag-rtl-disabled', !state.isRTL);
-                statusDot.className = `absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${(!state.panelSeen && state.isRTL) ? 'bg-sky-400' : 'hidden'}`;
             }
 
             function refreshAll() {
@@ -472,13 +437,13 @@
                     updateDropdownPosition();
                     dropdownPanel.classList.remove('ag-rtl-hidden');
                     dropdownPanel.classList.add('ag-rtl-visible');
-                    topbarBtn.classList.add('bg-secondary');
+                    topbarBtn.classList.add('bg-muted/60');
                     topbarBtn.setAttribute('aria-expanded', 'true');
                 } else {
                     for (const fm of fontMenus) fm.close();
                     dropdownPanel.classList.remove('ag-rtl-visible');
                     dropdownPanel.classList.add('ag-rtl-hidden');
-                    topbarBtn.classList.remove('bg-secondary');
+                    topbarBtn.classList.remove('bg-muted/60');
                     topbarBtn.setAttribute('aria-expanded', 'false');
                 }
             }

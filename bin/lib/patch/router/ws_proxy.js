@@ -133,7 +133,7 @@ function computeWsAccept(key) {
     return crypto.createHash('sha1').update(String(key || '') + WS_GUID).digest('base64');
 }
 
-function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, options = {}, evaluateRpcPermission, filterTrajectoriesObj, filterSummariesObj, logTraffic }) {
+function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, options = {}, evaluateRpcPermission, filterTrajectoriesObj, filterSummariesObj, logTraffic, onOpen, onClose }) {
     const wsKey = req.headers['sec-websocket-key'];
     if (!wsKey) {
         clientSocket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
@@ -163,6 +163,7 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
         if (closed) return;
         closed = true;
         if (share.wsSockets) share.wsSockets.delete(clientSocket);
+        if (typeof onClose === 'function') { try { onClose(clientSocket); } catch (_) {} }
         try { clientSocket.destroy(); } catch (_) {}
         try { upSock.destroy(); } catch (_) {}
     };
@@ -363,6 +364,7 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
                 return;
             }
             upHandshakeDone = true;
+            if (typeof onOpen === 'function') { try { onOpen(clientSocket); } catch (_) {} }
             const respLines = [
                 'HTTP/1.1 101 Switching Protocols',
                 'Upgrade: websocket',
@@ -391,8 +393,10 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
     });
 
     upSock.on('error', cleanup);
+    upSock.on('end', cleanup);
     upSock.on('close', cleanup);
     clientSocket.on('error', cleanup);
+    clientSocket.on('end', cleanup);
     clientSocket.on('close', cleanup);
 }
 

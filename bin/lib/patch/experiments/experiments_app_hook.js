@@ -7,6 +7,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const { app, BrowserWindow, shell } = require('electron');
@@ -22,18 +23,62 @@ const SAFE_OPEN_EXTS = new Set([
 ]);
 
 let _expRouter = null;
+let _lastPushedLsKey = '';
 try { _expRouter = require('../router/experiments.js'); } catch (_) {}
-try {
-    const authBoot = require('../authBootstrap.js');
-    const shareGw = require('../router/share_gateway.js');
-    if (authBoot && shareGw && typeof shareGw.setLanguageServerAuthProvider === 'function') {
-        shareGw.setLanguageServerAuthProvider(() => ({
-            port: typeof authBoot.getActiveLsPort === 'function' ? authBoot.getActiveLsPort() : 0,
-            csrfToken: typeof authBoot.getActiveLsCsrfToken === 'function' ? authBoot.getActiveLsCsrfToken() : '',
+function readActiveAuthBootLs() {
+    try {
+        const authBoot = require('../authBootstrap.js');
+        return {
+            port: typeof authBoot.getActiveLsPort === 'function' ? Number(authBoot.getActiveLsPort() || 0) : 0,
+            csrfToken: typeof authBoot.getActiveLsCsrfToken === 'function' ? String(authBoot.getActiveLsCsrfToken() || '') : '',
             mintBootstrapToken: typeof authBoot.mintActiveLsBootstrapToken === 'function' ? authBoot.mintActiveLsBootstrapToken : null,
-        }));
+        };
+    } catch (_) {
+        return { port: 0, csrfToken: '', mintBootstrapToken: null };
+    }
+}
+try {
+    const shareGw = require('../router/share_gateway.js');
+    if (shareGw && typeof shareGw.setLanguageServerAuthProvider === 'function') {
+        shareGw.setLanguageServerAuthProvider(readActiveAuthBootLs);
     }
 } catch (_) {}
+
+function pushLsAuthToRouter() {
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return false;
+    const info = readActiveAuthBootLs();
+    if (!info.port || !info.csrfToken) return false;
+    const key = `${info.port}:${info.csrfToken}`;
+    if (key === _lastPushedLsKey) return true;
+    const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+    try {
+        const payload = JSON.stringify({ port: info.port, csrfToken: info.csrfToken, pid: process.pid });
+        const req = http.request({
+            hostname: '127.0.0.1',
+            port: routerPort,
+            path: '/api/share/register-ls',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+            timeout: 2000,
+        }, (res) => {
+            if (res.statusCode === 200) _lastPushedLsKey = key;
+            res.resume();
+        });
+        req.on('error', () => {});
+        req.on('timeout', () => { try { req.destroy(); } catch (_) {} });
+        req.write(payload);
+        req.end();
+    } catch (_) {}
+    return true;
+}
+
+function schedulePushLsAuthToRouter() {
+    pushLsAuthToRouter();
+    for (const ms of [1200, 3500, 7500]) {
+        const t = setTimeout(() => { pushLsAuthToRouter(); }, ms);
+        if (t && typeof t.unref === 'function') t.unref();
+    }
+}
 
 const {
     ARTIFACT_WIDTH_OPTIONS,
@@ -179,7 +224,8 @@ module.exports = function attachAppExperimentsHook(win) {
         } catch (_) {}
     };
 
-    win.webContents.on('dom-ready', () => injectIntoTarget(win.webContents, false));
+    win.webContents.on('dom-ready', () => { schedulePushLsAuthToRouter(); injectIntoTarget(win.webContents, false); });
+    win.webContents.on('did-finish-load', () => schedulePushLsAuthToRouter());
     win.webContents.on('did-frame-finish-load', () => {
         try {
             const root = win.webContents.mainFrame;

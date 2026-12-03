@@ -46,8 +46,12 @@ function handleApiRequest(req, res, bodyStr) {
         try {
             const sg = require('./share_gateway.js');
             if (url.startsWith('/api/share/list') && req.method === 'GET') {
-                let cid = '';
-                try { cid = new URL(url, 'http://127.0.0.1').searchParams.get('cascadeId') || ''; } catch (_) {}
+                let cid = '', activeCid = '';
+                try {
+                    const u = new URL(url, 'http://127.0.0.1');
+                    cid = u.searchParams.get('cascadeId') || '';
+                    activeCid = u.searchParams.get('activeCascadeId') || '';
+                } catch (_) {}
                 const mar = require('../multi_account_router');
                 const rawAccs = mar.loadAllAccountsWithQuotasSync ? mar.loadAllAccountsWithQuotasSync() : Object.values(loadAllAccounts());
                 const accounts = rawAccs.map(sanitizeAccountForClient).map((a) => ({
@@ -56,7 +60,7 @@ function handleApiRequest(req, res, bodyStr) {
                     is_primary: Boolean(a.is_primary),
                 }));
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ...sg.listShares(cid), accounts }));
+                res.end(JSON.stringify({ ...sg.listShares(cid, { activeCascadeId: activeCid }), server: sg.getServerConfig(), accounts }));
                 return true;
             }
             if (url.startsWith('/api/share/create') && req.method === 'POST') {
@@ -78,6 +82,47 @@ function handleApiRequest(req, res, bodyStr) {
                 const out = sg.revokeShare(payload.token);
                 res.writeHead(out.ok ? 200 : 404, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(out));
+                return true;
+            }
+            if (url.startsWith('/api/share/ports') && req.method === 'POST') {
+                const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                const out = sg.updateModePorts(payload);
+                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return true;
+            }
+            if (url.startsWith('/api/share/server/config') && req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, server: sg.getServerConfig(), counts: sg.listShares().counts }));
+                return true;
+            }
+            if (url.startsWith('/api/share/server/update') && req.method === 'POST') {
+                const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                const out = sg.updateServerConfig(payload);
+                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return true;
+            }
+            if (url.startsWith('/api/share/server/revoke-sessions') && req.method === 'POST') {
+                const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                const out = sg.revokeAllServerSessions({}, payload.sessionKey || '');
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return true;
+            }
+            if (url.startsWith('/api/share/register-ls') && req.method === 'POST') {
+                const ra = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+                const isLoop = ra === '127.0.0.1' || ra === '::1';
+                const hasBrowserHdr = Boolean(req.headers.origin || req.headers.Origin || req.headers.referer || req.headers['sec-fetch-site']);
+                if (!isLoop || hasBrowserHdr) {
+                    res.writeHead(403, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: 'Forbidden' }));
+                    return true;
+                }
+                const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                const ok = sg.setBridgeLsAuth(payload);
+                res.writeHead(ok ? 200 : 400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok }));
                 return true;
             }
         } catch (err) {
@@ -351,6 +396,20 @@ function handleApiRequest(req, res, bodyStr) {
         return true;
     }
     if (req.url === '/api/multi-account/login' && req.method === 'POST') {
+        let payload = {};
+        try { payload = bodyStr ? JSON.parse(bodyStr) : {}; } catch (_) {}
+        const wantsRemote = payload?.remote === true || (payload?.remote !== false && req.headers?.['x-agy-remote-client'] === '1');
+        if (wantsRemote) {
+            const oauth = require('./oauth.js');
+            oauth.startRemoteOAuthSession().then((out) => {
+                res.writeHead(out.ok ? 200 : 500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+            }).catch((err) => {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'remote login init failed' }));
+            });
+            return true;
+        }
         try {
             const { spawn } = require('child_process'), rh = process.env.REAL_HOME || require('os').homedir();
             const py = process.platform === 'win32' ? 'python' : (process.env.PYTHON || 'python3');
@@ -366,6 +425,36 @@ function handleApiRequest(req, res, bodyStr) {
             spawn(py, ['-m', 'antigravity_suite.multi_account.cli', 'login'], { detached: true, stdio: 'ignore', env }).unref();
             res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true }));
         } catch (_) { res.writeHead(500); res.end(JSON.stringify({ error: 'login spawn failed' })); }
+        return true;
+    }
+    if (req.url.startsWith('/api/multi-account/login-status') && req.method === 'GET') {
+        try {
+            const u = new URL(req.url, 'http://127.0.0.1');
+            const sid = u.searchParams.get('sessionId') || '';
+            const out = require('./oauth.js').getRemoteOAuthStatus(sid);
+            res.writeHead(out.ok ? 200 : 404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(out));
+        } catch (_) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'bad request' }));
+        }
+        return true;
+    }
+    if (req.url === '/api/multi-account/login-complete' && req.method === 'POST') {
+        try {
+            const payload = bodyStr ? JSON.parse(bodyStr) : {};
+            const oauth = require('./oauth.js');
+            oauth.completeRemoteOAuthSession(payload.sessionId, payload.callbackInput || payload.url || payload.code).then((out) => {
+                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+            }).catch((err) => {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'oauth complete error' }));
+            });
+        } catch (_) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'bad json' }));
+        }
         return true;
     }
     return false;

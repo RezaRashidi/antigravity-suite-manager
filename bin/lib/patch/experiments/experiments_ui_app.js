@@ -149,10 +149,6 @@
             const st = document.createElement('style');
             st.id = 'suite-flags-widget-style';
             st.textContent = `
-                #suite-flags-topbar-btn {
-                    font-family: ui-sans-serif, system-ui, -apple-system, sans-serif !important;
-                    line-height: 1 !important;
-                }
                 #suite-flags-dropdown-panel {
                     position: fixed;
                     z-index: 999999;
@@ -205,7 +201,7 @@
                 .ag-exp-btn:hover { background: var(--muted, rgba(255,255,255,0.08)); }
                 .ag-exp-restart { background: #f59e0b; color: #18181b; border: none; border-radius: 6px; padding: 5px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer; }
                 .ag-exp-restart:hover { filter: brightness(1.06); }
-                .ag-exp-dot { width: 6px; height: 6px; border-radius: 50%; background: #f59e0b; display: none; }
+                .ag-exp-dot { position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: #f59e0b; display: none; pointer-events: none; }
             `;
             (document.head || document.documentElement).appendChild(st);
         }
@@ -214,7 +210,7 @@
             ensureStyles();
 
             const dot = el('span', { className: 'ag-exp-dot' });
-            const btnLabel = el('span', { text: 'Flags', style: 'opacity:0.9;' });
+            const btnLabel = el('span', { text: 'Flags', style: 'opacity:0.88;' });
             const topBtn = el('button', {
                 id: 'suite-flags-topbar-btn',
                 type: 'button',
@@ -223,17 +219,68 @@
                 style: 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;',
             }, [btnLabel, dot]);
 
+            const shareCountBadge = el('span', {
+                id: 'suite-share-count-badge',
+                style: 'display:none;align-items:center;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;line-height:1.3;background:rgba(148,163,184,0.16);border:1px solid rgba(148,163,184,0.3);color:inherit;opacity:0.85;',
+            });
             const shareBtn = el('button', {
                 id: 'suite-share-topbar-btn',
                 type: 'button',
                 title: 'Share Active Chat over LAN Browser Link',
                 className: 'focus-visible:outline-hidden relative inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs transition-colors hover:bg-muted/60',
                 style: 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;',
-            }, [el('span', { text: 'Share', style: 'opacity:0.88;' })]);
+            }, [el('span', { text: 'Share', style: 'opacity:0.88;' }), shareCountBadge]);
             shareBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 if (feat && typeof feat.openShareChatModal === 'function') feat.openShareChatModal();
             });
+
+            function applyShareCounts(counts) {
+                if (!counts || typeof counts !== 'object') return;
+                const limited = Math.max(0, Number(counts.limited || 0));
+                const full = Math.max(0, Number(counts.full || 0));
+                const srv = Number(counts.server || 0) > 0 ? 1 : 0;
+                const total = Math.max(limited + full, Number(counts.total || 0));
+                if (total <= 0 && !srv) {
+                    shareCountBadge.style.display = 'none';
+                    shareCountBadge.textContent = '';
+                    shareBtn.title = 'Share Active Chat or Configure Server Mode';
+                    return;
+                }
+                const parts = [];
+                if (srv) parts.push('Srv');
+                if (limited > 0) parts.push(`${limited} Ltd`);
+                if (full > 0) parts.push(`${full} Full`);
+                shareCountBadge.textContent = parts.join(' · ') || String(total);
+                shareCountBadge.style.display = 'inline-flex';
+                shareBtn.title = `Active LAN Shares: ${total} (${limited} Limited, ${full} Full Access)${srv ? ' · Server Mode: ON' : ''}`;
+            }
+
+            let lastBadgeFetchAt = 0;
+            function isShareUiVisible() {
+                if (state.flags['enable-lan-chat-share'] === false) return false;
+                if (window.__AGY_SHARE_GATEWAY_CONFIG__ && window.__AGY_SHARE_GATEWAY_CONFIG__.allowShare === false) return false;
+                return true;
+            }
+            async function refreshShareBadge(force) {
+                if (!isShareUiVisible()) return;
+                const now = Date.now();
+                if (!force && now - lastBadgeFetchAt < 4000) return;
+                lastBadgeFetchAt = now;
+                try {
+                    const rb = (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || 'http://127.0.0.1:41999';
+                    const r = await fetch(`${rb}/api/share/list`);
+                    if (!r.ok) return;
+                    const j = await r.json();
+                    if (j && j.counts) {
+                        applyShareCounts(j.counts);
+                    } else if (Array.isArray(j?.shares)) {
+                        let limited = 0, full = 0;
+                        for (const s of j.shares) { if (s?.scope === 'full') full += 1; else limited += 1; }
+                        applyShareCounts({ total: limited + full, limited, full });
+                    }
+                } catch (_) {}
+            }
 
             const usageBtn = el('button', {
                 id: 'suite-usage-topbar-btn',
@@ -247,11 +294,27 @@
                 if (feat) feat.openUsageDashboardModal('all');
             });
 
+            const isServerSess = Boolean(window.__AGY_SHARE_GATEWAY_CONFIG__?.isServerSession);
+            const logoutBtn = isServerSess ? el('button', {
+                id: 'suite-server-logout-btn',
+                type: 'button',
+                title: 'Sign Out of Server Mode Session',
+                className: 'focus-visible:outline-hidden relative inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs transition-colors hover:bg-muted/60',
+                style: 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;opacity:0.85;',
+            }, [el('span', { text: 'Logout' })]) : null;
+            if (logoutBtn) {
+                logoutBtn.addEventListener('click', async (e) => {
+                    e.stopPropagation();
+                    try { await fetch('/_auth/logout', { method: 'POST' }); } catch (_) {}
+                    window.location.assign('/_auth/login');
+                });
+            }
+
             const wrapper = el('div', {
                 id: 'suite-flags-topbar-wrapper',
                 className: 'relative flex items-center gap-1',
                 style: 'app-region:no-drag;-webkit-app-region:no-drag;',
-            }, [shareBtn, usageBtn, topBtn]);
+            }, [shareBtn, usageBtn, topBtn, logoutBtn].filter(Boolean));
 
             const switchRefs = new Map();
             const widthBtns = new Map();
@@ -419,7 +482,7 @@
             ]);
 
             function refreshUi() {
-                shareBtn.style.display = state.flags['enable-lan-chat-share'] === false ? 'none' : 'inline-flex';
+                shareBtn.style.display = isShareUiVisible() ? 'inline-flex' : 'none';
                 for (const [id, sw] of switchRefs.entries()) {
                     sw.setAttribute('aria-checked', state.flags[id] ? 'true' : 'false');
                 }
@@ -515,6 +578,13 @@
 
             refreshUi();
             attach();
+            void refreshShareBadge(true);
+            window.addEventListener('suite:share-counts', (ev) => applyShareCounts(ev?.detail));
+            window.addEventListener('focus', () => { if (!document.hidden) void refreshShareBadge(false); });
+            const shareBadgeTimer = setInterval(() => {
+                if (!document.hidden && isShareUiVisible()) void refreshShareBadge(false);
+            }, 15000);
+            if (shareBadgeTimer && typeof shareBadgeTimer.unref === 'function') shareBadgeTimer.unref();
             let attachTimer = null;
             const obs = new MutationObserver(() => {
                 if (document.getElementById('suite-flags-topbar-wrapper') && document.getElementById('suite-flags-dropdown-panel')) return;

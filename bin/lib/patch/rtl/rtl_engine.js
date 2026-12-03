@@ -81,10 +81,11 @@
     const TABLE_SEL = 'table';
     const INPUT_SEL = '[contenteditable="true"] p, [contenteditable="true"], textarea[data-testid="ask-question-writein"]';
 
-    // O(1) WeakMap memoization for blocks, user prompt bubbles, and tables
+    // O(1) WeakMap memoization for blocks, user prompt bubbles, tables, and input direction tracking
     const blockMemo = new WeakMap();
     const stepMemo = new WeakMap();
     const tableMemo = new WeakMap();
+    const lastAppliedInputDir = new WeakMap();
 
     function setDir(el, dir) {
         if (!el || typeof el.getAttribute !== 'function') return;
@@ -246,15 +247,16 @@
         if (!el || !el.tagName) return;
         const raw = el.tagName === 'TEXTAREA' ? el.value : el.textContent;
         const text = (raw || '').replace(ZERO_WIDTH_RE, '').trim();
+        let nextDir;
         if (!isRTL) {
-            setDir(el, 'ltr');
-            return;
+            nextDir = 'ltr';
+        } else if (text.length === 0) {
+            nextDir = forceRTL ? 'rtl' : null;
+        } else {
+            nextDir = forceRTL ? 'rtl' : (classifyText(text) || 'ltr');
         }
-        if (text.length === 0) {
-            setDir(el, forceRTL ? 'rtl' : null);
-            return;
-        }
-        setDir(el, forceRTL ? 'rtl' : (classifyText(text) || 'ltr'));
+        lastAppliedInputDir.set(el, nextDir);
+        setDir(el, nextDir);
     }
 
     function updateInputs(doc, scopeEl, forceRTL, isRTL) {
@@ -623,14 +625,19 @@
         }
 
         function scheduleInputs() {
+            // Apply immediately on first character so rapid typing never stays LTR until pause/word 2,
+            // then run a short trailing pass after Lexical reconciliation settles.
+            flushInputs();
             if (inputTimer) clearTimeout(inputTimer);
-            inputTimer = setTimeout(flushInputs, 35);
+            inputTimer = setTimeout(flushInputs, 25);
         }
 
         const targetBody = doc.body || doc.documentElement;
         if (targetBody && targetBody.addEventListener) {
             targetBody.addEventListener('input', scheduleInputs, { capture: true });
             targetBody.addEventListener('focusin', scheduleInputs, { capture: true });
+            targetBody.addEventListener('paste', scheduleInputs, { capture: true });
+            targetBody.addEventListener('compositionend', scheduleInputs, { capture: true });
         }
 
         const Observer = (doc.defaultView && doc.defaultView.MutationObserver) || (typeof MutationObserver !== 'undefined' ? MutationObserver : null);
@@ -657,6 +664,16 @@
                     }
 
                     if (m.type === 'attributes') {
+                        if (m.attributeName === 'dir') {
+                            if (tEl.closest && tEl.closest('[contenteditable="true"], textarea[data-testid="ask-question-writein"]')) {
+                                const expected = lastAppliedInputDir.get(tEl);
+                                const curDir = tEl.getAttribute ? tEl.getAttribute('dir') : null;
+                                if (expected !== undefined && curDir !== expected) {
+                                    needInput = true;
+                                }
+                            }
+                            continue;
+                        }
                         if (m.attributeName === 'data-cascade-id') {
                             const cid = tEl.getAttribute && tEl.getAttribute('data-cascade-id');
                             if (cid && cid !== lastCascadeId) {
@@ -704,7 +721,7 @@
                 subtree: true,
                 characterData: true,
                 attributes: true,
-                attributeFilter: ['data-cascade-id', 'data-aux-pane-open', 'data-state', 'hidden', 'aria-hidden']
+                attributeFilter: ['dir', 'data-cascade-id', 'data-aux-pane-open', 'data-state', 'hidden', 'aria-hidden']
             });
         }
 

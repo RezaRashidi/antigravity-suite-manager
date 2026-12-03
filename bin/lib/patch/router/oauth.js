@@ -1,8 +1,10 @@
-// Multi-Account Router: OAuth Credentials and Token Refreshing
+// Multi-Account Router: OAuth Credentials, Token Refreshing & Remote OAuth Relay
+const crypto = require('crypto');
 const fs = require('fs');
-const path = require('path');
-const os = require('os');
+const http = require('http');
 const https = require('https');
+const os = require('os');
+const path = require('path');
 const { ACCOUNTS_DIR } = require('./bindings.js');
 const { getProxyAgent } = require('./proxy_agent.js');
 
@@ -270,9 +272,446 @@ async function refreshGoogleToken(account, forceRefresh = false) {
     return currentAccess;
 }
 
+const REMOTE_OAUTH_TTL_MS = 300000;
+const _remoteOAuthSessions = new Map(); // sessionId -> session record
+
+function safeTimingEqualStr(a, b) {
+    const ba = Buffer.from(String(a || ''), 'utf8');
+    const bb = Buffer.from(String(b || ''), 'utf8');
+    if (!ba.length || ba.length !== bb.length) return false;
+    return crypto.timingSafeEqual(ba, bb);
+}
+
+function escapeOAuthHtml(s) {
+    return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function parseJwtClaims(idToken) {
+    try {
+        const parts = String(idToken || '').split('.');
+        if (parts.length < 2 || !parts[1]) return {};
+        const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        return JSON.parse(Buffer.from(b64, 'base64').toString('utf8')) || {};
+    } catch (_) {
+        return {};
+    }
+}
+
+function parseOAuthCallbackInput(rawInput) {
+    const raw = String(rawInput || '').trim();
+    if (!raw) return { code: '', state: '', error: '' };
+    if (/^https?:\/\//i.test(raw)) {
+        try {
+            const u = new URL(raw);
+            return {
+                code: (u.searchParams.get('code') || '').trim(),
+                state: (u.searchParams.get('state') || '').trim(),
+                error: (u.searchParams.get('error') || '').trim(),
+                hasStateParam: u.searchParams.has('state'),
+            };
+        } catch (_) {
+            return { code: '', state: '', error: 'invalid_url', hasStateParam: false };
+        }
+    }
+    if (raw.startsWith('?') || raw.includes('code=')) {
+        try {
+            const qStr = raw.startsWith('?') ? raw.slice(1) : raw;
+            const qs = new URLSearchParams(qStr);
+            if (qs.has('code') || qs.has('error')) {
+                return {
+                    code: (qs.get('code') || '').trim(),
+                    state: (qs.get('state') || '').trim(),
+                    error: (qs.get('error') || '').trim(),
+                    hasStateParam: qs.has('state'),
+                };
+            }
+        } catch (_) {}
+    }
+    if (/[\s<>'"\\]/.test(raw) || raw.length > 2048) {
+        return { code: '', state: '', error: 'invalid_code_format', hasStateParam: false };
+    }
+    return { code: raw, state: '', error: '', hasStateParam: false };
+}
+
+function exchangeOAuthCode(code, redirectUri, options = {}) {
+    const preferred = options.preferredClientId || null;
+    const cred = preferred
+        ? (getAllOAuthCredentials(preferred)[0] || getOAuthClientCredentials())
+        : getOAuthClientCredentials();
+    if (!cred?.clientId || !cred?.clientSecret) {
+        return Promise.resolve({ ok: false, error: 'Missing Google OAuth client credentials' });
+    }
+    const postData = new URLSearchParams({
+        code: String(code || ''),
+        client_id: cred.clientId,
+        client_secret: cred.clientSecret,
+        redirect_uri: String(redirectUri || ''),
+        grant_type: 'authorization_code',
+    }).toString();
+
+    let tokenHost = 'oauth2.googleapis.com';
+    let tokenPath = '/token';
+    let tokenPort = 443;
+    let useHttp = false;
+    if (options.tokenEndpointUrl) {
+        try {
+            const u = new URL(options.tokenEndpointUrl);
+            tokenHost = u.hostname;
+            tokenPath = (u.pathname || '/token') + (u.search || '');
+            tokenPort = Number(u.port || (u.protocol === 'http:' ? 80 : 443));
+            useHttp = u.protocol === 'http:';
+        } catch (_) {
+            return Promise.resolve({ ok: false, error: 'Invalid token endpoint' });
+        }
+    }
+
+    return new Promise((resolve) => {
+        const client = useHttp ? http : https;
+        const agent = useHttp ? null : getProxyAgent();
+        const reqOpts = {
+            hostname: tokenHost,
+            port: tokenPort,
+            path: tokenPath,
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'Content-Length': Buffer.byteLength(postData),
+            },
+            timeout: 12000,
+        };
+        if (agent) reqOpts.agent = agent;
+        const req = client.request(reqOpts, (res) => {
+            let body = '';
+            res.setEncoding('utf8');
+            res.on('data', (c) => { if (body.length < 1024 * 1024) body += c; });
+            res.on('end', () => {
+                try {
+                    const d = JSON.parse(body);
+                    if (d && d.access_token) {
+                        return resolve({ ok: true, data: d, clientId: cred.clientId });
+                    }
+                    return resolve({ ok: false, error: d?.error_description || d?.error || `HTTP ${res.statusCode}` });
+                } catch (_) {
+                    return resolve({ ok: false, error: `Invalid OAuth token JSON (HTTP ${res.statusCode})` });
+                }
+            });
+        });
+        req.on('error', (err) => resolve({ ok: false, error: err?.message || 'OAuth network error' }));
+        req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve({ ok: false, error: 'OAuth token request timed out' }); });
+        req.write(postData);
+        req.end();
+    });
+}
+
+function saveAccountRecordFromTokens(tokenData, clientId, options = {}) {
+    const claims = parseJwtClaims(tokenData.id_token || '');
+    const email = String(claims.email || tokenData.email || '').trim();
+    const { isValidEmailIdentifier, ensureAccountsDir, writeJsonAtomic, ACCOUNTS_DIR: accDirFromMod } = require('./accounts.js');
+    if (!isValidEmailIdentifier(email)) {
+        return { ok: false, error: 'OAuth id_token did not contain a valid email address' };
+    }
+    const expSec = Math.max(60, Number(tokenData.expires_in || 3600));
+    const expiryIso = new Date(Date.now() + expSec * 1000).toISOString();
+    const accountsDir = options.accountsDir || accDirFromMod || ACCOUNTS_DIR;
+    fs.mkdirSync(accountsDir, { recursive: true, mode: 0o700 });
+    if (!options.accountsDir) ensureAccountsDir();
+
+    const targetPath = path.resolve(accountsDir, `${email}.json`);
+    if (!targetPath.startsWith(path.resolve(accountsDir) + path.sep)) {
+        return { ok: false, error: 'Invalid account file path' };
+    }
+    let existing = {};
+    try {
+        if (fs.existsSync(targetPath)) existing = JSON.parse(fs.readFileSync(targetPath, 'utf8')) || {};
+    } catch (_) {}
+
+    const prevToken = (existing.token && typeof existing.token === 'object') ? existing.token : {};
+    const record = {
+        ...existing,
+        email,
+        name: claims.name || existing.name || email.split('@')[0],
+        sub: claims.sub || existing.sub || '',
+        client_id: clientId || existing.client_id || '',
+        token: {
+            access_token: tokenData.access_token,
+            refresh_token: tokenData.refresh_token || prevToken.refresh_token || '',
+            expiry: expiryIso,
+            token_type: tokenData.token_type || 'Bearer',
+            ...(clientId ? { client_id: clientId } : {}),
+        },
+        id_token: tokenData.id_token || existing.id_token || '',
+        auth_method: existing.auth_method || 'consumer',
+        plan: existing.plan || 'Unknown',
+        tier: (existing.tier && existing.tier !== 'Auth Required') ? existing.tier : 'PRO',
+        is_bypassed: Boolean(existing.is_bypassed),
+    };
+    delete record.license_status;
+    delete record.license_message;
+    delete record.unhealthy_at;
+    delete record.unhealthy_until;
+
+    const tmp = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch (_) {}
+    fs.renameSync(tmp, targetPath);
+
+    // On a fresh headless server without primary standalone token, seed it safely too
+    const primaryTarget = options.primaryTokenFile || (
+        !process.env.NODE_TEST_CONTEXT && process.env.ANTIGRAVITY_TEST !== '1'
+            ? path.join(os.homedir(), '.gemini', 'jetski-standalone-oauth-token')
+            : ''
+    );
+    if (primaryTarget && !fs.existsSync(primaryTarget)) {
+        try {
+            fs.mkdirSync(path.dirname(primaryTarget), { recursive: true, mode: 0o700 });
+            const pTmp = `${primaryTarget}.tmp.${process.pid}`;
+            fs.writeFileSync(pTmp, JSON.stringify({
+                token: record.token,
+                id_token: record.id_token,
+                id_token_email: email,
+                email,
+            }, null, 2), { encoding: 'utf8', mode: 0o600 });
+            fs.renameSync(pTmp, primaryTarget);
+        } catch (_) {}
+    }
+
+    if (!options.skipWarmup) {
+        try {
+            const { getAuthenticUserAgent } = require('./ua.js');
+            const agent = getProxyAgent();
+            const reqOpts = {
+                hostname: 'daily-cloudcode-pa.googleapis.com',
+                path: '/v1internal:loadCodeAssist',
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${tokenData.access_token}`,
+                    'Content-Type': 'application/json',
+                    'User-Agent': getAuthenticUserAgent(),
+                },
+                timeout: 4000,
+            };
+            if (agent) reqOpts.agent = agent;
+            const r = https.request(reqOpts, (res) => res.resume());
+            r.on('error', () => {});
+            r.write('{}');
+            r.end();
+        } catch (_) {}
+        try {
+            const mar = require('../multi_account_router.js');
+            if (mar && typeof mar.refreshQuotasAsync === 'function') {
+                void mar.refreshQuotasAsync(true, email).catch(() => {});
+            }
+        } catch (_) {}
+    }
+    return { ok: true, email, record };
+}
+
+function pruneRemoteOAuthSessions() {
+    const now = Date.now();
+    for (const [id, sess] of _remoteOAuthSessions.entries()) {
+        if (!sess || now >= sess.expiresAt + 60000) {
+            try { sess?.server?.close(); } catch (_) {}
+            _remoteOAuthSessions.delete(id);
+        }
+    }
+    while (_remoteOAuthSessions.size > 20) {
+        const oldestKey = _remoteOAuthSessions.keys().next().value;
+        const oldest = _remoteOAuthSessions.get(oldestKey);
+        try { oldest?.server?.close(); } catch (_) {}
+        _remoteOAuthSessions.delete(oldestKey);
+    }
+}
+
+function closeRemoteOAuthSessionServer(sess) {
+    if (!sess) return;
+    if (sess.timer) { clearTimeout(sess.timer); sess.timer = null; }
+    if (sess.server) {
+        try { sess.server.closeAllConnections?.(); } catch (_) {}
+        try { sess.server.close(); } catch (_) {}
+        sess.server = null;
+    }
+}
+
+async function finishRemoteOAuthExchange(sess, parsedInput, options = {}) {
+    if (!sess) return { ok: false, error: 'OAuth login session not found' };
+    if (sess.status === 'success') return { ok: true, email: sess.email, sessionId: sess.sessionId };
+    if (Date.now() >= sess.expiresAt) {
+        sess.status = 'expired';
+        closeRemoteOAuthSessionServer(sess);
+        return { ok: false, error: 'OAuth login session expired — please start login again' };
+    }
+    if (sess.exchanging) {
+        return { ok: false, error: 'OAuth token exchange is already in progress' };
+    }
+    if (parsedInput.error) {
+        return { ok: false, error: `Google OAuth error: ${parsedInput.error}` };
+    }
+    if (parsedInput.hasStateParam && !safeTimingEqualStr(parsedInput.state, sess.expectedState)) {
+        return { ok: false, error: 'OAuth state mismatch (CSRF verification failed)' };
+    }
+    if (!parsedInput.code) {
+        return { ok: false, error: 'Authorization code missing in pasted callback URL or code' };
+    }
+
+    sess.exchanging = true;
+    try {
+        const ex = await exchangeOAuthCode(parsedInput.code, sess.redirectUri, options);
+        if (!ex.ok) {
+            sess.status = 'error';
+            sess.error = ex.error || 'OAuth code exchange failed';
+            return { ok: false, error: sess.error };
+        }
+        const saved = saveAccountRecordFromTokens(ex.data, ex.clientId, options);
+        if (!saved.ok) {
+            sess.status = 'error';
+            sess.error = saved.error || 'Failed to persist account credentials';
+            return { ok: false, error: sess.error };
+        }
+        sess.status = 'success';
+        sess.email = saved.email;
+        sess.error = '';
+        closeRemoteOAuthSessionServer(sess);
+        return { ok: true, email: saved.email, sessionId: sess.sessionId };
+    } finally {
+        sess.exchanging = false;
+    }
+}
+
+function startRemoteOAuthSession(options = {}) {
+    pruneRemoteOAuthSessions();
+    const sessionId = crypto.randomBytes(16).toString('hex');
+    const expectedState = crypto.randomBytes(24).toString('base64url');
+    const expiresAt = Date.now() + Number(options.ttlMs || REMOTE_OAUTH_TTL_MS);
+
+    const cred = getOAuthClientCredentials();
+    const scopes = [
+        'openid', 'profile', 'email',
+        'https://www.googleapis.com/auth/cloud-platform',
+        'https://www.googleapis.com/auth/userinfo.email',
+        'https://www.googleapis.com/auth/userinfo.profile',
+        'https://www.googleapis.com/auth/cclog',
+        'https://www.googleapis.com/auth/experimentsandconfigs',
+        'https://www.googleapis.com/auth/aicode',
+    ].join(' ');
+
+    return new Promise((resolve) => {
+        const sess = {
+            sessionId,
+            expectedState,
+            redirectUri: '',
+            redirectPort: 0,
+            authUrl: '',
+            status: 'pending',
+            email: '',
+            error: '',
+            exchanging: false,
+            expiresAt,
+            server: null,
+            timer: null,
+        };
+
+        const srv = http.createServer(async (req, res) => {
+            try {
+                const u = new URL(req.url || '/', `http://127.0.0.1:${sess.redirectPort || 80}`);
+                const parsed = parseOAuthCallbackInput(u.search);
+                const result = await finishRemoteOAuthExchange(sess, parsed, options);
+                if (result.ok) {
+                    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.end(`<!doctype html><html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;background:#1e293b;padding:28px;border-radius:12px;border:1px solid #334155;"><h2>Connected!</h2><p>Successfully authenticated <b>${escapeOAuthHtml(result.email)}</b>.</p><p>You can close this tab and return to Antigravity.</p></div></body></html>`);
+                } else {
+                    res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+                    res.end(`<!doctype html><html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;background:#1e293b;padding:28px;border-radius:12px;border:1px solid #7f1d1d;"><h2>Authentication Failed</h2><p>${escapeOAuthHtml(result.error)}</p></div></body></html>`);
+                }
+            } catch (_) {
+                res.writeHead(400, { 'Content-Type': 'text/plain' });
+                res.end('Bad Request');
+            }
+        });
+
+        srv.on('error', () => {
+            resolve({ ok: false, error: 'Failed to start local OAuth callback listener' });
+        });
+
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            const port = addr && typeof addr === 'object' ? addr.port : 0;
+            if (typeof srv.unref === 'function') srv.unref();
+            sess.server = srv;
+            sess.redirectPort = port;
+            sess.redirectUri = `http://127.0.0.1:${port}/callback`;
+            const authParams = new URLSearchParams({
+                client_id: cred.clientId,
+                redirect_uri: sess.redirectUri,
+                response_type: 'code',
+                scope: scopes,
+                access_type: 'offline',
+                prompt: 'select_account consent',
+                state: expectedState,
+            });
+            sess.authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${authParams.toString()}`;
+            sess.timer = setTimeout(() => {
+                if (sess.status === 'pending') sess.status = 'expired';
+                closeRemoteOAuthSessionServer(sess);
+            }, Math.max(5000, expiresAt - Date.now()));
+            if (typeof sess.timer.unref === 'function') sess.timer.unref();
+            _remoteOAuthSessions.set(sessionId, sess);
+            resolve({
+                ok: true,
+                remote: true,
+                sessionId,
+                authUrl: sess.authUrl,
+                redirectUri: sess.redirectUri,
+                redirectPort: port,
+                expiresAt,
+            });
+        });
+    });
+}
+
+async function completeRemoteOAuthSession(sessionId, callbackInput, options = {}) {
+    pruneRemoteOAuthSessions();
+    const sid = String(sessionId || '').trim();
+    const sess = _remoteOAuthSessions.get(sid);
+    if (!sess) return { ok: false, error: 'Invalid or expired remote login session' };
+    const parsed = parseOAuthCallbackInput(callbackInput);
+    return await finishRemoteOAuthExchange(sess, parsed, options);
+}
+
+function getRemoteOAuthStatus(sessionId) {
+    pruneRemoteOAuthSessions();
+    const sid = String(sessionId || '').trim();
+    const sess = _remoteOAuthSessions.get(sid);
+    if (!sess) return { ok: false, status: 'not_found', error: 'OAuth session not found' };
+    const status = (sess.status === 'pending' && Date.now() >= sess.expiresAt) ? 'expired' : sess.status;
+    return {
+        ok: true,
+        sessionId: sess.sessionId,
+        status,
+        email: sess.email || '',
+        error: sess.error || '',
+        redirectPort: sess.redirectPort,
+        expiresAt: sess.expiresAt,
+    };
+}
+
+function clearRemoteOAuthSessionsForTest() {
+    for (const sess of _remoteOAuthSessions.values()) closeRemoteOAuthSessionServer(sess);
+    _remoteOAuthSessions.clear();
+}
+
 module.exports = {
     findLanguageServerBinary,
     getAllOAuthCredentials,
     getOAuthClientCredentials,
     refreshGoogleToken,
+    parseOAuthCallbackInput,
+    startRemoteOAuthSession,
+    completeRemoteOAuthSession,
+    getRemoteOAuthStatus,
+    clearRemoteOAuthSessionsForTest,
 };

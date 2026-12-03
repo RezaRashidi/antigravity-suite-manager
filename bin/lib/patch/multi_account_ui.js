@@ -542,20 +542,159 @@
             };
             bindAccountItems();
             if (fly) { fly.onmouseenter = () => { if (hTimer) clearTimeout(hTimer); }; fly.onmouseleave = () => { hTimer = setTimeout(() => fly?.classList.remove("visible"), 350); }; }
+            function openRemoteOAuthRelayModal(initRes, prevCount) {
+                document.getElementById('agy-remote-oauth-backdrop')?.remove();
+                const backdrop = document.createElement('div');
+                backdrop.id = 'agy-remote-oauth-backdrop';
+                backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483642;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;';
+                const card = document.createElement('div');
+                card.style.cssText = 'width:480px;max-width:95vw;background:#18181b;color:#f4f4f5;border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:16px;box-shadow:0 20px 50px rgba(0,0,0,0.55);font:12.5px/1.45 system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;';
+
+                const hdr = document.createElement('div');
+                hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
+                const hTitle = document.createElement('span');
+                hTitle.style.cssText = 'font-weight:700;font-size:14px;';
+                hTitle.textContent = 'Add Google Account (Paste Redirect URL)';
+                const xBtn = document.createElement('button');
+                xBtn.type = 'button';
+                xBtn.textContent = '✕';
+                xBtn.style.cssText = 'border:none;background:transparent;color:#a1a1aa;font-size:15px;cursor:pointer;';
+                hdr.appendChild(hTitle);
+                hdr.appendChild(xBtn);
+                card.appendChild(hdr);
+
+                const desc = document.createElement('div');
+                desc.style.cssText = 'font-size:11.5px;color:#cbd5e1;';
+                desc.textContent = `1. Sign in with Google below. Google will redirect to http://127.0.0.1:${initRes.redirectPort}/callback?... (page will fail to load remotely). Copy that full URL from your browser address bar and paste it here:`;
+                card.appendChild(desc);
+
+                const btnRow = document.createElement('div');
+                btnRow.style.cssText = 'display:flex;gap:8px;align-items:center;';
+                const openLink = document.createElement('a');
+                openLink.href = initRes.authUrl;
+                openLink.target = '_blank';
+                openLink.rel = 'noopener noreferrer';
+                openLink.textContent = '1. Open Google Sign-In';
+                openLink.style.cssText = 'flex:1;text-align:center;padding:7px 10px;border-radius:7px;background:#2563eb;color:#ffffff;font-weight:600;text-decoration:none;font-size:12px;';
+                const copyAuthBtn = document.createElement('button');
+                copyAuthBtn.type = 'button';
+                copyAuthBtn.textContent = 'Copy Link';
+                copyAuthBtn.style.cssText = 'padding:7px 10px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:transparent;color:#f4f4f5;font-size:12px;cursor:pointer;';
+                copyAuthBtn.addEventListener('click', async () => {
+                    try { await navigator.clipboard.writeText(initRes.authUrl); copyAuthBtn.textContent = 'Copied!'; } catch (_) {}
+                });
+                btnRow.appendChild(openLink);
+                btnRow.appendChild(copyAuthBtn);
+                card.appendChild(btnRow);
+
+                const inp = document.createElement('input');
+                inp.type = 'text';
+                inp.placeholder = `Paste http://127.0.0.1:${initRes.redirectPort}/callback?state=...&code=...`;
+                inp.style.cssText = 'width:100%;box-sizing:border-box;padding:8px 10px;border-radius:7px;border:1px solid rgba(255,255,255,0.2);background:#27272a;color:#f4f4f5;font-size:11.5px;font-family:monospace;';
+                card.appendChild(inp);
+
+                const msg = document.createElement('div');
+                msg.style.cssText = 'font-size:11.5px;min-height:16px;color:#fbbf24;';
+                card.appendChild(msg);
+
+                const subBtn = document.createElement('button');
+                subBtn.type = 'button';
+                subBtn.textContent = '2. Complete Sign-In';
+                subBtn.style.cssText = 'padding:8px 12px;border-radius:7px;border:none;background:#16a34a;color:#ffffff;font-weight:600;font-size:12px;cursor:pointer;';
+                card.appendChild(subBtn);
+
+                backdrop.appendChild(card);
+                document.body.appendChild(backdrop);
+
+                let statusTimer = null;
+                const closeModal = () => {
+                    if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+                    backdrop.remove();
+                };
+                xBtn.addEventListener('click', closeModal);
+                backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
+
+                subBtn.addEventListener('click', async () => {
+                    const val = inp.value.trim();
+                    if (!val || (!/^https?:\/\//i.test(val) && !val.startsWith('?'))) {
+                        msg.style.color = '#f87171';
+                        msg.textContent = 'Paste the redirected http://127.0.0.1:... callback URL first.';
+                        return;
+                    }
+                    subBtn.disabled = true;
+                    msg.style.color = '#94a3b8';
+                    msg.textContent = 'Exchanging OAuth code...';
+                    try {
+                        const r = await fetch(apiH() + '/api/multi-account/login-complete', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ sessionId: initRes.sessionId, callbackInput: val }),
+                        });
+                        const j = await r.json();
+                        if (j && j.ok) {
+                            closeModal();
+                            await fetchState(true, true);
+                            toast(`✓ Account added: ${j.email}`);
+                        } else {
+                            msg.style.color = '#f87171';
+                            msg.textContent = j?.error || 'OAuth verification failed.';
+                        }
+                    } catch (_) {
+                        msg.style.color = '#f87171';
+                        msg.textContent = 'Failed to reach server.';
+                    } finally {
+                        subBtn.disabled = false;
+                    }
+                });
+
+                let ticks = 0;
+                statusTimer = setInterval(async () => {
+                    ticks += 1;
+                    if (ticks > 90) { closeModal(); return; }
+                    try {
+                        const sr = await fetch(apiH() + `/api/multi-account/login-status?sessionId=${encodeURIComponent(initRes.sessionId)}`);
+                        if (!sr.ok) return;
+                        const sj = await sr.json();
+                        if (sj.status === 'success') {
+                            closeModal();
+                            await fetchState(true, true);
+                            toast(`✓ Account added: ${sj.email}`);
+                        } else if (sj.status === 'expired') {
+                            msg.style.color = '#f87171';
+                            msg.textContent = 'Login session expired. Reopen "+ Add Account".';
+                            if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+                        }
+                    } catch (_) {}
+                }, 2000);
+            }
+
             document.getElementById("agy-acc-add")?.addEventListener("click", async (e) => {
                 e.stopPropagation();
                 toast("Opening browser sign-in...");
                 let launched = false;
+                let loginRes = null;
+                const gwCfg = typeof window !== 'undefined' ? window.__AGY_SHARE_GATEWAY_CONFIG__ : null;
+                const isHttpProto = typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:');
+                const hostName = (typeof location !== 'undefined' && location.hostname) ? String(location.hostname).toLowerCase() : '';
+                const isLoopbackHost = !hostName || hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '::1' || hostName === '[::1]';
+                const isRemote = Boolean(gwCfg) && (Boolean(gwCfg.isRemoteClient) || (isHttpProto && !isLoopbackHost));
                 if (window.antigravityMultiAccount?.startLogin) {
                     try {
-                        const res = await window.antigravityMultiAccount.startLogin();
-                        if (res) launched = true;
+                        loginRes = await window.antigravityMultiAccount.startLogin({ remote: isRemote });
+                        if (loginRes) launched = true;
                     } catch (_) {}
                 }
                 if (!launched) {
                     try {
-                        const res = await fetch(apiH() + "/api/multi-account/login", { method: "POST" });
-                        if (res.ok) launched = true;
+                        const res = await fetch(apiH() + "/api/multi-account/login", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ remote: isRemote }),
+                        });
+                        if (res.ok) {
+                            launched = true;
+                            try { loginRes = await res.json(); } catch (_) {}
+                        }
                     } catch (_) {}
                 }
                 if (!launched) {
@@ -563,6 +702,10 @@
                     return;
                 }
                 const prevCount = (state.accounts || []).length;
+                if (isRemote && loginRes && loginRes.remote && loginRes.authUrl && loginRes.sessionId) {
+                    openRemoteOAuthRelayModal(loginRes, prevCount);
+                    return;
+                }
                 let attempts = 0;
                 const pollId = setInterval(async () => {
                     attempts++;
