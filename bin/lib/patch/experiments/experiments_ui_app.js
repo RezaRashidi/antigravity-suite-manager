@@ -19,7 +19,7 @@
 
         const state = {
             flags: Object.assign({}, initialPayload?.flags || {}),
-            config: Object.assign({ artifactWidth: 'default', sidebarChatLimit: 0, contextTarget: 0 }, initialPayload?.config || {}),
+            config: Object.assign({ artifactWidth: 'default', sidebarChatLimit: 0, contextTarget: 0, thinkingStallTimeoutSec: 100, workingStallTimeoutSec: 90 }, initialPayload?.config || {}),
             uiSeen: Boolean(initialPayload?.uiSeen),
         };
         const boot = Object.assign({}, bootFlags || state.flags);
@@ -61,6 +61,8 @@
                 }
                 globalThis.__SUITE_SIDEBAR_LIMIT = Number(state.config.sidebarChatLimit || 0);
                 globalThis.__SUITE_CONTEXT_TARGET = Number(state.config.contextTarget || 0);
+                globalThis.__SUITE_AUTO_RECOVER_STALL = state.flags['enable-auto-recover-stall'] !== false;
+                globalThis.__SUITE_WORKING_STALL_TIMEOUT_SEC = Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90);
             } catch (_) {}
         }
 
@@ -137,6 +139,10 @@
             );
             feat.mountFullTextSearch(() => state.flags['enable-fulltext-search'] !== false);
             feat.mountSpeedTelemetry(() => state.flags['enable-speed-telemetry'] !== false);
+            feat.mountStallAutoRecover?.(
+                () => state.flags['enable-auto-recover-stall'] !== false,
+                () => Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90)
+            );
             feat.mountResponseCopyAndSave?.(
                 () => state.flags['enable-clean-copy-and-save'] !== false,
                 (exportPayload) => { if (_tok) console.log('SUITE_EXPORT_RESPONSE|' + _tok + '|' + JSON.stringify(exportPayload)); }
@@ -324,10 +330,12 @@
             const switchRefs = new Map();
             const widthBtns = new Map();
             const thinkingBtns = new Map();
+            const workingBtns = new Map();
             const sbLimitBtns = new Map();
             const ctxTargetBtns = new Map();
             let widthRow = null;
             let thinkingRow = null;
+            let workingRow = null;
             let restartBanner = null;
 
             const panelBody = el('div', {});
@@ -410,6 +418,31 @@
                             tWrap,
                         ]);
                         panelBody.appendChild(thinkingRow);
+                    }
+
+                    if (it.hasWorkingStallOption) {
+                        const wWrap = el('div', { style: 'display:flex;gap:4px;' });
+                        for (const opt of [
+                            { v: 0, l: 'Off' },
+                            { v: 60, l: '60s' },
+                            { v: 90, l: '90s' },
+                            { v: 120, l: '120s' },
+                            { v: 180, l: '180s' },
+                        ]) {
+                            const wb = el('button', { type: 'button', className: 'ag-exp-btn', text: opt.l });
+                            wb.addEventListener('click', () => {
+                                state.config.workingStallTimeoutSec = opt.v;
+                                saveConfig(false);
+                                refreshUi();
+                            });
+                            workingBtns.set(opt.v, wb);
+                            wWrap.appendChild(wb);
+                        }
+                        workingRow = el('div', { style: 'display:flex;align-items:center;justify-content:space-between;padding:2px 0 6px;' }, [
+                            el('span', { style: 'font-size:11px;opacity:0.75;', text: 'Auto-Resume' }),
+                            wWrap,
+                        ]);
+                        panelBody.appendChild(workingRow);
                     }
                 }
             }
@@ -510,6 +543,17 @@
                         const active = curSec === tv;
                         tb.style.borderColor = active ? '#3b82f6' : '';
                         tb.style.background = active ? 'rgba(59,130,246,0.18)' : '';
+                    }
+                }
+                if (workingRow) {
+                    const enabled = state.flags['enable-auto-recover-stall'] !== false;
+                    workingRow.style.opacity = enabled ? '1' : '0.4';
+                    workingRow.style.pointerEvents = enabled ? 'auto' : 'none';
+                    const curSec = state.config.workingStallTimeoutSec !== undefined ? Number(state.config.workingStallTimeoutSec) : 90;
+                    for (const [wv, wb] of workingBtns.entries()) {
+                        const active = curSec === wv;
+                        wb.style.borderColor = active ? '#3b82f6' : '';
+                        wb.style.background = active ? 'rgba(59,130,246,0.18)' : '';
                     }
                 }
                 for (const [sv, sb] of sbLimitBtns.entries()) {

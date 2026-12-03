@@ -478,15 +478,6 @@ function proxyToGoogle(req, res, reqBody, allowMultiAccount = true) {
         agent: useMultiAccount ? undefined : (0, proxyAgent_1.getProxyAgent)(),
     };
     const proxyReq = transport.request(parsedUrl, options, (proxyRes) => {
-        // P0-5: Timeout for Google proxy requests (120s to match MultiAccountRouter TTFB)
-        proxyReq.setTimeout(120000, () => {
-            electron_log_1.default.error('[Proxy] Google proxy request timed out after 120s');
-            proxyReq.destroy();
-            if (!res.headersSent) {
-                res.writeHead(504, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: { message: 'Google API request timed out' } }));
-            }
-        });
         if (shouldBufferAndModify) {
             const responseChunks = [];
             proxyRes.on('data', (chunk) => responseChunks.push(chunk));
@@ -520,11 +511,40 @@ function proxyToGoogle(req, res, reqBody, allowMultiAccount = true) {
                 res.writeHead(proxyRes.statusCode || 200, modifiedHeaders);
                 res.end(modifiedBuffer);
             });
+            proxyRes.on('error', (err) => {
+                electron_log_1.default.error('[Proxy] Upstream response error:', err.message);
+                if (!res.headersSent) {
+                    res.writeHead(502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { message: 'Upstream stream error: ' + err.message } }));
+                } else if (!res.destroyed && !res.writableEnded) {
+                    res.destroy(err);
+                }
+            });
         }
         else {
             res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+            proxyRes.on('error', (err) => {
+                electron_log_1.default.error('[Proxy] Upstream stream error:', err.message);
+                if (!res.destroyed && !res.writableEnded) {
+                    res.destroy(err);
+                }
+            });
             proxyRes.pipe(res);
         }
+    });
+    // P0-5: Register upstream inactivity timeout upfront and close downstream socket on half-open hangs.
+    proxyReq.setTimeout(120000, () => {
+        electron_log_1.default.error('[Proxy] Google proxy request timed out after 120s');
+        proxyReq.destroy();
+        if (!res.headersSent) {
+            res.writeHead(504, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'Google API request timed out' } }));
+        } else if (!res.destroyed && !res.writableEnded) {
+            res.destroy(new Error('Google API stream timed out'));
+        }
+    });
+    res.on('close', () => {
+        if (!res.writableEnded && !proxyReq.destroyed) proxyReq.destroy();
     });
     proxyReq.on('error', (err) => {
         if (useMultiAccount && (err.code === 'ECONNREFUSED' || err.code === 'ECONNRESET') && !res.headersSent) {
@@ -536,6 +556,8 @@ function proxyToGoogle(req, res, reqBody, allowMultiAccount = true) {
         if (!res.headersSent) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: { message: 'Proxy forwarding failed: ' + err.message } }));
+        } else if (!res.destroyed && !res.writableEnded) {
+            res.destroy(err);
         }
     });
     if (reqBody) {

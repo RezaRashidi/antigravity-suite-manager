@@ -1356,6 +1356,10 @@ function getActiveCascadeUsage(cascadeId) {
         isStreaming: false,
         streamPhase: 'idle',
         liveElapsedMs: 0,
+        liveOutputTokens: 0,
+        lastChunkAtMs: 0,
+        lastTranscriptMtimeMs: 0,
+        hasAliveSubagent: false,
         stallMs: 0,
         rateQuality: null,
         lastAbortReason: null,
@@ -1385,6 +1389,8 @@ function getActiveCascadeUsage(cascadeId) {
             summary.isStreaming = Boolean(live.active);
             summary.streamPhase = live.active ? (live.phase || 'waiting') : 'idle';
             summary.liveElapsedMs = live.active && live.startedAt ? Math.max(0, Date.now() - live.startedAt) : 0;
+            summary.liveOutputTokens = live.output || 0;
+            summary.lastChunkAtMs = live.lastContentChunkAt || live.lastChunkAt || 0;
             summary.stallMs = live.stallMs || 0;
             summary.rateQuality = live.rateQuality || null;
             summary.lastAbortReason = live.lastAbortReason || null;
@@ -1396,6 +1402,7 @@ function getActiveCascadeUsage(cascadeId) {
     const baseBrain = path.resolve(brainDir);
     const tPath = path.resolve(brainDir, cascadeId, '.system_generated', 'logs', 'transcript.jsonl');
     if (!tPath.startsWith(baseBrain + path.sep)) return summary;
+    try { summary.lastTranscriptMtimeMs = fs.statSync(tPath).mtimeMs || 0; } catch (_) {}
     const scanned = scanTranscriptSummaryCached(tPath, pricing, contextOverride);
     if (scanned) {
         summary.turns = scanned.turns.length;
@@ -1434,6 +1441,8 @@ function getActiveCascadeUsage(cascadeId) {
         summary.isStreaming = Boolean(live.active);
         summary.streamPhase = live.active ? (live.phase || 'waiting') : 'idle';
         summary.liveElapsedMs = live.active && live.startedAt ? Math.max(0, Date.now() - live.startedAt) : 0;
+        summary.liveOutputTokens = live.output || 0;
+        summary.lastChunkAtMs = live.lastContentChunkAt || live.lastChunkAt || 0;
         summary.stallMs = live.stallMs || 0;
         summary.rateQuality = live.rateQuality || null;
         summary.lastAbortReason = live.lastAbortReason || null;
@@ -1455,6 +1464,7 @@ function getActiveCascadeUsage(cascadeId) {
 
     summary.contextPct = summary.contextLimit > 0 ? Math.min(100, Math.round((summary.currentContextTokens / summary.contextLimit) * 1000) / 10) : 0;
     summary.subagents = readSubagentStats(brainDir, cascadeId, pricing, bindingsMap);
+    summary.hasAliveSubagent = summary.subagents.some((s) => /ALIVE|RUNNING|WORKING|PENDING/i.test(String(s.state || '')));
     return summary;
 }
 

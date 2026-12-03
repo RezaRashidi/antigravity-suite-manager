@@ -322,3 +322,210 @@ test('router thinking stall watchdog aborts thought-only stream, allows normal a
         upstream.close();
     }
 });
+
+test('router header-deferred retry recovers 200-OK 0-token stalls, empty keepalives do not extend idle timeout, and single-chat abort isolates parallel chats', async () => {
+    let scenario = 'zero_token';
+    let zeroTokenAttempts = 0;
+
+    const upstream = http.createServer((req, res) => {
+        let body = '';
+        req.on('data', (c) => { body += c.toString('utf8'); });
+        req.on('end', () => {
+            if (scenario === 'zero_token') {
+                zeroTokenAttempts += 1;
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                if (zeroTokenAttempts === 1) {
+                    // Send empty SSE keepalives with 0 meaningful tokens -> should buffer headers and transparently retry
+                    res.write(':\n\n');
+                    res.write('data: {"candidates":[]}\n\n');
+                    return;
+                }
+                res.end(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Transparent retry succeeded!' }] }, finishReason: 'STOP' }] })}\n\n`);
+                return;
+            }
+
+            if (scenario === 'keepalive_idle') {
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Partial answer...' }] } }] })}\n\n`);
+                const iv = setInterval(() => {
+                    if (res.destroyed || res.writableEnded) { clearInterval(iv); return; }
+                    // Empty keepalives must NOT reset meaningful streamIdleTimeout
+                    res.write(':\n\n');
+                }, 40);
+                res.on('close', () => clearInterval(iv));
+                return;
+            }
+
+            if (scenario === 'parallel_isolation') {
+                const isStallChat = body.includes('stall-parallel-a');
+                res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                if (isStallChat) {
+                    const iv = setInterval(() => {
+                        if (res.destroyed || res.writableEnded) { clearInterval(iv); return; }
+                        res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: 'Thinking forever...' }] } }] })}\n\n`);
+                    }, 35);
+                    res.on('close', () => clearInterval(iv));
+                } else {
+                    res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Part 1 ' }] } }] })}\n\n`);
+                    setTimeout(() => {
+                        if (!res.destroyed && !res.writableEnded) {
+                            res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Part 2 ' }] } }] })}\n\n`);
+                        }
+                    }, 90);
+                    setTimeout(() => {
+                        if (!res.destroyed && !res.writableEnded) {
+                            res.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Healthy chat B unaffected!' }] }, finishReason: 'STOP' }] })}\n\n`);
+                            res.end();
+                        }
+                    }, 220);
+                }
+            }
+        });
+    });
+
+    await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+    const routerSrv = routerServer.startMultiAccountRouter(0, {
+        allowNewInstance: true,
+        host: '127.0.0.1',
+        upstreamProtocol: 'http:',
+        upstreamHost: '127.0.0.1',
+        upstreamPort: upstream.address().port,
+        thinkingWatchdogMs: 160,
+        streamIdleTimeoutMs: 160,
+        zeroTokenTimeoutMs: 120,
+        ttfbTimeoutMs: 500,
+    });
+    await new Promise((r) => routerSrv.once('listening', r));
+    const rPort = routerSrv.address().port;
+
+    const postGen = (cid, marker) => new Promise((resolve, reject) => {
+        const req = http.request({
+            hostname: '127.0.0.1',
+            port: rPort,
+            path: '/v1internal:streamGenerateContent?alt=sse',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+        }, (res) => {
+            let b = '';
+            res.on('data', (c) => { b += c.toString('utf8'); });
+            res.on('end', () => resolve({ status: res.statusCode, body: b }));
+        });
+        req.on('error', reject);
+        req.end(JSON.stringify({ cascadeId: cid, model: 'gemini-4-hydrogen-high', contents: [{ parts: [{ text: marker || cid }] }] }));
+    });
+
+    try {
+        // 1. Zero-token post-200 hang retries transparently on attempt 2
+        scenario = 'zero_token';
+        const rZero = await postGen('1111aaaa-2222-3333-4444-555555555555');
+        assert.equal(rZero.status, 200);
+        assert.equal(zeroTokenAttempts, 2);
+        assert.ok(rZero.body.includes('Transparent retry succeeded!'));
+
+        // 2. Empty SSE keepalives do NOT keep streamIdleTimeoutMs alive forever
+        scenario = 'keepalive_idle';
+        const cidIdle = '2222aaaa-2222-3333-4444-555555555555';
+        const rIdle = await postGen(cidIdle);
+        assert.equal(rIdle.status, 200);
+        assert.ok(rIdle.body.includes('DEADLINE_EXCEEDED'), 'Idle abort must emit explicit SSE DEADLINE_EXCEEDED error frame');
+        assert.equal(usageLive.getActiveCascadeUsage(cidIdle).lastAbortReason, 'stream_idle_timeout');
+
+        // 3. Aborting stuck chat A never resets/drops parallel healthy chat B
+        scenario = 'parallel_isolation';
+        const cidA = '3333aaaa-2222-3333-4444-555555555555';
+        const cidB = '4444aaaa-2222-3333-4444-555555555555';
+        const [rA, rB] = await Promise.all([
+            postGen(cidA, 'stall-parallel-a'),
+            postGen(cidB, 'healthy-parallel-b'),
+        ]);
+        assert.ok(rA.body.includes('DEADLINE_EXCEEDED'));
+        assert.equal(rB.status, 200);
+        assert.ok(rB.body.includes('Healthy chat B unaffected!'), 'Parallel healthy chat B must survive chat A watchdog abort');
+    } finally {
+        routerSrv.close();
+        upstream.close();
+    }
+});
+
+test('auto-recover stall catalog defaults, proxy half-open socket cleanup, and UI recovery safety guards hold', () => {
+    const def = catalog.sanitizeExperimentsPayload(null);
+    assert.equal(def.flags['enable-auto-recover-stall'], true);
+    assert.equal(def.config.workingStallTimeoutSec, 90);
+    assert.equal(catalog.sanitizeExperimentsPayload({ config: { workingStallTimeoutSec: 0 } }).config.workingStallTimeoutSec, 0);
+    assert.equal(catalog.sanitizeExperimentsPayload({ config: { workingStallTimeoutSec: 12 } }).config.workingStallTimeoutSec, 30);
+    assert.equal(catalog.sanitizeExperimentsPayload({ config: { workingStallTimeoutSec: 999 } }).config.workingStallTimeoutSec, 600);
+    assert.equal(catalog.sanitizeExperimentsPayload({ config: { workingStallTimeoutSec: 120 } }).config.workingStallTimeoutSec, 120);
+
+    const proxySrc = fs.readFileSync(path.join(__dirname, '../vendor/antigravity-model-proxy/dist/proxy.js'), 'utf8');
+    assert.ok(proxySrc.includes('else if (!res.destroyed && !res.writableEnded)'), 'proxyToGoogle must close half-open downstream res when upstream errors or times out post-headers');
+
+    const vm = require('vm');
+    const uiSrc = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+    const win = {
+        addEventListener: () => {},
+        dispatchEvent: () => {},
+        location: { pathname: '/', hash: '', href: 'http://127.0.0.1/' },
+    };
+    const doc = {
+        hidden: false,
+        documentElement: { dataset: {} },
+        body: { dataset: {} },
+        head: { appendChild: () => {} },
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        createElement: () => ({ style: {}, setAttribute: () => {}, appendChild: () => {}, remove: () => {} }),
+    };
+    win.document = doc;
+    vm.runInNewContext(uiSrc, {
+        window: win,
+        document: doc,
+        globalThis: win,
+        CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        console,
+    });
+    const evalStall = win.__antigravitySuiteFeatures.evaluateStallRecoveryState;
+    assert.equal(typeof evalStall, 'function');
+
+    const now = 1_700_000_200_000;
+    const baseCtx = {
+        enabled: true,
+        timeoutMs: 90_000,
+        isWorking: true,
+        hasPendingApproval: false,
+        hasAliveSubagent: false,
+        hasDraft: false,
+        hidden: false,
+        isStreaming: false,
+        liveOutputTokens: 0,
+        lastChunkAtMs: 0,
+        lastTranscriptMtimeMs: 0,
+        lastProgressAtMs: now - 95_000,
+        routerAbortAtMs: 0,
+        routerAbortReason: '',
+        recoveryAttempts: 0,
+        maxAttempts: 2,
+        suppressed: false,
+        now,
+    };
+
+    assert.equal(evalStall(baseCtx).action, 'trigger');
+    assert.equal(evalStall({ ...baseCtx, hasPendingApproval: true }).action, 'blocked_approval');
+    assert.equal(evalStall({ ...baseCtx, hasAliveSubagent: true }).action, 'blocked_subagent');
+    assert.equal(evalStall({ ...baseCtx, hasDraft: true }).action, 'blocked_draft');
+    assert.equal(evalStall({ ...baseCtx, hidden: true }).action, 'idle');
+    assert.equal(evalStall({ ...baseCtx, recoveryAttempts: 2 }).action, 'max_attempts');
+    assert.equal(evalStall({ ...baseCtx, isStreaming: true, liveOutputTokens: 42, lastChunkAtMs: now - 5_000 }).action, 'wait');
+    // Post router watchdog abort escalates cleanly at 8s even before 90s full working timeout
+    assert.equal(evalStall({
+        ...baseCtx,
+        lastProgressAtMs: now - 15_000,
+        routerAbortReason: 'thinking_stall_watchdog',
+        routerAbortAtMs: now - 9_000,
+    }).action, 'trigger');
+});

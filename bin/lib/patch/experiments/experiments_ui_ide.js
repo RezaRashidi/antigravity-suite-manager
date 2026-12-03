@@ -14,7 +14,7 @@
         const WIDTH_CSS = { default: '56rem', wide: '80rem', full: 'none' };
         const state = {
             flags: Object.assign({}, initialPayload?.flags || {}),
-            config: Object.assign({ artifactWidth: 'default', sidebarChatLimit: 0, contextTarget: 0 }, initialPayload?.config || {}),
+            config: Object.assign({ artifactWidth: 'default', sidebarChatLimit: 0, contextTarget: 0, thinkingStallTimeoutSec: 100, workingStallTimeoutSec: 90 }, initialPayload?.config || {}),
             uiSeen: Boolean(initialPayload?.uiSeen),
         };
         const boot = Object.assign({}, bootFlags || state.flags);
@@ -52,6 +52,8 @@
                 window.localStorage.setItem(k, JSON.stringify(cur));
                 globalThis.__SUITE_SIDEBAR_LIMIT = Number(state.config.sidebarChatLimit || 0);
                 globalThis.__SUITE_CONTEXT_TARGET = Number(state.config.contextTarget || 0);
+                globalThis.__SUITE_AUTO_RECOVER_STALL = state.flags['enable-auto-recover-stall'] !== false;
+                globalThis.__SUITE_WORKING_STALL_TIMEOUT_SEC = Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90);
             } catch (_) {}
         }
 
@@ -112,6 +114,10 @@
             );
             feat.mountFullTextSearch(() => state.flags['enable-fulltext-search'] !== false);
             feat.mountSpeedTelemetry(() => state.flags['enable-speed-telemetry'] !== false);
+            feat.mountStallAutoRecover?.(
+                () => state.flags['enable-auto-recover-stall'] !== false,
+                () => Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90)
+            );
             feat.mountResponseCopyAndSave?.(
                 () => state.flags['enable-clean-copy-and-save'] !== false,
                 (exportPayload) => { if (_tok) console.log('SUITE_EXPORT_RESPONSE|' + _tok + '|' + JSON.stringify(exportPayload)); }
@@ -248,10 +254,12 @@
         const switchRefs = new Map();
         const widthBtns = new Map();
         const thinkingBtns = new Map();
+        const workingBtns = new Map();
         const sbLimitBtns = new Map();
         const ctxTargetBtns = new Map();
         let widthRow = null;
         let thinkingRow = null;
+        let workingRow = null;
         let restartBanner = null;
         let isOpen = false;
 
@@ -293,6 +301,17 @@
                     const active = curSec === tv;
                     tb.style.borderColor = active ? '#3b82f6' : 'rgba(128,128,128,0.35)';
                     tb.style.background = active ? 'rgba(59,130,246,0.22)' : 'transparent';
+                }
+            }
+            if (workingRow) {
+                const enabled = state.flags['enable-auto-recover-stall'] !== false;
+                workingRow.style.opacity = enabled ? '1' : '0.4';
+                workingRow.style.pointerEvents = enabled ? 'auto' : 'none';
+                const curSec = state.config.workingStallTimeoutSec !== undefined ? Number(state.config.workingStallTimeoutSec) : 90;
+                for (const [wv, wb] of workingBtns.entries()) {
+                    const active = curSec === wv;
+                    wb.style.borderColor = active ? '#3b82f6' : 'rgba(128,128,128,0.35)';
+                    wb.style.background = active ? 'rgba(59,130,246,0.22)' : 'transparent';
                 }
             }
             for (const [sv, sb] of sbLimitBtns.entries()) {
@@ -376,6 +395,25 @@
                             tSegs,
                         ]);
                         body.appendChild(thinkingRow);
+                    }
+
+                    if (it.hasWorkingStallOption) {
+                        const wSegs = el('div', 'display:flex;gap:4px;');
+                        for (const opt of [{ v: 0, l: 'Off' }, { v: 60, l: '60s' }, { v: 90, l: '90s' }, { v: 120, l: '120s' }, { v: 180, l: '180s' }]) {
+                            const wb = el('button', 'padding:3px 7px;border-radius:5px;border:1px solid rgba(128,128,128,0.35);background:transparent;color:inherit;font-size:11px;cursor:pointer;', opt.l, { type: 'button' });
+                            wb.addEventListener('click', () => {
+                                state.config.workingStallTimeoutSec = opt.v;
+                                saveConfig(false);
+                                syncUi();
+                            });
+                            workingBtns.set(opt.v, wb);
+                            wSegs.appendChild(wb);
+                        }
+                        workingRow = el('div', 'display:flex;align-items:center;justify-content:space-between;padding:2px 0 4px;', [
+                            el('span', 'font-size:11px;opacity:0.75;', 'Auto-Resume'),
+                            wSegs,
+                        ]);
+                        body.appendChild(workingRow);
                     }
                 }
             }

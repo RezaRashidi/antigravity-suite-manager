@@ -9,6 +9,8 @@ const {
     CONTEXT_TARGET_OPTIONS,
     THINKING_STALL_TIMEOUT_OPTIONS,
     sanitizeThinkingStallTimeoutSec,
+    WORKING_STALL_TIMEOUT_OPTIONS,
+    sanitizeWorkingStallTimeoutSec,
     EXPERIMENT_CATALOG,
     MANAGED_FLAG_IDS,
     sanitizeExperimentsPayload,
@@ -80,6 +82,9 @@ function writeExperimentsPatch(patch) {
         }
         if (incomingCfg.thinkingStallTimeoutSec !== undefined) {
             nextConfig.thinkingStallTimeoutSec = sanitizeThinkingStallTimeoutSec(incomingCfg.thinkingStallTimeoutSec);
+        }
+        if (incomingCfg.workingStallTimeoutSec !== undefined) {
+            nextConfig.workingStallTimeoutSec = sanitizeWorkingStallTimeoutSec(incomingCfg.workingStallTimeoutSec);
         }
         if (typeof patch.uiSeen === 'boolean') {
             uiSeen = patch.uiSeen;

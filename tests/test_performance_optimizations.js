@@ -195,4 +195,10 @@ test('hook and UI patches deduplicate subframe injections and avoid rapid DOM in
     const preloadSrc = fs.readFileSync(path.join(repoRoot, 'vendor/antigravity-model-proxy/dist/contextUsagePreload.js'), 'utf8');
     assert.ok(!preloadSrc.includes('characterData: true'), 'contextUsagePreload observer must not trigger on every characterData keystroke');
     assert.ok(preloadSrc.includes('document.hidden'), 'contextUsagePreload must skip work when tab hidden');
+
+    // Zero layout-shift telemetry badges & immediate chat-switch / finished-turn refresh
+    assert.ok(suiteUiSrc.includes('html[data-suite-telemetry="1"] [data-testid="agent-response"]'), 'Telemetry CSS must reserve static bottom padding');
+    assert.ok(suiteUiSrc.includes('padding-bottom: 22px !important'), 'Reserved bottom padding must prevent reflow shift when badges spawn');
+    assert.ok(suiteUiSrc.includes('.suite-turn-telemetry-row') && suiteUiSrc.includes('position: absolute') && suiteUiSrc.includes('bottom: 2px'), 'Turn telemetry badge must sit inside reserved absolute slot with 0px height delta');
+    assert.ok(suiteUiSrc.includes('cidCache.get(cid)') && suiteUiSrc.includes('triggerImmediateRefresh(true)'), 'Chat switch and finished turns must refresh immediately instead of waiting 12s idle timer');
 });

@@ -131,7 +131,12 @@
         } catch (_) {}
     }
 
-    function triggerCompactChat(statusEl, onDone) {
+    function getComposerDraft(box = getComposerInput()) {
+        if (!box) return '';
+        return (box.isContentEditable ? (box.innerText || box.textContent || '') : (box.value || '')).trim();
+    }
+
+    function insertAndSendPrompt(promptText, statusEl, onDone, opts = {}) {
         const box = getComposerInput();
         if (!box) {
             if (statusEl) statusEl.textContent = 'Chat input not found.';
@@ -140,12 +145,12 @@
         const rootScope = box.closest('.surface-composer, [data-testid="composer"]') || document;
         const activeBtn = rootScope.querySelector('[data-testid="chat-composer-send-wrapper"] button');
         const activeLabel = (activeBtn?.getAttribute?.('aria-label') || activeBtn?.title || '').toLowerCase();
-        if (activeBtn && /(stop|cancel|abort)/.test(activeLabel)) {
+        if (!opts.ignoreActiveStop && activeBtn && /(stop|cancel|abort)/.test(activeLabel)) {
             if (statusEl) statusEl.textContent = 'Wait for current response to finish first.';
             return false;
         }
-        const existing = (box.isContentEditable ? (box.innerText || box.textContent || '') : (box.value || '')).trim();
-        if (existing && existing !== '/compact') {
+        const existing = getComposerDraft(box);
+        if (existing && existing !== promptText) {
             if (statusEl) statusEl.textContent = 'Clear draft text in composer first.';
             return false;
         }
@@ -153,16 +158,16 @@
             box.focus();
             try {
                 if (box.isContentEditable) {
-                    document.execCommand('insertText', false, '/compact');
+                    document.execCommand('insertText', false, promptText);
                 } else {
                     const proto = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
-                    if (proto && proto.set) proto.set.call(box, '/compact');
-                    else box.value = '/compact';
+                    if (proto && proto.set) proto.set.call(box, promptText);
+                    else box.value = promptText;
                     box.dispatchEvent(new Event('input', { bubbles: true }));
                 }
             } catch (_) {}
         }
-        if (statusEl) statusEl.textContent = 'Triggering /compact...';
+        if (statusEl) statusEl.textContent = opts.statusMessage || `Triggering ${promptText}...`;
         setTimeout(() => {
             const sendBtn =
                 rootScope.querySelector('[data-testid="chat-composer-send-wrapper"] button:not([disabled])') ||
@@ -176,6 +181,10 @@
             if (typeof onDone === 'function') onDone();
         }, 90);
         return true;
+    }
+
+    function triggerCompactChat(statusEl, onDone) {
+        return insertAndSendPrompt('/compact', statusEl, onDone, { statusMessage: 'Triggering /compact...' });
     }
 
     function detectActiveCascadeId(refEl) {
@@ -1047,6 +1056,34 @@
                 #suite-speed-telemetry-pill .suite-telemetry-txt { display: none; }
                 #suite-speed-telemetry-pill[data-has-metrics="1"] .suite-telemetry-txt { display: inline; }
                 #suite-speed-telemetry-pill[data-compact-bar="1"] .suite-telemetry-txt { display: none !important; }
+                html[data-suite-telemetry="1"] [data-testid="agent-response"] {
+                    position: relative !important;
+                    padding-bottom: 22px !important;
+                }
+                html[data-suite-telemetry="1"] [data-testid="agent-response"] > .suite-turn-telemetry-row {
+                    position: absolute;
+                    left: 0;
+                    right: 0;
+                    bottom: 2px;
+                    height: 16px;
+                    line-height: 16px;
+                    padding-left: inherit;
+                    padding-right: inherit;
+                    box-sizing: border-box;
+                    font-size: 10.5px;
+                    opacity: 0.62;
+                    font-variant-numeric: tabular-nums;
+                    direction: ltr;
+                    display: flex;
+                    gap: 8px;
+                    align-items: center;
+                    white-space: nowrap;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+                html[data-suite-telemetry="0"] .suite-turn-telemetry-row {
+                    display: none !important;
+                }
                 @container input-footer (max-width: 560px) {
                     #suite-speed-telemetry-pill .suite-telemetry-txt { display: none !important; }
                 }
@@ -1200,33 +1237,48 @@
         });
         document.addEventListener('click', (e) => { if (popOpen && popNode && !popNode.contains(e.target) && !pill.contains(e.target)) closePop(); });
 
+        const cidCache = new Map();
+        let reqSeq = 0;
+
+        function applyPillData(d) {
+            lastData = d;
+            try { window.dispatchEvent(new CustomEvent('suite:usage-active', { detail: d })); } catch (_) {}
+            const parts = [];
+            if (d.tokPerSec > 0) parts.push(`${d.tokPerSec} t/s`);
+            else if (d.isStreaming && d.liveElapsedMs >= 1000) parts.push(`${d.streamPhase === 'thinking' ? 'Think' : 'Wait'} ${fmtMs(d.liveElapsedMs)}`);
+            if (d.ttftMs > 0) parts.push(d.ttftMs >= 1000 ? `${(d.ttftMs / 1000).toFixed(1)}s` : `${d.ttftMs}ms`);
+            if (d.cacheHitPct > 0) parts.push(`${Math.round(d.cacheHitPct)}%`);
+            pill.style.color = (d.isStreaming && !d.tokPerSec && d.liveElapsedMs >= 60000) ? '#f59e0b' : 'inherit';
+            if (parts.length > 0) {
+                const summary = parts.join(' · ');
+                txt.textContent = summary;
+                pill.dataset.hasMetrics = '1';
+                pill.title = `${summary} — Generation Speed, TTFT & Per-Turn Telemetry`;
+            } else {
+                txt.textContent = '';
+                pill.dataset.hasMetrics = '0';
+                pill.title = 'Generation Speed, TTFT & Per-Turn Telemetry';
+            }
+            if (popOpen) renderPop();
+        }
+
         async function refresh() {
             const enabled = isEnabledFn();
+            document.documentElement.dataset.suiteTelemetry = enabled ? '1' : '0';
             pill.style.display = enabled ? 'inline-flex' : 'none';
             if (!enabled) return;
             const cid = detectActiveCascadeId(pill);
+            const mySeq = ++reqSeq;
             try {
                 const res = await fetch(`${getRouterBase()}/api/usage/active?cascadeId=${encodeURIComponent(cid || '')}`);
                 if (!res.ok) return;
                 const d = await res.json();
-                lastData = d;
-                const parts = [];
-                if (d.tokPerSec > 0) parts.push(`${d.tokPerSec} t/s`);
-                else if (d.isStreaming && d.liveElapsedMs >= 1000) parts.push(`${d.streamPhase === 'thinking' ? 'Think' : 'Wait'} ${fmtMs(d.liveElapsedMs)}`);
-                if (d.ttftMs > 0) parts.push(d.ttftMs >= 1000 ? `${(d.ttftMs / 1000).toFixed(1)}s` : `${d.ttftMs}ms`);
-                if (d.cacheHitPct > 0) parts.push(`${Math.round(d.cacheHitPct)}%`);
-                pill.style.color = (d.isStreaming && !d.tokPerSec && d.liveElapsedMs >= 60000) ? '#f59e0b' : 'inherit';
-                if (parts.length > 0) {
-                    const summary = parts.join(' · ');
-                    txt.textContent = summary;
-                    pill.dataset.hasMetrics = '1';
-                    pill.title = `${summary} — Generation Speed, TTFT & Per-Turn Telemetry`;
-                } else {
-                    txt.textContent = '';
-                    pill.dataset.hasMetrics = '0';
-                    pill.title = 'Generation Speed, TTFT & Per-Turn Telemetry';
+                if (mySeq !== reqSeq) return;
+                if (cid) {
+                    if (cidCache.size >= 16) cidCache.delete(cidCache.keys().next().value);
+                    cidCache.set(cid, d);
                 }
-                if (popOpen) renderPop();
+                applyPillData(d);
             } catch (_) {}
         }
 
@@ -1265,14 +1317,16 @@
         }
 
         function attach() {
-            if (!isEnabledFn()) { pill.style.display = 'none'; return; }
+            const enabled = isEnabledFn();
+            document.documentElement.dataset.suiteTelemetry = enabled ? '1' : '0';
+            if (!enabled) { pill.style.display = 'none'; return; }
             pill.style.display = 'inline-flex';
             const slot = resolveTelemetryAnchor();
             if (!slot || !slot.parent) return;
             const wrongOrder = Boolean(slot.beforeNode && slot.beforeNode !== pill && pill.nextSibling !== slot.beforeNode);
             if (pill.parentElement !== slot.parent || wrongOrder) {
                 slot.parent.insertBefore(pill, (slot.beforeNode && slot.beforeNode !== pill) ? slot.beforeNode : null);
-                void refresh();
+                void wrappedRefresh();
             }
             const box = pill.closest('.agy-composer-footer') || slot.parent?.parentElement || slot.parent;
             if (box && box !== observedFooter && typeof ResizeObserver === 'function') {
@@ -1282,6 +1336,19 @@
                 footerRo.observe(box);
             }
             syncCompactBar();
+        }
+        function findScrollableContainer(node) {
+            let cur = node && node.parentElement;
+            while (cur && cur !== document.body && cur !== document.documentElement) {
+                if (cur.scrollHeight > cur.clientHeight + 2) {
+                    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(cur) : null;
+                    if (!cs || cs.overflowY === 'auto' || cs.overflowY === 'scroll' || cs.overflowY === 'overlay') {
+                        return cur;
+                    }
+                }
+                cur = cur.parentElement;
+            }
+            return null;
         }
         function updateTurnMeta(turnsList) {
             if (!isEnabledFn() || !Array.isArray(turnsList) || !turnsList.length) return;
@@ -1296,7 +1363,6 @@
             }
 
             const hasStepAttrs = turnsByUserStep.size > 0 && nodes.some((n) => n.parentElement?.querySelector?.('[data-testid="user-message"][data-step-index]'));
-            let fallbackIdx = 0;
             const completedNodes = hasStepAttrs ? nodes : nodes.filter((n) => {
                 const h6 = n.querySelector(':scope > h6');
                 const working = h6 && h6.textContent === 'Agent working';
@@ -1305,6 +1371,12 @@
             });
             const fallbackOffset = Math.max(0, turnsList.length - completedNodes.length);
 
+            const scroller = findScrollableContainer(nodes[0]);
+            const prevScrollTop = scroller ? scroller.scrollTop : 0;
+            const prevScrollHeight = scroller ? scroller.scrollHeight : 0;
+            const wasNearBottom = scroller ? ((prevScrollHeight - prevScrollTop - scroller.clientHeight) <= 24) : false;
+
+            let didMutate = false;
             for (let i = 0; i < nodes.length; i++) {
                 const n = nodes[i];
                 let t = null;
@@ -1322,7 +1394,7 @@
 
                 if (!t) {
                     const stale = n.querySelector(':scope > .suite-turn-telemetry-row');
-                    if (stale) stale.remove();
+                    if (stale) { stale.remove(); didMutate = true; }
                     delete n.dataset.suiteTurnMeta;
                     continue;
                 }
@@ -1331,9 +1403,10 @@
                 n.dataset.suiteTurnMeta = sig;
                 let badge = n.querySelector(':scope > .suite-turn-telemetry-row');
                 if (!badge) {
-                    badge = el('div', 'font-size:10.5px;opacity:0.62;margin-top:4px;font-variant-numeric:tabular-nums;direction:ltr;display:flex;gap:8px;flex-wrap:wrap;', null, { className: 'suite-turn-telemetry-row' });
+                    badge = el('div', 'opacity:0.62;', null, { className: 'suite-turn-telemetry-row' });
                     n.appendChild(badge);
                 }
+                didMutate = true;
                 const parts = [
                     t.model || 'model',
                     t.tokPerSec > 0 ? `${t.tokPerSec} t/s` : null,
@@ -1350,6 +1423,14 @@
                 if (t.rateQuality && t.rateQuality !== 'ok') tipParts.push(`Sample: ${t.rateQuality}`);
                 badge.title = tipParts.join(' | ');
             }
+            if (didMutate && scroller) {
+                const deltaH = scroller.scrollHeight - prevScrollHeight;
+                if (Math.abs(deltaH) > 0.5) {
+                    scroller.scrollTop = wasNearBottom
+                        ? Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+                        : Math.max(0, prevScrollTop + deltaH);
+                }
+            }
         }
         const origRefresh = refresh;
         const wrappedRefresh = async () => {
@@ -1357,8 +1438,57 @@
             await origRefresh();
             if (lastData && Array.isArray(lastData.turnsList)) updateTurnMeta(lastData.turnsList);
         };
-        attach();
-        registerUiAttachCallback(attach);
+        let lastObservedCid = detectActiveCascadeId(pill) || '';
+        let wasWorking = false;
+        let lastImmediateAt = 0;
+        let finishRetryTid = null;
+        const triggerImmediateRefresh = (force) => {
+            const now = Date.now();
+            if (!force && (now - lastImmediateAt) < 450) return;
+            lastImmediateAt = now;
+            void wrappedRefresh();
+        };
+        const onDomActivity = () => {
+            attach();
+            if (!isEnabledFn() || document.hidden) return;
+            const cid = detectActiveCascadeId(pill) || '';
+            const nodes = document.querySelectorAll('[data-testid="agent-response"]');
+            let workingNow = false;
+            for (let i = nodes.length - 1; i >= 0 && i >= nodes.length - 2; i--) {
+                const h6 = nodes[i].querySelector(':scope > h6');
+                if (h6 && h6.textContent === 'Agent working') { workingNow = true; break; }
+            }
+            if (cid && cid !== lastObservedCid) {
+                lastObservedCid = cid;
+                const cached = cidCache.get(cid);
+                if (cached) {
+                    applyPillData(cached);
+                    if (Array.isArray(cached.turnsList)) updateTurnMeta(cached.turnsList);
+                } else {
+                    lastData = null;
+                }
+                triggerImmediateRefresh(true);
+            } else if (wasWorking && !workingNow) {
+                triggerImmediateRefresh(true);
+                if (finishRetryTid) clearTimeout(finishRetryTid);
+                finishRetryTid = setTimeout(() => {
+                    finishRetryTid = null;
+                    const lastNode = document.querySelectorAll('[data-testid="agent-response"]');
+                    const tail = lastNode.length ? lastNode[lastNode.length - 1] : null;
+                    if (tail && !tail.querySelector(':scope > .suite-turn-telemetry-row')) {
+                        triggerImmediateRefresh(true);
+                    }
+                }, 850);
+            } else if (!workingNow && nodes.length > 0) {
+                const tail = nodes[nodes.length - 1];
+                if (tail && !tail.dataset.suiteTurnMeta) {
+                    triggerImmediateRefresh(false);
+                }
+            }
+            wasWorking = workingNow;
+        };
+        onDomActivity();
+        registerUiAttachCallback(onDomActivity);
         setInterval(() => { if (!document.hidden && !pill.isConnected) attach(); }, 10000);
         let liveUsageTid = null;
         const scheduleUsagePoll = (delayMs) => {
@@ -1368,10 +1498,10 @@
                 scheduleUsagePoll(lastData?.isStreaming ? 3500 : 12000);
             }, delayMs);
         };
-        scheduleUsagePoll(3500);
+        scheduleUsagePoll(lastData ? 3500 : 400);
         if (typeof document !== 'undefined') {
             document.addEventListener('visibilitychange', () => {
-                if (!document.hidden) void wrappedRefresh();
+                if (!document.hidden) triggerImmediateRefresh(true);
             });
         }
     }
@@ -2858,6 +2988,297 @@
         }, 4000);
     }
 
+    // -------------------------------------------------------------------------
+    // 8. Auto-Recover Stuck Thinking (0-token) & Zombie Agent Working
+    // -------------------------------------------------------------------------
+    function evaluateStallRecoveryState(ctx) {
+        const now = Number(ctx.now || Date.now());
+        if (!ctx.enabled || !(ctx.timeoutMs > 0) || !ctx.isWorking || ctx.suppressed || ctx.hidden) {
+            return { action: 'idle', reason: 'inactive', idleMs: 0 };
+        }
+        if (ctx.hasPendingApproval) {
+            return { action: 'blocked_approval', reason: 'pending_approval', idleMs: 0 };
+        }
+        if (ctx.hasAliveSubagent) {
+            return { action: 'blocked_subagent', reason: 'alive_subagent', idleMs: 0 };
+        }
+        if (ctx.isStreaming && Number(ctx.liveOutputTokens || 0) > 0 && ctx.lastChunkAtMs > 0 && (now - ctx.lastChunkAtMs) < 25000) {
+            return { action: 'wait', reason: 'streaming_output', idleMs: 0 };
+        }
+        const effectiveProgressAt = Math.max(
+            Number(ctx.lastProgressAtMs || 0),
+            Number(ctx.lastChunkAtMs || 0),
+            Number(ctx.lastTranscriptMtimeMs || 0)
+        );
+        const idleMs = Math.max(0, now - effectiveProgressAt);
+        const routerAbortReason = String(ctx.routerAbortReason || '');
+        const routerAbortAtMs = Number(ctx.routerAbortAtMs || 0);
+        const postRouterStuck = Boolean(
+            !ctx.isStreaming &&
+            /^(thinking_stall_watchdog|stream_idle_timeout|repetitive_thought_loop)$/.test(routerAbortReason) &&
+            routerAbortAtMs > 0 &&
+            (now - routerAbortAtMs) >= 8000 &&
+            effectiveProgressAt <= (routerAbortAtMs + 1000)
+        );
+        if (idleMs < ctx.timeoutMs && !postRouterStuck) {
+            return { action: 'wait', reason: 'progress_within_window', idleMs };
+        }
+        const maxAttempts = Number(ctx.maxAttempts || 2);
+        if (Number(ctx.recoveryAttempts || 0) >= maxAttempts) {
+            return { action: 'max_attempts', reason: 'max_attempts_reached', idleMs };
+        }
+        if (ctx.hasDraft) {
+            return { action: 'blocked_draft', reason: 'user_draft_present', idleMs };
+        }
+        return { action: 'trigger', reason: postRouterStuck ? routerAbortReason : 'working_stall', idleMs };
+    }
+
+    function mountStallAutoRecover(isEnabledFn, getTimeoutSecFn) {
+        if (window.__SUITE_STALL_RECOVER_MOUNTED__) return;
+        window.__SUITE_STALL_RECOVER_MOUNTED__ = true;
+
+        const enabledCheck = typeof isEnabledFn === 'function' ? isEnabledFn : () => globalThis.__SUITE_AUTO_RECOVER_STALL !== false;
+        const timeoutSecCheck = typeof getTimeoutSecFn === 'function'
+            ? getTimeoutSecFn
+            : () => Number(globalThis.__SUITE_WORKING_STALL_TIMEOUT_SEC !== undefined ? globalThis.__SUITE_WORKING_STALL_TIMEOUT_SEC : 90);
+
+        let latestUsage = null;
+        let lastCid = '';
+        let lastDomSig = '';
+        let lastProgressAtMs = Date.now();
+        let routerAbortAtMs = 0;
+        let lastSeenAbortReason = '';
+        let recoveryAttempts = 0;
+        let suppressedForTurn = false;
+        let busyRecovering = false;
+        let bannerEl = null;
+        let countdownTid = null;
+        let countdownSec = 0;
+        let lastCooldownAt = 0;
+
+        window.addEventListener('suite:usage-active', (ev) => {
+            if (ev && ev.detail) {
+                latestUsage = ev.detail;
+                if (ev.detail.lastAbortReason && ev.detail.lastAbortReason !== lastSeenAbortReason && !ev.detail.isStreaming) {
+                    lastSeenAbortReason = ev.detail.lastAbortReason;
+                    routerAbortAtMs = Date.now();
+                } else if (ev.detail.isStreaming && Number(ev.detail.liveOutputTokens || 0) > 0) {
+                    routerAbortAtMs = 0;
+                    lastSeenAbortReason = '';
+                    recoveryAttempts = 0;
+                }
+            }
+        });
+
+        function removeBanner() {
+            if (countdownTid) { clearInterval(countdownTid); countdownTid = null; }
+            if (bannerEl) { bannerEl.remove(); bannerEl = null; }
+        }
+
+        function findActiveView() {
+            return (
+                document.querySelector('[data-testid="conversation-view"]:not([hidden])') ||
+                document.querySelector('[data-testid="conversation-view"]') ||
+                document
+            );
+        }
+
+        function readDomWorkingSnapshot() {
+            const view = findActiveView();
+            const sendBtn =
+                view.querySelector('[data-testid="chat-composer-send-wrapper"] button') ||
+                document.querySelector('[data-testid="chat-composer-send-wrapper"] button');
+            const btnLabel = (sendBtn?.getAttribute?.('aria-label') || sendBtn?.title || sendBtn?.textContent || '').toLowerCase();
+            const hasStopBtn = Boolean(sendBtn && /(stop|cancel|abort)/.test(btnLabel) && !sendBtn.disabled);
+
+            const responses = view.querySelectorAll ? view.querySelectorAll('[data-testid="agent-response"]') : [];
+            const tail = responses.length ? responses[responses.length - 1] : null;
+            const h6 = tail ? tail.querySelector(':scope > h6') : null;
+            const hasWorkingH6 = Boolean(h6 && /agent working/i.test(h6.textContent || ''));
+
+            let hasPendingApproval = Boolean(view.querySelector && view.querySelector('textarea[data-testid="ask-question-writein"]'));
+            if (!hasPendingApproval && view.querySelectorAll) {
+                const btns = view.querySelectorAll('[data-testid="turn-cards-container"] button, [data-testid="agent-response"] button');
+                for (const b of btns) {
+                    if (b.disabled) continue;
+                    const txt = (b.getAttribute?.('aria-label') || b.textContent || '').trim();
+                    if (/^(allow|accept|proceed|approve|run command|always allow|reject|deny|submit)$/i.test(txt)) {
+                        hasPendingApproval = true;
+                        break;
+                    }
+                }
+            }
+
+            const stepsCount = tail ? (tail.querySelectorAll('[data-step-rows] > *').length || 0) : 0;
+            const tailTextLen = tail ? ((tail.textContent || '').length) : 0;
+            const sig = `${responses.length}|${stepsCount}|${tailTextLen}|${hasWorkingH6 ? 1 : 0}`;
+            return {
+                isWorking: hasStopBtn || hasWorkingH6,
+                stopBtn: hasStopBtn ? sendBtn : null,
+                hasPendingApproval,
+                sig,
+                tailTextLen,
+            };
+        }
+
+        async function executeStopAndContinue(triggerBtn) {
+            if (busyRecovering) return;
+            busyRecovering = true;
+            removeBanner();
+            recoveryAttempts += 1;
+            lastCooldownAt = Date.now();
+            const cid = detectActiveCascadeId(triggerBtn);
+            try {
+                if (cid) {
+                    await fetch(`${getRouterBase()}/api/usage/abort-stream`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ cascadeId: cid }),
+                    }).catch(() => {});
+                }
+                const snap1 = readDomWorkingSnapshot();
+                if (snap1.stopBtn && typeof snap1.stopBtn.click === 'function') {
+                    snap1.stopBtn.click();
+                }
+                const waitDeadline = Date.now() + 4500;
+                while (Date.now() < waitDeadline) {
+                    await new Promise((r) => setTimeout(r, 180));
+                    if (!readDomWorkingSnapshot().stopBtn) break;
+                }
+                if (getComposerDraft().length > 0) {
+                    showActionToast('Recovery stopped stuck turn; draft preserved (not sent).');
+                    return;
+                }
+                const sent = insertAndSendPrompt('Continue', null, () => {
+                    showActionToast(`Auto-resumed stuck chat (${recoveryAttempts}/2)`);
+                }, { statusMessage: 'Resuming...' });
+                if (!sent) {
+                    showActionToast('Stopped stuck turn (click Send manually if needed).');
+                }
+                lastProgressAtMs = Date.now();
+                routerAbortAtMs = 0;
+            } finally {
+                busyRecovering = false;
+            }
+        }
+
+        function showCountdownToast(reasonLabel, idleMs) {
+            if (bannerEl) return;
+            const secStalled = Math.round((idleMs || 0) / 1000);
+            countdownSec = 5;
+            const dark = isDarkSurface(document.body);
+            bannerEl = el(
+                'div',
+                `position:fixed;bottom:24px;right:24px;z-index:9999999;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:${dark ? 'rgba(24,24,27,0.96)' : '#ffffff'};color:${dark ? '#f4f4f5' : '#18181b'};border:1px solid rgba(245,158,11,0.55);box-shadow:0 12px 30px rgba(0,0,0,0.42);font-size:12px;direction:ltr;`
+            );
+            const msgEl = el('span', 'font-weight:500;', `Stalled (${secStalled > 0 ? secStalled + 's' : reasonLabel}) — Auto-resuming in ${countdownSec}s`);
+            const nowBtn = el('button', 'padding:3px 8px;border-radius:6px;border:none;background:#f59e0b;color:#18181b;font-weight:600;font-size:11px;cursor:pointer;', 'Now', { type: 'button' });
+            const cancelBtn = el('button', 'padding:3px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:transparent;color:inherit;font-size:11px;cursor:pointer;', 'Cancel', { type: 'button' });
+            nowBtn.addEventListener('click', () => { void executeStopAndContinue(nowBtn); });
+            cancelBtn.addEventListener('click', () => {
+                suppressedForTurn = true;
+                removeBanner();
+            });
+            bannerEl.appendChild(msgEl);
+            bannerEl.appendChild(nowBtn);
+            bannerEl.appendChild(cancelBtn);
+            (document.body || document.documentElement).appendChild(bannerEl);
+
+            countdownTid = setInterval(() => {
+                if (document.hidden || busyRecovering) return;
+                const snap = readDomWorkingSnapshot();
+                if (!snap.isWorking || snap.hasPendingApproval || getComposerDraft().length > 0) {
+                    removeBanner();
+                    return;
+                }
+                countdownSec -= 1;
+                if (countdownSec <= 0) {
+                    void executeStopAndContinue(nowBtn);
+                } else {
+                    msgEl.textContent = `Stalled (${secStalled > 0 ? secStalled + 's' : reasonLabel}) — Auto-resuming in ${countdownSec}s`;
+                }
+            }, 1000);
+        }
+
+        const buildEvalCtx = (domSnap, u, nowMs) => ({
+            enabled: Boolean(enabledCheck()),
+            timeoutMs: Math.max(0, Number(timeoutSecCheck() || 0)) * 1000,
+            isWorking: domSnap.isWorking,
+            hasPendingApproval: domSnap.hasPendingApproval,
+            hasAliveSubagent: Boolean(u?.hasAliveSubagent),
+            hasDraft: getComposerDraft().length > 0,
+            hidden: Boolean(document.hidden),
+            isStreaming: Boolean(u?.isStreaming),
+            liveOutputTokens: Number(u?.liveOutputTokens || 0),
+            lastChunkAtMs: Number(u?.lastChunkAtMs || 0),
+            lastTranscriptMtimeMs: Number(u?.lastTranscriptMtimeMs || 0),
+            lastProgressAtMs,
+            routerAbortAtMs,
+            routerAbortReason: u?.lastAbortReason || '',
+            recoveryAttempts,
+            maxAttempts: 2,
+            suppressed: suppressedForTurn,
+            now: nowMs,
+        });
+
+        async function tickCheck() {
+            if (busyRecovering || document.hidden) return;
+            const cid = detectActiveCascadeId() || '';
+            if (cid && cid !== lastCid) {
+                lastCid = cid;
+                lastDomSig = '';
+                lastProgressAtMs = Date.now();
+                routerAbortAtMs = 0;
+                lastSeenAbortReason = '';
+                recoveryAttempts = 0;
+                suppressedForTurn = false;
+                removeBanner();
+            }
+
+            const snap = readDomWorkingSnapshot();
+            if (!snap.isWorking) {
+                if (snap.sig !== lastDomSig && snap.tailTextLen > 0) {
+                    recoveryAttempts = 0;
+                }
+                lastDomSig = snap.sig;
+                lastProgressAtMs = Date.now();
+                suppressedForTurn = false;
+                removeBanner();
+                return;
+            }
+
+            if (snap.sig !== lastDomSig) {
+                lastDomSig = snap.sig;
+                lastProgressAtMs = Date.now();
+            }
+
+            const now = Date.now();
+            if ((now - lastCooldownAt) < 30000) return;
+
+            let u = latestUsage && (!latestUsage.cascadeId || !cid || latestUsage.cascadeId === cid) ? latestUsage : null;
+            if (evaluateStallRecoveryState(buildEvalCtx(snap, u, now)).action !== 'trigger') return;
+
+            if (cid) {
+                try {
+                    const r = await fetch(`${getRouterBase()}/api/usage/active?cascadeId=${encodeURIComponent(cid)}`);
+                    if (r.ok) {
+                        u = await r.json();
+                        latestUsage = u;
+                    }
+                } catch (_) {}
+            }
+            const verified = buildEvalCtx(readDomWorkingSnapshot(), u, Date.now());
+            const verdict = evaluateStallRecoveryState(verified);
+            if (verdict.action === 'trigger') {
+                showCountdownToast(verdict.reason, verdict.idleMs);
+            }
+        }
+
+        setInterval(() => {
+            if (!document.hidden) void tickCheck();
+        }, 2500);
+    }
+
     if (root) {
         root.__antigravitySuiteFeatures = {
             applyCompactLayout,
@@ -2865,6 +3286,8 @@
             mountFullTextSearch,
             mountSpeedTelemetry,
             mountResponseCopyAndSave,
+            mountStallAutoRecover,
+            evaluateStallRecoveryState,
             stripToolExecutionText,
             extractCleanMarkdownFromSteps,
             openUsageDashboardModal,

@@ -192,12 +192,22 @@ const EXPERIMENT_CATALOG = [
     {
         id: 'enable-thinking-stall-watchdog',
         label: 'Thinking Stall Watchdog',
-        description: 'Abort stuck thinking streams (default 100s) & auto-retry silent TTFB hangs (live)',
+        description: 'Abort stuck thinking streams (default 100s) & auto-retry silent TTFB/0-token hangs (live)',
         group: 'agent',
         layer: 'both',
         requiresRestart: false,
         defaultEnabled: true,
         hasThinkingTimeoutOption: true,
+    },
+    {
+        id: 'enable-auto-recover-stall',
+        label: 'Auto-Recover Stuck Working/Thinking',
+        description: 'Detect frozen 0-token Thinking or Agent working and auto Stop + Continue (5s cancelable)',
+        group: 'agent',
+        layer: 'ui',
+        requiresRestart: false,
+        defaultEnabled: true,
+        hasWorkingStallOption: true,
     },
 ];
 
@@ -234,11 +244,21 @@ const SIDEBAR_LIMIT_OPTIONS = [0, 10, 20, -1];
 const CONTEXT_TARGET_OPTIONS = [0, 256000, 500000, 1000000];
 const THINKING_STALL_TIMEOUT_OPTIONS = [0, 60, 100, 150, 240];
 const DEFAULT_THINKING_STALL_TIMEOUT_SEC = 100;
+const WORKING_STALL_TIMEOUT_OPTIONS = [0, 60, 90, 120, 180];
+const DEFAULT_WORKING_STALL_TIMEOUT_SEC = 90;
 
 function sanitizeThinkingStallTimeoutSec(val) {
     if (val === undefined || val === null || val === '') return DEFAULT_THINKING_STALL_TIMEOUT_SEC;
     const n = Math.round(Number(val));
     if (!Number.isFinite(n)) return DEFAULT_THINKING_STALL_TIMEOUT_SEC;
+    if (n <= 0) return 0;
+    return Math.min(600, Math.max(30, n));
+}
+
+function sanitizeWorkingStallTimeoutSec(val) {
+    if (val === undefined || val === null || val === '') return DEFAULT_WORKING_STALL_TIMEOUT_SEC;
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return DEFAULT_WORKING_STALL_TIMEOUT_SEC;
     if (n <= 0) return 0;
     return Math.min(600, Math.max(30, n));
 }
@@ -249,6 +269,7 @@ function getDefaultConfig() {
         sidebarChatLimit: 0,
         contextTarget: 0,
         thinkingStallTimeoutSec: DEFAULT_THINKING_STALL_TIMEOUT_SEC,
+        workingStallTimeoutSec: DEFAULT_WORKING_STALL_TIMEOUT_SEC,
     };
 }
 
@@ -278,6 +299,9 @@ function sanitizeExperimentsPayload(raw) {
         }
         if (srcCfg.thinkingStallTimeoutSec !== undefined) {
             config.thinkingStallTimeoutSec = sanitizeThinkingStallTimeoutSec(srcCfg.thinkingStallTimeoutSec);
+        }
+        if (srcCfg.workingStallTimeoutSec !== undefined) {
+            config.workingStallTimeoutSec = sanitizeWorkingStallTimeoutSec(srcCfg.workingStallTimeoutSec);
         }
         if (typeof raw.uiSeen === 'boolean') {
             uiSeen = raw.uiSeen;
@@ -312,6 +336,9 @@ module.exports = {
     THINKING_STALL_TIMEOUT_OPTIONS,
     DEFAULT_THINKING_STALL_TIMEOUT_SEC,
     sanitizeThinkingStallTimeoutSec,
+    WORKING_STALL_TIMEOUT_OPTIONS,
+    DEFAULT_WORKING_STALL_TIMEOUT_SEC,
+    sanitizeWorkingStallTimeoutSec,
     EXPERIMENT_CATALOG,
     MANAGED_FLAG_IDS,
     DISABLED_LEGACY_DEFAULTS,

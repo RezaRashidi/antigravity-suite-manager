@@ -90,8 +90,10 @@ function createThinkingLoopMonitor() {
     return {
         feed(decodedChunk) {
             let hasAnswer = false;
+            let hasThought = false;
+            let hasMeaningful = false;
             let loopDetected = false;
-            if (!decodedChunk) return { hasAnswer, loopDetected };
+            if (!decodedChunk) return { hasAnswer, hasThought, hasMeaningful, loopDetected };
             lineBuf += decodedChunk;
             if (lineBuf.length > 262144) lineBuf = lineBuf.slice(-131072);
             const lines = lineBuf.split('\n');
@@ -103,15 +105,24 @@ function createThinkingLoopMonitor() {
                 if (!payload || payload === '[DONE]') continue;
                 try {
                     const obj = JSON.parse(payload);
+                    if (obj && obj.error) hasMeaningful = true;
+                    const um = obj?.response?.usageMetadata || obj?.usageMetadata;
+                    if (um && (Number(um.candidatesTokenCount || 0) > 0 || Number(um.thoughtsTokenCount || 0) > 0)) {
+                        hasMeaningful = true;
+                    }
                     const cands = obj?.response?.candidates || obj?.candidates || [];
                     for (const c of cands) {
+                        if (c && c.finishReason) hasMeaningful = true;
                         const parts = c?.content?.parts || [];
                         for (const p of parts) {
                             if (!p || typeof p !== 'object') continue;
                             if (p.functionCall || p.executableCode || p.inlineData) {
                                 hasAnswer = true;
+                                hasMeaningful = true;
                             } else if (typeof p.text === 'string' && p.text.length > 0) {
+                                hasMeaningful = true;
                                 if (p.thought === true) {
+                                    hasThought = true;
                                     if (checkThoughtText(p.text)) loopDetected = true;
                                 } else {
                                     hasAnswer = true;
@@ -121,7 +132,7 @@ function createThinkingLoopMonitor() {
                     }
                 } catch (_) {}
             }
-            return { hasAnswer, loopDetected };
+            return { hasAnswer, hasThought, hasMeaningful, loopDetected };
         },
     };
 }
@@ -483,6 +494,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                 let retryingTtfb = false;
                 let streamTimer = null;
                 let thinkingTimer = null;
+                let zeroTokenTimer = null;
                 let ttfbTimer = null;
                 const streamRegKey = cascadeId || `gen_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
@@ -490,6 +502,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
                     if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
                     if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+                    if (zeroTokenTimer) { clearTimeout(zeroTokenTimer); zeroTokenTimer = null; }
                 };
 
                 const finishInFlight = () => {
@@ -744,28 +757,111 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     }
 
                     const isGenOk = isGen && upRes.statusCode === 200;
+                    const resHeaders = { ...upRes.headers };
+                    if (resHeaders['content-length']) {
+                        delete resHeaders['transfer-encoding'];
+                    }
+                    delete resHeaders['connection'];
+                    delete resHeaders['keep-alive'];
+
                     if (isGenOk) {
                         let hasVisibleAnswer = false;
+                        let hasMeaningfulChunk = false;
+                        const canDeferHeaders = Boolean(watchdogCfg.enabled && attemptNum === 1 && !res.headersSent && !reqAborted);
+                        let headersFlushed = !canDeferHeaders;
+                        const pendingRawChunks = [];
+                        let pendingRawBytes = 0;
                         const loopMonitor = createThinkingLoopMonitor();
+
+                        const flushResponseHeaders = () => {
+                            if (headersFlushed || reqAborted || retryingTtfb || settled) return;
+                            headersFlushed = true;
+                            if (zeroTokenTimer) { clearTimeout(zeroTokenTimer); zeroTokenTimer = null; }
+                            if (!res.headersSent) {
+                                res.writeHead(upRes.statusCode, resHeaders);
+                            }
+                            if (pendingRawChunks.length > 0 && !res.destroyed && !res.writableEnded) {
+                                for (let ci = 0; ci < pendingRawChunks.length; ci++) {
+                                    res.write(pendingRawChunks[ci]);
+                                }
+                            }
+                            pendingRawChunks.length = 0;
+                            pendingRawBytes = 0;
+                        };
+
+                        if (headersFlushed && !res.headersSent) {
+                            res.writeHead(upRes.statusCode, resHeaders);
+                        }
+
                         const abortGenStream = (reason, msg) => {
                             if (settled) return;
                             settled = true;
                             logTraffic(`Chat: [${cascadeId || 'general'}] !! ${msg} on ${req.url}`);
                             try { recordStreamEnd(cascadeId, { aborted: true, reason }); } catch (_) {}
-                            resetProxyAgent();
                             finishInFlight();
                             try { upReq.destroy(new Error(msg)); } catch (_) {}
-                            try { if (!res.destroyed && !res.writableEnded) res.end(); } catch (_) {}
+                            if (!res.headersSent) {
+                                try {
+                                    res.writeHead(504, { 'Content-Type': 'application/json' });
+                                    res.end(JSON.stringify({ error: { code: 504, message: msg, status: 'DEADLINE_EXCEEDED', reason } }));
+                                } catch (_) {}
+                            } else {
+                                try {
+                                    if (!res.destroyed && !res.writableEnded) {
+                                        res.write(`data: ${JSON.stringify({ error: { code: 504, message: msg, status: 'DEADLINE_EXCEEDED', reason } })}\n\n`);
+                                        res.end();
+                                    }
+                                } catch (_) {}
+                            }
                         };
                         _activeGenStreams.set(streamRegKey, { owner: upReqRef, startedAt: Date.now(), abort: abortGenStream });
 
+                        const streamIdleMs = typeof options.streamIdleTimeoutMs === 'number'
+                            ? Math.max(0, options.streamIdleTimeoutMs)
+                            : 45000;
                         const resetStreamIdle = () => {
                             if (streamTimer) clearTimeout(streamTimer);
-                            streamTimer = setTimeout(() => {
-                                abortGenStream('stream_idle_timeout', 'Stream Idle Timeout (60s)');
-                            }, 60000);
+                            if (streamIdleMs > 0) {
+                                streamTimer = setTimeout(() => {
+                                    abortGenStream('stream_idle_timeout', `Stream Idle Timeout (${Math.round(streamIdleMs / 1000)}s without tokens)`);
+                                }, streamIdleMs);
+                            }
                         };
                         resetStreamIdle();
+
+                        const zeroTokenMs = typeof options.zeroTokenTimeoutMs === 'number'
+                            ? Math.max(0, options.zeroTokenTimeoutMs)
+                            : (watchdogCfg.enabled ? 40000 : 0);
+                        if (canDeferHeaders && zeroTokenMs > 0) {
+                            zeroTokenTimer = setTimeout(async () => {
+                                if (settled || reqAborted || headersFlushed || hasMeaningfulChunk || res.headersSent) return;
+                                retryingTtfb = true;
+                                settled = true;
+                                finishInFlight();
+                                try { upReq.destroy(); } catch (_) {}
+                                let retryEmail = currentEmail;
+                                let retryToken = currentToken;
+                                if (isAccountRpc && attemptNum < maxAttempts) {
+                                    try {
+                                        const freshAccounts = loadAllAccounts();
+                                        const parentAcc = parentEmail ? freshAccounts[parentEmail.toLowerCase()] : null;
+                                        const preferredFallback = isSub ? parentEmail : null;
+                                        const nextEmail = pickHealthyFallbackAccount(freshAccounts, Array.from(triedEmails), preferredFallback, fallbackModel, parentAcc, parentModel);
+                                        if (nextEmail) {
+                                            const nextTok = await resolveTokenForAccount(nextEmail);
+                                            if (nextTok && !reqAborted) {
+                                                triedEmails.add(nextEmail.toLowerCase());
+                                                retryEmail = nextEmail;
+                                                retryToken = nextTok;
+                                            }
+                                        }
+                                    } catch (_) {}
+                                }
+                                if (reqAborted) return;
+                                logTraffic(`Chat: [${cascadeId || 'general'}] !! Zero-Token Stall (${Math.round(zeroTokenMs / 1000)}s post-200) — auto-retrying transparently with [${retryEmail}]`);
+                                sendAttempt(retryEmail, retryToken, attemptNum + 1);
+                            }, zeroTokenMs);
+                        }
 
                         if (watchdogCfg.enabled && watchdogCfg.timeoutMs > 0) {
                             thinkingTimer = setTimeout(() => {
@@ -780,8 +876,13 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
 
                         const handleDecodedText = (decodedStr) => {
                             try { recordStreamUsageChunk(cascadeId, decodedStr, requestedModel); } catch (_) {}
+                            const sig = loopMonitor.feed(decodedStr);
+                            if (sig.hasMeaningful) {
+                                hasMeaningfulChunk = true;
+                                resetStreamIdle();
+                                if (!headersFlushed) flushResponseHeaders();
+                            }
                             if (!hasVisibleAnswer) {
-                                const sig = loopMonitor.feed(decodedStr);
                                 if (sig.hasAnswer) {
                                     hasVisibleAnswer = true;
                                     if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
@@ -805,24 +906,62 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             usageTap.on('error', () => {});
                         }
                         upRes.on('data', (chunk) => {
-                            resetStreamIdle();
+                            if (retryingTtfb || settled || reqAborted) return;
                             if (usageTap) {
                                 try { usageTap.write(chunk); } catch (_) {}
                             } else if (!enc || enc === 'identity') {
                                 handleDecodedText(chunk.toString('utf8'));
+                            } else {
+                                // Unknown encoding: flush cleanly and keep idle timer alive
+                                hasMeaningfulChunk = true;
+                                resetStreamIdle();
+                                if (!headersFlushed) flushResponseHeaders();
+                            }
+                            if (!headersFlushed) {
+                                pendingRawChunks.push(chunk);
+                                pendingRawBytes += chunk.length;
+                                if (hasMeaningfulChunk || pendingRawBytes >= 524288) {
+                                    flushResponseHeaders();
+                                }
+                            } else if (!res.destroyed && !res.writableEnded) {
+                                if (!res.write(chunk)) {
+                                    upRes.pause();
+                                    res.once('drain', () => { try { upRes.resume(); } catch (_) {} });
+                                }
+                            }
+                        });
+                        upRes.on('error', (err) => {
+                            if (retryingTtfb || settled) return;
+                            settled = true;
+                            finishInFlight();
+                            logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream Stream Error: ${err.message}`);
+                            if (!res.headersSent) {
+                                res.writeHead(502, { 'Content-Type': 'application/json' });
+                                res.end(JSON.stringify({ error: err.message }));
+                            } else if (!res.destroyed && !res.writableEnded) {
+                                res.destroy(err);
                             }
                         });
                         upRes.on('end', () => {
+                            if (retryingTtfb || settled) return;
                             if (usageTap) { try { usageTap.end(); } catch (_) {} }
+                            if (!headersFlushed) flushResponseHeaders();
+                            settled = true;
+                            try { recordStreamEnd(cascadeId); } catch (_) {}
+                            finishInFlight();
+                            if (!res.destroyed && !res.writableEnded) res.end();
                         });
+                        upRes.on('close', () => {
+                            if (retryingTtfb || settled) return;
+                            settled = true;
+                            finishInFlight();
+                            if (res.headersSent && !res.destroyed && !res.writableEnded) {
+                                res.end();
+                            }
+                        });
+                        return;
                     }
 
-                    const resHeaders = { ...upRes.headers };
-                    if (resHeaders['content-length']) {
-                        delete resHeaders['transfer-encoding'];
-                    }
-                    delete resHeaders['connection'];
-                    delete resHeaders['keep-alive'];
                     if (!res.headersSent) {
                         res.writeHead(upRes.statusCode, resHeaders);
                     }
@@ -839,7 +978,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         }
                     });
                     upRes.pipe(res);
-                    upRes.on('end', () => { settled = true; if (isGenOk) { try { recordStreamEnd(cascadeId); } catch (_) {} } finishInFlight(); });
+                    upRes.on('end', () => { settled = true; finishInFlight(); });
                     upRes.on('close', () => { settled = true; finishInFlight(); });
                 });
                 activeUpReq = upReq;
