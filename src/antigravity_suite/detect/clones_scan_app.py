@@ -13,6 +13,28 @@ from antigravity_suite.detect.constants import REAL_HOME
 from antigravity_suite.detect.process import is_acc1_running
 
 
+def _detect_profile_modes(profile_dir: str, launcher_f: str, is_primary: bool = False) -> tuple[str, str, int]:
+    if is_primary:
+        return "Master Shared", "Master Shared", 41999
+    cfg_path = os.path.join(profile_dir, ".gemini", "config")
+    skills_shared = os.path.islink(cfg_path)
+    acct_path = os.path.join(profile_dir, ".config", "antigravity")
+    accounts_shared = os.path.islink(acct_path) or not os.path.isdir(acct_path)
+    port = 41999
+    if launcher_f and os.path.isfile(launcher_f):
+        try:
+            txt = open(launcher_f, "r", errors="ignore").read()
+            if 'ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS="1"' in txt:
+                accounts_shared = False
+            import re
+            m = re.search(r'ANTIGRAVITY_ROUTER_PORT="?(\d+)"?', txt)
+            if m:
+                port = int(m.group(1))
+        except Exception:
+            pass
+    return ("Shared" if skills_shared else "Isolated"), ("Shared" if accounts_shared else "Isolated"), port
+
+
 def _is_normal(cache_f: str, launcher_f: str, target: str) -> bool:
     if os.path.isfile(cache_f): return True
     if launcher_f and os.path.isfile(launcher_f):
@@ -62,18 +84,21 @@ def scan_app_clones(curr_app: str = "", real_home: str | None = None) -> List[Di
             "type": "App", "role": "Primary Application" if not has_other else "Primary Account",
             "profile_dir": acc1_profile, "launcher": acc1_lnch if os.path.isfile(acc1_lnch) else (curr_app if os.path.isdir(curr_app) else "Default binary"),
             "desktop": acc1_dt, "wm_class": "antigravity" if not has_other else "antigravity-1",
-            "history_mode": "Master Shared Pool", "keyring_mode": "Normal (File Storage)" if acc1_norm else "GNOME Keyring",
+            "history_mode": "Master Shared Pool", "skills_mode": "Master Shared", "accounts_mode": "Master Shared", "router_port": 41999,
+            "keyring_mode": "Normal (File Storage)" if acc1_norm else "GNOME Keyring",
             "status": "Running" if acc1_run else "Stopped",
         })
 
     if acc2_exists:
         acc2_shared = os.path.islink(os.path.join(acc2_profile, ".gemini", "antigravity"))
+        acc2_skills, acc2_accts, acc2_port = _detect_profile_modes(acc2_profile, acc2_lnch)
         acc2_cache = os.path.join(acc2_profile, ".gemini", "cache", "antigravity-keyring-unavailable")
         acc2_norm = _is_normal(acc2_cache, acc2_lnch, "app2")
         clones.append({
             "id": "app2", "name": "Antigravity (Account 2)", "type": "App Clone", "role": "Secondary Account",
             "profile_dir": acc2_profile, "launcher": acc2_lnch, "desktop": acc2_dt, "wm_class": "antigravity-2",
             "history_mode": "Shared 3-Way Sync" if acc2_shared else "Isolated Private",
+            "skills_mode": acc2_skills, "accounts_mode": acc2_accts, "router_port": acc2_port,
             "keyring_mode": "Normal (File Storage)" if acc2_norm else "GNOME Keyring",
             "status": "Running" if acc2_run else "Stopped",
         })
@@ -84,11 +109,13 @@ def scan_app_clones(curr_app: str = "", real_home: str | None = None) -> List[Di
         c_shared = os.path.islink(os.path.join(p, ".gemini", "antigravity"))
         c_cache = os.path.join(p, ".gemini", "cache", "antigravity-keyring-unavailable")
         c_lnch = os.path.join(local_bin, f"antigravity-app-{cname}")
+        c_skills, c_accts, c_port = _detect_profile_modes(p, c_lnch)
         clones.append({
             "id": f"app-{cname}", "name": f"Antigravity (App: {cname})", "type": "App Clone",
             "role": f"Custom Account ({cname})", "profile_dir": p, "launcher": c_lnch,
             "desktop": os.path.join(local_apps, f"antigravity-app-{cname}.desktop"),
             "wm_class": f"antigravity-app-{cname}", "history_mode": "Shared 3-Way Sync" if c_shared else "Isolated Private",
+            "skills_mode": c_skills, "accounts_mode": c_accts, "router_port": c_port,
             "keyring_mode": "Normal (File Storage)" if _is_normal(c_cache, c_lnch, "app1") else "GNOME Keyring",
             "status": "Running" if c_run else "Stopped",
         })

@@ -3,7 +3,7 @@
  * Prepended as `import './antigravity-experiments-main.js';` in resources/app/out/main.js.
  */
 import crypto from 'crypto';
-import { app, shell } from 'electron';
+import { app, BrowserWindow, shell } from 'electron';
 import fs from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
@@ -98,6 +98,7 @@ app.on('browser-window-created', (_event, win) => {
     const bridgeToken = crypto.randomBytes(16).toString('hex');
     const savePrefix = `SAVE_EXPERIMENTS_CONFIG|${bridgeToken}|`;
     const filePrefix = `SUITE_FILE_ACTION|${bridgeToken}|`;
+    const exportPrefix = `SUITE_EXPORT_RESPONSE|${bridgeToken}|`;
     const relaunchMsg = `SUITE_RELAUNCH_IDE|${bridgeToken}`;
 
     win.webContents.on('console-message', (_e, ...args) => {
@@ -107,6 +108,14 @@ app.on('browser-window-created', (_event, win) => {
             saveConfig(msg.substring(savePrefix.length));
         } else if (msg.startsWith(filePrefix)) {
             handleFileAction(msg.substring(filePrefix.length));
+        } else if (msg.startsWith(exportPrefix)) {
+            try {
+                const exporter = require('./response_exporter.js');
+                void exporter.exportResponseBundle(msg.substring(exportPrefix.length), { BrowserWindow, shell, baseTmp: '/tmp' })
+                    .catch((e) => console.error('[Suite Export] Error:', e && e.message ? e.message : String(e)));
+            } catch (e) {
+                console.error('[Suite Export] Load error:', e && e.message ? e.message : String(e));
+            }
         } else if (msg === relaunchMsg) {
             try {
                 require('./experiments/relaunch_helper.js').scheduleCleanRelaunch(app);
@@ -128,6 +137,7 @@ app.on('browser-window-created', (_event, win) => {
         try {
             if (!target || target.isDestroyed?.()) return;
             const url = (typeof target.getURL === 'function' ? target.getURL() : target.url) || '';
+            if (url.includes('agy-export-')) return;
             const baseUrl = url.split(/[?#]/)[0];
             const isWebview = url.startsWith('vscode-webview://');
             if (!url.includes('workbench') && !url.includes('jetski') && !isWebview && !baseUrl.endsWith('.html') && url !== '') return;

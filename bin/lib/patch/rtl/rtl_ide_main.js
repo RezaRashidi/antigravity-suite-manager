@@ -192,6 +192,7 @@ app.on('browser-window-created', (_event, win) => {
         try {
             if (!target || target.isDestroyed?.()) return;
             const url = (typeof target.getURL === 'function' ? target.getURL() : target.url) || '';
+            if (url.includes('agy-export-')) return;
             const baseUrl = url.split(/[?#]/)[0];
             const isWebview = url.startsWith('vscode-webview://');
             if (!url.includes('workbench') && !url.includes('jetski') && !isWebview && !baseUrl.endsWith('.html') && url !== '') {

@@ -9,7 +9,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { app, shell } = require('electron');
+const { app, BrowserWindow, shell } = require('electron');
 
 const BLOCKED_OPEN_EXTS = new Set([
     '.desktop', '.sh', '.bash', '.zsh', '.ksh', '.csh', '.fish', '.command',
@@ -23,6 +23,17 @@ const SAFE_OPEN_EXTS = new Set([
 
 let _expRouter = null;
 try { _expRouter = require('../router/experiments.js'); } catch (_) {}
+try {
+    const authBoot = require('../authBootstrap.js');
+    const shareGw = require('../router/share_gateway.js');
+    if (authBoot && shareGw && typeof shareGw.setLanguageServerAuthProvider === 'function') {
+        shareGw.setLanguageServerAuthProvider(() => ({
+            port: typeof authBoot.getActiveLsPort === 'function' ? authBoot.getActiveLsPort() : 0,
+            csrfToken: typeof authBoot.getActiveLsCsrfToken === 'function' ? authBoot.getActiveLsCsrfToken() : '',
+            mintBootstrapToken: typeof authBoot.mintActiveLsBootstrapToken === 'function' ? authBoot.mintActiveLsBootstrapToken : null,
+        }));
+    }
+} catch (_) {}
 
 const {
     ARTIFACT_WIDTH_OPTIONS,
@@ -122,6 +133,7 @@ module.exports = function attachAppExperimentsHook(win) {
     const bridgeToken = crypto.randomBytes(16).toString('hex');
     const savePrefix = `SAVE_EXPERIMENTS_CONFIG|${bridgeToken}|`;
     const filePrefix = `SUITE_FILE_ACTION|${bridgeToken}|`;
+    const exportPrefix = `SUITE_EXPORT_RESPONSE|${bridgeToken}|`;
     const relaunchMsg = `SUITE_RELAUNCH_APP|${bridgeToken}`;
 
     win.webContents.on('console-message', (_event, ...args) => {
@@ -131,6 +143,14 @@ module.exports = function attachAppExperimentsHook(win) {
             saveConfig(message.substring(savePrefix.length));
         } else if (message.startsWith(filePrefix)) {
             handleFileAction(message.substring(filePrefix.length));
+        } else if (message.startsWith(exportPrefix)) {
+            try {
+                const { exportResponseBundle } = require('./response_exporter.js');
+                void exportResponseBundle(message.substring(exportPrefix.length), { BrowserWindow, shell, baseTmp: '/tmp' })
+                    .catch((e) => console.error('[Suite Export] Error:', e && e.message ? e.message : String(e)));
+            } catch (e) {
+                console.error('[Suite Export] Load error:', e && e.message ? e.message : String(e));
+            }
         } else if (message === relaunchMsg) {
             try {
                 require('./relaunch_helper.js').scheduleCleanRelaunch(app);
@@ -150,7 +170,9 @@ module.exports = function attachAppExperimentsHook(win) {
             const currentURL = typeof target.getURL === 'function' ? target.getURL() : (target.url || '');
             if (!currentURL || !/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+/i.test(currentURL)) return;
             const cfg = loadConfig();
-            const boot = `${getUiCode()}\n;\nif (window.__antigravityMountAppExperiments) { window.__antigravityMountAppExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe)}, ${JSON.stringify(bridgeToken)}); }`;
+            const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+            const routerHost = `http://127.0.0.1:${routerPort}`;
+            const boot = `window.__AGY_ROUTER_HOST__ = ${JSON.stringify(routerHost)};\n${getUiCode()}\n;\nif (window.__antigravityMountAppExperiments) { window.__antigravityMountAppExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe)}, ${JSON.stringify(bridgeToken)}); }`;
             if (typeof target.executeJavaScript === 'function') {
                 void target.executeJavaScript(boot).catch(() => {});
             }

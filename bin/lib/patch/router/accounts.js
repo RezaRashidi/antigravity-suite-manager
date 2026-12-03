@@ -356,10 +356,11 @@ function pickHealthyFallbackAccount(accountsMap = {}, excludeEmails = [], prefer
 }
 
 function findPrimaryTokenFiles() {
-    const homes = process.env.ANTIGRAVITY_TEST
-        ? [process.env.REAL_HOME || os.homedir()]
-        : [os.homedir()];
-    if (!process.env.ANTIGRAVITY_TEST && process.env.REAL_HOME && process.env.REAL_HOME !== os.homedir()) homes.push(process.env.REAL_HOME);
+    const isolatedAccounts = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1';
+    const homes = isolatedAccounts
+        ? [os.homedir()]
+        : (process.env.ANTIGRAVITY_TEST ? [process.env.REAL_HOME || os.homedir()] : [os.homedir()]);
+    if (!isolatedAccounts && !process.env.ANTIGRAVITY_TEST && process.env.REAL_HOME && process.env.REAL_HOME !== os.homedir()) homes.push(process.env.REAL_HOME);
     const files = [];
     for (const home of homes) {
         const direct = [
@@ -387,7 +388,7 @@ function findPrimaryTokenFiles() {
 }
 
 function readTokenFromKeyring() {
-    if (process.env.ANTIGRAVITY_TEST) return null;
+    if (process.env.ANTIGRAVITY_TEST || process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1') return null;
     try {
         const rh = process.env.REAL_HOME || os.homedir();
         if (fs.existsSync(path.join(rh, '.gemini', 'cache', 'antigravity-keyring-unavailable'))) return null;

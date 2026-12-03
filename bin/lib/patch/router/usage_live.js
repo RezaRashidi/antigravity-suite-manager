@@ -19,15 +19,22 @@ let _indexSaveTimer = null;
 const MAX_PLAUSIBLE_TPS = 600;
 const MIN_QUALIFIED_MS = 1000;
 const MIN_QUALIFIED_TOKENS = 30;
-const INDEX_CACHE_VERSION = 5;
+const MAX_ACTIVE_CHUNK_GAP_MS = 5000;
+const INDEX_CACHE_VERSION = 6;
 let _titlesCache = { home: null, dbMtime: 0, walMtime: 0, ts: 0, map: {} };
 
 function getHome() {
+    if (process.env.ANTIGRAVITY_PROFILE_ISOLATED_CHATS === '1') return os.homedir();
+    return process.env.REAL_HOME || os.homedir();
+}
+
+function getConfigHome() {
+    if (process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1') return os.homedir();
     return process.env.REAL_HOME || os.homedir();
 }
 
 function resolveIndexCachePath() {
-    return path.join(getHome(), '.config', 'antigravity', 'usage_index_cache.json');
+    return path.join(getConfigHome(), '.config', 'antigravity', 'usage_index_cache.json');
 }
 
 function ensureSessionIndexLoaded() {
@@ -77,7 +84,7 @@ function scheduleIndexSave() {
 
 function readContextTargetOverride() {
     try {
-        const expPath = path.join(getHome(), '.config', 'antigravity', 'experiments.json');
+        const expPath = path.join(getConfigHome(), '.config', 'antigravity', 'experiments.json');
         if (fs.existsSync(expPath)) {
             const raw = JSON.parse(fs.readFileSync(expPath, 'utf8'));
             const t = Number(raw?.config?.contextTarget || 0);
@@ -88,7 +95,7 @@ function readContextTargetOverride() {
 }
 
 function loadCascadeBindingsMap() {
-    const home = getHome();
+    const home = getConfigHome();
     const out = {};
     for (const p of [
         path.join(home, '.config', 'antigravity', 'accounts', 'bindings.json'),
@@ -246,16 +253,62 @@ function computeSessionRateMetrics(turnsList) {
     return { decodeTokPerSec, e2eTokPerSec, ttftMedianMs, quarantinedCount };
 }
 
-function computeSafeGenMs(cur, now) {
+function computeStreamTiming(cur, now) {
     const totalMs = cur.startedAt ? Math.max(1, now - cur.startedAt) : 0;
-    const decodeMs = cur.firstTokenAt ? Math.max(1, now - cur.firstTokenAt) : totalMs;
+    const rawDecodeMs = cur.firstTokenAt ? Math.max(1, now - cur.firstTokenAt) : totalMs;
+    const ttftMs = cur.ttftMs || (cur.firstTokenAt && cur.startedAt ? Math.max(0, cur.firstTokenAt - cur.startedAt) : 0);
+    const stallMs = Math.max(0, Number(cur.stallMs || 0));
+    const activeGenMs = Math.max(0, Number(cur.activeGenMs || 0));
     const output = Number(cur.output || 0);
-    if (output <= 0) return totalMs;
-    // Upstream often buffers short responses until headers arrive; if flushed in <350ms or <2 chunks
-    // or implied decode rate exceeds physical model throughput, use full LLM request duration (zero tool wait).
-    const impliedDecodeTps = decodeMs > 0 ? output / (decodeMs / 1000) : Infinity;
-    const isBufferedBurst = cur.tokenChunks < 2 || decodeMs < 350 || impliedDecodeTps > MAX_PLAUSIBLE_TPS;
-    return isBufferedBurst ? Math.max(decodeMs, totalMs) : decodeMs;
+    if (output <= 0) {
+        return { genMs: 0, e2eMs: totalMs, ttftMs, stallMs, rateQuality: 'pending', bufferedAfterWait: false };
+    }
+
+    // Active decode duration strips dead thinking/network stall gaps (>5s between content chunks).
+    const activeSpanMs = stallMs > 0
+        ? Math.max(activeGenMs, rawDecodeMs - stallMs)
+        : rawDecodeMs;
+
+    const impliedDecodeTps = activeSpanMs > 0 ? output / (activeSpanMs / 1000) : Infinity;
+    const isBufferedBurst = (cur.tokenChunks || 0) < 2 || rawDecodeMs < 350 || impliedDecodeTps > MAX_PLAUSIBLE_TPS;
+
+    if (isBufferedBurst) {
+        // When upstream buffered the reply until after a long thinking/prefill pause, totalMs is E2E wait,
+        // NOT decode time. Do not report output/totalMs (e.g. 1.9 tok/s) as decode speed.
+        const waitDominated = ttftMs >= 2000 && totalMs > 0 && ttftMs >= totalMs * 0.6;
+        if (waitDominated) {
+            return { genMs: 0, e2eMs: totalMs, ttftMs, stallMs, rateQuality: 'buffered-after-wait', bufferedAfterWait: true };
+        }
+        const fallbackGenMs = Math.max(rawDecodeMs, totalMs);
+        const tps = fallbackGenMs > 0 ? output / (fallbackGenMs / 1000) : 0;
+        return {
+            genMs: fallbackGenMs,
+            e2eMs: totalMs,
+            ttftMs,
+            stallMs,
+            rateQuality: classifyRateQuality({ genMs: fallbackGenMs, outputTokens: output, tokPerSec: tps }),
+            bufferedAfterWait: false,
+        };
+    }
+
+    let genMs = Math.max(200, activeSpanMs);
+    let tps = output / (genMs / 1000);
+    if (tps > MAX_PLAUSIBLE_TPS && rawDecodeMs > genMs) {
+        genMs = rawDecodeMs;
+        tps = output / (genMs / 1000);
+    }
+    return {
+        genMs,
+        e2eMs: totalMs,
+        ttftMs,
+        stallMs,
+        rateQuality: classifyRateQuality({ genMs, outputTokens: output, tokPerSec: tps }),
+        bufferedAfterWait: false,
+    };
+}
+
+function computeSafeGenMs(cur, now) {
+    return computeStreamTiming(cur, now).genMs;
 }
 
 function recordStreamStart(cascadeId, requestedModel) {
@@ -266,10 +319,18 @@ function recordStreamStart(cascadeId, requestedModel) {
         model: requestedModel || prev.model || null,
         startedAt: now,
         firstTokenAt: null,
+        firstAnswerAt: null,
         lastChunkAt: now,
+        lastContentChunkAt: null,
         endedAt: null,
-        ttftMs: prev.ttftMs || 0,
-        tokPerSec: prev.tokPerSec || 0,
+        ttftMs: 0,
+        tokPerSec: 0,
+        e2eTokPerSec: 0,
+        rateQuality: 'pending',
+        bufferedAfterWait: false,
+        phase: 'waiting',
+        activeGenMs: 0,
+        stallMs: 0,
         lastTurnDurationMs: prev.lastTurnDurationMs || 0,
         promptTotal: 0,
         cacheRead: 0,
@@ -288,11 +349,15 @@ function recordStreamUsageChunk(cascadeId, chunkStr, requestedModel) {
     if (!cascadeId || !chunkStr) return;
     const now = Date.now();
     const cur = _liveTurnStats.get(cascadeId) || {
-        startedAt: now, candidatesTokens: 0, thoughtsTokens: 0, output: 0, tokenChunks: 0, _tail: '',
+        startedAt: now, candidatesTokens: 0, thoughtsTokens: 0, output: 0, tokenChunks: 0, activeGenMs: 0, stallMs: 0, lastContentChunkAt: null, phase: 'waiting', _tail: '',
     };
     const scanStr = (cur._tail || '') + chunkStr;
     cur._tail = scanStr.length > 256 ? scanStr.slice(-256) : scanStr;
 
+    const flagScan = (cur._phaseTail || '') + chunkStr;
+    cur._phaseTail = chunkStr.length > 24 ? chunkStr.slice(-24) : flagScan.slice(-24);
+    const hasThoughtFlag = /"thought"\s*:\s*true/.test(flagScan);
+    const hasAnswerToken = (!hasThoughtFlag || /"thought"\s*:\s*false/.test(flagScan)) && (flagScan.includes('"text"') || flagScan.includes('"functionCall"'));
     const hasContentToken =
         scanStr.includes('"text"') ||
         scanStr.includes('"thought"') ||
@@ -302,7 +367,25 @@ function recordStreamUsageChunk(cascadeId, chunkStr, requestedModel) {
         scanStr.includes('"candidatesTokenCount"') ||
         scanStr.includes('"thoughtsTokenCount"');
 
-    if (hasContentToken) cur.tokenChunks = (cur.tokenChunks || 0) + 1;
+    if (hasContentToken) {
+        if (cur.lastContentChunkAt) {
+            const gap = Math.max(0, now - cur.lastContentChunkAt);
+            if (gap <= MAX_ACTIVE_CHUNK_GAP_MS) {
+                cur.activeGenMs = (cur.activeGenMs || 0) + gap;
+            } else {
+                cur.stallMs = (cur.stallMs || 0) + gap;
+            }
+        }
+        cur.lastContentChunkAt = now;
+        cur.tokenChunks = (cur.tokenChunks || 0) + 1;
+    }
+    if (hasAnswerToken) {
+        if (!cur.firstAnswerAt) cur.firstAnswerAt = now;
+        cur.phase = 'streaming';
+    } else if (hasThoughtFlag && cur.phase !== 'streaming') {
+        cur.phase = 'thinking';
+    }
+
     if (!cur.firstTokenAt && (hasContentToken || hasUsageMeta)) {
         cur.firstTokenAt = now;
         if (cur.startedAt) cur.ttftMs = Math.max(1, now - cur.startedAt);
@@ -331,10 +414,17 @@ function recordStreamUsageChunk(cascadeId, chunkStr, requestedModel) {
     if (oVal !== null || tVal !== null) {
         const totalOut = (cur.candidatesTokens || 0) + (cur.thoughtsTokens || 0);
         if (totalOut > (cur.output || 0)) cur.output = totalOut;
-        const genMs = computeSafeGenMs(cur, now);
-        if (cur.output > 0 && genMs >= 200) {
-            const tps = Math.round((cur.output / (genMs / 1000)) * 10) / 10;
+        const timing = computeStreamTiming(cur, now);
+        cur.rateQuality = timing.rateQuality;
+        cur.bufferedAfterWait = timing.bufferedAfterWait;
+        if (cur.output > 0 && timing.e2eMs >= 200) {
+            cur.e2eTokPerSec = Math.round((cur.output / (timing.e2eMs / 1000)) * 10) / 10;
+        }
+        if (cur.output > 0 && timing.genMs >= 200 && !timing.bufferedAfterWait) {
+            const tps = Math.round((cur.output / (timing.genMs / 1000)) * 10) / 10;
             if (tps > 0 && tps <= MAX_PLAUSIBLE_TPS) cur.tokPerSec = tps;
+        } else if (timing.bufferedAfterWait) {
+            cur.tokPerSec = 0;
         }
     }
     if (requestedModel) cur.model = requestedModel;
@@ -344,41 +434,66 @@ function recordStreamUsageChunk(cascadeId, chunkStr, requestedModel) {
     _dirScanAt = 0;
 }
 
-function recordStreamEnd(cascadeId) {
+function recordStreamEnd(cascadeId, meta = null) {
     if (!cascadeId) return;
     const cur = _liveTurnStats.get(cascadeId);
     if (!cur) return;
     const now = Date.now();
     cur.endedAt = now;
     cur.active = false;
+    cur.phase = 'idle';
     cur._tail = '';
+    if (meta && meta.aborted) {
+        cur.lastAbortReason = meta.reason || 'aborted';
+        cur.lastAbortAt = now;
+    } else {
+        cur.lastAbortReason = null;
+    }
     const totalMs = cur.startedAt ? Math.max(1, now - cur.startedAt) : 0;
     if (totalMs > 0) cur.lastTurnDurationMs = totalMs;
-    const genMs = computeSafeGenMs(cur, now);
-    if (cur.output > 0 && genMs >= 150) {
+    const timing = computeStreamTiming(cur, now);
+    cur.rateQuality = timing.rateQuality;
+    cur.bufferedAfterWait = timing.bufferedAfterWait;
+    const genMs = timing.genMs;
+    const e2eMs = timing.e2eMs || totalMs;
+    if (cur.output > 0 && e2eMs >= 150) {
+        cur.e2eTokPerSec = Math.round((cur.output / (e2eMs / 1000)) * 10) / 10;
+    }
+    let validDecodeTps = 0;
+    if (cur.output > 0 && genMs >= 150 && !timing.bufferedAfterWait) {
         const tps = Math.round((cur.output / (genMs / 1000)) * 10) / 10;
         if (tps > 0 && tps <= MAX_PLAUSIBLE_TPS) {
+            validDecodeTps = tps;
             cur.tokPerSec = tps;
-            const rateQuality = classifyRateQuality({ genMs, outputTokens: cur.output, tokPerSec: tps });
-            try {
-                const logsDir = path.join(getHome(), '.gemini', 'antigravity', 'brain', cascadeId, '.system_generated', 'logs');
-                if (fs.existsSync(logsDir)) {
-                    const entry = {
-                        ts: now,
-                        startedAt: cur.startedAt || 0,
-                        firstTokenAt: cur.firstTokenAt || 0,
-                        endedAt: now,
-                        ttftMs: cur.ttftMs || 0,
-                        genMs,
-                        totalMs: totalMs || genMs,
-                        outputTokens: cur.output,
-                        tokPerSec: cur.tokPerSec,
-                        rateQuality,
-                    };
-                    fs.appendFileSync(path.join(logsDir, 'router_timings.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
-                }
-            } catch (_) {}
         }
+    } else if (timing.bufferedAfterWait) {
+        cur.tokPerSec = 0;
+    }
+
+    if (cur.output > 0 && (validDecodeTps > 0 || timing.bufferedAfterWait)) {
+        try {
+            const logsDir = path.join(getHome(), '.gemini', 'antigravity', 'brain', cascadeId, '.system_generated', 'logs');
+            if (fs.existsSync(logsDir)) {
+                const entry = {
+                    ts: now,
+                    startedAt: cur.startedAt || 0,
+                    firstTokenAt: cur.firstTokenAt || 0,
+                    firstAnswerAt: cur.firstAnswerAt || 0,
+                    endedAt: now,
+                    ttftMs: cur.ttftMs || 0,
+                    stallMs: timing.stallMs || 0,
+                    genMs: timing.bufferedAfterWait ? 0 : genMs,
+                    totalMs: e2eMs || genMs,
+                    candidatesTokens: cur.candidatesTokens || 0,
+                    thoughtsTokens: cur.thoughtsTokens || 0,
+                    outputTokens: cur.output,
+                    tokPerSec: validDecodeTps,
+                    e2eTokPerSec: cur.e2eTokPerSec || 0,
+                    rateQuality: timing.rateQuality,
+                };
+                fs.appendFileSync(path.join(logsDir, 'router_timings.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
+            }
+        } catch (_) {}
     }
     cur.updatedAt = now;
     _liveTurnStats.set(cascadeId, cur);
@@ -398,6 +513,18 @@ function parseToolCompletedMs(row) {
     return m ? parseIsoMs(m[1]) : 0;
 }
 
+function isLegacyBufferedAfterWaitRow(r) {
+    if (!r || typeof r !== 'object') return false;
+    if (r.rateQuality === 'buffered-after-wait') return true;
+    const ttft = Number(r.ttftMs || 0);
+    const tot = Number(r.totalMs || 0);
+    const gen = Number(r.genMs || 0);
+    if (ttft >= 2000 && tot > 0 && (tot - ttft) < 350 && Math.abs(gen - tot) <= 5) {
+        return true;
+    }
+    return false;
+}
+
 function readRouterTimings(logsDir) {
     const tFile = path.join(logsDir, 'router_timings.jsonl');
     const items = [];
@@ -407,9 +534,21 @@ function readRouterTimings(logsDir) {
             if (!ln.trim()) continue;
             try {
                 const r = JSON.parse(ln);
-                const genMs = Number(r?.genMs || 0);
                 const out = Number(r?.outputTokens || 0);
-                if (genMs >= 150 && out > 0 && (out / (genMs / 1000)) <= MAX_PLAUSIBLE_TPS) {
+                if (out <= 0) continue;
+                if (isLegacyBufferedAfterWaitRow(r)) {
+                    const tot = Number(r?.totalMs || 0);
+                    items.push({
+                        ...r,
+                        genMs: 0,
+                        tokPerSec: 0,
+                        e2eTokPerSec: tot >= 150 ? Math.round((out / (tot / 1000)) * 10) / 10 : 0,
+                        rateQuality: 'buffered-after-wait',
+                    });
+                    continue;
+                }
+                const genMs = Number(r?.genMs || 0);
+                if (genMs >= 150 && (out / (genMs / 1000)) <= MAX_PLAUSIBLE_TPS) {
                     items.push(r);
                 }
             } catch (_) {}
@@ -460,9 +599,19 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         for (let k = 0; k < timings.length; k++) {
             if (usedTimingIdx.has(k)) continue;
             const rt = timings[k];
-            const refTs = rt.startedAt || rt.ts || 0;
-            const diff = (tsMs > 0 && refTs > 0) ? Math.abs(refTs - tsMs) : Infinity;
-            if (rt.outputTokens === out && diff <= 120000 && diff < bestDiff) {
+            const outMatches = rt.outputTokens === out || (rt.candidatesTokens > 0 && rt.candidatesTokens === out);
+            if (!outMatches) continue;
+            const startTs = Number(rt.startedAt || 0);
+            const endTs = Number(rt.endedAt || rt.ts || 0);
+            let diff = Infinity;
+            if (tsMs > 0) {
+                if (endTs > 0) diff = Math.min(diff, Math.abs(endTs - tsMs));
+                if (startTs > 0) diff = Math.min(diff, Math.abs(startTs - tsMs));
+                if (startTs > 0 && endTs > 0 && tsMs >= startTs - 15000 && tsMs <= endTs + 180000) {
+                    diff = Math.min(diff, Math.abs(endTs - tsMs));
+                }
+            }
+            if (diff <= 180000 && diff < bestDiff) {
                 bestIdx = k;
                 bestDiff = diff;
             }
@@ -487,10 +636,13 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             ? Math.round((vt.timedOutput / (vt.genMs / 1000)) * 10) / 10
             : 0;
         const e2eMs = vt.e2eMs > vt.genMs ? vt.e2eMs : (vt.genMs + vt.ttftMs);
-        const e2eSpeed = (vt.timedOutput > 0 && e2eMs >= 200)
-            ? Math.round((vt.timedOutput / (e2eMs / 1000)) * 10) / 10
+        const e2eOut = vt.timedOutput > 0 ? vt.timedOutput : vt.outputTokens;
+        const e2eSpeed = (e2eOut > 0 && e2eMs >= 200)
+            ? Math.round((e2eOut / (e2eMs / 1000)) * 10) / 10
             : speed;
-        const rq = classifyRateQuality({ genMs: vt.genMs, outputTokens: vt.outputTokens, tokPerSec: speed });
+        const rq = (vt.bufferedAfterWait && vt.genMs === 0)
+            ? 'buffered-after-wait'
+            : classifyRateQuality({ genMs: vt.genMs, outputTokens: vt.outputTokens, tokPerSec: speed });
         visibleTurns.push({
             stepIndex: vt.lastStepIndex,
             userStepIndex: vt.userStepIndex,
@@ -558,10 +710,12 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         let e2eMs = Number(row.e2e_ms || 0) || 0;
         let toolWaitMs = 0;
         const rtMatch = matchRouterTiming(tsMs, out);
+        let rtQualityOverride = null;
         if (rtMatch) {
-            genMs = rtMatch.genMs;
+            genMs = Number(rtMatch.genMs || 0);
             ttftMs = Number(rtMatch.ttftMs || 0) || 0;
             e2eMs = Number(rtMatch.totalMs || 0) || (ttftMs + genMs);
+            if (rtMatch.rateQuality === 'buffered-after-wait') rtQualityOverride = 'buffered-after-wait';
         } else if (genMs <= 0 && tsMs > 0) {
             // Look ahead for tool/generic steps before next PLANNER_RESPONSE or USER_INPUT
             let firstToolTs = 0;
@@ -590,7 +744,7 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         const tokPerSec = (genMs >= 200 && out > 0) ? Math.round((out / (genMs / 1000)) * 10) / 10 : 0;
         const stepE2eMs = e2eMs > genMs ? e2eMs : (genMs + ttftMs);
         const e2eTokPerSec = (stepE2eMs >= 200 && out > 0) ? Math.round((out / (stepE2eMs / 1000)) * 10) / 10 : tokPerSec;
-        const rateQuality = classifyRateQuality({ genMs, outputTokens: out, tokPerSec });
+        const rateQuality = rtQualityOverride || classifyRateQuality({ genMs, outputTokens: out, tokPerSec });
 
         let anomaly = false;
         if (prevHit !== null && prevHit >= 50 && hitPct < prevHit - 25 && tsMs > 0 && prevMs > 0 && (tsMs - prevMs) <= 300000) {
@@ -640,7 +794,8 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             curVisibleTurn = {
                 steps: 0, lastStepIndex: 0, userStepIndex: curUserStepIndex, model: lastModel,
                 lastInput: 0, lastCache: 0, totalInput: 0, totalCache: 0, outputTokens: 0,
-                costUsd: 0, genMs: 0, ttftMs: 0, e2eMs: 0, timedOutput: 0, toolWaitMs: 0, anomaly: false,
+                costUsd: 0, genMs: 0, ttftMs: 0, e2eMs: 0, timedOutput: 0, toolWaitMs: 0,
+                anomaly: false, bufferedAfterWait: false,
             };
         }
         curVisibleTurn.steps += 1;
@@ -657,6 +812,10 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             curVisibleTurn.e2eMs += stepE2eMs;
             if (ttftMs > 0) curVisibleTurn.ttftMs = ttftMs;
             curVisibleTurn.timedOutput += out;
+        } else if (rateQuality === 'buffered-after-wait') {
+            curVisibleTurn.bufferedAfterWait = true;
+            curVisibleTurn.e2eMs += stepE2eMs;
+            if (ttftMs > 0) curVisibleTurn.ttftMs = ttftMs;
         }
         curVisibleTurn.toolWaitMs += toolWaitMs;
         if (anomaly) curVisibleTurn.anomaly = true;
@@ -947,6 +1106,12 @@ function getActiveCascadeUsage(cascadeId) {
         e2eTokPerSec: 0,
         quarantinedCount: 0,
         lastTurnDurationMs: 0,
+        isStreaming: false,
+        streamPhase: 'idle',
+        liveElapsedMs: 0,
+        stallMs: 0,
+        rateQuality: null,
+        lastAbortReason: null,
         cacheAnomalies: [],
         turnsList: [],
         subagents: [],
@@ -966,10 +1131,16 @@ function getActiveCascadeUsage(cascadeId) {
             summary.ttftMedianMs = live.ttftMs || 0;
             summary.tokPerSec = live.tokPerSec || 0;
             summary.decodeTokPerSec = live.tokPerSec || 0;
-            summary.e2eTokPerSec = (live.output > 0 && live.lastTurnDurationMs >= 200)
+            summary.e2eTokPerSec = live.e2eTokPerSec || ((live.output > 0 && live.lastTurnDurationMs >= 200)
                 ? Math.round((live.output / (live.lastTurnDurationMs / 1000)) * 10) / 10
-                : (live.tokPerSec || 0);
+                : (live.tokPerSec || 0));
             summary.lastTurnDurationMs = live.lastTurnDurationMs || 0;
+            summary.isStreaming = Boolean(live.active);
+            summary.streamPhase = live.active ? (live.phase || 'waiting') : 'idle';
+            summary.liveElapsedMs = live.active && live.startedAt ? Math.max(0, Date.now() - live.startedAt) : 0;
+            summary.stallMs = live.stallMs || 0;
+            summary.rateQuality = live.rateQuality || null;
+            summary.lastAbortReason = live.lastAbortReason || null;
         }
         return summary;
     }
@@ -1013,7 +1184,20 @@ function getActiveCascadeUsage(cascadeId) {
         }
         summary.ttftMs = live.ttftMs || 0;
         if (!summary.ttftMedianMs && live.ttftMs > 0) summary.ttftMedianMs = live.ttftMs;
-        summary.tokPerSec = live.tokPerSec || summary.decodeTokPerSec || 0;
+        summary.isStreaming = Boolean(live.active);
+        summary.streamPhase = live.active ? (live.phase || 'waiting') : 'idle';
+        summary.liveElapsedMs = live.active && live.startedAt ? Math.max(0, Date.now() - live.startedAt) : 0;
+        summary.stallMs = live.stallMs || 0;
+        summary.rateQuality = live.rateQuality || null;
+        summary.lastAbortReason = live.lastAbortReason || null;
+        if (live.active) {
+            summary.tokPerSec = live.tokPerSec || 0;
+        } else if (live.bufferedAfterWait) {
+            summary.tokPerSec = summary.decodeTokPerSec || 0;
+            if (live.e2eTokPerSec > 0) summary.e2eTokPerSec = live.e2eTokPerSec;
+        } else {
+            summary.tokPerSec = live.tokPerSec || summary.decodeTokPerSec || 0;
+        }
         summary.lastTurnDurationMs = live.lastTurnDurationMs || 0;
     } else if (summary.turnsList.length) {
         const lastT = summary.turnsList[summary.turnsList.length - 1];
@@ -1514,6 +1698,8 @@ function searchAllTranscripts(query, limit = 25) {
 }
 
 module.exports = {
+    computeStreamTiming,
+    isLegacyBufferedAfterWaitRow,
     recordStreamStart,
     recordStreamUsageChunk,
     recordStreamEnd,

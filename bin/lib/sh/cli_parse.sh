@@ -23,6 +23,8 @@ parse_cli_args() {
             create-instance|add-instance|add) COMMAND="create-instance"; shift; CMD_ARGS=("$@"); break ;;
             list-instances|list) COMMAND="list-instances"; shift ;;
             set-history|toggle-history) COMMAND="set-history"; shift; CMD_ARGS=("$@"); break ;;
+            set-skills|toggle-skills) COMMAND="set-skills"; shift; CMD_ARGS=("$@"); break ;;
+            set-accounts|toggle-accounts) COMMAND="set-accounts"; shift; CMD_ARGS=("$@"); break ;;
             remove-instance|remove) COMMAND="remove-instance"; shift; CMD_ARGS=("$@"); break ;;
             detect|scan|find) COMMAND="detect"; shift ;;
             install) COMMAND="install"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;

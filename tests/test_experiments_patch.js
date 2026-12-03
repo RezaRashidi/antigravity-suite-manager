@@ -25,6 +25,7 @@ test('experiment catalog excludes unsafe or natively-active overrides and merges
         'enable-compact-layout',
         'enable-fulltext-search',
         'enable-file-context-menu',
+        'enable-clean-copy-and-save',
         'enable-speed-telemetry',
         'enable-resource-manager',
         'enable-cost-accumulator',

@@ -135,6 +135,7 @@ function patchIdeExperiments(ideDir) {
     fs.copyFileSync(path.join(patchDir, 'experiments', 'suite_features_ui.js'), path.join(outDir, 'suite_features_ui.js'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'experiments_ide_main.js'), path.join(outDir, 'antigravity-experiments-main.js'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'relaunch_helper.js'), path.join(outDir, 'relaunch_helper.js'));
+    fs.copyFileSync(path.join(patchDir, 'experiments', 'response_exporter.js'), path.join(outDir, 'response_exporter.js'));
 
     const mainJsPath = path.join(outDir, 'main.js');
     let mainCode = fs.readFileSync(mainJsPath, 'utf8');
@@ -211,7 +212,7 @@ function unpatchIdeExperiments(ideDir) {
         if (res.count > 0) fs.writeFileSync(wbMain, res.source, 'utf8');
     }
 
-    for (const f of ['experiments_ui_ide.js', 'suite_features_ui.js', 'antigravity-experiments-main.js', 'relaunch_helper.js', 'antigravity_ide_experiments_patch.marker']) {
+    for (const f of ['experiments_ui_ide.js', 'suite_features_ui.js', 'antigravity-experiments-main.js', 'relaunch_helper.js', 'response_exporter.js', 'antigravity_ide_experiments_patch.marker']) {
         fs.rmSync(path.join(outDir, f), { force: true });
     }
 }

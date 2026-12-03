@@ -11,9 +11,21 @@ prompt_instance_type() {
 }
 
 prompt_history_mode() {
-    echo -e "\nSelect History Mode:\n  1) Shared (Unified conversations & artifacts) [Default]\n  2) Isolated (Dedicated private conversations)"
+    echo -e "\nSelect Chats / History Mode:\n  1) Shared (Unified conversations & artifacts) [Default]\n  2) Isolated (Dedicated private conversations)"
     read -rp "Enter choice [1-2]: " m_choice
     case "$m_choice" in 2|isolated|private) echo "isolated" ;; *) echo "shared" ;; esac
+}
+
+prompt_skills_mode() {
+    echo -e "\nSelect Skills & Rules Mode:\n  1) Shared (Same ~/.gemini/config skills, rules & plugins) [Default]\n  2) Isolated (Dedicated private skills, rules, plugins & GEMINI.md)"
+    read -rp "Enter choice [1-2]: " s_choice
+    case "$s_choice" in 2|isolated|private) echo "isolated" ;; *) echo "shared" ;; esac
+}
+
+prompt_accounts_mode() {
+    echo -e "\nSelect Accounts Mode:\n  1) Shared (Same multi-account vault & router :41999) [Default]\n  2) Isolated (Dedicated private accounts vault & dedicated router port)"
+    read -rp "Enter choice [1-2]: " a_choice
+    case "$a_choice" in 2|isolated|private) echo "isolated" ;; *) echo "shared" ;; esac
 }
 
 prompt_accent_hue() {
@@ -38,7 +50,21 @@ get_next_instance_id() {
 }
 
 create_instance() {
-    local itype="$1" iid="$2" imode="$3" itheme="${4:-black}" ihue="$5"
+    local pos=() smode="" amode="" isolated_all=false
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --skills|--skills-mode) smode="${2:-}"; shift 2 ;;
+            --accounts|--accounts-mode) amode="${2:-}"; shift 2 ;;
+            --isolated-all|--full-isolated) isolated_all=true; shift ;;
+            *) pos+=("$1"); shift ;;
+        esac
+    done
+    local itype="${pos[0]:-}" iid="${pos[1]:-}" imode="${pos[2]:-}" itheme="${pos[3]:-black}" ihue="${pos[4]:-}"
+    if [ "$isolated_all" = true ]; then
+        imode="${imode:-isolated}"
+        smode="${smode:-isolated}"
+        amode="${amode:-isolated}"
+    fi
     auto_detect_installations
     APP_INSTALL_DIR="${APP_INSTALL_DIR:-/opt/Antigravity-x64}"
     IDE_INSTALL_DIR="${IDE_INSTALL_DIR:-/opt/antigravity-ide}"
@@ -59,23 +85,43 @@ create_instance() {
     iid=$(echo "$iid" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9_-]+/-/g; s/^-+|-+$//g')
     [ -z "$iid" ] && { log_err "Instance name cannot be empty."; return 1; }
 
+    local interactive_flags=false
+    [ -z "$imode" ] && interactive_flags=true
     [ -z "$imode" ] && imode=$(prompt_history_mode)
     imode=$(echo "$imode" | tr '[:upper:]' '[:lower:]')
-    [ -z "$ihue" ] && ihue=$(prompt_accent_hue)
 
-    log_info "Creating ${itype^^} instance '${iid}' [History: ${imode^^}, Theme: ${itheme}, Hue: ${ihue:-None}]..."
+    if [ -z "$smode" ]; then
+        if [ "$interactive_flags" = true ]; then smode=$(prompt_skills_mode); else smode="shared"; fi
+    fi
+    smode=$(echo "$smode" | tr '[:upper:]' '[:lower:]')
+
+    if [ -z "$amode" ]; then
+        if [ "$interactive_flags" = true ]; then amode=$(prompt_accounts_mode); else amode="shared"; fi
+    fi
+    amode=$(echo "$amode" | tr '[:upper:]' '[:lower:]')
+
+    [ -z "$ihue" ] && [ "$interactive_flags" = true ] && ihue=$(prompt_accent_hue)
+
+    local rport="41999"
+    [ "$amode" = "isolated" ] && rport=$(compute_clone_router_port "$itype" "$iid")
+
+    log_info "Creating ${itype^^} instance '${iid}' [Chats: ${imode^^}, Skills: ${smode^^}, Accounts: ${amode^^}, Port: ${rport}]..."
     if [ "$itype" = "app" ]; then
-        create_app_instance "$iid" "$imode" "$itheme" "$ihue"
+        create_app_instance "$iid" "$imode" "$itheme" "$ihue" "$smode" "$amode"
     else
-        create_ide_instance "$iid" "$imode" "$itheme" "$ihue"
+        create_ide_instance "$iid" "$imode" "$itheme" "$ihue" "$smode" "$amode"
     fi
 
     local prof_display="${REAL_HOME}/.antigravity-profile-app-${iid}"
-    [ "$itype" = "ide" ] && prof_display="${REAL_HOME}/.antigravity-ide-profile-${iid}"
+    local bin_display="${APP_INSTALL_DIR}"
+    [ "$itype" = "ide" ] && { prof_display="${REAL_HOME}/.antigravity-ide-profile-${iid}"; bin_display="${IDE_INSTALL_DIR}"; }
 
     log_success "Instance '${iid}' (${itype^^}) created successfully!"
     echo -e "  • Launcher:       ${BOLD}${LOCAL_BIN}/antigravity-${itype}-${iid}${NC}"
     echo -e "  • Desktop Entry:  ${BOLD}${LOCAL_APPS}/antigravity-${itype}-${iid}.desktop${NC}"
     echo -e "  • Profile Dir:    ${BOLD}${prof_display}${NC}"
-    echo -e "  • History Mode:   ${BOLD}${imode^^}${NC}"
+    echo -e "  • Engine Binary:  ${BOLD}${bin_display}${NC} (shared patches)"
+    echo -e "  • Chats Mode:     ${BOLD}${imode^^}${NC}"
+    echo -e "  • Skills Mode:    ${BOLD}${smode^^}${NC}"
+    echo -e "  • Accounts Mode:  ${BOLD}${amode^^}${NC} (Router port: ${rport})"
 }

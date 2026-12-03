@@ -83,6 +83,8 @@ function patchUiInjection(distDir) {
                 __agyLastCssUrl = curUrl;
                 void win.webContents.insertCSS(require('fs').readFileSync(cssPath, 'utf8'));
             }
+            const __agyRouterPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+            void win.webContents.executeJavaScript('window.__AGY_ROUTER_HOST__ = "http://127.0.0.1:' + __agyRouterPort + '";').catch(() => {});
             for (const s of ['ui/flyout.js', 'ui/mount.js', 'multi_account_ui.js']) {
                 const sp = require('path').join(__dirname, s);
                 if (require('fs').existsSync(sp)) void win.webContents.executeJavaScript(require('fs').readFileSync(sp, 'utf8')).catch(e => console.error('[MultiAccount] ' + s + ' error:', e.message));

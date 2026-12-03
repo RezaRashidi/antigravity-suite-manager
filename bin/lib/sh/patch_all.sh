@@ -5,7 +5,7 @@ patch_all_app() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --app-dir) APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir) APP_INSTALL_DIR="$2"; CLI_APP_DIR_SPECIFIED=true; shift 2 ;;
             *) shift ;;
         esac
     done
@@ -32,7 +32,7 @@ patch_all_ide() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --ide-dir) IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir) IDE_INSTALL_DIR="$2"; CLI_IDE_DIR_SPECIFIED=true; shift 2 ;;
             *) shift ;;
         esac
     done
@@ -59,14 +59,24 @@ patch_all_ide() {
 patch_all() {
     local target="all"
     local pass_args=()
+    local has_app_dir=false has_ide_dir=false
     while [ $# -gt 0 ]; do
         case "$1" in
             app) target="app"; shift ;;
             ide) target="ide"; shift ;;
             all) target="all"; shift ;;
+            --app-dir) has_app_dir=true; pass_args+=("$1" "${2:-}"); shift 2 ;;
+            --ide-dir) has_ide_dir=true; pass_args+=("$1" "${2:-}"); shift 2 ;;
             *) pass_args+=("$1"); shift ;;
         esac
     done
+    if [ "$target" = "all" ]; then
+        if [ "$has_app_dir" = true ] && [ "$has_ide_dir" = false ]; then
+            target="app"
+        elif [ "$has_ide_dir" = true ] && [ "$has_app_dir" = false ]; then
+            target="ide"
+        fi
+    fi
     case "$target" in
         app) patch_all_app "${pass_args[@]}" ;;
         ide) patch_all_ide "${pass_args[@]}" ;;

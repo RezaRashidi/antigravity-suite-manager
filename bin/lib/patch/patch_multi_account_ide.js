@@ -42,16 +42,17 @@ if [ ! -f "$BIN" ]; then
     exit 1
 fi
 
-PROXY_ENDPOINT="\${ANTIGRAVITY_CLOUD_CODE_ENDPOINT:-http://127.0.0.1:41999}"
+PROXY_PORT="\${ANTIGRAVITY_ROUTER_PORT:-41999}"
+PROXY_ENDPOINT="\${ANTIGRAVITY_CLOUD_CODE_ENDPOINT:-http://127.0.0.1:\${PROXY_PORT}}"
 
-# Auto-spawn router fallback if default port 41999 is not listening
-if [[ "$PROXY_ENDPOINT" == *"41999"* ]]; then
-    if ! (exec 3<>/dev/tcp/127.0.0.1/41999) 2>/dev/null; then
+# Auto-spawn router fallback if target port is not listening
+if [[ "$PROXY_ENDPOINT" == *"127.0.0.1:\${PROXY_PORT}"* ]] || [[ "$PROXY_ENDPOINT" == *"localhost:\${PROXY_PORT}"* ]]; then
+    if ! (exec 3<>/dev/tcp/127.0.0.1/\${PROXY_PORT}) 2>/dev/null; then
         ROUTER_SCRIPT="$DIR/../../out/multi_account_router.cjs"
         if [ -f "$ROUTER_SCRIPT" ]; then
-            (node -e "require(process.argv[1]).startMultiAccountRouter(41999)" -- "$ROUTER_SCRIPT" >/dev/null 2>&1 &)
+            (node -e "require(process.argv[1]).startMultiAccountRouter(Number(process.argv[2]) || 41999)" -- "$ROUTER_SCRIPT" "\${PROXY_PORT}" >/dev/null 2>&1 &)
             for i in {1..20}; do
-                (exec 3<>/dev/tcp/127.0.0.1/41999) 2>/dev/null && break
+                (exec 3<>/dev/tcp/127.0.0.1/\${PROXY_PORT}) 2>/dev/null && break
                 sleep 0.1
             done
         fi
@@ -59,7 +60,7 @@ if [[ "$PROXY_ENDPOINT" == *"41999"* ]]; then
 fi
 
 PROXY_ALIVE=0
-if (exec 3<>/dev/tcp/127.0.0.1/41999) 2>/dev/null; then
+if (exec 3<>/dev/tcp/127.0.0.1/\${PROXY_PORT}) 2>/dev/null; then
     PROXY_ALIVE=1
 fi
 

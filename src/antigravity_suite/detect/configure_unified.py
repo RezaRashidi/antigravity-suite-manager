@@ -64,13 +64,50 @@ def configure_unified_instance(u_item: Dict[str, Any], curr_app: str, curr_ide: 
         is_p_ide = bool(curr_ide and os.path.realpath(eng_p) == os.path.realpath(curr_ide))
         role_label = f"{GREEN}[Primary App Target]{NC}" if is_p_app else (f"{GREEN}[Primary IDE Target]{NC}" if is_p_ide else f"{YELLOW}[Secondary Target]{NC}")
 
+        if c:
+            if not is_acc1 and not is_ide1:
+                c["skills_mode"] = "Shared" if os.path.islink(os.path.join(p_dir, ".gemini", "config")) else "Isolated"
+                acct_p = os.path.join(p_dir, ".config", "antigravity")
+                accts_shared = os.path.islink(acct_p) or not os.path.isdir(acct_p)
+                rport = 41999
+                if launcher_f and os.path.isfile(launcher_f):
+                    try:
+                        import re
+                        ltxt = open(launcher_f, errors="ignore").read()
+                        if 'ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS="1"' in ltxt:
+                            accts_shared = False
+                        m_p = re.search(r'ANTIGRAVITY_ROUTER_PORT="?(\d+)"?', ltxt)
+                        if m_p:
+                            rport = int(m_p.group(1))
+                    except Exception:
+                        pass
+                c["accounts_mode"] = "Shared" if accts_shared else "Isolated"
+                c["router_port"] = rport
+
         render_unified_header(u_item, c, p_dir, launcher_f, is_shared, h_mode, is_normal, k_mode, running, eng_p, u_item.get("version", "Unknown"), role_label, linked_bin, eng)
         try: choice = input("Select option [Default: 0]: ").strip()
         except (KeyboardInterrupt, EOFError): break
 
         if choice in ["0", "", "q", "exit"]: break
         if c:
+            up_c = choice.upper()
             if choice == "1": safe_toggle_history_mode(is_ide1 or ("ide" in cid) or ("IDE" in u_item.get("type", "")), is_acc1, is_shared, p_dir, local_bin, REAL_HOME, name=cid)
+            elif up_c in ["SK", "SKILLS"]:
+                if is_acc1 or is_ide1:
+                    print(f"{YELLOW}[NOTICE] Primary instance uses the master ~/.gemini/config skills pool.{NC}")
+                else:
+                    itype = "ide" if ("ide" in cid or "IDE" in u_item.get("type", "")) else "app"
+                    raw_id = "acc2" if is_acc2 else cid.replace("app-", "").replace("ide-", "")
+                    next_m = "isolated" if c.get("skills_mode") == "Shared" else "shared"
+                    subprocess.run(["bash", manage_sh, "set-skills", itype, raw_id, next_m], check=False)
+            elif up_c in ["AC", "ACCOUNTS"]:
+                if is_acc1 or is_ide1:
+                    print(f"{YELLOW}[NOTICE] Primary instance uses the master accounts vault (:41999).{NC}")
+                else:
+                    itype = "ide" if ("ide" in cid or "IDE" in u_item.get("type", "")) else "app"
+                    raw_id = "acc2" if is_acc2 else cid.replace("app-", "").replace("ide-", "")
+                    next_m = "isolated" if c.get("accounts_mode") == "Shared" else "shared"
+                    subprocess.run(["bash", manage_sh, "set-accounts", itype, raw_id, next_m], check=False)
             elif choice == "2": toggle_clone_keyring(c, launcher_f, cache_f, is_acc1, cid, is_normal, local_bin)
             elif choice == "3": handle_clone_binary_change(launcher_f)
             elif choice == "4": regen_clone_icons(c, launcher_f, is_ide1, is_acc1, is_acc2, manage_sh, local_apps, REAL_HOME)

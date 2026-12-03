@@ -30,6 +30,9 @@ if (!app || !webContents) {
     } catch (_) {}
 }
 
+const ROUTER_PORT = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+const ROUTER_BASE = `http://127.0.0.1:${ROUTER_PORT}`;
+
 function relaxCsp(ses) {
     if (!ses?.webRequest?.onHeadersReceived || ses._agyCspRelaxed) return;
     ses._agyCspRelaxed = true;
@@ -42,7 +45,7 @@ function relaxCsp(ses) {
                     const arr = Array.isArray(cspList) ? cspList : [cspList];
                     responseHeaders[key] = arr.map(csp => {
                         if (/connect-src/i.test(csp)) {
-                            return csp.replace(/connect-src\s+/i, "connect-src http://127.0.0.1:41999 http://localhost:41999 ");
+                            return csp.replace(/connect-src\s+/i, `connect-src http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT} `);
                         }
                         return csp;
                     });
@@ -76,7 +79,7 @@ function getRouter() {
 
 try {
     const router = getRouter();
-    if (router?.startMultiAccountRouter) router.startMultiAccountRouter(41999);
+    if (router?.startMultiAccountRouter) router.startMultiAccountRouter(ROUTER_PORT);
 } catch (e) {
     console.error('[MultiAccount IDE] Error starting router:', e?.message || e);
 }
@@ -148,16 +151,17 @@ function getInjectionScripts() {
     if (fs.existsSync(cssPath)) {
         try { cssCode = fs.readFileSync(cssPath, 'utf8'); } catch (_) {}
     }
-    const initStateScript = `window.__AGY_INITIAL_STATE__ = ${JSON.stringify(initialData)};`;
+    const initStateScript = `window.__AGY_ROUTER_HOST__ = ${JSON.stringify(ROUTER_BASE)}; window.__AGY_INITIAL_STATE__ = ${JSON.stringify(initialData)};`;
     const bridge = `if (!window.antigravityMultiAccount) {
+        const __rb = window.__AGY_ROUTER_HOST__ || ${JSON.stringify(ROUTER_BASE)};
         window.antigravityMultiAccount = {
-            getState: () => fetch('http://127.0.0.1:41999/api/multi-account/state').then(r => r.json()),
-            bindCascade: (c, e, m) => fetch('http://127.0.0.1:41999/api/multi-account/bind', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:c,email:e,model:m})}).then(r => r.json()),
-            setActiveAccount: (e) => fetch('http://127.0.0.1:41999/api/multi-account/bind', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:'__default__',email:e,active:true})}).then(r => r.json()),
-            setPrimary: (e) => fetch('http://127.0.0.1:41999/api/multi-account/set-primary', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
-            reorder: (o) => fetch('http://127.0.0.1:41999/api/multi-account/reorder', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order:o})}).then(r => r.json()),
-            removeAccount: (e) => fetch('http://127.0.0.1:41999/api/multi-account/remove', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
-            startLogin: () => fetch('http://127.0.0.1:41999/api/multi-account/login', {method:'POST'}).then(r => r.json())
+            getState: () => fetch(__rb + '/api/multi-account/state').then(r => r.json()),
+            bindCascade: (c, e, m) => fetch(__rb + '/api/multi-account/bind', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:c,email:e,model:m})}).then(r => r.json()),
+            setActiveAccount: (e) => fetch(__rb + '/api/multi-account/bind', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:'__default__',email:e,active:true})}).then(r => r.json()),
+            setPrimary: (e) => fetch(__rb + '/api/multi-account/set-primary', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
+            reorder: (o) => fetch(__rb + '/api/multi-account/reorder', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order:o})}).then(r => r.json()),
+            removeAccount: (e) => fetch(__rb + '/api/multi-account/remove', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
+            startLogin: () => fetch(__rb + '/api/multi-account/login', {method:'POST'}).then(r => r.json())
         };
     };`;
     const scripts = [];

@@ -95,6 +95,24 @@ const EXPERIMENT_CATALOG = [
         requiresRestart: false,
         defaultEnabled: true,
     },
+    {
+        id: 'enable-clean-copy-and-save',
+        label: 'Clean Copy & Save (MD + PDF)',
+        description: 'Strip tool logs when copying responses & add Save button (MD + PDF in /tmp)',
+        group: 'ui',
+        layer: 'client',
+        requiresRestart: false,
+        defaultEnabled: true,
+    },
+    {
+        id: 'enable-lan-chat-share',
+        label: 'LAN Chat Share Gateway',
+        description: 'Share active chat via LAN browser link with per-guest file, command & account permissions',
+        group: 'ui',
+        layer: 'client',
+        requiresRestart: false,
+        defaultEnabled: true,
+    },
 
     // Group 2: Conversation Forking
     {
@@ -171,6 +189,16 @@ const EXPERIMENT_CATALOG = [
         requiresRestart: false,
         defaultEnabled: true,
     },
+    {
+        id: 'enable-thinking-stall-watchdog',
+        label: 'Thinking Stall Watchdog',
+        description: 'Abort stuck thinking streams (default 100s) & auto-retry silent TTFB hangs (live)',
+        group: 'agent',
+        layer: 'both',
+        requiresRestart: false,
+        defaultEnabled: true,
+        hasThinkingTimeoutOption: true,
+    },
 ];
 
 const MANAGED_FLAG_IDS = new Set(EXPERIMENT_CATALOG.map((item) => item.id));
@@ -204,12 +232,23 @@ function getDefaultFlags() {
 
 const SIDEBAR_LIMIT_OPTIONS = [0, 10, 20, -1];
 const CONTEXT_TARGET_OPTIONS = [0, 256000, 500000, 1000000];
+const THINKING_STALL_TIMEOUT_OPTIONS = [0, 60, 100, 150, 240];
+const DEFAULT_THINKING_STALL_TIMEOUT_SEC = 100;
+
+function sanitizeThinkingStallTimeoutSec(val) {
+    if (val === undefined || val === null || val === '') return DEFAULT_THINKING_STALL_TIMEOUT_SEC;
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return DEFAULT_THINKING_STALL_TIMEOUT_SEC;
+    if (n <= 0) return 0;
+    return Math.min(600, Math.max(30, n));
+}
 
 function getDefaultConfig() {
     return {
         artifactWidth: 'default',
         sidebarChatLimit: 0,
         contextTarget: 0,
+        thinkingStallTimeoutSec: DEFAULT_THINKING_STALL_TIMEOUT_SEC,
     };
 }
 
@@ -236,6 +275,9 @@ function sanitizeExperimentsPayload(raw) {
         }
         if (CONTEXT_TARGET_OPTIONS.includes(Number(srcCfg.contextTarget))) {
             config.contextTarget = Number(srcCfg.contextTarget);
+        }
+        if (srcCfg.thinkingStallTimeoutSec !== undefined) {
+            config.thinkingStallTimeoutSec = sanitizeThinkingStallTimeoutSec(srcCfg.thinkingStallTimeoutSec);
         }
         if (typeof raw.uiSeen === 'boolean') {
             uiSeen = raw.uiSeen;
@@ -267,6 +309,9 @@ module.exports = {
     ARTIFACT_WIDTH_OPTIONS,
     SIDEBAR_LIMIT_OPTIONS,
     CONTEXT_TARGET_OPTIONS,
+    THINKING_STALL_TIMEOUT_OPTIONS,
+    DEFAULT_THINKING_STALL_TIMEOUT_SEC,
+    sanitizeThinkingStallTimeoutSec,
     EXPERIMENT_CATALOG,
     MANAGED_FLAG_IDS,
     DISABLED_LEGACY_DEFAULTS,

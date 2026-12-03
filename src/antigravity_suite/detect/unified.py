@@ -57,6 +57,9 @@ def get_unified_instances() -> Tuple[List[Dict[str, Any]], str, str, List[str]]:
         unified.append({
             "kind": "instance", "clone": c, "engine": eng, "name": c["name"], "type": c["type"],
             "version": eng_v, "engine_path": eng_p, "history_mode": c["history_mode"],
+            "skills_mode": c.get("skills_mode", "Shared"),
+            "accounts_mode": c.get("accounts_mode", "Shared"),
+            "router_port": c.get("router_port", 41999),
             "keyring_mode": c["keyring_mode"], "launcher": c["launcher"], "status": c["status"],
         })
 
@@ -66,8 +69,18 @@ def get_unified_instances() -> Tuple[List[Dict[str, Any]], str, str, List[str]]:
             unified.append({
                 "kind": "engine", "clone": None, "engine": eng, "name": f"{eng['type']} (Standalone Engine)",
                 "type": eng["type"], "version": eng["version"], "engine_path": eng["path"],
-                "history_mode": "N/A", "keyring_mode": "Normal", "launcher": eng.get("executable", ""), "status": "Installed",
+                "history_mode": "N/A", "skills_mode": "N/A", "accounts_mode": "N/A", "router_port": 41999,
+                "keyring_mode": "Normal", "launcher": eng.get("executable", ""), "status": "Installed",
             })
+
+    path_counts: Dict[str, int] = {}
+    for u in unified:
+        ep = os.path.realpath(u["engine_path"]) if u.get("engine_path") else ""
+        if ep:
+            path_counts[ep] = path_counts.get(ep, 0) + 1
+    for u in unified:
+        ep = os.path.realpath(u["engine_path"]) if u.get("engine_path") else ""
+        u["shared_engine_count"] = path_counts.get(ep, 1)
 
     def sort_order(item: Dict[str, Any]) -> int:
         cid = item.get("clone", {}).get("id", "") if item.get("clone") else ""

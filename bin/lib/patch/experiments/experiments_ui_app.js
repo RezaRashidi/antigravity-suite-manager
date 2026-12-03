@@ -103,7 +103,8 @@
                 const payload = { flags: state.flags, config: state.config, uiSeen: state.uiSeen };
                 try { if (_tok) console.log('SAVE_EXPERIMENTS_CONFIG|' + _tok + '|' + JSON.stringify(payload)); } catch (_) {}
                 try {
-                    fetch('http://127.0.0.1:41999/api/experiments', {
+                    const _rb = (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || 'http://127.0.0.1:41999';
+                    fetch(_rb + '/api/experiments', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload),
@@ -136,6 +137,10 @@
             );
             feat.mountFullTextSearch(() => state.flags['enable-fulltext-search'] !== false);
             feat.mountSpeedTelemetry(() => state.flags['enable-speed-telemetry'] !== false);
+            feat.mountResponseCopyAndSave?.(
+                () => state.flags['enable-clean-copy-and-save'] !== false,
+                (exportPayload) => { if (_tok) console.log('SUITE_EXPORT_RESPONSE|' + _tok + '|' + JSON.stringify(exportPayload)); }
+            );
         }
         if (headless) return;
 
@@ -218,6 +223,18 @@
                 style: 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;',
             }, [btnLabel, dot]);
 
+            const shareBtn = el('button', {
+                id: 'suite-share-topbar-btn',
+                type: 'button',
+                title: 'Share Active Chat over LAN Browser Link',
+                className: 'focus-visible:outline-hidden relative inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs transition-colors hover:bg-muted/60',
+                style: 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;',
+            }, [el('span', { text: 'Share', style: 'opacity:0.88;' })]);
+            shareBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (feat && typeof feat.openShareChatModal === 'function') feat.openShareChatModal();
+            });
+
             const usageBtn = el('button', {
                 id: 'suite-usage-topbar-btn',
                 type: 'button',
@@ -234,13 +251,15 @@
                 id: 'suite-flags-topbar-wrapper',
                 className: 'relative flex items-center gap-1',
                 style: 'app-region:no-drag;-webkit-app-region:no-drag;',
-            }, [usageBtn, topBtn]);
+            }, [shareBtn, usageBtn, topBtn]);
 
             const switchRefs = new Map();
             const widthBtns = new Map();
+            const thinkingBtns = new Map();
             const sbLimitBtns = new Map();
             const ctxTargetBtns = new Map();
             let widthRow = null;
+            let thinkingRow = null;
             let restartBanner = null;
 
             const panelBody = el('div', {});
@@ -298,6 +317,31 @@
                             segWrap,
                         ]);
                         panelBody.appendChild(widthRow);
+                    }
+
+                    if (it.hasThinkingTimeoutOption) {
+                        const tWrap = el('div', { style: 'display:flex;gap:4px;' });
+                        for (const opt of [
+                            { v: 0, l: 'Off' },
+                            { v: 60, l: '60s' },
+                            { v: 100, l: '100s' },
+                            { v: 150, l: '150s' },
+                            { v: 240, l: '240s' },
+                        ]) {
+                            const tb = el('button', { type: 'button', className: 'ag-exp-btn', text: opt.l });
+                            tb.addEventListener('click', () => {
+                                state.config.thinkingStallTimeoutSec = opt.v;
+                                saveConfig(false);
+                                refreshUi();
+                            });
+                            thinkingBtns.set(opt.v, tb);
+                            tWrap.appendChild(tb);
+                        }
+                        thinkingRow = el('div', { style: 'display:flex;align-items:center;justify-content:space-between;padding:2px 0 6px;' }, [
+                            el('span', { style: 'font-size:11px;opacity:0.75;', text: 'Stall Timeout' }),
+                            tWrap,
+                        ]);
+                        panelBody.appendChild(thinkingRow);
                     }
                 }
             }
@@ -375,6 +419,7 @@
             ]);
 
             function refreshUi() {
+                shareBtn.style.display = state.flags['enable-lan-chat-share'] === false ? 'none' : 'inline-flex';
                 for (const [id, sw] of switchRefs.entries()) {
                     sw.setAttribute('aria-checked', state.flags[id] ? 'true' : 'false');
                 }
@@ -386,6 +431,17 @@
                         const active = state.config.artifactWidth === wid;
                         wb.style.borderColor = active ? '#3b82f6' : '';
                         wb.style.background = active ? 'rgba(59,130,246,0.18)' : '';
+                    }
+                }
+                if (thinkingRow) {
+                    const enabled = state.flags['enable-thinking-stall-watchdog'] !== false;
+                    thinkingRow.style.opacity = enabled ? '1' : '0.4';
+                    thinkingRow.style.pointerEvents = enabled ? 'auto' : 'none';
+                    const curSec = state.config.thinkingStallTimeoutSec !== undefined ? Number(state.config.thinkingStallTimeoutSec) : 100;
+                    for (const [tv, tb] of thinkingBtns.entries()) {
+                        const active = curSec === tv;
+                        tb.style.borderColor = active ? '#3b82f6' : '';
+                        tb.style.background = active ? 'rgba(59,130,246,0.18)' : '';
                     }
                 }
                 for (const [sv, sb] of sbLimitBtns.entries()) {

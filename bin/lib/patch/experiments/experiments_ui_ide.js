@@ -84,7 +84,8 @@
                 const payload = { flags: state.flags, config: state.config, uiSeen: state.uiSeen };
                 try { if (_tok) console.log('SAVE_EXPERIMENTS_CONFIG|' + _tok + '|' + JSON.stringify(payload)); } catch (_) {}
                 try {
-                    fetch('http://127.0.0.1:41999/api/experiments', {
+                    const _rb = (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || 'http://127.0.0.1:41999';
+                    fetch(_rb + '/api/experiments', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload),
@@ -111,6 +112,10 @@
             );
             feat.mountFullTextSearch(() => state.flags['enable-fulltext-search'] !== false);
             feat.mountSpeedTelemetry(() => state.flags['enable-speed-telemetry'] !== false);
+            feat.mountResponseCopyAndSave?.(
+                () => state.flags['enable-clean-copy-and-save'] !== false,
+                (exportPayload) => { if (_tok) console.log('SUITE_EXPORT_RESPONSE|' + _tok + '|' + JSON.stringify(exportPayload)); }
+            );
         }
 
         // Prompt-bar lightweight Context Window + Cost Pill inside chat / jetski frames
@@ -203,7 +208,8 @@
             async function refreshPill() {
                 const cid = detectCascade();
                 try {
-                    const res = await fetch(`http://127.0.0.1:41999/api/usage/active?cascadeId=${encodeURIComponent(cid || '')}`);
+                    const _rb = (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || 'http://127.0.0.1:41999';
+                    const res = await fetch(`${_rb}/api/usage/active?cascadeId=${encodeURIComponent(cid || '')}`);
                     if (!res.ok) return;
                     const data = await res.json();
                     latestData = data;
@@ -241,9 +247,11 @@
         // Main workbench statusbar UI + floating flags panel
         const switchRefs = new Map();
         const widthBtns = new Map();
+        const thinkingBtns = new Map();
         const sbLimitBtns = new Map();
         const ctxTargetBtns = new Map();
         let widthRow = null;
+        let thinkingRow = null;
         let restartBanner = null;
         let isOpen = false;
 
@@ -274,6 +282,17 @@
                     const active = state.config.artifactWidth === wid;
                     wb.style.borderColor = active ? '#3b82f6' : 'rgba(128,128,128,0.35)';
                     wb.style.background = active ? 'rgba(59,130,246,0.22)' : 'transparent';
+                }
+            }
+            if (thinkingRow) {
+                const enabled = state.flags['enable-thinking-stall-watchdog'] !== false;
+                thinkingRow.style.opacity = enabled ? '1' : '0.4';
+                thinkingRow.style.pointerEvents = enabled ? 'auto' : 'none';
+                const curSec = state.config.thinkingStallTimeoutSec !== undefined ? Number(state.config.thinkingStallTimeoutSec) : 100;
+                for (const [tv, tb] of thinkingBtns.entries()) {
+                    const active = curSec === tv;
+                    tb.style.borderColor = active ? '#3b82f6' : 'rgba(128,128,128,0.35)';
+                    tb.style.background = active ? 'rgba(59,130,246,0.22)' : 'transparent';
                 }
             }
             for (const [sv, sb] of sbLimitBtns.entries()) {
@@ -338,6 +357,25 @@
                             segs,
                         ]);
                         body.appendChild(widthRow);
+                    }
+
+                    if (it.hasThinkingTimeoutOption) {
+                        const tSegs = el('div', 'display:flex;gap:4px;');
+                        for (const opt of [{ v: 0, l: 'Off' }, { v: 60, l: '60s' }, { v: 100, l: '100s' }, { v: 150, l: '150s' }, { v: 240, l: '240s' }]) {
+                            const tb = el('button', 'padding:3px 7px;border-radius:5px;border:1px solid rgba(128,128,128,0.35);background:transparent;color:inherit;font-size:11px;cursor:pointer;', opt.l, { type: 'button' });
+                            tb.addEventListener('click', () => {
+                                state.config.thinkingStallTimeoutSec = opt.v;
+                                saveConfig(false);
+                                syncUi();
+                            });
+                            thinkingBtns.set(opt.v, tb);
+                            tSegs.appendChild(tb);
+                        }
+                        thinkingRow = el('div', 'display:flex;align-items:center;justify-content:space-between;padding:2px 0 4px;', [
+                            el('span', 'font-size:11px;opacity:0.75;', 'Stall Timeout'),
+                            tSegs,
+                        ]);
+                        body.appendChild(thinkingRow);
                     }
                 }
             }

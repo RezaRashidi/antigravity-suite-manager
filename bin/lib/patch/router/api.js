@@ -33,7 +33,7 @@ function applyCorsHeaders(req, res) {
 
 function handleApiRequest(req, res, bodyStr) {
     const url = req.url || '';
-    if (!url.startsWith('/api/multi-account') && !url.startsWith('/api/experiments') && !url.startsWith('/api/usage') && url !== '/ui_bundle.js') return false;
+    if (!url.startsWith('/api/multi-account') && !url.startsWith('/api/experiments') && !url.startsWith('/api/usage') && !url.startsWith('/api/share') && url !== '/ui_bundle.js') return false;
     if (isOriginRequestBlocked(req)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Forbidden origin' }));
@@ -41,6 +41,51 @@ function handleApiRequest(req, res, bodyStr) {
     }
     applyCorsHeaders(req, res);
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }
+
+    if (url.startsWith('/api/share')) {
+        try {
+            const sg = require('./share_gateway.js');
+            if (url.startsWith('/api/share/list') && req.method === 'GET') {
+                let cid = '';
+                try { cid = new URL(url, 'http://127.0.0.1').searchParams.get('cascadeId') || ''; } catch (_) {}
+                const mar = require('../multi_account_router');
+                const rawAccs = mar.loadAllAccountsWithQuotasSync ? mar.loadAllAccountsWithQuotasSync() : Object.values(loadAllAccounts());
+                const accounts = rawAccs.map(sanitizeAccountForClient).map((a) => ({
+                    email: a.email,
+                    tier: a.tier_type || a.tier || 'PRO',
+                    is_primary: Boolean(a.is_primary),
+                }));
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ...sg.listShares(cid), accounts }));
+                return true;
+            }
+            if (url.startsWith('/api/share/create') && req.method === 'POST') {
+                const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                const out = sg.createShare(payload);
+                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return true;
+            }
+            if (url.startsWith('/api/share/update') && req.method === 'POST') {
+                const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                const out = sg.updateShare(payload.token, payload);
+                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return true;
+            }
+            if (url.startsWith('/api/share/revoke') && req.method === 'POST') {
+                const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                const out = sg.revokeShare(payload.token);
+                res.writeHead(out.ok ? 200 : 404, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return true;
+            }
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'share api error' }));
+            return true;
+        }
+    }
 
     if (url.startsWith('/api/experiments')) {
         try {
@@ -125,6 +170,21 @@ function handleApiRequest(req, res, bodyStr) {
         } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: err && err.message ? err.message : 'search error' }));
+        }
+        return true;
+    }
+
+    if (url.startsWith('/api/usage/abort-stream') && req.method === 'POST') {
+        try {
+            const { abortActiveStream } = require('./server.js');
+            const parsed = bodyStr ? JSON.parse(bodyStr) : {};
+            const cid = parsed && typeof parsed.cascadeId === 'string' ? parsed.cascadeId.trim() : '';
+            const out = abortActiveStream(cid || null);
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(out));
+        } catch (err) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'abort error' }));
         }
         return true;
     }

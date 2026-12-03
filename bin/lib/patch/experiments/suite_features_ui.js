@@ -10,7 +10,7 @@
 (function (root) {
     'use strict';
 
-    const ROUTER_BASE = 'http://127.0.0.1:41999';
+    const getRouterBase = () => (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || 'http://127.0.0.1:41999';
 
     function el(tag, css, children, attrs) {
         const node = document.createElement(tag);
@@ -86,7 +86,7 @@
         globalThis.__SUITE_CONTEXT_TARGET = target;
         try { window.dispatchEvent(new CustomEvent('suite:experiments-sync', { detail: { config: { contextTarget: target } } })); } catch (_) {}
         try {
-            await fetch(`${ROUTER_BASE}/api/experiments`, {
+            await fetch(`${getRouterBase()}/api/experiments`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ config: { contextTarget: target } }),
@@ -323,7 +323,7 @@
                 return;
             }
             try {
-                const res = await fetch(`${ROUTER_BASE}/api/usage/search?q=${encodeURIComponent(q)}&limit=15`);
+                const res = await fetch(`${getRouterBase()}/api/usage/search?q=${encodeURIComponent(q)}&limit=15`);
                 if (!res.ok) return;
                 const data = await res.json();
                 let sec = listContainer.querySelector('#suite-ft-search-section');
@@ -914,7 +914,7 @@
             if (!cachedDash) {
                 setBusy('Loading...');
                 try {
-                    const resD = await fetch(`${ROUTER_BASE}/api/usage/dashboard?range=${encodeURIComponent(curRange)}&account=${encodeURIComponent(curAccount)}`);
+                    const resD = await fetch(`${getRouterBase()}/api/usage/dashboard?range=${encodeURIComponent(curRange)}&account=${encodeURIComponent(curAccount)}`);
                     if (resD.ok) cachedDash = await resD.json();
                 } catch (_) {}
             }
@@ -935,7 +935,7 @@
                 modal.appendChild(el('div', 'padding:24px;text-align:center;opacity:0.7;', 'Running Session Audit...'));
             }
             try {
-                const res = await fetch(`${ROUTER_BASE}/api/usage/audit?cascadeId=${encodeURIComponent(auditCascadeId)}`);
+                const res = await fetch(`${getRouterBase()}/api/usage/audit?cascadeId=${encodeURIComponent(auditCascadeId)}`);
                 if (seq !== auditReqSeq) return;
                 if (!res.ok) throw new Error('Audit fetch failed');
                 const audit = await res.json();
@@ -959,7 +959,7 @@
                 setBusy('Updating...');
             }
             try {
-                const res = await fetch(`${ROUTER_BASE}/api/usage/dashboard?range=${encodeURIComponent(curRange)}&account=${encodeURIComponent(curAccount)}`);
+                const res = await fetch(`${getRouterBase()}/api/usage/dashboard?range=${encodeURIComponent(curRange)}&account=${encodeURIComponent(curAccount)}`);
                 if (seq !== dashReqSeq) return;
                 if (!res.ok) throw new Error('Router unavailable');
                 const data = await res.json();
@@ -1037,15 +1037,19 @@
             if (!popNode) return;
             popNode.replaceChildren();
             const d = lastData || {};
+            const decSpeed = d.decodeTokPerSec || d.avgTokPerSec || 0;
+            const liveBadge = d.isStreaming && !d.tokPerSec
+                ? `${d.streamPhase === 'thinking' ? 'Thinking' : 'Waiting'} ${fmtMs(d.liveElapsedMs)}`
+                : (d.tokPerSec ? `${d.tokPerSec} tok/s` : 'Idle');
             popNode.appendChild(el('div', 'display:flex;justify-content:space-between;font-weight:600;margin-bottom:6px;', [
                 el('span', '', 'Speed & Telemetry'),
-                el('span', 'opacity:0.75;', d.tokPerSec ? `${d.tokPerSec} tok/s` : 'Idle'),
+                el('span', 'opacity:0.75;', liveBadge),
             ]));
-            const decSpeed = d.decodeTokPerSec || d.avgTokPerSec || 0;
             const rows = [
                 ['TTFT (latest / P50)', `${fmtMs(d.ttftMs)}${d.ttftMedianMs ? ` / P50 ${fmtMs(d.ttftMedianMs)}` : ''}`],
                 ['Last Turn Dur.', d.lastTurnDurationMs ? `${(d.lastTurnDurationMs / 1000).toFixed(1)}s` : '-'],
-                ['Decode / E2E Speed', decSpeed ? `${decSpeed} t/s${d.e2eTokPerSec ? ` · ${d.e2eTokPerSec} e2e` : ''}` : '-'],
+                ['Decode / E2E Speed', decSpeed ? `${decSpeed} t/s${d.e2eTokPerSec ? ` · ${d.e2eTokPerSec} e2e` : ''}` : (d.e2eTokPerSec ? `${d.e2eTokPerSec} e2e (buffered)` : '-')],
+                d.stallMs > 0 ? ['Thinking/Stall Gaps', `${fmtMs(d.stallMs)} excluded from decode`] : null,
                 d.quarantinedCount > 0 ? ['Filtered Samples', `${d.quarantinedCount} short/outlier excluded`] : null,
                 ['Cache Hit', `${d.cacheHitPct || 0}% (saved ${fmtUsd(d.cacheSavingsUsd)})`],
                 ['Session Spend', `${fmtUsd(d.sessionCostUsd)} (${d.turns || 0} turns)`],
@@ -1101,7 +1105,36 @@
             popNode.appendChild(ctxRow);
 
             const actionStatus = el('div', 'margin-top:4px;font-size:10px;opacity:0.8;min-height:0;');
-            const actionsRow = el('div', 'margin-top:8px;display:flex;gap:6px;');
+            if (d.lastAbortReason) {
+                const dark = isDarkSurface(popNode);
+                const abCss = dark
+                    ? 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.45);color:#fca5a5;font-size:10.5px;font-weight:500;'
+                    : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#fee2e2;border:1px solid #dc2626;color:#7f1d1d;font-size:10.5px;font-weight:600;';
+                popNode.appendChild(el('div', abCss, `Last Stream Aborted: ${d.lastAbortReason}`));
+            }
+            const actionsRow = el('div', 'margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;');
+            if (d.isStreaming) {
+                const abortBtn = el('button', 'padding:5px 9px;border-radius:6px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.2);color:#f87171;cursor:pointer;font-size:11px;font-weight:600;white-space:nowrap;', 'Abort Stream', { type: 'button', title: 'Immediately abort stalled upstream generation stream' });
+                abortBtn.addEventListener('click', async () => {
+                    abortBtn.disabled = true;
+                    actionStatus.textContent = 'Aborting active stream...';
+                    try {
+                        const r = await fetch(`${getRouterBase()}/api/usage/abort-stream`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ cascadeId: d.cascadeId || detectActiveCascadeId() || '' }),
+                        });
+                        const j = await r.json().catch(() => ({}));
+                        actionStatus.textContent = j.aborted ? 'Stream aborted cleanly.' : 'No active stream found.';
+                        setTimeout(() => { void refresh(); }, 250);
+                    } catch (_) {
+                        actionStatus.textContent = 'Failed to reach router.';
+                    } finally {
+                        abortBtn.disabled = false;
+                    }
+                });
+                actionsRow.appendChild(abortBtn);
+            }
             const compactBtn = el('button', 'padding:5px 9px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,0.28));background:rgba(16,185,129,0.16);color:inherit;cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;', 'Compact Chat', { type: 'button', title: 'Run /compact on active conversation' });
             compactBtn.addEventListener('click', () => {
                 triggerCompactChat(actionStatus, () => { setTimeout(closePop, 180); });
@@ -1136,14 +1169,16 @@
             if (!enabled) return;
             const cid = detectActiveCascadeId(pill);
             try {
-                const res = await fetch(`${ROUTER_BASE}/api/usage/active?cascadeId=${encodeURIComponent(cid || '')}`);
+                const res = await fetch(`${getRouterBase()}/api/usage/active?cascadeId=${encodeURIComponent(cid || '')}`);
                 if (!res.ok) return;
                 const d = await res.json();
                 lastData = d;
                 const parts = [];
                 if (d.tokPerSec > 0) parts.push(`${d.tokPerSec} t/s`);
+                else if (d.isStreaming && d.liveElapsedMs >= 1000) parts.push(`${d.streamPhase === 'thinking' ? 'Think' : 'Wait'} ${fmtMs(d.liveElapsedMs)}`);
                 if (d.ttftMs > 0) parts.push(d.ttftMs >= 1000 ? `${(d.ttftMs / 1000).toFixed(1)}s` : `${d.ttftMs}ms`);
                 if (d.cacheHitPct > 0) parts.push(`${Math.round(d.cacheHitPct)}%`);
+                pill.style.color = (d.isStreaming && !d.tokPerSec && d.liveElapsedMs >= 60000) ? '#f59e0b' : 'inherit';
                 if (parts.length > 0) {
                     const summary = parts.join(' · ');
                     txt.textContent = summary;
@@ -1290,13 +1325,790 @@
         setInterval(wrappedRefresh, 3500);
     }
 
+    // 6. Clean Copy (strip tool summaries) & Save Response Button (MD + PDF in /tmp)
+    const TOOL_SUMMARY_PATTERNS = [
+        /^Ran\s+(?:command(?::|\s|$)|[A-Za-z0-9_'"`/.~-].*)$/i,
+        /^Searched\s+(?:for\s+"[^"]*"|for\s+files:|files$|web(?::|\s|$)).*$/i,
+        /^(?:Code|Internal)\s+search(?::|$).*$/i,
+        /^Listed\s+directory\s+\S+.*$/i,
+        /^(?:Browser\s+task|Opened\s+browser|Read\s+URL|Invoked\s+subagent|Generated\s+image)(?::|\s|$).*$/i,
+        /^Git\s+commit$/i,
+        /^Used\s+(?:MCP\s+)?tool(?::|\s|$).*$/i,
+        /^Worked\s+for\s+\d+.*$/i,
+        /^(?:Viewed|Edited|Created|Deleted)\s+(?:<unknown>|~\/|\/|\.{1,2}\/|[A-Za-z0-9_.-]+\/[A-Za-z0-9_./:-]+|[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10}(?::[L\d-]+)?)$/i,
+    ];
+
+    function isToolExecutionSummaryLine(line) {
+        const s = String(line || '').trim();
+        if (!s) return false;
+        // Never treat Markdown structural lines or non-Latin prose as tool summaries
+        if (/^(?:#{1,6}\s|[-*+]\s|\d+[.)]\s|>\s?|```|~~~|\*\*|__|\|)/.test(s)) return false;
+        if (/[\u0591-\u08FF]/.test(s)) return false;
+        return TOOL_SUMMARY_PATTERNS.some((re) => re.test(s));
+    }
+
+    function stripToolExecutionText(rawText) {
+        const text = String(rawText || '').replace(/\r\n?/g, '\n');
+        if (!text.trim()) return '';
+        const lines = text.split('\n');
+        const keptSegments = [];
+        let inFence = false;
+        let fenceMarker = '';
+        let plainBuf = [];
+
+        const flushPlain = () => {
+            if (!plainBuf.length) return;
+            const chunk = plainBuf.join('\n');
+            plainBuf = [];
+            const paragraphs = chunk.split(/\n{2,}/);
+            const cleanParas = [];
+            for (const para of paragraphs) {
+                const pLines = para.split('\n');
+                const nonEmpty = pLines.filter((l) => l.trim() !== '');
+                if (!nonEmpty.length) continue;
+                // Q0n emits contiguous tool groups joined by \n and separated by \n\n
+                if (nonEmpty.every(isToolExecutionSummaryLine)) continue;
+                let start = 0;
+                while (start < pLines.length && (pLines[start].trim() === '' || isToolExecutionSummaryLine(pLines[start]))) {
+                    start++;
+                }
+                let end = pLines.length;
+                while (end > start && (pLines[end - 1].trim() === '' || isToolExecutionSummaryLine(pLines[end - 1]))) {
+                    end--;
+                }
+                const trimmed = pLines.slice(start, end).join('\n').trim();
+                if (trimmed) cleanParas.push(trimmed);
+            }
+            if (cleanParas.length) keptSegments.push(cleanParas.join('\n\n'));
+        };
+
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const fm = line.match(/^\s*(```+|~~~+)/);
+            if (fm) {
+                if (!inFence) {
+                    flushPlain();
+                    inFence = true;
+                    fenceMarker = fm[1][0];
+                    plainBuf.push(line);
+                } else if (fm[1][0] === fenceMarker) {
+                    plainBuf.push(line);
+                    keptSegments.push(plainBuf.join('\n'));
+                    plainBuf = [];
+                    inFence = false;
+                    fenceMarker = '';
+                } else {
+                    plainBuf.push(line);
+                }
+            } else {
+                plainBuf.push(line);
+            }
+        }
+        if (inFence && plainBuf.length) keptSegments.push(plainBuf.join('\n'));
+        else flushPlain();
+
+        return keptSegments.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+    }
+
+    function extractCleanMarkdownFromSteps(steps) {
+        if (!Array.isArray(steps) || !steps.length) return '';
+        const parts = [];
+        for (const item of steps) {
+            if (!item || typeof item !== 'object') continue;
+            const st = item.step;
+            if (st && typeof st === 'object') {
+                const c = st.case;
+                const val = st.value;
+                if (c === 'plannerResponse' && val) {
+                    const txt = String(val.response || val.modifiedResponse || '').trim();
+                    if (txt) parts.push(txt);
+                } else if (c === 'notifyUser' && val) {
+                    const txt = String(val.notificationContent || '').trim();
+                    if (txt) parts.push(txt);
+                }
+                continue;
+            }
+            if (item.plannerResponse && typeof item.plannerResponse === 'object') {
+                const txt = String(item.plannerResponse.response || item.plannerResponse.modifiedResponse || '').trim();
+                if (txt) parts.push(txt);
+            } else if (item.notifyUser && typeof item.notifyUser === 'object') {
+                const txt = String(item.notifyUser.notificationContent || '').trim();
+                if (txt) parts.push(txt);
+            }
+        }
+        return parts.join('\n\n').trim();
+    }
+
+    function extractStepsFromToolbarFiber(toolbarEl) {
+        try {
+            let cur = toolbarEl;
+            for (let depth = 0; cur && depth < 5; depth++, cur = cur.parentElement) {
+                const fk = Object.keys(cur).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+                let fiber = fk ? cur[fk] : null;
+                for (let hop = 0; fiber && hop < 28; hop++, fiber = fiber.return) {
+                    const mp = fiber.memoizedProps;
+                    if (mp && Array.isArray(mp.steps) && mp.steps.length > 0) return mp.steps;
+                    const pp = fiber.pendingProps;
+                    if (pp && Array.isArray(pp.steps) && pp.steps.length > 0) return pp.steps;
+                }
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    function serializeInlineNodeToMd(node) {
+        if (!node) return '';
+        if (node.nodeType === 3) return node.nodeValue || '';
+        if (node.nodeType !== 1) return '';
+        const tag = node.tagName;
+        if (tag === 'BR') return '\n';
+        if (tag === 'CODE') return '`' + (node.textContent || '') + '`';
+        let inner = '';
+        for (const ch of node.childNodes || []) inner += serializeInlineNodeToMd(ch);
+        if (tag === 'STRONG' || tag === 'B') return inner ? `**${inner}**` : '';
+        if (tag === 'EM' || tag === 'I') return inner ? `*${inner}*` : '';
+        if (tag === 'A') {
+            const href = node.getAttribute?.('href') || '';
+            return href && !/^javascript:/i.test(href) ? `[${inner || href}](${href})` : inner;
+        }
+        return inner;
+    }
+
+    function serializeBlockNodeToMd(node) {
+        if (!node || node.nodeType !== 1) return '';
+        if (node.matches?.('[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="turn-cards-container"], [data-testid="cascade-system-message-toolbar"], .suite-turn-telemetry-row, button, style, script, [data-testid="user-input-step"]')) {
+            return '';
+        }
+        const tag = node.tagName;
+        if (/^H[1-6]$/.test(tag)) {
+            const lvl = Number(tag[1]);
+            const txt = serializeInlineNodeToMd(node).trim();
+            return txt ? `${'#'.repeat(lvl)} ${txt}` : '';
+        }
+        if (tag === 'PRE') {
+            const codeEl = node.querySelector('code');
+            const cls = (codeEl?.className || node.className || '');
+            const lm = cls.match(/language-([A-Za-z0-9_+-]+)/);
+            const lang = lm ? lm[1] : '';
+            const rawCode = (codeEl ? codeEl.textContent : node.textContent) || '';
+            return '```' + lang + '\n' + rawCode.replace(/\n$/, '') + '\n```';
+        }
+        if (tag === 'BLOCKQUOTE') {
+            const inner = serializeInlineNodeToMd(node).trim();
+            return inner ? inner.split('\n').map((l) => `> ${l}`).join('\n') : '';
+        }
+        if (tag === 'UL' || tag === 'OL') {
+            const ordered = tag === 'OL';
+            const lines = [];
+            let idx = 1;
+            for (const ch of node.children || []) {
+                if (ch.tagName === 'LI') {
+                    const txt = serializeInlineNodeToMd(ch).trim();
+                    if (txt) lines.push(ordered ? `${idx++}. ${txt}` : `- ${txt}`);
+                }
+            }
+            return lines.join('\n');
+        }
+        if (tag === 'TABLE') {
+            const rows = Array.from(node.querySelectorAll('tr'));
+            if (!rows.length) return '';
+            const mdRows = rows.map((tr) => {
+                const cells = Array.from(tr.children).map((c) => serializeInlineNodeToMd(c).replace(/\|/g, '\\|').replace(/\s+/g, ' ').trim());
+                return `| ${cells.join(' | ')} |`;
+            });
+            if (mdRows.length >= 1) {
+                const cols = rows[0].children.length || 1;
+                mdRows.splice(1, 0, `| ${Array(cols).fill('---').join(' | ')} |`);
+            }
+            return mdRows.join('\n');
+        }
+        if (tag === 'HR') return '---';
+        if (tag === 'P') return serializeInlineNodeToMd(node).trim();
+
+        const sub = [];
+        for (const ch of node.children || []) {
+            const part = serializeBlockNodeToMd(ch);
+            if (part) sub.push(part);
+        }
+        return sub.join('\n\n');
+    }
+
+    function extractCleanDomMarkdown(toolbarEl) {
+        try {
+            const turnRoot = toolbarEl?.closest?.('[data-turn-content]') || toolbarEl?.parentElement?.parentElement;
+            if (!turnRoot) return '';
+            const article = turnRoot.querySelector('[role="article"][aria-label="Agent response"], [data-testid="agent-response"]') || turnRoot;
+            const blocks = [];
+            const mdRoots = Array.from(article.querySelectorAll('.prose, .markdown-body, .rendered-markdown, .leading-relaxed'));
+            const topRoots = mdRoots.filter((el) => !mdRoots.some((other) => other !== el && other.contains(el)));
+            const scanTargets = topRoots.length ? topRoots : [article];
+            for (const r of scanTargets) {
+                if (r.closest('[data-testid="worked-for-collapsible"], [data-testid="tool-group-collapsible"], [data-testid="turn-cards-container"], [data-testid="cascade-system-message-toolbar"]')) continue;
+                const txt = serializeBlockNodeToMd(r).trim();
+                if (txt) blocks.push(txt);
+            }
+            return stripToolExecutionText(blocks.join('\n\n'));
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function extractCleanResponseMarkdown(toolbarEl) {
+        const steps = extractStepsFromToolbarFiber(toolbarEl);
+        if (steps) {
+            const fromSteps = extractCleanMarkdownFromSteps(steps);
+            if (fromSteps) return fromSteps;
+        }
+        return extractCleanDomMarkdown(toolbarEl);
+    }
+
+    function showActionToast(msg) {
+        let t = document.getElementById('suite-export-toast');
+        if (!t) {
+            t = el('div', 'position:fixed;bottom:24px;right:24px;z-index:9999999;background:rgba(15,23,42,0.92);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:7px 13px;font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,0.35);pointer-events:none;transition:opacity 0.2s ease;opacity:0;', '', { id: 'suite-export-toast' });
+            (document.body || document.documentElement).appendChild(t);
+        }
+        t.textContent = msg;
+        t.style.opacity = '1';
+        clearTimeout(t._hideTid);
+        t._hideTid = setTimeout(() => { t.style.opacity = '0'; }, 2400);
+    }
+
+    function createSvgIcon(pathD, vb = '0 0 24 24', fillMode = false) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('width', '15');
+        svg.setAttribute('height', '15');
+        svg.setAttribute('viewBox', vb);
+        svg.setAttribute('aria-hidden', 'true');
+        svg.style.cssText = 'display:block;pointer-events:none;';
+        const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        p.setAttribute('d', pathD);
+        if (fillMode) {
+            p.setAttribute('fill', 'currentColor');
+        } else {
+            p.setAttribute('fill', 'none');
+            p.setAttribute('stroke', 'currentColor');
+            p.setAttribute('stroke-width', '2');
+            p.setAttribute('stroke-linecap', 'round');
+            p.setAttribute('stroke-linejoin', 'round');
+        }
+        svg.appendChild(p);
+        return svg;
+    }
+
+    function mountResponseCopyAndSave(isEnabledFn, sendExportFn) {
+        if (window.__SUITE_COPY_SAVE_MOUNTED__) return;
+        window.__SUITE_COPY_SAVE_MOUNTED__ = true;
+
+        const enabledCheck = typeof isEnabledFn === 'function' ? isEnabledFn : () => true;
+        let pendingCleanCopy = null;
+
+        // Intercept response Copy button click in capture phase before React onClick writes to clipboard
+        document.addEventListener('click', (e) => {
+            if (!enabledCheck()) return;
+            const copyBtn = e.target?.closest?.('[data-testid="cascade-system-message-toolbar"] button[aria-label="Copy"], [data-testid="cascade-system-message-toolbar"] button[aria-label="Copied"]');
+            if (!copyBtn) return;
+            const toolbar = copyBtn.closest('[data-testid="cascade-system-message-toolbar"]');
+            if (!toolbar) return;
+            const cleanMd = extractCleanResponseMarkdown(toolbar);
+            pendingCleanCopy = { markdown: cleanMd || '', ts: Date.now() };
+        }, true);
+
+        // Wrap navigator.clipboard.writeText (and Clipboard.prototype fallback) cleanly for active response Copy clicks
+        try {
+            const clip = navigator?.clipboard;
+            const clipProto = typeof Clipboard !== 'undefined' ? Clipboard.prototype : (clip ? Object.getPrototypeOf(clip) : null);
+            const origProtoWrite = clipProto && typeof clipProto.writeText === 'function' ? clipProto.writeText : null;
+            const origInstWrite = clip && typeof clip.writeText === 'function' ? clip.writeText.bind(clip) : null;
+            if ((origInstWrite || origProtoWrite) && !(clip?.writeText?.__suiteCleanCopyWrapped)) {
+                const wrappedWriteText = function (rawText) {
+                    let finalText = rawText;
+                    if (enabledCheck() && pendingCleanCopy && (Date.now() - pendingCleanCopy.ts < 1200)) {
+                        const snap = pendingCleanCopy;
+                        pendingCleanCopy = null;
+                        finalText = snap.markdown ? snap.markdown : stripToolExecutionText(rawText);
+                    }
+                    if (origProtoWrite && this && this === clip) return origProtoWrite.call(this, finalText);
+                    if (origInstWrite) return origInstWrite(finalText);
+                    return origProtoWrite.call(this, finalText);
+                };
+                wrappedWriteText.__suiteCleanCopyWrapped = true;
+                let attached = false;
+                if (clip) {
+                    try { clip.writeText = wrappedWriteText; attached = clip.writeText === wrappedWriteText; } catch (_) {}
+                    if (!attached) {
+                        try { Object.defineProperty(clip, 'writeText', { value: wrappedWriteText, configurable: true, writable: true }); attached = true; } catch (_) {}
+                    }
+                }
+                if (!attached && clipProto) {
+                    try { Object.defineProperty(clipProto, 'writeText', { value: wrappedWriteText, configurable: true, writable: true }); } catch (_) {}
+                }
+            }
+        } catch (_) {}
+
+        // Fallback if Ha() falls back to textarea + document.execCommand('copy')
+        try {
+            if (typeof document.execCommand === 'function' && !document.execCommand.__suiteCleanCopyWrapped) {
+                const origExec = document.execCommand.bind(document);
+                const wrappedExec = function (cmd, showUI, val) {
+                    if (cmd === 'copy' && enabledCheck() && pendingCleanCopy && (Date.now() - pendingCleanCopy.ts < 1200)) {
+                        const snap = pendingCleanCopy;
+                        pendingCleanCopy = null;
+                        const active = document.activeElement;
+                        if (active && active.tagName === 'TEXTAREA' && typeof active.value === 'string') {
+                            active.value = snap.markdown ? snap.markdown : stripToolExecutionText(active.value);
+                            active.select?.();
+                        }
+                    }
+                    return origExec(cmd, showUI, val);
+                };
+                wrappedExec.__suiteCleanCopyWrapped = true;
+                document.execCommand = wrappedExec;
+            }
+        } catch (_) {}
+
+        const SAVE_ICON_D = 'M12 3v11m0 0l-4-4m4 4l4-4M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2';
+        const CHECK_ICON_D = 'M5 13l4 4L19 7';
+
+        function resolveExportTitle(toolbar, md) {
+            const firstHeading = String(md || '').match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
+            if (firstHeading) return firstHeading.slice(0, 80);
+            const hdr = document.querySelector('[data-testid="section-header"] .truncate, title')?.textContent?.trim();
+            if (hdr && hdr !== 'Antigravity') return hdr.slice(0, 80);
+            return 'Antigravity Response';
+        }
+
+        function attachSaveButtons() {
+            const toolbars = document.querySelectorAll('[data-testid="cascade-system-message-toolbar"]');
+            for (const toolbar of toolbars) {
+                const existing = toolbar.querySelector('.suite-response-save-btn');
+                if (!enabledCheck()) {
+                    if (existing) existing.style.display = 'none';
+                    continue;
+                }
+                if (existing) {
+                    existing.style.display = '';
+                    continue;
+                }
+                const copyBtn = toolbar.querySelector('button[aria-label="Copy"], button[aria-label="Copied"]');
+                if (!copyBtn || !copyBtn.parentElement) continue;
+
+                const saveBtn = document.createElement('button');
+                saveBtn.type = 'button';
+                saveBtn.className = 'suite-response-save-btn text-secondary-foreground hover:text-foreground transition-colors cursor-pointer inline-flex items-center justify-center rounded-md h-7 w-7 hover:bg-muted/60';
+                saveBtn.setAttribute('aria-label', 'Save response (Markdown & PDF)');
+                saveBtn.setAttribute('title', 'Save MD & PDF to /tmp');
+                saveBtn.style.cssText = 'background:transparent;border:none;padding:0;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:6px;';
+                saveBtn.appendChild(createSvgIcon(SAVE_ICON_D));
+
+                saveBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    if (typeof sendExportFn !== 'function') {
+                        showActionToast('Export bridge unavailable in this frame');
+                        return;
+                    }
+                    let md = extractCleanResponseMarkdown(toolbar);
+                    if (!md) {
+                        showActionToast('No clean response text found');
+                        return;
+                    }
+                    const title = resolveExportTitle(toolbar, md);
+                    sendExportFn({ markdown: md, title });
+                    saveBtn.replaceChildren(createSvgIcon(CHECK_ICON_D));
+                    saveBtn.style.color = '#10b981';
+                    showActionToast('Saving response.md & response.pdf to /tmp...');
+                    clearTimeout(saveBtn._resetTid);
+                    saveBtn._resetTid = setTimeout(() => {
+                        saveBtn.replaceChildren(createSvgIcon(SAVE_ICON_D));
+                        saveBtn.style.color = '';
+                    }, 2000);
+                });
+
+                copyBtn.insertAdjacentElement('afterend', saveBtn);
+            }
+        }
+
+        attachSaveButtons();
+        setInterval(() => {
+            if (!document.hidden) attachSaveButtons();
+        }, 1200);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Scoped LAN Chat Share Modal (Per-Guest Permissions & Account Routing)
+    // -------------------------------------------------------------------------
+    function openShareChatModal(explicitCascadeId) {
+        const existing = document.getElementById('suite-share-chat-modal-backdrop');
+        if (existing) existing.remove();
+
+        const dark = isDarkSurface(document.body);
+        const bg = dark ? '#18181b' : '#ffffff';
+        const fg = dark ? '#f4f4f5' : '#18181b';
+        const muted = dark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.05)';
+        const border = dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.16)';
+        const inputBg = dark ? '#27272a' : '#f8fafc';
+
+        const backdrop = el('div', 'position:fixed;inset:0;z-index:2147483640;background:rgba(0,0,0,0.58);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;', [], { id: 'suite-share-chat-modal-backdrop' });
+        const modal = el('div', `width:520px;max-width:95vw;max-height:88vh;overflow-y:auto;background:${bg};color:${fg};border:1px solid ${border};border-radius:12px;padding:16px;box-shadow:0 20px 50px rgba(0,0,0,0.5);font:12.5px/1.45 system-ui,-apple-system,sans-serif;`);
+
+        const closeBtn = el('button', `border:none;background:transparent;color:${fg};font-size:16px;cursor:pointer;padding:2px 6px;opacity:0.75;`, '✕', { type: 'button', 'aria-label': 'Close' });
+        closeBtn.addEventListener('click', () => backdrop.remove());
+        backdrop.addEventListener('click', (e) => { if (e.target === backdrop) backdrop.remove(); });
+
+        modal.appendChild(el('div', `display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid ${border};margin-bottom:12px;`, [
+            el('div', 'display:flex;flex-direction:column;', [
+                el('span', 'font-weight:700;font-size:14px;', 'Share Chat on LAN (Browser Link)'),
+                el('span', 'font-size:11px;opacity:0.7;', 'Guests open only this conversation with configurable file, command & account permissions.'),
+            ]),
+            closeBtn,
+        ]));
+
+        const body = el('div', 'display:flex;flex-direction:column;gap:10px;');
+        const statusMsg = el('div', 'font-size:11.5px;min-height:16px;opacity:0.85;');
+        modal.appendChild(body);
+        modal.appendChild(statusMsg);
+        backdrop.appendChild(modal);
+        document.body.appendChild(backdrop);
+
+        const activeCid = explicitCascadeId || detectActiveCascadeId() || '';
+        const selectedRow = activeCid
+            ? document.querySelector(`[data-cascade-id="${activeCid}"][data-selected="true"] .truncate, [data-testid*="conversation-row"][data-cascade-id="${activeCid}"] .truncate`)
+            : null;
+        const headerTitle = document.querySelector('[data-testid="conversation-view"] h1, [data-testid="coordinator-chat-header"], [data-testid="section-header"] .truncate');
+        const rawDocTitle = (document.title || '')
+            .replace(/\s+-\s+[^-]+-\s+(?:Antigravity(?:\s+IDE)?|Jetbox|Jetski Web)$/i, '')
+            .replace(/\s+-\s+(?:Antigravity(?:\s+IDE)?|Jetbox|Jetski Web)$/i, '');
+        const activeTitle = ((selectedRow?.textContent || headerTitle?.textContent || rawDocTitle || '')
+            .replace(/[\u2600-\u27BF]|\uD83C[\uDF00-\uDFFF]|\uD83D[\uDC00-\uDEFF]|\uD83E[\uDD00-\uDDFF]|\uFE0E|\uFE0F/g, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim());
+
+        const formState = {
+            scope: 'chat',
+            cascadeId: activeCid,
+            mode: 'interactive',
+            allowFiles: true,
+            allowFileWrite: false,
+            allowCommands: false,
+            accountEmail: '',
+            lanIp: '',
+            ttlMinutes: 60,
+            maxViewers: 0,
+            oneTime: false,
+        };
+
+        async function loadAndRender() {
+            body.replaceChildren(el('div', 'opacity:0.7;padding:10px 0;', 'Loading LAN share gateway state...'));
+            let data;
+            try {
+                const res = await fetch(`${getRouterBase()}/api/share/list`);
+                data = await res.json();
+            } catch (_) {
+                body.replaceChildren(el('div', 'color:#f87171;padding:10px 0;', 'Could not reach local router. Make sure Antigravity multi-account router is running.'));
+                return;
+            }
+
+            if (!formState.lanIp && Array.isArray(data.lanIps) && data.lanIps.length) {
+                formState.lanIp = data.lanIps[0];
+            }
+
+            body.replaceChildren();
+
+            if (!data.lsConnected) {
+                body.appendChild(el('div', 'padding:7px 10px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.4);color:#fbbf24;font-size:11.5px;', 'Language Server bridge not detected yet — restart App after patching if share link returns 503.'));
+            }
+
+            // Form card
+            const card = el('div', `padding:12px;border-radius:9px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:9px;`);
+
+            // Scope switcher: Single Chat (Guest) vs Full Access (Personal Browser)
+            const isFullScope = formState.scope === 'full';
+            const mkScopeBtn = (sc, lbl) => {
+                const active = formState.scope === sc;
+                const b = el('button', `flex:1;padding:6px 8px;border-radius:6px;border:1px solid ${active ? '#3b82f6' : border};background:${active ? 'rgba(59,130,246,0.22)' : 'transparent'};color:${fg};font-size:11.5px;font-weight:${active ? 600 : 500};cursor:pointer;`, lbl, { type: 'button' });
+                b.addEventListener('click', () => { formState.scope = sc; void loadAndRender(); });
+                return b;
+            };
+            card.appendChild(el('div', 'display:flex;gap:6px;', [
+                mkScopeBtn('chat', 'Single Chat (Guest)'),
+                mkScopeBtn('full', 'Full Access (Personal Browser)'),
+            ]));
+
+            if (isFullScope) {
+                card.appendChild(el('div', 'padding:7px 9px;border-radius:7px;background:rgba(168,85,247,0.14);border:1px solid rgba(168,85,247,0.38);font-size:11px;line-height:1.45;', 'Opens the full Antigravity workspace (all chats, files, terminal & settings) in any browser on your LAN. Use only on your own devices.'));
+            }
+
+            // Chat ID row (only for Single Chat guest mode)
+            if (!isFullScope) {
+                const cidInput = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11.5px;font-family:monospace;`, [], {
+                    type: 'text',
+                    value: formState.cascadeId,
+                    placeholder: 'Open a chat or paste conversation UUID',
+                });
+                cidInput.addEventListener('input', () => { formState.cascadeId = cidInput.value.trim(); });
+                card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
+                    el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Chat UUID'),
+                    cidInput,
+                ]));
+            }
+
+            // Mode selector (only for Single Chat guest mode)
+            const modeSelect = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`);
+            for (const [val, lbl] of [['interactive', 'Interactive (Guest can continue chat)'], ['readonly', 'Read-Only (View live only)']]) {
+                const o = el('option', '', lbl, { value: val });
+                if (formState.mode === val) o.selected = true;
+                modeSelect.appendChild(o);
+            }
+            if (!isFullScope) {
+                card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
+                    el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Access Mode'),
+                    modeSelect,
+                ]));
+            }
+
+            // Account selector
+            const accSelect = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`);
+            accSelect.appendChild(el('option', '', 'Inherit Chat / Active Account', { value: '' }));
+            for (const a of (data.accounts || [])) {
+                if (!a || !a.email) continue;
+                const o = el('option', '', `${a.email} (${a.tier || 'PRO'})`, { value: a.email });
+                if (formState.accountEmail === a.email) o.selected = true;
+                accSelect.appendChild(o);
+            }
+            accSelect.addEventListener('change', () => { formState.accountEmail = accSelect.value; });
+            card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
+                el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', isFullScope ? 'Default Account' : 'Guest Account'),
+                accSelect,
+            ]));
+
+            // LAN Interface + TTL row (physical NICs shown first with interface labels)
+            const ipSelect = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11.5px;`);
+            const ifaceList = Array.isArray(data.lanInterfaces) && data.lanInterfaces.length
+                ? data.lanInterfaces
+                : (data.lanIps || ['127.0.0.1']).map((ip) => ({ ip, label: `${ip}:${data.port || 42999}` }));
+            for (const item of ifaceList) {
+                const o = el('option', '', item.label || item.ip, { value: item.ip });
+                if (formState.lanIp === item.ip) o.selected = true;
+                ipSelect.appendChild(o);
+            }
+            ipSelect.addEventListener('change', () => { formState.lanIp = ipSelect.value; });
+
+            const ttlSelect = el('select', `width:120px;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`);
+            for (const [val, lbl] of [['60', '1 Hour'], ['240', '4 Hours'], ['1440', '24 Hours'], ['0', 'No Expiry']]) {
+                const o = el('option', '', lbl, { value: val });
+                if (String(formState.ttlMinutes) === val) o.selected = true;
+                ttlSelect.appendChild(o);
+            }
+            ttlSelect.addEventListener('change', () => { formState.ttlMinutes = Number(ttlSelect.value); });
+
+            card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
+                el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Network & Expiry'),
+                ipSelect,
+                ttlSelect,
+            ]));
+
+            const mkCheck = (label, checked, onChange) => {
+                const cb = el('input', 'cursor:pointer;', [], { type: 'checkbox' });
+                cb.checked = checked;
+                cb.addEventListener('change', () => onChange(cb.checked));
+                const wrap = el('label', 'display:flex;align-items:center;gap:6px;font-size:11.5px;cursor:pointer;user-select:none;', [cb, el('span', '', label)]);
+                return { wrap, cb };
+            };
+
+            // Permission checkboxes (only for Single Chat guest mode)
+            if (!isFullScope) {
+                const cFiles = mkCheck('Allow Reading Files & Diffs', formState.allowFiles, (v) => {
+                    formState.allowFiles = v;
+                    if (!v) { formState.allowFileWrite = false; cWrite.cb.checked = false; }
+                    syncCheckStates();
+                });
+                const cWrite = mkCheck('Allow Editing / Writing Files', formState.allowFileWrite, (v) => {
+                    formState.allowFileWrite = v;
+                });
+                const cCmds = mkCheck('Allow Running Commands / Terminal', formState.allowCommands, (v) => {
+                    formState.allowCommands = v;
+                });
+                function syncCheckStates() {
+                    const ro = formState.mode === 'readonly';
+                    cWrite.cb.disabled = ro || !formState.allowFiles;
+                    cCmds.cb.disabled = ro;
+                    if (ro) {
+                        formState.allowFileWrite = false; cWrite.cb.checked = false;
+                        formState.allowCommands = false; cCmds.cb.checked = false;
+                    }
+                    cWrite.wrap.style.opacity = cWrite.cb.disabled ? '0.45' : '1';
+                    cCmds.wrap.style.opacity = cCmds.cb.disabled ? '0.45' : '1';
+                }
+                modeSelect.addEventListener('change', () => { formState.mode = modeSelect.value; syncCheckStates(); });
+                syncCheckStates();
+
+                card.appendChild(el('div', 'display:flex;flex-direction:column;gap:5px;padding-top:4px;', [
+                    el('span', 'font-size:11px;font-weight:600;opacity:0.75;', 'Guest Permissions'),
+                    cFiles.wrap,
+                    cWrite.wrap,
+                    cCmds.wrap,
+                ]));
+            }
+
+            const cLockDevice = mkCheck('Lock to 1 Device (Bind first IP & browser)', formState.maxViewers === 1, (v) => {
+                formState.maxViewers = v ? 1 : 0;
+            });
+            const cOneTime = mkCheck('One-Time Entry Link (Burn /s/ after first open)', formState.oneTime, (v) => {
+                formState.oneTime = v;
+            });
+            card.appendChild(el('div', 'display:flex;flex-direction:column;gap:5px;padding-top:4px;', [
+                el('span', 'font-size:11px;font-weight:600;opacity:0.75;', 'Access Security'),
+                cLockDevice.wrap,
+                cOneTime.wrap,
+            ]));
+
+            const createBtn = el('button', `margin-top:4px;padding:7px 12px;border-radius:7px;border:none;background:${isFullScope ? '#7c3aed' : '#2563eb'};color:#ffffff;font-weight:600;font-size:12px;cursor:pointer;`, isFullScope ? 'Create & Copy Full Access Browser Link' : 'Create & Copy LAN Share Link', { type: 'button' });
+            createBtn.addEventListener('click', async () => {
+                if (formState.scope !== 'full' && !formState.cascadeId) {
+                    statusMsg.style.color = '#f87171';
+                    statusMsg.textContent = 'Open a conversation first or enter a valid Chat UUID.';
+                    return;
+                }
+                createBtn.disabled = true;
+                try {
+                    const payload = {
+                        ...formState,
+                        cascadeId: formState.scope === 'full' ? '' : formState.cascadeId,
+                        title: formState.scope === 'full' ? 'Full Access (Personal Browser)' : activeTitle,
+                    };
+                    const r = await fetch(`${getRouterBase()}/api/share/create`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload),
+                    });
+                    const j = await r.json();
+                    if (!j.ok) {
+                        statusMsg.style.color = '#f87171';
+                        statusMsg.textContent = j.error || 'Failed to create share link.';
+                    } else {
+                        try { await navigator.clipboard.writeText(j.share.url); } catch (_) {}
+                        statusMsg.style.color = '#34d399';
+                        statusMsg.textContent = `Copied: ${j.share.url}`;
+                        await loadAndRender();
+                    }
+                } catch (_) {
+                    statusMsg.style.color = '#f87171';
+                    statusMsg.textContent = 'Router request failed.';
+                } finally {
+                    createBtn.disabled = false;
+                }
+            });
+            card.appendChild(createBtn);
+            body.appendChild(card);
+
+            // Active shares list
+            const shares = Array.isArray(data.shares) ? data.shares : [];
+            body.appendChild(el('div', 'font-weight:600;font-size:12px;margin-top:4px;', `Active LAN Share Links (${shares.length})`));
+            if (!shares.length) {
+                body.appendChild(el('div', 'font-size:11.5px;opacity:0.65;', 'No active share links — LAN gateway is stopped.'));
+            } else {
+                for (const sh of shares) {
+                    const row = el('div', `padding:9px 10px;border-radius:8px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:6px;`);
+                    const urlInput = el('input', `flex:1;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: sh.url, readonly: 'readonly' });
+                    const copyBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy', { type: 'button' });
+                    copyBtn.addEventListener('click', async () => {
+                        try { await navigator.clipboard.writeText(sh.url); } catch (_) { urlInput.select(); document.execCommand('copy'); }
+                        statusMsg.style.color = '#34d399';
+                        statusMsg.textContent = 'Share URL copied to clipboard.';
+                    });
+                    const revBtn = el('button', 'padding:4px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:#f87171;font-size:11px;font-weight:600;cursor:pointer;', 'Revoke', { type: 'button' });
+                    revBtn.addEventListener('click', async () => {
+                        await fetch(`${getRouterBase()}/api/share/revoke`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ token: sh.token }),
+                        });
+                        statusMsg.style.color = '#fbbf24';
+                        statusMsg.textContent = 'Share link revoked immediately.';
+                        await loadAndRender();
+                    });
+
+                    const mkLiveToggle = (lbl, active, patchObj) => {
+                        const b = el('button', `padding:2px 7px;border-radius:999px;border:1px solid ${active ? '#3b82f6' : border};background:${active ? 'rgba(59,130,246,0.2)' : 'transparent'};color:${fg};font-size:10.5px;cursor:pointer;`, lbl, { type: 'button' });
+                        b.addEventListener('click', async () => {
+                            await fetch(`${getRouterBase()}/api/share/update`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ token: sh.token, ...patchObj }),
+                            });
+                            await loadAndRender();
+                        });
+                        return b;
+                    };
+
+                    const isFull = sh.scope === 'full';
+                    row.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;', [
+                        el('span', 'font-weight:600;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', isFull ? 'Full Access (Personal Browser)' : `${sh.title} (${(sh.cascadeId || '').slice(0, 8)})`),
+                        el('span', 'font-size:10.5px;opacity:0.7;', sh.accountEmail ? `Acct: ${sh.accountEmail}` : 'Acct: Inherit'),
+                    ]));
+                    row.appendChild(el('div', 'display:flex;gap:6px;align-items:center;', [urlInput, copyBtn, revBtn]));
+                    if (sh.allNetworks && Array.isArray(sh.urls) && sh.urls.length > 0) {
+                        const netRow = el('div', 'display:flex;gap:4px;flex-wrap:wrap;align-items:center;', [
+                            el('span', 'font-size:10px;opacity:0.75;font-weight:600;', '0.0.0.0 All Networks:'),
+                        ]);
+                        for (const u of sh.urls) {
+                            const b = el('button', `padding:1px 6px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:10px;font-family:monospace;cursor:pointer;`, `${u.ip} (${u.iface})`, { type: 'button', title: `Copy ${u.url}` });
+                            b.addEventListener('click', async () => {
+                                try { await navigator.clipboard.writeText(u.url); } catch (_) {}
+                                statusMsg.style.color = '#34d399';
+                                statusMsg.textContent = `Copied: ${u.url}`;
+                            });
+                            netRow.appendChild(b);
+                        }
+                        row.appendChild(netRow);
+                    }
+                    const secBadges = [
+                        mkLiveToggle(`1-Device Lock: ${sh.maxViewers === 1 ? 'ON' : 'OFF'}`, sh.maxViewers === 1, { maxViewers: sh.maxViewers === 1 ? 0 : 1 }),
+                        mkLiveToggle(`One-Time: ${sh.oneTime ? (sh.entryConsumed ? 'Used' : 'Ready') : 'OFF'}`, Boolean(sh.oneTime), { oneTime: !sh.oneTime }),
+                    ];
+                    if (sh.boundIp) {
+                        secBadges.push(el('span', `padding:2px 7px;border-radius:999px;border:1px solid ${border};font-size:10px;opacity:0.8;font-family:monospace;`, `Bound: ${sh.boundIp}`));
+                    }
+                    if (sh.activeSessions > 0 || sh.entryConsumed) {
+                        const resetBtn = mkLiveToggle('Reset Lock', false, { resetLock: true });
+                        resetBtn.style.borderColor = '#f59e0b';
+                        resetBtn.style.color = '#fbbf24';
+                        secBadges.push(resetBtn);
+                    }
+                    if (isFull) {
+                        row.appendChild(el('div', 'display:flex;gap:5px;flex-wrap:wrap;', [
+                            el('span', 'padding:2px 8px;border-radius:999px;border:1px solid rgba(168,85,247,0.55);background:rgba(168,85,247,0.2);font-size:10.5px;font-weight:600;', 'FULL ACCESS · All Chats, Files & Tools'),
+                            ...secBadges,
+                        ]));
+                    } else {
+                        row.appendChild(el('div', 'display:flex;gap:5px;flex-wrap:wrap;', [
+                            mkLiveToggle(sh.mode === 'interactive' ? 'Interactive' : 'Read-Only', sh.mode === 'interactive', { mode: sh.mode === 'interactive' ? 'readonly' : 'interactive' }),
+                            mkLiveToggle(`Files: ${sh.allowFiles ? 'ON' : 'OFF'}`, sh.allowFiles, { allowFiles: !sh.allowFiles }),
+                            mkLiveToggle(`Write: ${sh.allowFileWrite ? 'ON' : 'OFF'}`, sh.allowFileWrite, { allowFileWrite: !sh.allowFileWrite }),
+                            mkLiveToggle(`Cmds: ${sh.allowCommands ? 'ON' : 'OFF'}`, sh.allowCommands, { allowCommands: !sh.allowCommands }),
+                            ...secBadges,
+                        ]));
+                    }
+                    body.appendChild(row);
+                }
+            }
+        }
+
+        void loadAndRender();
+    }
+
     if (root) {
         root.__antigravitySuiteFeatures = {
             applyCompactLayout,
             mountFileContextMenu,
             mountFullTextSearch,
             mountSpeedTelemetry,
+            mountResponseCopyAndSave,
+            stripToolExecutionText,
+            extractCleanMarkdownFromSteps,
             openUsageDashboardModal,
+            openShareChatModal,
         };
     }
 })(typeof window !== 'undefined' ? window : globalThis);

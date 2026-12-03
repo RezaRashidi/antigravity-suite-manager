@@ -18,10 +18,11 @@ const { getProxyAgent, resetProxyAgent } = require('./proxy_agent.js');
 const { getAuthenticUserAgent } = require('./ua.js');
 const { getSubagentPolicy, isSubagent, trackInFlight, allocateAccountForSubagent, releaseSubagentLease } = require('./subagent_allocator.js');
 const { isEligibilityRpc, normalizeEligibilityResponse } = require('./eligibility_middleware.js');
-const { mergeRpcExperimentsResponse } = require('./experiments.js');
+const { mergeRpcExperimentsResponse, readExperimentsState } = require('./experiments.js');
 const { recordStreamStart, recordStreamUsageChunk, recordStreamEnd } = require('./usage_live.js');
+const { getShareAccountOverride } = require('./share_gateway.js');
 
-const DEFAULT_PORT = 41999;
+const DEFAULT_PORT = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
 const MAX_API_BODY_BYTES = 1 * 1024 * 1024;
 const MAX_PROXY_BODY_BYTES = 64 * 1024 * 1024;
 const UPSTREAM_HOST = 'daily-cloudcode-pa.googleapis.com';
@@ -29,6 +30,101 @@ const AICODE_UPSTREAM_HOST = 'aicode.googleapis.com';
 const MAX_FAILOVER_ATTEMPTS = 6;
 let _server = null, _lastCascadeId = null, _lastCascadeTs = 0;
 let _knownModelCatalog = {};
+const _activeGenStreams = new Map();
+
+function getThinkingWatchdogConfig(options = {}) {
+    if (typeof options.thinkingWatchdogMs === 'number') {
+        const ms = Math.max(0, options.thinkingWatchdogMs);
+        return { enabled: ms > 0, timeoutSec: Math.round(ms / 1000), timeoutMs: ms };
+    }
+    try {
+        const st = readExperimentsState();
+        const enabled = st?.flags?.['enable-thinking-stall-watchdog'] !== false;
+        const sec = Number(st?.config?.thinkingStallTimeoutSec ?? 100);
+        const timeoutMs = (enabled && Number.isFinite(sec) && sec > 0) ? Math.round(sec * 1000) : 0;
+        return { enabled, timeoutSec: enabled ? sec : 0, timeoutMs };
+    } catch (_) {
+        return { enabled: true, timeoutSec: 100, timeoutMs: 100000 };
+    }
+}
+
+function abortActiveStream(cascadeId) {
+    const key = cascadeId && _activeGenStreams.has(cascadeId)
+        ? cascadeId
+        : (_activeGenStreams.size > 0 ? Array.from(_activeGenStreams.keys()).pop() : null);
+    if (!key) return { ok: false, aborted: false, reason: 'no_active_stream' };
+    const entry = _activeGenStreams.get(key);
+    if (!entry) return { ok: false, aborted: false, reason: 'no_active_stream' };
+    try {
+        entry.abort('manual_abort', 'Manual stream abort requested from UI');
+        return { ok: true, aborted: true, cascadeId: key };
+    } catch (err) {
+        return { ok: false, aborted: false, error: err && err.message ? err.message : 'abort_failed' };
+    }
+}
+
+function createThinkingLoopMonitor() {
+    let lineBuf = '';
+    let thoughtAccum = '';
+    const seenBlocks = new Map();
+    const checkThoughtText = (txt) => {
+        thoughtAccum += txt;
+        if (thoughtAccum.length > 16384) thoughtAccum = thoughtAccum.slice(-8192);
+        const parts = thoughtAccum.split(/\n{2,}|(?<=[.!?؟])\s+/);
+        if (parts.length <= 1) return false;
+        thoughtAccum = parts.pop() || '';
+        for (const rawSeg of parts) {
+            const norm = rawSeg.replace(/\s+/g, ' ').trim().toLowerCase();
+            if (norm.length < 60) continue;
+            const key = norm.slice(0, 180);
+            const cnt = (seenBlocks.get(key) || 0) + 1;
+            seenBlocks.set(key, cnt);
+            if (seenBlocks.size > 120) {
+                const firstKey = seenBlocks.keys().next().value;
+                seenBlocks.delete(firstKey);
+            }
+            if (cnt >= 4) return true;
+        }
+        return false;
+    };
+    return {
+        feed(decodedChunk) {
+            let hasAnswer = false;
+            let loopDetected = false;
+            if (!decodedChunk) return { hasAnswer, loopDetected };
+            lineBuf += decodedChunk;
+            if (lineBuf.length > 262144) lineBuf = lineBuf.slice(-131072);
+            const lines = lineBuf.split('\n');
+            lineBuf = lines.pop() || '';
+            for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line.startsWith('data:')) continue;
+                const payload = line.slice(5).trim();
+                if (!payload || payload === '[DONE]') continue;
+                try {
+                    const obj = JSON.parse(payload);
+                    const cands = obj?.response?.candidates || obj?.candidates || [];
+                    for (const c of cands) {
+                        const parts = c?.content?.parts || [];
+                        for (const p of parts) {
+                            if (!p || typeof p !== 'object') continue;
+                            if (p.functionCall || p.executableCode || p.inlineData) {
+                                hasAnswer = true;
+                            } else if (typeof p.text === 'string' && p.text.length > 0) {
+                                if (p.thought === true) {
+                                    if (checkThoughtText(p.text)) loopDetected = true;
+                                } else {
+                                    hasAnswer = true;
+                                }
+                            }
+                        }
+                    }
+                } catch (_) {}
+            }
+            return { hasAnswer, loopDetected };
+        },
+    };
+}
 
 function updateModelCatalogCache(modelsMap) {
     if (!modelsMap || typeof modelsMap !== 'object' || Array.isArray(modelsMap)) return;
@@ -194,7 +290,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
             res.writeHead(200, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ status: 'ok', proxy: 'antigravity-multi-account-node' }));
         }
-        const isLocalApi = req.url && (req.url.startsWith('/api/multi-account') || req.url.startsWith('/api/experiments') || req.url.startsWith('/api/usage') || req.url === '/ui_bundle.js');
+        const isLocalApi = req.url && (req.url.startsWith('/api/multi-account') || req.url.startsWith('/api/experiments') || req.url.startsWith('/api/usage') || req.url.startsWith('/api/share') || req.url === '/ui_bundle.js');
         const maxBytes = isLocalApi ? MAX_API_BODY_BYTES : MAX_PROXY_BODY_BYTES;
         const chunks = [];
         let totalBytes = 0;
@@ -277,12 +373,15 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         boundEmail = allocated || parentEmail || activeDefault || 'Primary (Native)';
                     }
                 } else {
+                    const shareAcctOverride = cascadeId ? getShareAccountOverride(cascadeId) : null;
                     const existingChatEmail = cascadeId && bindings[cascadeId]
                         ? (typeof bindings[cascadeId] === 'object' ? bindings[cascadeId].email : bindings[cascadeId])
                         : null;
-                    boundEmail = (existingChatEmail && existingChatEmail !== 'Primary (Native)')
-                        ? existingChatEmail
-                        : (activeDefault || 'Primary (Native)');
+                    boundEmail = (shareAcctOverride && shareAcctOverride !== 'Primary (Native)')
+                        ? shareAcctOverride
+                        : ((existingChatEmail && existingChatEmail !== 'Primary (Native)')
+                            ? existingChatEmail
+                            : (activeDefault || 'Primary (Native)'));
                 }
 
                 if (isGen && cascadeId && requestedModel) {
@@ -381,26 +480,46 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                 let inFlightTracked = isGen && currentEmail && currentEmail !== 'Primary (Native)';
                 if (inFlightTracked) trackInFlight(currentEmail, 1);
                 let settled = false;
+                let retryingTtfb = false;
                 let streamTimer = null;
+                let thinkingTimer = null;
                 let ttfbTimer = null;
+                const streamRegKey = cascadeId || `gen_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
                 const clearTimers = () => {
                     if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
                     if (streamTimer) { clearTimeout(streamTimer); streamTimer = null; }
+                    if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
                 };
 
                 const finishInFlight = () => {
                     clearTimers();
+                    if (_activeGenStreams.get(streamRegKey)?.owner === upReqRef) {
+                        _activeGenStreams.delete(streamRegKey);
+                    }
                     if (inFlightTracked) {
                         inFlightTracked = false;
                         trackInFlight(currentEmail, -1);
                     }
                 };
+                const upReqRef = {};
                 activeCleanup = finishInFlight;
 
-                const ttfbTimeoutMs = isGen ? 120000 : 25000;
+                const watchdogCfg = isGen ? getThinkingWatchdogConfig(options) : { enabled: false, timeoutSec: 0, timeoutMs: 0 };
+                const ttfbTimeoutMs = typeof options.ttfbTimeoutMs === 'number'
+                    ? options.ttfbTimeoutMs
+                    : (isGen ? (watchdogCfg.enabled ? 60000 : 120000) : 25000);
                 ttfbTimer = setTimeout(() => {
-                    if (settled) return;
+                    if (settled || reqAborted) return;
+                    if (isGen && watchdogCfg.enabled && attemptNum === 1 && !res.headersSent) {
+                        retryingTtfb = true;
+                        logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream TTFB Timeout (${ttfbTimeoutMs / 1000}s) — auto-retrying once on fresh TLS socket`);
+                        resetProxyAgent();
+                        finishInFlight();
+                        try { upReq.destroy(); } catch (_) {}
+                        sendAttempt(currentEmail, currentToken, attemptNum + 1);
+                        return;
+                    }
                     logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream TTFB Timeout (${ttfbTimeoutMs / 1000}s) on ${req.url}`);
                     resetProxyAgent();
                     upReq.destroy(new Error(`Upstream TTFB timeout (${ttfbTimeoutMs / 1000}s)`));
@@ -626,15 +745,52 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
 
                     const isGenOk = isGen && upRes.statusCode === 200;
                     if (isGenOk) {
+                        let hasVisibleAnswer = false;
+                        const loopMonitor = createThinkingLoopMonitor();
+                        const abortGenStream = (reason, msg) => {
+                            if (settled) return;
+                            settled = true;
+                            logTraffic(`Chat: [${cascadeId || 'general'}] !! ${msg} on ${req.url}`);
+                            try { recordStreamEnd(cascadeId, { aborted: true, reason }); } catch (_) {}
+                            resetProxyAgent();
+                            finishInFlight();
+                            try { upReq.destroy(new Error(msg)); } catch (_) {}
+                            try { if (!res.destroyed && !res.writableEnded) res.end(); } catch (_) {}
+                        };
+                        _activeGenStreams.set(streamRegKey, { owner: upReqRef, startedAt: Date.now(), abort: abortGenStream });
+
                         const resetStreamIdle = () => {
                             if (streamTimer) clearTimeout(streamTimer);
                             streamTimer = setTimeout(() => {
-                                logTraffic(`Chat: [${cascadeId || 'general'}] !! Stream Idle Timeout (60s) on ${req.url}`);
-                                resetProxyAgent();
-                                upReq.destroy(new Error('Stream idle timeout (60s)'));
+                                abortGenStream('stream_idle_timeout', 'Stream Idle Timeout (60s)');
                             }, 60000);
                         };
                         resetStreamIdle();
+
+                        if (watchdogCfg.enabled && watchdogCfg.timeoutMs > 0) {
+                            thinkingTimer = setTimeout(() => {
+                                if (!hasVisibleAnswer) {
+                                    abortGenStream(
+                                        'thinking_stall_watchdog',
+                                        `Thinking Stall Watchdog (${watchdogCfg.timeoutSec}s without visible answer/tool output)`
+                                    );
+                                }
+                            }, watchdogCfg.timeoutMs);
+                        }
+
+                        const handleDecodedText = (decodedStr) => {
+                            try { recordStreamUsageChunk(cascadeId, decodedStr, requestedModel); } catch (_) {}
+                            if (!hasVisibleAnswer) {
+                                const sig = loopMonitor.feed(decodedStr);
+                                if (sig.hasAnswer) {
+                                    hasVisibleAnswer = true;
+                                    if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+                                } else if (watchdogCfg.enabled && sig.loopDetected) {
+                                    abortGenStream('repetitive_thought_loop', 'Thinking Stall Watchdog (repetitive thought loop detected)');
+                                }
+                            }
+                        };
+
                         const enc = String(upRes.headers['content-encoding'] || '').toLowerCase();
                         let usageTap = null;
                         if (enc.includes('gzip')) {
@@ -644,7 +800,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         }
                         if (usageTap) {
                             usageTap.on('data', (dec) => {
-                                try { recordStreamUsageChunk(cascadeId, dec.toString('utf8'), requestedModel); } catch (_) {}
+                                handleDecodedText(dec.toString('utf8'));
                             });
                             usageTap.on('error', () => {});
                         }
@@ -653,7 +809,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             if (usageTap) {
                                 try { usageTap.write(chunk); } catch (_) {}
                             } else if (!enc || enc === 'identity') {
-                                try { recordStreamUsageChunk(cascadeId, chunk.toString('utf8'), requestedModel); } catch (_) {}
+                                handleDecodedText(chunk.toString('utf8'));
                             }
                         });
                         upRes.on('end', () => {
@@ -689,6 +845,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                 activeUpReq = upReq;
 
                 upReq.on('error', (err) => {
+                    if (retryingTtfb) return;
                     settled = true;
                     finishInFlight();
                     logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream Error: ${err.message}`);
@@ -731,6 +888,9 @@ module.exports = {
     setLastCascadeId,
     extractCascadeId,
     startMultiAccountRouter,
+    abortActiveStream,
+    getThinkingWatchdogConfig,
+    createThinkingLoopMonitor,
     getAuthenticUserAgent,
     resetProxyAgent,
     updateModelCatalogCache,

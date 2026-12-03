@@ -7,13 +7,17 @@ const {
     ARTIFACT_WIDTH_OPTIONS,
     SIDEBAR_LIMIT_OPTIONS,
     CONTEXT_TARGET_OPTIONS,
+    THINKING_STALL_TIMEOUT_OPTIONS,
+    sanitizeThinkingStallTimeoutSec,
     EXPERIMENT_CATALOG,
     MANAGED_FLAG_IDS,
     sanitizeExperimentsPayload,
 } = require('../experiments_catalog.js');
 
 function resolveConfigPath() {
-    const rh = process.env.REAL_HOME || os.homedir();
+    const rh = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1'
+        ? os.homedir()
+        : (process.env.REAL_HOME || os.homedir());
     return path.join(rh, '.config', 'antigravity', 'experiments.json');
 }
 
@@ -73,6 +77,9 @@ function writeExperimentsPatch(patch) {
         }
         if (incomingCfg.contextTarget !== undefined && CONTEXT_TARGET_OPTIONS.includes(Number(incomingCfg.contextTarget))) {
             nextConfig.contextTarget = Number(incomingCfg.contextTarget);
+        }
+        if (incomingCfg.thinkingStallTimeoutSec !== undefined) {
+            nextConfig.thinkingStallTimeoutSec = sanitizeThinkingStallTimeoutSec(incomingCfg.thinkingStallTimeoutSec);
         }
         if (typeof patch.uiSeen === 'boolean') {
             uiSeen = patch.uiSeen;

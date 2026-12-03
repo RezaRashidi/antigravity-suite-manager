@@ -3,6 +3,19 @@
 
 write_dynamic_app_launcher() {
     local target="$1" prof="$2" udata="$3" wm="$4" desk="$5" icon="$6" tray="$7" pstore="$8" symlink="$9"
+    local accounts_mode="${10:-shared}" router_port="${11:-41999}"
+
+    local acct_env_block=""
+    if [ "$accounts_mode" = "isolated" ]; then
+        acct_env_block="export ANTIGRAVITY_ACCOUNTS_DIR=\"\${PROFILE}/.config/antigravity/accounts\"
+export ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS=\"1\"
+export ANTIGRAVITY_ROUTER_PORT=\"${router_port}\"
+export ANTIGRAVITY_CLOUD_CODE_ENDPOINT=\"http://127.0.0.1:${router_port}\""
+    else
+        acct_env_block="export ANTIGRAVITY_ACCOUNTS_DIR=\"${REAL_HOME}/.config/antigravity/accounts\"
+export ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS=\"0\"
+export ANTIGRAVITY_ROUTER_PORT=\"41999\""
+    fi
 
     cat <<EOF > "$target"
 #!/usr/bin/env bash
@@ -15,7 +28,10 @@ export ANTIGRAVITY_DESKTOP_NAME="${desk}"
 export ANTIGRAVITY_APP_NAME="${wm}"
 export ANTIGRAVITY_ICON_PATH="${icon}"
 export ANTIGRAVITY_TRAY_ICON_PATH="${tray}"
-export ANTIGRAVITY_ACCOUNTS_DIR="${REAL_HOME}/.config/antigravity/accounts"
+${acct_env_block}
+if [ "\${PROFILE}" != "\${REAL_HOME}" ] && [ ! -L "\${PROFILE}/.gemini/antigravity" ]; then
+    export ANTIGRAVITY_PROFILE_ISOLATED_CHATS="1"
+fi
 $(emit_launcher_ozone_detect)
 
 if [ "\$1" = "--restart" ] || [ "\$1" = "-r" ]; then
@@ -74,12 +90,18 @@ cd "\${REAL_HOME}" || cd /tmp
 disown -a 2>/dev/null || true
 [ -n "${pstore}" ] && { mkdir -p "\${PROFILE}/.gemini/cache"; touch "\${PROFILE}/.gemini/cache/antigravity-keyring-unavailable"; }
 if [ "\${PROFILE}" != "\${REAL_HOME}" ]; then
-    mkdir -p "\${PROFILE}/.config" "\${PROFILE}/.gemini" "\${REAL_HOME}/.config/antigravity"
-    if [ -L "\${PROFILE}/.config/antigravity" ] || [ ! -e "\${PROFILE}/.config/antigravity" ]; then
-        ln -sfn "\${REAL_HOME}/.config/antigravity" "\${PROFILE}/.config/antigravity"
+    mkdir -p "\${PROFILE}/.config" "\${PROFILE}/.gemini"
+    if [ "\${ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS:-0}" = "1" ]; then
+        mkdir -p "\${PROFILE}/.config/antigravity/accounts"
+        chmod 700 "\${PROFILE}/.config/antigravity" "\${PROFILE}/.config/antigravity/accounts" 2>/dev/null || true
+    else
+        mkdir -p "\${REAL_HOME}/.config/antigravity"
+        if [ -L "\${PROFILE}/.config/antigravity" ] || [ ! -e "\${PROFILE}/.config/antigravity" ]; then
+            ln -sfn "\${REAL_HOME}/.config/antigravity" "\${PROFILE}/.config/antigravity"
+        fi
+        [ -e "\${REAL_HOME}/.gemini/jetski-standalone-oauth-token" ] && ln -sfn "\${REAL_HOME}/.gemini/jetski-standalone-oauth-token" "\${PROFILE}/.gemini/jetski-standalone-oauth-token"
     fi
     [ -e "\${REAL_HOME}/.antigravity-rtl.json" ] && ln -sfn "\${REAL_HOME}/.antigravity-rtl.json" "\${PROFILE}/.antigravity-rtl.json"
-    [ -e "\${REAL_HOME}/.gemini/jetski-standalone-oauth-token" ] && ln -sfn "\${REAL_HOME}/.gemini/jetski-standalone-oauth-token" "\${PROFILE}/.gemini/jetski-standalone-oauth-token"
 fi
 
 SANDBOX_FLAG=""

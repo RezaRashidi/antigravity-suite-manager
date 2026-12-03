@@ -57,6 +57,8 @@ dispatch_command() {
         create-instance) create_instance "${CMD_ARGS[@]}" ;;
         list-instances) list_instances ;;
         set-history) set_history_mode "${CMD_ARGS[@]}" ;;
+        set-skills) set_skills_mode "${CMD_ARGS[@]}" ;;
+        set-accounts) set_accounts_mode "${CMD_ARGS[@]}" ;;
         remove-instance) remove_instance "${CMD_ARGS[@]}" ;;
         clean-data|delete-data|purge-data) dispatch_clean_data "${CMD_ARGS[@]}" ;;
         uninstall) dispatch_uninstall "${CMD_ARGS[@]}" ;;

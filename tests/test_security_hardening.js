@@ -143,7 +143,10 @@ async function run() {
         assert.ok(!uiCode.includes('.innerHTML'), 'multi_account_ui.js must not use innerHTML');
         const ideCode = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/antigravity-multi-account-ide.js'), 'utf8');
         assert.ok(!ideCode.includes('127.0.0.1:*'), 'IDE CSP relaxation must not allow wildcard localhost ports');
-        assert.ok(ideCode.includes('127.0.0.1:41999'), 'IDE CSP should scope strictly to router port 41999');
+        assert.ok(
+            ideCode.includes('127.0.0.1:41999') || ideCode.includes('127.0.0.1:${ROUTER_PORT}'),
+            'IDE CSP should scope strictly to the configured router port'
+        );
 
         // 9. Experiments console-message bridge requires per-window cryptographic token
         const expHookCode = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/experiments/experiments_app_hook.js'), 'utf8');

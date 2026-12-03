@@ -18,10 +18,20 @@ def render_control_center_overview(unified: List[Dict[str, Any]]) -> None:
     for idx, item in enumerate(unified, 1):
         v_str = f"v{item['version']}" if item["version"] != "Unknown" else "Unknown"
         lnch = os.path.basename(item["launcher"]) if item["launcher"] else "None"
-        h_mode, k_mode = item["history_mode"], item["keyring_mode"]
-        h_tag = f"{GREEN}{h_mode:<18}{NC}" if ("Shared" in h_mode or "Master" in h_mode) else (f"{YELLOW}{h_mode:<18}{NC}" if h_mode != "N/A" else f"{BLUE}{h_mode:<18}{NC}")
-        k_tag = f"{GREEN}Normal{NC}" if "Normal" in k_mode else f"{BLUE}GNOME {NC}"
-        print(f"  [{idx}] {item['name']:<35} {v_str:<9} in {item['engine_path']:<18} History: {h_tag} | Keyring: {k_tag} | {lnch}")
+        h_mode = item["history_mode"]
+        s_mode = item.get("skills_mode", "Shared")
+        a_mode = item.get("accounts_mode", "Shared")
+        r_port = item.get("router_port", 41999)
+        shared_cnt = item.get("shared_engine_count", 1)
+        h_short = "Shared" if ("Shared" in h_mode or "Master" in h_mode) else ("Isol" if h_mode != "N/A" else "N/A")
+        s_short = "Shared" if ("Shared" in s_mode or "Master" in s_mode) else ("Isol" if s_mode != "N/A" else "N/A")
+        a_short = "Shared" if ("Shared" in a_mode or "Master" in a_mode) else (f"Isol:{r_port}" if a_mode != "N/A" else "N/A")
+        h_tag = f"{GREEN}{h_short}{NC}" if h_short == "Shared" else (f"{YELLOW}{h_short}{NC}" if h_short == "Isol" else f"{BLUE}{h_short}{NC}")
+        s_tag = f"{GREEN}{s_short}{NC}" if s_short == "Shared" else (f"{YELLOW}{s_short}{NC}" if s_short == "Isol" else f"{BLUE}{s_short}{NC}")
+        a_tag = f"{GREEN}{a_short}{NC}" if a_short == "Shared" else (f"{YELLOW}{a_short}{NC}" if a_short.startswith("Isol") else f"{BLUE}{a_short}{NC}")
+        bin_note = f"{YELLOW}[shared x{shared_cnt}]{NC}" if shared_cnt > 1 else ""
+        print(f"  [{idx}] {item['name']:<32} {v_str:<8} {item['engine_path']} {bin_note}")
+        print(f"      Chats: {h_tag} | Skills: {s_tag} | Accounts: {a_tag} | Launcher: {lnch}")
     print("----------------------------------------------------------------------------------------")
     print(f"{BOLD}Select an installation or clone [1-{len(unified)}] to EDIT its settings.{NC}\n")
     print(f"{BOLD}{CYAN}[ INSTANCES & PROFILES ]{NC}")

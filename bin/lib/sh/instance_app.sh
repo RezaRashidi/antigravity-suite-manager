@@ -1,28 +1,84 @@
 #!/usr/bin/env bash
 # Dynamic setup and configuration for Antigravity App instances (1, 2, N).
 
+compute_clone_router_port() {
+    local itype="${1:-app}" iid="${2:-2}"
+    if [[ "$iid" =~ ^[0-9]+$ ]]; then
+        local base=42000
+        [ "$itype" = "ide" ] && base=42100
+        local off=$(( iid % 99 ))
+        [ "$off" -eq 0 ] && off=99
+        echo "$(( base + off ))"
+        return 0
+    fi
+    local h
+    h=$(printf '%s:%s' "$itype" "$iid" | cksum | awk '{print $1}')
+    echo "$(( 42200 + (h % 700) ))"
+}
+
+write_clone_metadata() {
+    local prof="$1" itype="$2" iid="$3" hmode="${4:-shared}" smode="${5:-shared}" amode="${6:-shared}" rport="${7:-41999}"
+    mkdir -p "$prof"
+    cat <<EOF > "${prof}/.antigravity-clone.json"
+{
+  "type": "${itype}",
+  "id": "${iid}",
+  "history_mode": "${hmode}",
+  "skills_mode": "${smode}",
+  "accounts_mode": "${amode}",
+  "router_port": ${rport}
+}
+EOF
+}
+
 setup_app_shared_config_links() {
-    local prof="$1"
+    local prof="$1" skills_mode="${2:-shared}" accounts_mode="${3:-shared}"
     mkdir -p "${prof}/.gemini/cache" "${prof}/.local/share" "${prof}/.config"
     touch "${prof}/.gemini/cache/antigravity-keyring-unavailable"
     ln -sfn "$LOCAL_APPS" "${prof}/.local/share/applications"
     ln -sfn "$LOCAL_ICONS" "${prof}/.local/share/icons"
-    ln -sfn "$SHARED_CONFIG_DIR" "${prof}/.gemini/config"
-    mkdir -p "${REAL_HOME}/.config/antigravity"
-    if [ -L "${prof}/.config/antigravity" ] || [ ! -e "${prof}/.config/antigravity" ]; then
-        ln -sfn "${REAL_HOME}/.config/antigravity" "${prof}/.config/antigravity"
+
+    if [ "$skills_mode" = "isolated" ]; then
+        [ -L "${prof}/.gemini/config" ] && rm -f "${prof}/.gemini/config"
+        mkdir -p "${prof}/.gemini/config/skills" "${prof}/.gemini/config/rules" "${prof}/.gemini/config/plugins" "${prof}/.gemini/config/hooks"
+        [ -L "${prof}/.gemini/GEMINI.md" ] && rm -f "${prof}/.gemini/GEMINI.md"
+        [ ! -f "${prof}/.gemini/GEMINI.md" ] && touch "${prof}/.gemini/GEMINI.md"
+    else
+        if [ -d "${prof}/.gemini/config" ] && [ ! -L "${prof}/.gemini/config" ]; then
+            mv "${prof}/.gemini/config" "${prof}/.gemini/config.bak_$(date +%s)"
+        fi
+        ln -sfn "$SHARED_CONFIG_DIR" "${prof}/.gemini/config"
+        if [ -f "$SHARED_GEMINI_DIR/GEMINI.md" ]; then
+            if [ -f "${prof}/.gemini/GEMINI.md" ] && [ ! -L "${prof}/.gemini/GEMINI.md" ] && [ -s "${prof}/.gemini/GEMINI.md" ]; then
+                mv "${prof}/.gemini/GEMINI.md" "${prof}/.gemini/GEMINI.md.bak_$(date +%s)"
+            fi
+            ln -sfn "$SHARED_GEMINI_DIR/GEMINI.md" "${prof}/.gemini/GEMINI.md"
+        fi
     fi
+
+    if [ "$accounts_mode" = "isolated" ]; then
+        [ -L "${prof}/.config/antigravity" ] && rm -f "${prof}/.config/antigravity"
+        mkdir -p "${prof}/.config/antigravity/accounts"
+        chmod 700 "${prof}/.config/antigravity" "${prof}/.config/antigravity/accounts" 2>/dev/null || true
+        [ -L "${prof}/.gemini/jetski-standalone-oauth-token" ] && rm -f "${prof}/.gemini/jetski-standalone-oauth-token"
+    else
+        mkdir -p "${REAL_HOME}/.config/antigravity"
+        if [ -L "${prof}/.config/antigravity" ] || [ ! -e "${prof}/.config/antigravity" ]; then
+            ln -sfn "${REAL_HOME}/.config/antigravity" "${prof}/.config/antigravity"
+        fi
+        if [ -e "${SHARED_GEMINI_DIR}/jetski-standalone-oauth-token" ]; then
+            ln -sfn "${SHARED_GEMINI_DIR}/jetski-standalone-oauth-token" "${prof}/.gemini/jetski-standalone-oauth-token"
+        fi
+    fi
+
     if [ -e "${REAL_HOME}/.antigravity-rtl.json" ]; then
         ln -sfn "${REAL_HOME}/.antigravity-rtl.json" "${prof}/.antigravity-rtl.json"
     fi
-    if [ -e "${SHARED_GEMINI_DIR}/jetski-standalone-oauth-token" ]; then
-        ln -sfn "${SHARED_GEMINI_DIR}/jetski-standalone-oauth-token" "${prof}/.gemini/jetski-standalone-oauth-token"
-    fi
-    if [ -f "$SHARED_GEMINI_DIR/GEMINI.md" ]; then
-        ln -sfn "$SHARED_GEMINI_DIR/GEMINI.md" "${prof}/.gemini/GEMINI.md"
-    fi
     for sj in projects.json settings.json .env state.json trustedFolders.json; do
         if [ -f "$SHARED_GEMINI_DIR/$sj" ]; then
+            if [ "$skills_mode" = "isolated" ] && [ "$sj" = "settings.json" ]; then
+                continue
+            fi
             ln -sfn "$SHARED_GEMINI_DIR/$sj" "${prof}/.gemini/$sj"
         fi
     done
@@ -30,23 +86,30 @@ setup_app_shared_config_links() {
 }
 
 setup_app_isolated_profile() {
-    local prof="$1"
-    setup_app_shared_config_links "$prof"
+    local prof="$1" skills_mode="${2:-shared}" accounts_mode="${3:-shared}"
+    setup_app_shared_config_links "$prof" "$skills_mode" "$accounts_mode"
     if [ -L "${prof}/.gemini/antigravity" ]; then
         rm -f "${prof}/.gemini/antigravity"
     fi
     mkdir -p "${prof}/.gemini/antigravity/conversations" "${prof}/.gemini/antigravity/brain"
-    for cj in mcp_config.json custom_models.json; do
-        if [ -f "${SHARED_CONV_DIR}/${cj}" ]; then
-            ln -sfn "${SHARED_CONV_DIR}/${cj}" "${prof}/.gemini/antigravity/${cj}"
+    if [ "$skills_mode" != "isolated" ]; then
+        for cj in mcp_config.json custom_models.json; do
+            if [ -f "${SHARED_CONV_DIR}/${cj}" ]; then
+                ln -sfn "${SHARED_CONV_DIR}/${cj}" "${prof}/.gemini/antigravity/${cj}"
+            fi
+        done
+    else
+        [ -L "${prof}/.gemini/antigravity/mcp_config.json" ] && rm -f "${prof}/.gemini/antigravity/mcp_config.json"
+        if [ -f "${SHARED_CONV_DIR}/custom_models.json" ] && [ ! -e "${prof}/.gemini/antigravity/custom_models.json" ]; then
+            ln -sfn "${SHARED_CONV_DIR}/custom_models.json" "${prof}/.gemini/antigravity/custom_models.json"
         fi
-    done
+    fi
     return 0
 }
 
 setup_app_profile_symlinks() {
-    local prof="$1"
-    setup_app_shared_config_links "$prof"
+    local prof="$1" skills_mode="${2:-shared}" accounts_mode="${3:-shared}"
+    setup_app_shared_config_links "$prof" "$skills_mode" "$accounts_mode"
     ln -sfn "$SHARED_CONV_DIR" "${prof}/.gemini/antigravity"
 }
 
