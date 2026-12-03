@@ -130,12 +130,16 @@ function patchIdeExperiments(ideDir) {
     const outDir = path.join(ideAppDir, 'out');
     const patchDir = __dirname;
 
-    fs.copyFileSync(path.join(patchDir, 'experiments_catalog.js'), path.join(outDir, 'experiments_catalog.js'));
+    fs.copyFileSync(path.join(patchDir, 'experiments_catalog.js'), path.join(outDir, 'experiments_catalog.cjs'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'experiments_ui_ide.js'), path.join(outDir, 'experiments_ui_ide.js'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'suite_features_ui.js'), path.join(outDir, 'suite_features_ui.js'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'experiments_ide_main.js'), path.join(outDir, 'antigravity-experiments-main.js'));
-    fs.copyFileSync(path.join(patchDir, 'experiments', 'relaunch_helper.js'), path.join(outDir, 'relaunch_helper.js'));
-    fs.copyFileSync(path.join(patchDir, 'experiments', 'response_exporter.js'), path.join(outDir, 'response_exporter.js'));
+    fs.copyFileSync(path.join(patchDir, 'experiments', 'relaunch_helper.js'), path.join(outDir, 'relaunch_helper.cjs'));
+    fs.copyFileSync(path.join(patchDir, 'experiments', 'response_exporter.js'), path.join(outDir, 'response_exporter.cjs'));
+    // Remove legacy .js CommonJS copies inside IDE outDir (package.json has "type": "module")
+    for (const staleJs of ['experiments_catalog.js', 'relaunch_helper.js', 'response_exporter.js']) {
+        fs.rmSync(path.join(outDir, staleJs), { force: true });
+    }
 
     const mainJsPath = path.join(outDir, 'main.js');
     let mainCode = fs.readFileSync(mainJsPath, 'utf8');
@@ -212,7 +216,7 @@ function unpatchIdeExperiments(ideDir) {
         if (res.count > 0) fs.writeFileSync(wbMain, res.source, 'utf8');
     }
 
-    for (const f of ['experiments_ui_ide.js', 'suite_features_ui.js', 'antigravity-experiments-main.js', 'relaunch_helper.js', 'response_exporter.js', 'antigravity_ide_experiments_patch.marker']) {
+    for (const f of ['experiments_ui_ide.js', 'suite_features_ui.js', 'antigravity-experiments-main.js', 'experiments_catalog.cjs', 'experiments_catalog.js', 'relaunch_helper.cjs', 'relaunch_helper.js', 'response_exporter.cjs', 'response_exporter.js', 'antigravity_ide_experiments_patch.marker']) {
         fs.rmSync(path.join(outDir, f), { force: true });
     }
 }

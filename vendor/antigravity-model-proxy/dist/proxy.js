@@ -257,11 +257,13 @@ function sendFallbackCatalog(res, reason) {
     res.end(JSON.stringify(finalCatalog));
 }
 // ─── Model Loading ────────────────────────────────────────────────────────
+let _customModelsCache = { filePath: '', mtimeMs: -1, ctimeMs: -1, size: -1, models: null };
 function loadCustomModels() {
     const filePath = getCustomModelsPath();
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { validateCustomModel } = require('./schemaValidator');
     if (!fs.existsSync(filePath)) {
+        _customModelsCache = { filePath, mtimeMs: -1, ctimeMs: -1, size: -1, models: null };
         const defaultModels = {
             models: [
                 {
@@ -306,6 +308,16 @@ function loadCustomModels() {
         return cryptoStore.decryptModels(defaultModels.models);
     }
     try {
+        const st = fs.statSync(filePath);
+        if (
+            _customModelsCache.models &&
+            _customModelsCache.filePath === filePath &&
+            _customModelsCache.mtimeMs === st.mtimeMs &&
+            _customModelsCache.ctimeMs === st.ctimeMs &&
+            _customModelsCache.size === st.size
+        ) {
+            return _customModelsCache.models;
+        }
         const models = (0, modelStore_1.readModelConfig)(filePath);
         // Auto-migration check
         const unprotected = (value) => typeof value === 'string' && value && value !== 'none' && !/^(enc:|fallback:|local-gcm:)/.test(value);
@@ -393,6 +405,16 @@ function loadCustomModels() {
         if (validModels.length < decrypted.length) {
             electron_log_1.default.info(`[Proxy] Loaded ${validModels.length}/${decrypted.length} valid models (${decrypted.length - validModels.length} skipped)`);
         }
+        try {
+            const freshStat = fs.statSync(filePath);
+            _customModelsCache = {
+                filePath,
+                mtimeMs: freshStat.mtimeMs,
+                ctimeMs: freshStat.ctimeMs,
+                size: freshStat.size,
+                models: validModels,
+            };
+        } catch (_) {}
         return validModels;
     }
     catch (e) {

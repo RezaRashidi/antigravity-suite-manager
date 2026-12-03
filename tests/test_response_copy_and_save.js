@@ -286,19 +286,87 @@ test('patchAppExperiments and patchIdeExperiments deploy and clean up response_e
         patchAppExperiments(tmpApp);
         assert.ok(fs.existsSync(path.join(appDist, 'experiments', 'response_exporter.js')));
 
-        // Minimal IDE fixture
+        // Minimal IDE fixture with ESM package.json matching Antigravity IDE
+        const idePkg = path.join(tmpIde, 'resources', 'app', 'package.json');
         const ideOut = path.join(tmpIde, 'resources', 'app', 'out');
         fs.mkdirSync(path.join(ideOut, 'jetskiAgent'), { recursive: true });
         fs.mkdirSync(path.join(ideOut, 'vs', 'workbench'), { recursive: true });
+        fs.writeFileSync(idePkg, JSON.stringify({ type: 'module' }), 'utf8');
         fs.writeFileSync(path.join(ideOut, 'main.js'), '// ide main\n', 'utf8');
         fs.writeFileSync(path.join(ideOut, 'jetskiAgent', 'main.js'), '// jetski\n', 'utf8');
         fs.writeFileSync(path.join(ideOut, 'vs', 'workbench', 'workbench.desktop.main.js'), '// wb\n', 'utf8');
         patchIdeExperiments(tmpIde);
-        assert.ok(fs.existsSync(path.join(ideOut, 'response_exporter.js')));
+        assert.ok(fs.existsSync(path.join(ideOut, 'response_exporter.cjs')));
+        assert.ok(fs.existsSync(path.join(ideOut, 'experiments_catalog.cjs')));
+        assert.ok(fs.existsSync(path.join(ideOut, 'relaunch_helper.cjs')));
+        assert.ok(!fs.existsSync(path.join(ideOut, 'response_exporter.js')), 'Must not drop CommonJS .js in ESM IDE package');
+        assert.ok(!fs.existsSync(path.join(ideOut, 'experiments_catalog.js')), 'Must not drop CommonJS .js in ESM IDE package');
+        const { createRequire } = require('module');
+        const esmReq = createRequire(path.join(ideOut, 'antigravity-experiments-main.js'));
+        assert.ok(Array.isArray(esmReq('./experiments_catalog.cjs').EXPERIMENT_CATALOG));
+        assert.strictEqual(typeof esmReq('./response_exporter.cjs').exportResponseBundle, 'function');
+        assert.strictEqual(typeof esmReq('./relaunch_helper.cjs').scheduleCleanRelaunch, 'function');
         unpatchIdeExperiments(tmpIde);
-        assert.ok(!fs.existsSync(path.join(ideOut, 'response_exporter.js')));
+        assert.ok(!fs.existsSync(path.join(ideOut, 'response_exporter.cjs')));
+        assert.ok(!fs.existsSync(path.join(ideOut, 'experiments_catalog.cjs')));
+        assert.ok(!fs.existsSync(path.join(ideOut, 'relaunch_helper.cjs')));
     } finally {
         try { fs.rmSync(tmpApp, { recursive: true, force: true }); } catch (_) {}
+        try { fs.rmSync(tmpIde, { recursive: true, force: true }); } catch (_) {}
+    }
+});
+
+test('IDE ESM out/ deploys zero unguarded CJS .js modules and router/ resolves parent .cjs cleanly', () => {
+    const { patchIdeMultiAccount, unpatchIdeMultiAccount } = require(path.join(ROOT, 'bin/lib/patch/patch_multi_account_ide.js'));
+    const { patchIde: patchIdeRtl, unpatchIde: unpatchIdeRtl } = require(path.join(ROOT, 'bin/lib/patch/rtl/patch_rtl.js'));
+    const tmpIde = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_esm_audit_'));
+    try {
+        const idePkg = path.join(tmpIde, 'resources', 'app', 'package.json');
+        const ideOut = path.join(tmpIde, 'resources', 'app', 'out');
+        fs.mkdirSync(path.join(ideOut, 'jetskiAgent'), { recursive: true });
+        fs.mkdirSync(path.join(ideOut, 'vs', 'workbench'), { recursive: true });
+        fs.mkdirSync(path.join(ideOut, 'vs', 'code', 'electron-browser', 'workbench'), { recursive: true });
+        fs.writeFileSync(idePkg, JSON.stringify({ type: 'module' }), 'utf8');
+        fs.writeFileSync(path.join(ideOut, 'main.js'), '// ide main\n', 'utf8');
+        fs.writeFileSync(path.join(ideOut, 'jetskiAgent', 'main.js'), '// jetski\n', 'utf8');
+        fs.writeFileSync(path.join(ideOut, 'vs', 'workbench', 'workbench.desktop.main.js'), '// wb\n', 'utf8');
+        fs.writeFileSync(path.join(ideOut, 'vs', 'code', 'electron-browser', 'workbench', 'workbench.html'), "<meta http-equiv=\"Content-Security-Policy\" content=\"font-src 'self';\">", 'utf8');
+
+        patchIdeExperiments(tmpIde);
+        patchIdeMultiAccount(tmpIde);
+        patchIdeRtl(tmpIde);
+
+        // Every .js file placed directly in ESM out/ must be either ESM (import/createRequire) or a pure browser script (no bare module.exports/require)
+        for (const name of fs.readdirSync(ideOut)) {
+            const fp = path.join(ideOut, name);
+            if (!fs.statSync(fp).isFile() || !name.endsWith('.js') || name === 'main.js') continue;
+            const txt = fs.readFileSync(fp, 'utf8');
+            const isEsmFile = /^\s*(?:import|export)\s+/m.test(txt);
+            if (!isEsmFile) {
+                const stripped = txt.replace(/if\s*\(\s*typeof\s+module\s*!==\s*['"]undefined['"]\s*&&\s*module\.exports\s*\)\s*\{\s*module\.exports\s*=[^}]*\}/g, '');
+                assert.ok(!/\bmodule\.exports\b/.test(stripped), `Unexpected bare module.exports in ESM out/${name}`);
+                assert.ok(!/\bexports\.[A-Za-z_$]/.test(stripped), `Unexpected exports.* in ESM out/${name}`);
+                assert.ok(!/\brequire\s*\(/.test(stripped), `Unexpected bare require() in ESM out/${name}`);
+            }
+        }
+
+        // CommonJS router/ must resolve parent compat modules as .cjs (never hitting ESM multi_account_router.js)
+        const { requireParentCompat } = require(path.join(ideOut, 'router', 'bindings.js'));
+        assert.strictEqual(typeof requireParentCompat('multi_account_router').startMultiAccountRouter, 'function');
+        assert.ok(Array.isArray(requireParentCompat('experiments_catalog').EXPERIMENT_CATALOG));
+
+        // Deployed router/*.js modules must not contain hardcoded require('../multi_account_router(.js)')
+        for (const rf of fs.readdirSync(path.join(ideOut, 'router'))) {
+            if (!rf.endsWith('.js')) continue;
+            const rtxt = fs.readFileSync(path.join(ideOut, 'router', rf), 'utf8');
+            assert.ok(!/require\(['"]\.\.\/multi_account_router(?:\.js)?['"]\)/.test(rtxt), `Found unguarded parent require in router/${rf}`);
+            assert.ok(!/require\(['"]\.\.\/experiments_catalog\.js['"]\)/.test(rtxt), `Found unguarded catalog require in router/${rf}`);
+        }
+
+        unpatchIdeRtl(tmpIde);
+        unpatchIdeMultiAccount(tmpIde);
+        unpatchIdeExperiments(tmpIde);
+    } finally {
         try { fs.rmSync(tmpIde, { recursive: true, force: true }); } catch (_) {}
     }
 });

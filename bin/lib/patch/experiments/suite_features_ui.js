@@ -12,6 +12,43 @@
 
     const getRouterBase = () => (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || 'http://127.0.0.1:41999';
 
+    const _uiAttachCallbacks = new Set();
+    let _uiAttachObs = null;
+    let _uiAttachTid = null;
+    function registerUiAttachCallback(fn) {
+        if (typeof fn !== 'function') return;
+        _uiAttachCallbacks.add(fn);
+        if (_uiAttachObs || typeof MutationObserver !== 'function' || typeof document === 'undefined') return;
+        if (!document.body) {
+            if (document.addEventListener) {
+                document.addEventListener('DOMContentLoaded', () => registerUiAttachCallback(fn), { once: true });
+            }
+            return;
+        }
+        const scheduleAttachFlush = () => {
+            if (_uiAttachTid || document.hidden) return;
+            _uiAttachTid = setTimeout(() => {
+                _uiAttachTid = null;
+                if (document.hidden) return;
+                for (const cb of _uiAttachCallbacks) { try { cb(); } catch (_) {} }
+            }, 250);
+        };
+        _uiAttachObs = new MutationObserver((mutations) => {
+            if (document.hidden) return;
+            for (let i = 0; i < mutations.length; i++) {
+                const added = mutations[i].addedNodes;
+                if (!added || !added.length) continue;
+                for (let j = 0; j < added.length; j++) {
+                    if (added[j].nodeType === 1) {
+                        scheduleAttachFlush();
+                        return;
+                    }
+                }
+            }
+        });
+        _uiAttachObs.observe(document.body, { childList: true, subtree: true });
+    }
+
     function el(tag, css, children, attrs) {
         const node = document.createElement(tag);
         if (css) node.style.cssText = css;
@@ -380,7 +417,7 @@
                 setTimeout(attachPicker, 120);
             }
         }, true);
-        setInterval(() => { if (!document.hidden) attachPicker(); }, 1200);
+        registerUiAttachCallback(attachPicker);
     }
 
     // 4. Multi-Account Usage Dashboard Modal
@@ -1321,8 +1358,22 @@
             if (lastData && Array.isArray(lastData.turnsList)) updateTurnMeta(lastData.turnsList);
         };
         attach();
-        setInterval(() => { if (!document.hidden) attach(); }, 1500);
-        setInterval(wrappedRefresh, 3500);
+        registerUiAttachCallback(attach);
+        setInterval(() => { if (!document.hidden && !pill.isConnected) attach(); }, 10000);
+        let liveUsageTid = null;
+        const scheduleUsagePoll = (delayMs) => {
+            if (liveUsageTid) clearTimeout(liveUsageTid);
+            liveUsageTid = setTimeout(async () => {
+                await wrappedRefresh();
+                scheduleUsagePoll(lastData?.isStreaming ? 3500 : 12000);
+            }, delayMs);
+        };
+        scheduleUsagePoll(3500);
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden) void wrappedRefresh();
+            });
+        }
     }
 
     // 6. Clean Copy (strip tool summaries) & Save Response Button (MD + PDF in /tmp)
@@ -1730,9 +1781,10 @@
         }
 
         attachSaveButtons();
+        registerUiAttachCallback(attachSaveButtons);
         setInterval(() => {
             if (!document.hidden) attachSaveButtons();
-        }, 1200);
+        }, 10000);
     }
 
     // -------------------------------------------------------------------------

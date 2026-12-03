@@ -4,7 +4,7 @@
  * Non-blocking async font discovery, async serialized config writes, zero log-file bloat.
  */
 import crypto from 'crypto';
-import { app } from 'electron';
+import { app, webFrameMain } from 'electron';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -219,19 +219,47 @@ app.on('browser-window-created', (_event, win) => {
         } catch (_) {}
     };
 
-    const injectWindowAndFrames = async (subframesOnly) => {
-        if (!subframesOnly) {
-            await injectIntoTarget(win.webContents, false);
-        }
+    const injectedSubframes = new Map();
+    const injectSubframeOnce = (frame) => {
+        if (!frame || frame.isDestroyed?.()) return;
+        const url = (typeof frame.getURL === 'function' ? frame.getURL() : frame.url) || '';
+        const fKey = `${frame.processId || 0}:${frame.routingId || 0}`;
+        if (injectedSubframes.get(fKey) === url) return;
+        injectedSubframes.set(fKey, url);
+        if (injectedSubframes.size > 64) injectedSubframes.clear();
+        void injectIntoTarget(frame, true);
+    };
+
+    const injectAllSubframes = () => {
         try {
             const root = win.webContents.mainFrame;
             const frames = root && root.framesInSubtree ? root.framesInSubtree : [];
             for (const f of frames) {
-                if (f !== root) await injectIntoTarget(f, true);
+                if (f !== root) injectSubframeOnce(f);
             }
         } catch (_) {}
     };
 
-    win.webContents.on('dom-ready', () => injectWindowAndFrames(false));
-    win.webContents.on('did-frame-finish-load', () => injectWindowAndFrames(true));
+    win.webContents.on('dom-ready', () => {
+        void injectIntoTarget(win.webContents, false);
+        injectAllSubframes();
+    });
+    win.webContents.on('did-frame-navigate', (_e, _u, _hc, _rc, isMainFrame, frameProcessId, frameRoutingId) => {
+        if (!isMainFrame && frameRoutingId != null) {
+            injectedSubframes.delete(`${frameProcessId || 0}:${frameRoutingId || 0}`);
+        }
+    });
+    win.webContents.on('did-frame-finish-load', (_e, isMainFrame, frameProcessId, frameRoutingId) => {
+        if (isMainFrame) return;
+        try {
+            if (typeof webFrameMain?.fromId === 'function' && frameRoutingId != null) {
+                const targetFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+                if (targetFrame) {
+                    injectSubframeOnce(targetFrame);
+                    return;
+                }
+            }
+        } catch (_) {}
+        injectAllSubframes();
+    });
 });

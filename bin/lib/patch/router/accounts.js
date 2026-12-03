@@ -440,14 +440,24 @@ function normalizeOrderList(order) {
     return out;
 }
 
+let _orderCache = { file: null, mtimeMs: -1, ctimeMs: -1, size: -1, list: null };
+
 function getAccountOrder() {
     try {
         const fp = path.join(ACCOUNTS_DIR, 'account_order.json');
-        if (fs.existsSync(fp)) {
-            const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-            const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.order) ? parsed.order : []);
-            return normalizeOrderList(arr);
+        if (!fs.existsSync(fp)) {
+            _orderCache = { file: fp, mtimeMs: -1, ctimeMs: -1, size: -1, list: null };
+            return [];
         }
+        const st = fs.statSync(fp);
+        if (_orderCache.list && _orderCache.file === fp && _orderCache.mtimeMs === st.mtimeMs && _orderCache.ctimeMs === st.ctimeMs && _orderCache.size === st.size) {
+            return _orderCache.list.slice();
+        }
+        const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+        const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.order) ? parsed.order : []);
+        const clean = normalizeOrderList(arr);
+        _orderCache = { file: fp, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, list: clean };
+        return clean.slice();
     } catch (_) {}
     return [];
 }
@@ -455,7 +465,9 @@ function getAccountOrder() {
 function setAccountOrder(order) {
     const clean = normalizeOrderList(order);
     ensureAccountsDir();
-    writeJsonAtomic(path.join(ACCOUNTS_DIR, 'account_order.json'), clean);
+    const fp = path.join(ACCOUNTS_DIR, 'account_order.json');
+    writeJsonAtomic(fp, clean);
+    _orderCache = { file: fp, mtimeMs: -1, ctimeMs: -1, size: -1, list: null };
     logTraffic(`[ORDER] Account order updated (${clean.length} accounts)`);
     return clean;
 }
@@ -507,12 +519,19 @@ function loadAllAccounts() {
                 if (!accounts[k]) {
                     accounts[k] = d;
                 } else if (isPrim) {
+                    const hadPrim = Boolean(accounts[k].is_primary);
+                    const prevTokStr = d.token ? JSON.stringify(accounts[k].token) : null;
+                    const newTokStr = d.token ? JSON.stringify(d.token) : null;
+                    const tokenChanged = Boolean(d.token && prevTokStr !== newTokStr);
+                    const authChanged = Boolean(d.auth_method && accounts[k].auth_method !== d.auth_method);
                     accounts[k].is_primary = true;
                     if (d.token) accounts[k].token = d.token;
                     if (d.auth_method) accounts[k].auth_method = d.auth_method;
-                    try {
-                        writeJsonAtomic(path.join(ACCOUNTS_DIR, `${em}.json`), accounts[k]);
-                    } catch (_) {}
+                    if (!hadPrim || tokenChanged || authChanged) {
+                        try {
+                            writeJsonAtomic(path.join(ACCOUNTS_DIR, `${em}.json`), accounts[k]);
+                        } catch (_) {}
+                    }
                 }
             }
         } catch (_) {}

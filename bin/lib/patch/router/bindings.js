@@ -9,26 +9,56 @@ const BINDINGS_FILE = path.join(ACCOUNTS_DIR, 'bindings.json');
 const TRAFFIC_LOG = path.join(ACCOUNTS_DIR, 'traffic.log');
 
 let _activeAccountEmail = null;
+let _ensuredDirPath = null;
+let _bindingsCache = { file: null, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
+let _trafficWriteCount = 0;
+const TRAFFIC_LOG_MAX_BYTES = 2 * 1024 * 1024;
 
 function ensureAccountsDir() {
+    if (_ensuredDirPath === ACCOUNTS_DIR && fs.existsSync(ACCOUNTS_DIR)) return;
     try {
         if (!fs.existsSync(ACCOUNTS_DIR)) fs.mkdirSync(ACCOUNTS_DIR, { recursive: true, mode: 0o700 });
         try { fs.chmodSync(ACCOUNTS_DIR, 0o700); } catch (_) {}
+        _ensuredDirPath = ACCOUNTS_DIR;
     } catch (_) {}
 }
 
 function logTraffic(message) {
     try {
         ensureAccountsDir();
+        _trafficWriteCount++;
+        if (_trafficWriteCount === 1 || (_trafficWriteCount % 50) === 0) {
+            try {
+                const st = fs.statSync(TRAFFIC_LOG);
+                if (st.size >= TRAFFIC_LOG_MAX_BYTES) {
+                    try { fs.renameSync(TRAFFIC_LOG, `${TRAFFIC_LOG}.1`); } catch (_) {}
+                }
+            } catch (_) {}
+        }
         fs.appendFileSync(TRAFFIC_LOG, `[${new Date().toISOString()}] ${message}\n`, { encoding: 'utf8', mode: 0o600 });
     } catch (_) {}
 }
 
 function getBindings() {
     try {
-        if (fs.existsSync(BINDINGS_FILE)) {
-            return JSON.parse(fs.readFileSync(BINDINGS_FILE, 'utf8'));
+        if (!fs.existsSync(BINDINGS_FILE)) {
+            _bindingsCache = { file: BINDINGS_FILE, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
+            return {};
         }
+        const st = fs.statSync(BINDINGS_FILE);
+        if (
+            _bindingsCache.data &&
+            _bindingsCache.file === BINDINGS_FILE &&
+            _bindingsCache.mtimeMs === st.mtimeMs &&
+            _bindingsCache.ctimeMs === st.ctimeMs &&
+            _bindingsCache.size === st.size
+        ) {
+            return { ..._bindingsCache.data };
+        }
+        const parsed = JSON.parse(fs.readFileSync(BINDINGS_FILE, 'utf8'));
+        const clean = (parsed && typeof parsed === 'object') ? parsed : {};
+        _bindingsCache = { file: BINDINGS_FILE, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, data: clean };
+        return { ...clean };
     } catch (_) {}
     return {};
 }
@@ -44,6 +74,7 @@ function setActiveAccount(email) {
         fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
         try { fs.chmodSync(tmp, 0o600); } catch (_) {}
         fs.renameSync(tmp, BINDINGS_FILE);
+        _bindingsCache = { file: BINDINGS_FILE, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
         logTraffic(`[ACTIVE] Active account set to: ${email}`);
     } catch (_) {}
 }
@@ -118,10 +149,23 @@ function setBinding(cascadeId, email = null, model = null) {
         fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
         try { fs.chmodSync(tmp, 0o600); } catch (_) {}
         fs.renameSync(tmp, BINDINGS_FILE);
+        _bindingsCache = { file: BINDINGS_FILE, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
         logTraffic(`[BIND] Chat: ${cascadeId} bound to account: ${finalEmail}${finalModel ? ' | model: ' + finalModel : ''}`);
     } catch (e) {
         console.error('[MultiAccountRouter] Failed to write bindings:', e.message);
     }
+}
+
+/**
+ * Loads a sibling module from the parent directory preferring `.cjs` over `.js`
+ * so CommonJS `router/` modules never hit ESM resolution errors when `..` uses `"type": "module"`.
+ */
+function requireParentCompat(baseName) {
+    for (const ext of ['.cjs', '.js']) {
+        const candidate = path.join(__dirname, '..', `${baseName}${ext}`);
+        if (fs.existsSync(candidate)) return require(candidate);
+    }
+    return require(path.join(__dirname, '..', `${baseName}.js`));
 }
 
 module.exports = {
@@ -134,4 +178,5 @@ module.exports = {
     setBinding,
     setActiveAccount,
     getActiveAccountEmail,
+    requireParentCompat,
 };

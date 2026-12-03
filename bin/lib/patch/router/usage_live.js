@@ -5,9 +5,11 @@ const os = require('os');
 const path = require('path');
 const { readCachedPrices, resolveModelRate, resolvePlaceholderModel, displayModelName } = require('./pricing.js');
 const { extractRowArtifacts, buildSessionAuditPayload } = require('./audit.js');
+const { requireParentCompat } = require('./bindings.js');
 
 const _liveTurnStats = new Map();
 const _activeScanCache = new Map();
+const _dashIncrementalCache = new Map();
 let _sessionIndexHome = null;
 let _sessionIndex = new Map();
 let _sessionIndexLoaded = false;
@@ -22,6 +24,8 @@ const MIN_QUALIFIED_TOKENS = 30;
 const MAX_ACTIVE_CHUNK_GAP_MS = 5000;
 const INDEX_CACHE_VERSION = 6;
 let _titlesCache = { home: null, dbMtime: 0, walMtime: 0, ts: 0, map: {} };
+let _contextTargetCache = { file: null, mtimeMs: -1, size: -1, value: 0 };
+let _bindingsMapCache = { file: null, mtimeMs: -1, size: -1, map: {} };
 
 function getHome() {
     if (process.env.ANTIGRAVITY_PROFILE_ISOLATED_CHATS === '1') return os.homedir();
@@ -85,35 +89,50 @@ function scheduleIndexSave() {
 function readContextTargetOverride() {
     try {
         const expPath = path.join(getConfigHome(), '.config', 'antigravity', 'experiments.json');
-        if (fs.existsSync(expPath)) {
-            const raw = JSON.parse(fs.readFileSync(expPath, 'utf8'));
-            const t = Number(raw?.config?.contextTarget || 0);
-            if ([256000, 500000, 1000000].includes(t)) return t;
+        if (!fs.existsSync(expPath)) {
+            _contextTargetCache = { file: expPath, mtimeMs: -1, size: -1, value: 0 };
+            return 0;
         }
+        const st = fs.statSync(expPath);
+        if (_contextTargetCache.file === expPath && _contextTargetCache.mtimeMs === st.mtimeMs && _contextTargetCache.size === st.size) {
+            return _contextTargetCache.value;
+        }
+        const raw = JSON.parse(fs.readFileSync(expPath, 'utf8'));
+        const t = Number(raw?.config?.contextTarget || 0);
+        const val = [256000, 500000, 1000000].includes(t) ? t : 0;
+        _contextTargetCache = { file: expPath, mtimeMs: st.mtimeMs, size: st.size, value: val };
+        return val;
     } catch (_) {}
     return 0;
 }
 
 function loadCascadeBindingsMap() {
     const home = getConfigHome();
-    const out = {};
     for (const p of [
         path.join(home, '.config', 'antigravity', 'accounts', 'bindings.json'),
         path.join(home, '.config', 'antigravity', 'multi_account_bindings.json'),
     ]) {
         if (!fs.existsSync(p)) continue;
         try {
+            const st = fs.statSync(p);
+            if (_bindingsMapCache.file === p && _bindingsMapCache.mtimeMs === st.mtimeMs && _bindingsMapCache.size === st.size) {
+                return _bindingsMapCache.map;
+            }
             const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
             if (!raw || typeof raw !== 'object') continue;
+            const out = {};
             for (const [k, v] of Object.entries(raw)) {
                 if (k.startsWith('__')) continue;
                 if (v && typeof v === 'object' && v.email) out[k] = String(v.email);
                 else if (typeof v === 'string' && v) out[k] = v;
             }
-            if (Object.keys(out).length) break;
+            if (Object.keys(out).length) {
+                _bindingsMapCache = { file: p, mtimeMs: st.mtimeMs, size: st.size, map: out };
+                return out;
+            }
         } catch (_) {}
     }
-    return out;
+    return {};
 }
 
 /**
@@ -525,221 +544,323 @@ function isLegacyBufferedAfterWaitRow(r) {
     return false;
 }
 
+/**
+ * Reads newly appended complete JSONL lines starting from `prevOffset` when file inode matches.
+ * Returns `{ lines, nextOffset, ino, size, mtimeMs, reset }` without loading untouched prefix bytes.
+ */
+function readIncrementalLines(filePath, prevIno = -1, prevOffset = 0, existingStat = null) {
+    let st = existingStat;
+    if (!st) {
+        try { st = fs.statSync(filePath); } catch (_) { return null; }
+    }
+    const canAppend = prevIno >= 0 && st.ino === prevIno && prevOffset >= 0 && st.size >= prevOffset;
+    const startOffset = canAppend ? prevOffset : 0;
+    const reset = !canAppend;
+    if (st.size === startOffset) {
+        return { lines: [], nextOffset: startOffset, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, reset };
+    }
+    const byteLen = st.size - startOffset;
+    const buf = Buffer.allocUnsafe(byteLen);
+    const fd = fs.openSync(filePath, 'r');
+    let bytesRead = 0;
+    try {
+        while (bytesRead < byteLen) {
+            const n = fs.readSync(fd, buf, bytesRead, byteLen - bytesRead, startOffset + bytesRead);
+            if (n <= 0) break;
+            bytesRead += n;
+        }
+    } finally {
+        fs.closeSync(fd);
+    }
+    const slice = bytesRead === byteLen ? buf : buf.subarray(0, bytesRead);
+    const lastNl = slice.lastIndexOf(0x0a);
+    let usableEnd = bytesRead;
+    if (lastNl < bytesRead - 1) {
+        const tailStr = slice.subarray(lastNl + 1).toString('utf8').trim();
+        if (tailStr) {
+            try {
+                JSON.parse(tailStr);
+            } catch (_) {
+                // Mid-write partial JSON line at EOF; keep offset at last newline until complete
+                usableEnd = lastNl >= 0 ? (lastNl + 1) : 0;
+            }
+        }
+    }
+    if (usableEnd === 0) {
+        return { lines: [], nextOffset: startOffset, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs, reset };
+    }
+    const text = slice.subarray(0, usableEnd).toString('utf8');
+    return {
+        lines: text.split('\n'),
+        nextOffset: startOffset + usableEnd,
+        ino: st.ino,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        reset,
+    };
+}
+
+function parseRouterTimingLine(ln) {
+    if (!ln || !ln.trim()) return null;
+    try {
+        const r = JSON.parse(ln);
+        const out = Number(r?.outputTokens || 0);
+        if (out <= 0) return null;
+        if (isLegacyBufferedAfterWaitRow(r)) {
+            const tot = Number(r?.totalMs || 0);
+            return {
+                ...r,
+                genMs: 0,
+                tokPerSec: 0,
+                e2eTokPerSec: tot >= 150 ? Math.round((out / (tot / 1000)) * 10) / 10 : 0,
+                rateQuality: 'buffered-after-wait',
+            };
+        }
+        const genMs = Number(r?.genMs || 0);
+        if (genMs >= 150 && (out / (genMs / 1000)) <= MAX_PLAUSIBLE_TPS) {
+            return r;
+        }
+    } catch (_) {}
+    return null;
+}
+
 function readRouterTimings(logsDir) {
     const tFile = path.join(logsDir, 'router_timings.jsonl');
     const items = [];
     try {
         if (!fs.existsSync(tFile)) return items;
         for (const ln of fs.readFileSync(tFile, 'utf8').split('\n')) {
-            if (!ln.trim()) continue;
-            try {
-                const r = JSON.parse(ln);
-                const out = Number(r?.outputTokens || 0);
-                if (out <= 0) continue;
-                if (isLegacyBufferedAfterWaitRow(r)) {
-                    const tot = Number(r?.totalMs || 0);
-                    items.push({
-                        ...r,
-                        genMs: 0,
-                        tokPerSec: 0,
-                        e2eTokPerSec: tot >= 150 ? Math.round((out / (tot / 1000)) * 10) / 10 : 0,
-                        rateQuality: 'buffered-after-wait',
-                    });
-                    continue;
-                }
-                const genMs = Number(r?.genMs || 0);
-                if (genMs >= 150 && (out / (genMs / 1000)) <= MAX_PLAUSIBLE_TPS) {
-                    items.push(r);
-                }
-            } catch (_) {}
+            const parsed = parseRouterTimingLine(ln);
+            if (parsed) items.push(parsed);
         }
     } catch (_) {}
     return items;
 }
 
-function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
-    const turns = [];
-    const visibleTurns = [];
-    let lastModel = 'unknown';
-    let lastTurnContext = 0;
-    let lastTurnCost = 0;
-    let totalInput = 0;
-    let totalCache = 0;
-    let totalOutput = 0;
-    let sessionCost = 0;
-    let cacheSavings = 0;
-    let title = '';
-    const cacheAnomalies = [];
-    const seen = new Set();
+function createTranscriptScanState() {
+    return {
+        ino: -1,
+        offset: 0,
+        mtimeMs: 0,
+        size: 0,
+        rtIno: -1,
+        rtOffset: 0,
+        rtMtime: 0,
+        rtSize: 0,
+        timings: [],
+        timingsByOut: new Map(),
+        usedTimingIdx: new Set(),
+        turns: [],
+        visibleTurns: [],
+        curVisibleTurn: null,
+        curUserStepIndex: null,
+        pendingLookahead: null,
+        lastModel: 'unknown',
+        lastTurnContext: 0,
+        lastTurnCost: 0,
+        totalInput: 0,
+        totalCache: 0,
+        totalOutput: 0,
+        sessionCost: 0,
+        cacheSavings: 0,
+        title: '',
+        cacheAnomalies: [],
+        seen: new Set(),
+        prevHit: null,
+        prevMs: 0,
+    };
+}
 
-    let lines;
-    try {
-        if (!fs.existsSync(tPath)) return null;
-        lines = fs.readFileSync(tPath, 'utf8').split('\n');
-    } catch (_) {
-        return null;
+function indexTimingItem(state, item) {
+    const idx = state.timings.length;
+    state.timings.push(item);
+    const keys = new Set([item.outputTokens]);
+    if (item.candidatesTokens > 0) keys.add(item.candidatesTokens);
+    for (const k of keys) {
+        let arr = state.timingsByOut.get(k);
+        if (!arr) {
+            arr = [];
+            state.timingsByOut.set(k, arr);
+        }
+        arr.push(idx);
     }
+}
 
-    const rawRows = [];
-    for (const line of lines) {
-        if (!line.trim()) continue;
-        try {
-            const row = JSON.parse(line);
-            rawRows.push({ row, line, tsMs: parseIsoMs(row.timestamp || row.created_at || row.createdAt || '') });
-        } catch (_) {}
+function matchTimingFromState(state, tsMs, out) {
+    const candidates = state.timingsByOut.get(out);
+    if (!candidates || !candidates.length) return null;
+    let bestIdx = -1;
+    let bestDiff = Infinity;
+    for (let j = 0; j < candidates.length; j++) {
+        const k = candidates[j];
+        if (state.usedTimingIdx.has(k)) continue;
+        const rt = state.timings[k];
+        const startTs = Number(rt.startedAt || 0);
+        const endTs = Number(rt.endedAt || rt.ts || 0);
+        let diff = Infinity;
+        if (tsMs > 0) {
+            if (endTs > 0) diff = Math.min(diff, Math.abs(endTs - tsMs));
+            if (startTs > 0) diff = Math.min(diff, Math.abs(startTs - tsMs));
+            if (startTs > 0 && endTs > 0 && tsMs >= startTs - 15000 && tsMs <= endTs + 180000) {
+                diff = Math.min(diff, Math.abs(endTs - tsMs));
+            }
+        }
+        if (diff <= 180000 && diff < bestDiff) {
+            bestIdx = k;
+            bestDiff = diff;
+        }
     }
+    if (bestIdx >= 0) {
+        state.usedTimingIdx.add(bestIdx);
+        return state.timings[bestIdx];
+    }
+    return null;
+}
 
-    const timings = readRouterTimings(path.dirname(tPath));
-    const usedTimingIdx = new Set();
+function finalizeVisibleTurnObj(vt) {
+    const pt = vt.totalInput + vt.totalCache;
+    const speed = (vt.timedOutput > 0 && vt.genMs >= 200)
+        ? Math.round((vt.timedOutput / (vt.genMs / 1000)) * 10) / 10
+        : 0;
+    const e2eMs = vt.e2eMs > vt.genMs ? vt.e2eMs : (vt.genMs + vt.ttftMs);
+    const e2eOut = vt.timedOutput > 0 ? vt.timedOutput : vt.outputTokens;
+    const e2eSpeed = (e2eOut > 0 && e2eMs >= 200)
+        ? Math.round((e2eOut / (e2eMs / 1000)) * 10) / 10
+        : speed;
+    const rq = (vt.bufferedAfterWait && vt.genMs === 0)
+        ? 'buffered-after-wait'
+        : classifyRateQuality({ genMs: vt.genMs, outputTokens: vt.outputTokens, tokPerSec: speed });
+    return {
+        stepIndex: vt.lastStepIndex,
+        userStepIndex: vt.userStepIndex,
+        model: displayModelName(vt.model),
+        rawModel: vt.model,
+        inputTokens: vt.lastInput,
+        cacheReadTokens: vt.lastCache,
+        outputTokens: vt.outputTokens,
+        cacheHitPct: pt > 0 ? Math.round((vt.totalCache / pt) * 1000) / 10 : 0,
+        costUsd: Math.round(vt.costUsd * 1e6) / 1e6,
+        genMs: vt.genMs,
+        ttftMs: vt.ttftMs,
+        e2eMs,
+        toolWaitMs: vt.toolWaitMs,
+        durationMs: vt.genMs,
+        tokPerSec: speed,
+        e2eTokPerSec: e2eSpeed,
+        rateQuality: rq,
+        anomaly: vt.anomaly,
+    };
+}
 
-    const matchRouterTiming = (tsMs, out) => {
-        if (!timings.length) return null;
-        let bestIdx = -1;
-        let bestDiff = Infinity;
-        for (let k = 0; k < timings.length; k++) {
-            if (usedTimingIdx.has(k)) continue;
-            const rt = timings[k];
-            const outMatches = rt.outputTokens === out || (rt.candidatesTokens > 0 && rt.candidatesTokens === out);
-            if (!outMatches) continue;
-            const startTs = Number(rt.startedAt || 0);
-            const endTs = Number(rt.endedAt || rt.ts || 0);
-            let diff = Infinity;
-            if (tsMs > 0) {
-                if (endTs > 0) diff = Math.min(diff, Math.abs(endTs - tsMs));
-                if (startTs > 0) diff = Math.min(diff, Math.abs(startTs - tsMs));
-                if (startTs > 0 && endTs > 0 && tsMs >= startTs - 15000 && tsMs <= endTs + 180000) {
-                    diff = Math.min(diff, Math.abs(endTs - tsMs));
+function applyPendingLookahead(state, closingTsMs = 0) {
+    const p = state.pendingLookahead;
+    if (!p) return;
+    if (closingTsMs > 0 && p.firstToolTs > 0 && closingTsMs > p.firstToolTs) {
+        p.maxToolEndTs = Math.max(p.maxToolEndTs, closingTsMs);
+    }
+    if (p.firstToolTs > p.tsMs && (p.firstToolTs - p.tsMs) <= 180000) {
+        const genMs = Math.max(500, p.firstToolTs - p.tsMs);
+        const toolWaitMs = p.maxToolEndTs > p.firstToolTs ? (p.maxToolEndTs - p.firstToolTs) : 0;
+        const turn = state.turns[p.turnIdx];
+        if (turn && turn.genMs <= 0) {
+            const out = turn.outputTokens;
+            const ttftMs = turn.ttftMs || 0;
+            const stepE2eMs = turn.e2eMs > genMs ? turn.e2eMs : (genMs + ttftMs);
+            const tokPerSec = (genMs >= 200 && out > 0) ? Math.round((out / (genMs / 1000)) * 10) / 10 : 0;
+            const e2eTokPerSec = (stepE2eMs >= 200 && out > 0) ? Math.round((out / (stepE2eMs / 1000)) * 10) / 10 : tokPerSec;
+            turn.genMs = genMs;
+            turn.durationMs = genMs;
+            turn.e2eMs = stepE2eMs;
+            turn.toolWaitMs = toolWaitMs;
+            turn.tokPerSec = tokPerSec;
+            turn.e2eTokPerSec = e2eTokPerSec;
+            turn.rateQuality = classifyRateQuality({ genMs, outputTokens: out, tokPerSec });
+            const vt = p.vtRef;
+            if (vt && !p.vtApplied) {
+                p.vtApplied = true;
+                if (genMs >= 200) {
+                    vt.genMs += genMs;
+                    vt.e2eMs += stepE2eMs;
+                    vt.timedOutput += out;
                 }
-            }
-            if (diff <= 180000 && diff < bestDiff) {
-                bestIdx = k;
-                bestDiff = diff;
+                vt.toolWaitMs += toolWaitMs;
             }
         }
-        if (bestIdx >= 0) {
-            usedTimingIdx.add(bestIdx);
-            return timings[bestIdx];
-        }
-        return null;
+    }
+    state.pendingLookahead = null;
+}
+
+function ingestTranscriptLines(state, lines, pricing) {
+    const flushVisible = () => {
+        if (!state.curVisibleTurn || !state.curVisibleTurn.steps) return;
+        state.visibleTurns.push(finalizeVisibleTurnObj(state.curVisibleTurn));
+        state.curVisibleTurn = null;
     };
 
-    let prevHit = null;
-    let prevMs = 0;
-    let curVisibleTurn = null;
-    let curUserStepIndex = null;
-
-    const flushVisibleTurn = () => {
-        if (!curVisibleTurn || !curVisibleTurn.steps) return;
-        const vt = curVisibleTurn;
-        const pt = vt.totalInput + vt.totalCache;
-        const speed = (vt.timedOutput > 0 && vt.genMs >= 200)
-            ? Math.round((vt.timedOutput / (vt.genMs / 1000)) * 10) / 10
-            : 0;
-        const e2eMs = vt.e2eMs > vt.genMs ? vt.e2eMs : (vt.genMs + vt.ttftMs);
-        const e2eOut = vt.timedOutput > 0 ? vt.timedOutput : vt.outputTokens;
-        const e2eSpeed = (e2eOut > 0 && e2eMs >= 200)
-            ? Math.round((e2eOut / (e2eMs / 1000)) * 10) / 10
-            : speed;
-        const rq = (vt.bufferedAfterWait && vt.genMs === 0)
-            ? 'buffered-after-wait'
-            : classifyRateQuality({ genMs: vt.genMs, outputTokens: vt.outputTokens, tokPerSec: speed });
-        visibleTurns.push({
-            stepIndex: vt.lastStepIndex,
-            userStepIndex: vt.userStepIndex,
-            model: displayModelName(vt.model),
-            rawModel: vt.model,
-            inputTokens: vt.lastInput,
-            cacheReadTokens: vt.lastCache,
-            outputTokens: vt.outputTokens,
-            cacheHitPct: pt > 0 ? Math.round((vt.totalCache / pt) * 1000) / 10 : 0,
-            costUsd: Math.round(vt.costUsd * 1e6) / 1e6,
-            genMs: vt.genMs,
-            ttftMs: vt.ttftMs,
-            e2eMs,
-            toolWaitMs: vt.toolWaitMs,
-            durationMs: vt.genMs,
-            tokPerSec: speed,
-            e2eTokPerSec: e2eSpeed,
-            rateQuality: rq,
-            anomaly: vt.anomaly,
-        });
-        curVisibleTurn = null;
-    };
-
-    for (let i = 0; i < rawRows.length; i++) {
-        const { row, line, tsMs } = rawRows[i];
-        if (typeof row.model === 'string' && row.model.trim()) lastModel = resolvePlaceholderModel(row.model.trim());
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line || line.length < 4 || !line.trim()) continue;
+        let row;
+        try { row = JSON.parse(line); } catch (_) { continue; }
+        const tsMs = parseIsoMs(row.timestamp || row.created_at || row.createdAt || '');
+        if (typeof row.model === 'string' && row.model.trim()) state.lastModel = resolvePlaceholderModel(row.model.trim());
         const role = String(row.role || '').toLowerCase();
         const rowType = String(row.type || '').toLowerCase();
         const isUser = rowType === 'user_input' || role === 'user' || role === 'user_input' || Boolean(row.user_input);
 
         if (isUser) {
-            flushVisibleTurn();
-            curUserStepIndex = row.step_index != null ? Number(row.step_index) : null;
-            if (!title) {
+            applyPendingLookahead(state, tsMs);
+            flushVisible();
+            state.curUserStepIndex = row.step_index != null ? Number(row.step_index) : null;
+            if (!state.title) {
                 const rawTxt = String(row.user_input || row.text || row.content || '').trim();
                 const cleaned = cleanTranscriptTitle(rawTxt);
-                if (cleaned) title = cleaned;
+                if (cleaned) state.title = cleaned;
             }
             continue;
         }
 
-        // Exclude internal compaction CHECKPOINTs / system banners from visible assistant turns and cache-drop alerts
-        if (rowType && rowType !== 'planner_response' && role !== 'assistant' && role !== 'model') continue;
+        const isAssistantRow = !rowType || rowType === 'planner_response' || role === 'assistant' || role === 'model';
+        const hasTok = isAssistantRow && (('input_tokens' in row) || ('cache_read_tokens' in row) || ('output_tokens' in row));
 
-        const hasTok = ('input_tokens' in row) || ('cache_read_tokens' in row) || ('output_tokens' in row);
-        if (!hasTok) continue;
+        if (!hasTok) {
+            if (state.pendingLookahead && tsMs > 0) {
+                const p = state.pendingLookahead;
+                if (!p.firstToolTs) p.firstToolTs = tsMs;
+                const doneTs = parseToolCompletedMs(row) || tsMs;
+                if (doneTs > p.maxToolEndTs) p.maxToolEndTs = doneTs;
+            }
+            continue;
+        }
+
         const stepKey = row.step_index != null ? row.step_index : line;
-        if (seen.has(stepKey)) continue;
-        seen.add(stepKey);
+        if (state.seen.has(stepKey)) continue;
+        state.seen.add(stepKey);
+
+        applyPendingLookahead(state, tsMs);
 
         const inp = Math.max(0, Number(row.input_tokens || 0));
         const cr = Math.max(0, Number(row.cache_read_tokens || 0));
         const out = Math.max(0, Number(row.output_tokens || 0));
         if (inp === 0 && cr === 0 && out === 0) continue;
 
-        const rate = resolveModelRate(lastModel, pricing);
+        const rate = resolveModelRate(state.lastModel, pricing);
         const turnCost = ((inp * rate.input) + (cr * (rate.cache_read ?? rate.input)) + (out * rate.output)) / 1e6;
         const savings = Math.max(0, (cr * Math.max(0, rate.input - (rate.cache_read ?? rate.input))) / 1e6);
         const promptTot = inp + cr;
         const hitPct = promptTot > 0 ? Math.round((cr / promptTot) * 1000) / 10 : 0;
 
-        // Pure LLM generation time excluding tool/command execution wait
         let genMs = Number(row.gen_ms || row.duration_ms || row.latency_ms || 0) || 0;
         let ttftMs = Number(row.ttft_ms || 0) || 0;
         let e2eMs = Number(row.e2e_ms || 0) || 0;
-        let toolWaitMs = 0;
-        const rtMatch = matchRouterTiming(tsMs, out);
+        const toolWaitMs = 0;
+        const rtMatch = matchTimingFromState(state, tsMs, out);
         let rtQualityOverride = null;
         if (rtMatch) {
             genMs = Number(rtMatch.genMs || 0);
             ttftMs = Number(rtMatch.ttftMs || 0) || 0;
             e2eMs = Number(rtMatch.totalMs || 0) || (ttftMs + genMs);
             if (rtMatch.rateQuality === 'buffered-after-wait') rtQualityOverride = 'buffered-after-wait';
-        } else if (genMs <= 0 && tsMs > 0) {
-            // Look ahead for tool/generic steps before next PLANNER_RESPONSE or USER_INPUT
-            let firstToolTs = 0;
-            let maxToolEndTs = 0;
-            for (let j = i + 1; j < rawRows.length; j++) {
-                const nxt = rawRows[j];
-                const nRole = String(nxt.row.role || nxt.row.type || '').toLowerCase();
-                const nHasTok = ('input_tokens' in nxt.row) || ('output_tokens' in nxt.row);
-                if (nRole === 'user' || nRole === 'user_input' || nxt.row.user_input || nHasTok) {
-                    if (firstToolTs > 0 && nxt.tsMs > firstToolTs) {
-                        maxToolEndTs = Math.max(maxToolEndTs, nxt.tsMs);
-                    }
-                    break;
-                }
-                if (nxt.tsMs > 0) {
-                    if (!firstToolTs) firstToolTs = nxt.tsMs;
-                    const doneTs = parseToolCompletedMs(nxt.row) || nxt.tsMs;
-                    if (doneTs > maxToolEndTs) maxToolEndTs = doneTs;
-                }
-            }
-            if (firstToolTs > tsMs && firstToolTs - tsMs <= 180000) {
-                genMs = Math.max(500, firstToolTs - tsMs);
-                if (maxToolEndTs > firstToolTs) toolWaitMs = maxToolEndTs - firstToolTs;
-            }
         }
         const tokPerSec = (genMs >= 200 && out > 0) ? Math.round((out / (genMs / 1000)) * 10) / 10 : 0;
         const stepE2eMs = e2eMs > genMs ? e2eMs : (genMs + ttftMs);
@@ -747,31 +868,31 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
         const rateQuality = rtQualityOverride || classifyRateQuality({ genMs, outputTokens: out, tokPerSec });
 
         let anomaly = false;
-        if (prevHit !== null && prevHit >= 50 && hitPct < prevHit - 25 && tsMs > 0 && prevMs > 0 && (tsMs - prevMs) <= 300000) {
+        if (state.prevHit !== null && state.prevHit >= 50 && hitPct < state.prevHit - 25 && tsMs > 0 && state.prevMs > 0 && (tsMs - state.prevMs) <= 300000) {
             anomaly = true;
-            cacheAnomalies.push({
-                stepIndex: row.step_index ?? turns.length,
-                prevHitPct: prevHit,
+            state.cacheAnomalies.push({
+                stepIndex: row.step_index ?? state.turns.length,
+                prevHitPct: state.prevHit,
                 hitPct,
-                dropPct: Math.round((prevHit - hitPct) * 10) / 10,
+                dropPct: Math.round((state.prevHit - hitPct) * 10) / 10,
                 timestamp: row.timestamp || row.created_at || null,
             });
         }
-        prevHit = hitPct;
-        if (tsMs > 0) prevMs = tsMs;
+        state.prevHit = hitPct;
+        if (tsMs > 0) state.prevMs = tsMs;
 
-        totalInput += inp;
-        totalCache += cr;
-        totalOutput += out;
-        sessionCost += turnCost;
-        cacheSavings += savings;
-        lastTurnContext = promptTot;
-        lastTurnCost = turnCost;
+        state.totalInput += inp;
+        state.totalCache += cr;
+        state.totalOutput += out;
+        state.sessionCost += turnCost;
+        state.cacheSavings += savings;
+        state.lastTurnContext = promptTot;
+        state.lastTurnCost = turnCost;
 
-        turns.push({
-            stepIndex: row.step_index ?? turns.length,
-            model: displayModelName(lastModel),
-            rawModel: lastModel,
+        const turnObj = {
+            stepIndex: row.step_index ?? state.turns.length,
+            model: displayModelName(state.lastModel),
+            rawModel: state.lastModel,
             inputTokens: inp,
             cacheReadTokens: cr,
             outputTokens: out,
@@ -788,89 +909,189 @@ function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
             timestamp: row.timestamp || row.created_at || null,
             tsMs,
             anomaly,
-        });
+        };
+        state.turns.push(turnObj);
 
-        if (!curVisibleTurn) {
-            curVisibleTurn = {
-                steps: 0, lastStepIndex: 0, userStepIndex: curUserStepIndex, model: lastModel,
+        if (!state.curVisibleTurn) {
+            state.curVisibleTurn = {
+                steps: 0, lastStepIndex: 0, userStepIndex: state.curUserStepIndex, model: state.lastModel,
                 lastInput: 0, lastCache: 0, totalInput: 0, totalCache: 0, outputTokens: 0,
                 costUsd: 0, genMs: 0, ttftMs: 0, e2eMs: 0, timedOutput: 0, toolWaitMs: 0,
                 anomaly: false, bufferedAfterWait: false,
             };
         }
-        curVisibleTurn.steps += 1;
-        curVisibleTurn.lastStepIndex = row.step_index ?? turns.length;
-        curVisibleTurn.model = lastModel;
-        curVisibleTurn.lastInput = inp;
-        curVisibleTurn.lastCache = cr;
-        curVisibleTurn.totalInput += inp;
-        curVisibleTurn.totalCache += cr;
-        curVisibleTurn.outputTokens += out;
-        curVisibleTurn.costUsd += turnCost;
+        const vt = state.curVisibleTurn;
+        vt.steps += 1;
+        vt.lastStepIndex = row.step_index ?? state.turns.length;
+        vt.model = state.lastModel;
+        vt.lastInput = inp;
+        vt.lastCache = cr;
+        vt.totalInput += inp;
+        vt.totalCache += cr;
+        vt.outputTokens += out;
+        vt.costUsd += turnCost;
         if (genMs >= 200) {
-            curVisibleTurn.genMs += genMs;
-            curVisibleTurn.e2eMs += stepE2eMs;
-            if (ttftMs > 0) curVisibleTurn.ttftMs = ttftMs;
-            curVisibleTurn.timedOutput += out;
+            vt.genMs += genMs;
+            vt.e2eMs += stepE2eMs;
+            if (ttftMs > 0) vt.ttftMs = ttftMs;
+            vt.timedOutput += out;
         } else if (rateQuality === 'buffered-after-wait') {
-            curVisibleTurn.bufferedAfterWait = true;
-            curVisibleTurn.e2eMs += stepE2eMs;
-            if (ttftMs > 0) curVisibleTurn.ttftMs = ttftMs;
+            vt.bufferedAfterWait = true;
+            vt.e2eMs += stepE2eMs;
+            if (ttftMs > 0) vt.ttftMs = ttftMs;
         }
-        curVisibleTurn.toolWaitMs += toolWaitMs;
-        if (anomaly) curVisibleTurn.anomaly = true;
-    }
-    flushVisibleTurn();
+        if (anomaly) vt.anomaly = true;
 
-    const rate = resolveModelRate(lastModel, pricing);
+        if (!rtMatch && genMs <= 0 && tsMs > 0) {
+            state.pendingLookahead = {
+                turnIdx: state.turns.length - 1,
+                vtRef: vt,
+                vtApplied: false,
+                tsMs,
+                firstToolTs: 0,
+                maxToolEndTs: 0,
+            };
+        }
+    }
+}
+
+function buildSummaryFromState(state, pricing, contextOverride = 0) {
+    if (state.pendingLookahead && state.pendingLookahead.firstToolTs > 0) {
+        applyPendingLookahead(state, 0);
+    }
+    const visibleTurns = state.curVisibleTurn && state.curVisibleTurn.steps
+        ? [...state.visibleTurns, finalizeVisibleTurnObj(state.curVisibleTurn)]
+        : [...state.visibleTurns];
+    const rate = resolveModelRate(state.lastModel, pricing);
     const contextLimit = contextOverride > 0 ? contextOverride : (rate.context_limit || 1048576);
-    const totalPrompt = totalInput + totalCache;
-    const rateMetrics = computeSessionRateMetrics(turns);
+    const totalPrompt = state.totalInput + state.totalCache;
+    const rateMetrics = computeSessionRateMetrics(state.turns);
 
     return {
-        title,
-        lastModel: lastModel !== 'unknown' ? lastModel : null,
-        displayModel: lastModel !== 'unknown' ? displayModelName(lastModel) : null,
+        title: state.title,
+        lastModel: state.lastModel !== 'unknown' ? state.lastModel : null,
+        displayModel: state.lastModel !== 'unknown' ? displayModelName(state.lastModel) : null,
         contextLimit,
-        lastTurnContext,
-        lastTurnCost,
-        totalInput,
-        totalCache,
-        totalOutput,
-        sessionCost,
-        cacheSavings,
-        cacheHitPct: totalPrompt > 0 ? Math.round((totalCache / totalPrompt) * 1000) / 10 : 0,
+        lastTurnContext: state.lastTurnContext,
+        lastTurnCost: state.lastTurnCost,
+        totalInput: state.totalInput,
+        totalCache: state.totalCache,
+        totalOutput: state.totalOutput,
+        sessionCost: state.sessionCost,
+        cacheSavings: state.cacheSavings,
+        cacheHitPct: totalPrompt > 0 ? Math.round((state.totalCache / totalPrompt) * 1000) / 10 : 0,
         decodeTokPerSec: rateMetrics.decodeTokPerSec,
         e2eTokPerSec: rateMetrics.e2eTokPerSec,
         ttftMedianMs: rateMetrics.ttftMedianMs,
         quarantinedCount: rateMetrics.quarantinedCount,
-        turns,
+        turns: state.turns,
         visibleTurns,
-        cacheAnomalies,
-        lastTsMs: turns.length ? turns[turns.length - 1].tsMs : parseIsoMs(null),
+        cacheAnomalies: state.cacheAnomalies,
+        lastTsMs: state.turns.length ? state.turns[state.turns.length - 1].tsMs : parseIsoMs(null),
     };
+}
+
+function scanTranscriptSummary(tPath, pricing, contextOverride = 0) {
+    let lines;
+    try {
+        if (!fs.existsSync(tPath)) return null;
+        lines = fs.readFileSync(tPath, 'utf8').split('\n');
+    } catch (_) {
+        return null;
+    }
+    const state = createTranscriptScanState();
+    for (const item of readRouterTimings(path.dirname(tPath))) {
+        indexTimingItem(state, item);
+    }
+    ingestTranscriptLines(state, lines, pricing);
+    return buildSummaryFromState(state, pricing, contextOverride);
 }
 
 function scanTranscriptSummaryCached(tPath, pricing, contextOverride = 0) {
     let st;
     try { st = fs.statSync(tPath); } catch (_) { return null; }
-    let rtMtime = 0, rtSize = 0;
-    try {
-        const rtSt = fs.statSync(path.join(path.dirname(tPath), 'router_timings.jsonl'));
-        rtMtime = rtSt.mtimeMs;
-        rtSize = rtSt.size;
-    } catch (_) {}
+    const rtPath = path.join(path.dirname(tPath), 'router_timings.jsonl');
+    let rtSt = null;
+    try { rtSt = fs.statSync(rtPath); } catch (_) {}
+    const rtMtime = rtSt ? rtSt.mtimeMs : 0;
+    const rtSize = rtSt ? rtSt.size : 0;
     const pricingKey = pricing?.fetchedAt || 0;
     const hit = _activeScanCache.get(tPath);
-    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.rtMtime === rtMtime && hit.rtSize === rtSize && hit.pricingKey === pricingKey && hit.contextOverride === contextOverride) {
+
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.ino === st.ino && hit.rtMtime === rtMtime && hit.rtSize === rtSize && hit.pricingKey === pricingKey && hit.contextOverride === contextOverride) {
         return hit.summary;
     }
-    const summary = scanTranscriptSummary(tPath, pricing, contextOverride);
+
+    const canResume = Boolean(
+        hit &&
+        hit.state &&
+        hit.pricingKey === pricingKey &&
+        st.ino === hit.state.ino &&
+        st.size >= hit.state.offset &&
+        (!rtSt || (rtSt.ino === hit.state.rtIno && rtSt.size >= hit.state.rtOffset))
+    );
+
+    if (canResume) {
+        const state = hit.state;
+        let changed = false;
+        if (rtSt && (rtSt.size > state.rtOffset || rtSt.mtimeMs !== state.rtMtime)) {
+            const rtDelta = readIncrementalLines(rtPath, state.rtIno, state.rtOffset, rtSt);
+            if (rtDelta && !rtDelta.reset) {
+                for (const ln of rtDelta.lines) {
+                    const parsed = parseRouterTimingLine(ln);
+                    if (parsed) indexTimingItem(state, parsed);
+                }
+                state.rtOffset = rtDelta.nextOffset;
+                state.rtMtime = rtDelta.mtimeMs;
+                state.rtSize = rtDelta.size;
+                changed = true;
+            }
+        }
+        const txDelta = readIncrementalLines(tPath, state.ino, state.offset, st);
+        if (txDelta && !txDelta.reset) {
+            if (txDelta.lines.length) {
+                ingestTranscriptLines(state, txDelta.lines, pricing);
+                changed = true;
+            }
+            state.offset = txDelta.nextOffset;
+            state.mtimeMs = st.mtimeMs;
+            state.size = st.size;
+            if (changed || hit.contextOverride !== contextOverride) {
+                const summary = buildSummaryFromState(state, pricing, contextOverride);
+                _activeScanCache.set(tPath, { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, rtMtime, rtSize, pricingKey, contextOverride, state, summary });
+                return summary;
+            }
+            return hit.summary;
+        }
+    }
+
+    const state = createTranscriptScanState();
+    state.ino = st.ino;
+    state.mtimeMs = st.mtimeMs;
+    state.size = st.size;
+    if (rtSt) {
+        const rtInit = readIncrementalLines(rtPath, -1, 0, rtSt);
+        if (rtInit) {
+            for (const ln of rtInit.lines) {
+                const parsed = parseRouterTimingLine(ln);
+                if (parsed) indexTimingItem(state, parsed);
+            }
+            state.rtIno = rtInit.ino;
+            state.rtOffset = rtInit.nextOffset;
+            state.rtMtime = rtInit.mtimeMs;
+            state.rtSize = rtInit.size;
+        }
+    }
+    const txInit = readIncrementalLines(tPath, -1, 0, st);
+    if (!txInit) return null;
+    ingestTranscriptLines(state, txInit.lines, pricing);
+    state.offset = txInit.nextOffset;
+    const summary = buildSummaryFromState(state, pricing, contextOverride);
     if (_activeScanCache.size >= 64) {
         const firstKey = _activeScanCache.keys().next().value;
         _activeScanCache.delete(firstKey);
     }
-    _activeScanCache.set(tPath, { mtimeMs: st.mtimeMs, size: st.size, rtMtime, rtSize, pricingKey, contextOverride, summary });
+    _activeScanCache.set(tPath, { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino, rtMtime, rtSize, pricingKey, contextOverride, state, summary });
     return summary;
 }
 
@@ -886,70 +1107,84 @@ function readSubagentIdsForCascade(brainDir, cid) {
     return ids;
 }
 
-function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
-    let rawText;
+function scanTranscriptForDashboardCached(tPath, pricing, fallbackMs = 0, st = null) {
+    const pricingKey = pricing?.fetchedAt || 0;
+    let fileStat = st;
+    if (!fileStat) {
+        try { fileStat = fs.statSync(tPath); } catch (_) { return null; }
+    }
+    const prev = _dashIncrementalCache.get(tPath);
+    if (prev && prev.pricingKey === pricingKey && prev.ino === fileStat.ino && prev.mtimeMs === fileStat.mtimeMs && prev.size === fileStat.size) {
+        return prev.result;
+    }
+    const resume = Boolean(prev && prev.pricingKey === pricingKey && prev.ino === fileStat.ino && fileStat.size >= prev.offset);
+    let delta;
     try {
-        if (!fs.existsSync(tPath)) return null;
-        rawText = fs.readFileSync(tPath, 'utf8');
+        delta = readIncrementalLines(tPath, resume ? prev.ino : -1, resume ? prev.offset : 0, fileStat);
     } catch (_) {
         return null;
     }
-    const bucketMap = new Map();
-    const rateCache = new Map();
-    const cacheAnomalies = [];
-    const seen = new Set();
-    const toolsCount = {};
-    const skillsCount = {};
-    const projectsCount = {};
-    let lastModel = 'unknown';
-    let title = '';
-    let prevHit = null;
-    let prevMs = 0;
-    let totalTurns = 0;
-    const fallbackDay = fallbackMs > 0 ? new Date(fallbackMs).toISOString().slice(0, 10) : '';
+    if (!delta) return null;
 
+    const state = (resume && !delta.reset) ? prev : {
+        ino: fileStat.ino,
+        offset: 0,
+        mtimeMs: 0,
+        size: 0,
+        pricingKey,
+        bucketMap: new Map(),
+        rateCache: new Map(),
+        cacheAnomalies: [],
+        seen: new Set(),
+        toolsCount: {},
+        skillsCount: {},
+        projectsCount: {},
+        lastModel: 'unknown',
+        title: '',
+        prevHit: null,
+        prevMs: 0,
+        totalTurns: 0,
+        result: null,
+    };
+
+    const fallbackDay = fallbackMs > 0 ? new Date(fallbackMs).toISOString().slice(0, 10) : '';
     const getRate = (m) => {
-        let r = rateCache.get(m);
+        let r = state.rateCache.get(m);
         if (!r) {
             r = resolveModelRate(m, pricing);
-            rateCache.set(m, r);
+            state.rateCache.set(m, r);
         }
         return r;
     };
 
-    let pos = 0;
-    const len = rawText.length;
-    while (pos < len) {
-        let nl = rawText.indexOf('\n', pos);
-        if (nl === -1) nl = len;
-        const line = rawText.slice(pos, nl);
-        pos = nl + 1;
-        if (line.length < 4) continue;
+    for (let i = 0; i < delta.lines.length; i++) {
+        const line = delta.lines[i];
+        if (!line || line.length < 4) continue;
 
         const maybeTok = line.includes('"input_tokens"') || line.includes('"output_tokens"') || line.includes('"cache_read_tokens"');
-        const maybeUser = !title && (line.includes('"USER_INPUT"') || line.includes('"user_input"') || line.includes('"user"'));
+        const maybeUser = !state.title && (line.includes('"USER_INPUT"') || line.includes('"user_input"') || line.includes('"user"'));
         const maybeTool = line.includes('"tool_calls"') || line.includes('"VIEW_FILE"') || line.includes('"CODE_ACTION"') || line.includes('"RUN_COMMAND"');
         if (!maybeTok && !maybeUser && !maybeTool) continue;
 
         let row;
         try { row = JSON.parse(line); } catch (_) { continue; }
-        if (typeof row.model === 'string' && row.model.trim()) lastModel = resolvePlaceholderModel(row.model.trim());
+        if (typeof row.model === 'string' && row.model.trim()) state.lastModel = resolvePlaceholderModel(row.model.trim());
         const role = String(row.role || '').toLowerCase();
         const rowType = String(row.type || '').toLowerCase();
 
         if (maybeTool) {
             const art = extractRowArtifacts(row);
-            for (const t of art.tools) toolsCount[t] = (toolsCount[t] || 0) + 1;
-            for (const sk of art.skills) skillsCount[sk] = (skillsCount[sk] || 0) + 1;
-            for (const pr of art.projects) projectsCount[pr] = (projectsCount[pr] || 0) + 1;
+            for (const t of art.tools) state.toolsCount[t] = (state.toolsCount[t] || 0) + 1;
+            for (const sk of art.skills) state.skillsCount[sk] = (state.skillsCount[sk] || 0) + 1;
+            for (const pr of art.projects) state.projectsCount[pr] = (state.projectsCount[pr] || 0) + 1;
         }
 
         const isUser = rowType === 'user_input' || role === 'user' || role === 'user_input' || Boolean(row.user_input);
         if (isUser) {
-            if (!title) {
+            if (!state.title) {
                 const rawTxt = String(row.user_input || row.text || row.content || '').trim();
                 const cleaned = cleanTranscriptTitle(rawTxt);
-                if (cleaned) title = cleaned;
+                if (cleaned) state.title = cleaned;
             }
             continue;
         }
@@ -957,15 +1192,15 @@ function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
         const hasTok = ('input_tokens' in row) || ('cache_read_tokens' in row) || ('output_tokens' in row);
         if (!hasTok) continue;
         const stepKey = row.step_index != null ? row.step_index : line;
-        if (seen.has(stepKey)) continue;
-        seen.add(stepKey);
+        if (state.seen.has(stepKey)) continue;
+        state.seen.add(stepKey);
 
         const inp = Math.max(0, Number(row.input_tokens || 0));
         const cr = Math.max(0, Number(row.cache_read_tokens || 0));
         const out = Math.max(0, Number(row.output_tokens || 0));
         if (inp === 0 && cr === 0 && out === 0) continue;
 
-        const rate = getRate(lastModel);
+        const rate = getRate(state.lastModel);
         const turnCost = ((inp * rate.input) + (cr * (rate.cache_read ?? rate.input)) + (out * rate.output)) / 1e6;
         const turnSave = Math.max(0, (cr * Math.max(0, rate.input - (rate.cache_read ?? rate.input))) / 1e6);
         const promptTot = inp + cr;
@@ -973,26 +1208,26 @@ function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
         const tsMs = parseIsoMs(row.timestamp || row.created_at || row.createdAt || '');
 
         let anomaly = false;
-        if (prevHit !== null && prevHit >= 50 && hitPct < prevHit - 25 && tsMs > 0 && prevMs > 0 && (tsMs - prevMs) <= 300000) {
+        if (state.prevHit !== null && state.prevHit >= 50 && hitPct < state.prevHit - 25 && tsMs > 0 && state.prevMs > 0 && (tsMs - state.prevMs) <= 300000) {
             anomaly = true;
-            cacheAnomalies.push({
-                stepIndex: row.step_index ?? totalTurns,
-                prevHitPct: prevHit,
+            state.cacheAnomalies.push({
+                stepIndex: row.step_index ?? state.totalTurns,
+                prevHitPct: state.prevHit,
                 hitPct,
-                dropPct: Math.round((prevHit - hitPct) * 10) / 10,
+                dropPct: Math.round((state.prevHit - hitPct) * 10) / 10,
                 timestamp: row.timestamp || row.created_at || null,
             });
         }
-        prevHit = hitPct;
-        if (tsMs > 0) prevMs = tsMs;
-        totalTurns += 1;
+        state.prevHit = hitPct;
+        if (tsMs > 0) state.prevMs = tsMs;
+        state.totalTurns += 1;
 
         const day = tsMs > 0 ? new Date(tsMs).toISOString().slice(0, 10) : fallbackDay;
-        const bKey = `${day}|${lastModel}`;
-        let b = bucketMap.get(bKey);
+        const bKey = `${day}|${state.lastModel}`;
+        let b = state.bucketMap.get(bKey);
         if (!b) {
-            b = { day, maxTsMs: tsMs, model: lastModel, turns: 0, inp: 0, cache: 0, out: 0, cost: 0, save: 0, anom: 0 };
-            bucketMap.set(bKey, b);
+            b = { day, maxTsMs: tsMs, model: state.lastModel, turns: 0, inp: 0, cache: 0, out: 0, cost: 0, save: 0, anom: 0 };
+            state.bucketMap.set(bKey, b);
         }
         if (tsMs > b.maxTsMs) b.maxTsMs = tsMs;
         b.turns += 1;
@@ -1020,7 +1255,7 @@ function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
     }
 
     const buckets = [];
-    for (const b of bucketMap.values()) {
+    for (const b of state.bucketMap.values()) {
         buckets.push({
             day: b.day,
             maxTsMs: b.maxTsMs,
@@ -1034,17 +1269,29 @@ function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
             anom: b.anom,
         });
     }
-    return {
-        title,
-        lastModel: lastModel !== 'unknown' ? lastModel : 'unknown',
-        totalTurns,
+    state.offset = delta.nextOffset;
+    state.mtimeMs = fileStat.mtimeMs;
+    state.size = fileStat.size;
+    state.result = {
+        title: state.title,
+        lastModel: state.lastModel !== 'unknown' ? state.lastModel : 'unknown',
+        totalTurns: state.totalTurns,
         buckets,
-        cacheAnomalies: cacheAnomalies.slice(-20),
-        tools: toolsCount,
-        skills: skillsCount,
-        projects: projectsCount,
+        cacheAnomalies: state.cacheAnomalies.slice(-20),
+        tools: state.toolsCount,
+        skills: state.skillsCount,
+        projects: state.projectsCount,
         perf: { timedOut, decodeMs, e2eMs, ttfts: ttfts.slice(-30) },
     };
+    if (_dashIncrementalCache.size >= 128) {
+        _dashIncrementalCache.delete(_dashIncrementalCache.keys().next().value);
+    }
+    _dashIncrementalCache.set(tPath, state);
+    return state.result;
+}
+
+function scanTranscriptForDashboard(tPath, pricing, fallbackMs = 0) {
+    return scanTranscriptForDashboardCached(tPath, pricing, fallbackMs);
 }
 
 function readSubagentStats(brainDir, cascadeId, pricing, bindingsMap) {
@@ -1230,7 +1477,7 @@ function scanAllSessionsCached() {
     const brainDir = path.join(getHome(), '.gemini', 'antigravity', 'brain');
     let curDirMtime = 0;
     try { curDirMtime = fs.statSync(brainDir).mtimeMs; } catch (_) {}
-    if (_cachedSessionList && (now - _dirScanAt < 3000) && curDirMtime === _brainDirMtimeMs) {
+    if (_cachedSessionList && (now - _dirScanAt < 10000) && curDirMtime === _brainDirMtimeMs) {
         return _cachedSessionList;
     }
     const pricing = readCachedPrices();
@@ -1251,7 +1498,7 @@ function scanAllSessionsCached() {
 
             let entry = _sessionIndex.get(cid);
             if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
-                const scanned = scanTranscriptForDashboard(tPath, pricing, st.mtimeMs);
+                const scanned = scanTranscriptForDashboardCached(tPath, pricing, st.mtimeMs, st);
                 const subCids = readSubagentIdsForCascade(brainDir, cid);
                 entry = {
                     mtimeMs: st.mtimeMs,
@@ -1301,7 +1548,7 @@ function computeQuotaPace() {
     const out = [];
     let accounts = [];
     try {
-        const mar = require('../multi_account_router.js');
+        const mar = requireParentCompat('multi_account_router');
         if (typeof mar?.loadAllAccountsWithQuotasSync === 'function') {
             accounts = mar.loadAllAccountsWithQuotasSync() || [];
         }
@@ -1708,4 +1955,7 @@ module.exports = {
     getSessionAudit,
     searchAllTranscripts,
     loadConversationTitlesMap,
+    scanTranscriptSummary,
+    scanTranscriptSummaryCached,
+    scanTranscriptForDashboard,
 };

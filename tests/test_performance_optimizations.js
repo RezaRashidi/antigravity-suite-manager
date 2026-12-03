@@ -1,0 +1,198 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+test('usage_live incremental transcript scanning matches full scan across appends, incomplete EOF lines, router_timings, and truncation', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_perf_usage_'));
+    try {
+        const usageLive = require('../bin/lib/patch/router/usage_live.js');
+        const tPath = path.join(tmpDir, 'transcript.jsonl');
+        const rtPath = path.join(tmpDir, 'router_timings.jsonl');
+
+        const line1 = JSON.stringify({
+            type: 'planner_response',
+            step_index: 1,
+            model: 'gemini-3-pro',
+            timestamp: '2026-12-03T10:00:00.000Z',
+            input_tokens: 1200,
+            output_tokens: 300,
+            cache_read_tokens: 400,
+        }) + '\n';
+        fs.writeFileSync(tPath, line1, 'utf8');
+
+        const emptyPricing = { models: {} };
+        const cached1 = usageLive.scanTranscriptSummaryCached(tPath, emptyPricing, 0);
+        const full1 = usageLive.scanTranscriptSummary(tPath, emptyPricing, 0);
+        assert.equal(cached1.totalInput, full1.totalInput);
+        assert.equal(cached1.totalOutput, full1.totalOutput);
+        assert.equal(cached1.totalCache, full1.totalCache);
+        assert.equal(cached1.turns.length, 1);
+
+        // Append a mid-write partial UTF-8 Persian JSON line (split inside multi-byte sequence, no newline yet)
+        const line2Obj = {
+            type: 'planner_response',
+            step_index: 2,
+            model: 'gemini-3-pro',
+            timestamp: '2026-12-03T10:01:00.000Z',
+            text: 'سلام بر تست بهینه سازی چندبایتی فارسی',
+            input_tokens: 800,
+            output_tokens: 200,
+            cache_read_tokens: 100,
+        };
+        const line2Full = JSON.stringify(line2Obj) + '\n';
+        const line2Buf = Buffer.from(line2Full, 'utf8');
+        const splitIdx = line2Buf.indexOf(Buffer.from('بهینه', 'utf8')) + 3;
+        fs.appendFileSync(tPath, line2Buf.subarray(0, splitIdx));
+
+        const cachedPartial = usageLive.scanTranscriptSummaryCached(tPath, emptyPricing, 0);
+        assert.equal(cachedPartial.turns.length, 1, 'Incomplete EOF line must wait until complete newline');
+
+        // Write router_timings entry before/with completing the second turn, then finish the JSON line
+        fs.writeFileSync(rtPath, JSON.stringify({
+            ts: Date.parse('2026-12-03T10:01:02.000Z'),
+            outputTokens: 200,
+            inputTokens: 800,
+            ttftMs: 420,
+            genMs: 1800,
+            totalMs: 2220,
+        }) + '\n', 'utf8');
+        fs.appendFileSync(tPath, line2Buf.subarray(splitIdx));
+
+        const cached2 = usageLive.scanTranscriptSummaryCached(tPath, emptyPricing, 0);
+        const full2 = usageLive.scanTranscriptSummary(tPath, emptyPricing, 0);
+        assert.equal(cached2.turns.length, 2);
+        assert.equal(cached2.totalInput, full2.totalInput);
+        assert.equal(cached2.totalOutput, full2.totalOutput);
+        assert.equal(cached2.totalCache, full2.totalCache);
+        assert.equal(cached2.turns[1].ttftMs, 420);
+        assert.equal(cached2.turns[1].genMs, 1800);
+        assert.equal(cached2.turns[1].e2eMs, full2.turns[1].e2eMs);
+
+        // Dashboard incremental cache parity
+        const dashA = usageLive.scanTranscriptForDashboard(tPath, emptyPricing, 0);
+        assert.equal(dashA.totalTurns, 2);
+        const dashOutSum = dashA.buckets.reduce((a, b) => a + b.out, 0);
+        assert.equal(dashOutSum, 500);
+
+        // Truncate/overwrite file -> cache must reset cleanly instead of using stale offset
+        const truncLine = JSON.stringify({
+            type: 'planner_response',
+            step_index: 0,
+            model: 'gemini-3-flash',
+            timestamp: '2026-12-03T10:05:00.000Z',
+            input_tokens: 100,
+            output_tokens: 50,
+            cache_read_tokens: 0,
+        }) + '\n';
+        fs.writeFileSync(tPath, truncLine, 'utf8');
+        const cachedTrunc = usageLive.scanTranscriptSummaryCached(tPath, emptyPricing, 0);
+        assert.equal(cachedTrunc.turns.length, 1);
+        assert.equal(cachedTrunc.totalOutput, 50);
+
+        const dashTrunc = usageLive.scanTranscriptForDashboard(tPath, emptyPricing, 0);
+        assert.equal(dashTrunc.totalTurns, 1);
+        assert.equal(dashTrunc.buckets.reduce((a, b) => a + b.out, 0), 50);
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('router bindings cache hits avoid re-reads, 2MB traffic.log rotates, and accounts skips redundant rewrites', (t) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_perf_router_'));
+    const prevEnv = {
+        ANTIGRAVITY_ACCOUNTS_DIR: process.env.ANTIGRAVITY_ACCOUNTS_DIR,
+        REAL_HOME: process.env.REAL_HOME,
+        HOME: process.env.HOME,
+        ANTIGRAVITY_TEST: process.env.ANTIGRAVITY_TEST,
+    };
+    const bindingsPath = require.resolve('../bin/lib/patch/router/bindings.js');
+    const accountsPath = require.resolve('../bin/lib/patch/router/accounts.js');
+    delete require.cache[bindingsPath];
+    delete require.cache[accountsPath];
+
+    try {
+        process.env.ANTIGRAVITY_ACCOUNTS_DIR = tmpDir;
+        process.env.REAL_HOME = tmpDir;
+        process.env.HOME = tmpDir;
+        process.env.ANTIGRAVITY_TEST = '1';
+
+        const accFile = path.join(tmpDir, 'user1@example.com.json');
+        fs.writeFileSync(accFile, JSON.stringify({
+            email: 'user1@example.com',
+            is_primary: false,
+            license_status: 'ok',
+            token: {
+                access_token: 'tok-user1',
+                refresh_token: 'rt-user1',
+                expiry: new Date(Date.now() + 3600 * 1000).toISOString(),
+            },
+        }, null, 2), 'utf8');
+        const fixedTime = new Date(Date.now() - 10_000);
+        fs.utimesSync(accFile, fixedTime, fixedTime);
+        const beforeMtime = fs.statSync(accFile).mtimeMs;
+
+        const bindings = require('../bin/lib/patch/router/bindings.js');
+        const accounts = require('../bin/lib/patch/router/accounts.js');
+
+        // Repeated loadAllAccounts() when nothing changed must NOT rewrite account JSON
+        accounts.loadAllAccounts();
+        accounts.loadAllAccounts();
+        const afterMtime = fs.statSync(accFile).mtimeMs;
+        assert.equal(afterMtime, beforeMtime, 'loadAllAccounts should skip disk rewrite when nothing changed');
+
+        // Bindings cache & invalidation
+        bindings.setBinding('cas-perf-1', 'user1@example.com', 'gemini-3-pro');
+        const b1 = bindings.getBindings();
+        const readSpy = t.mock.method(fs, 'readFileSync');
+        const b2 = bindings.getBindings();
+        const bindingReadsDuringHit = readSpy.mock.calls.filter(c => String(c.arguments[0]).includes('bindings.json')).length;
+        readSpy.mock.restore();
+        assert.equal(bindingReadsDuringHit, 0, 'Unchanged bindings.json should hit mtime/size cache without reading disk');
+        assert.deepEqual(b2, b1);
+
+        bindings.setBinding('cas-perf-1', 'user2@example.com', 'gemini-3-flash');
+        const b3 = bindings.getBindings();
+        assert.equal(b3['cas-perf-1'].email, 'user2@example.com');
+
+        // Traffic log rotation > 2MB (checked on 1st write and every 50th write)
+        fs.writeFileSync(bindings.TRAFFIC_LOG, Buffer.alloc(2 * 1024 * 1024 + 64, 'x'));
+        for (let i = 0; i < 50; i++) bindings.logTraffic('rotation_check_' + i);
+        assert.ok(fs.existsSync(bindings.TRAFFIC_LOG + '.1'), 'Oversized traffic.log must rotate to .1');
+        assert.ok(fs.statSync(bindings.TRAFFIC_LOG).size < 8192, 'Fresh traffic.log after rotation must be small');
+    } finally {
+        delete require.cache[bindingsPath];
+        delete require.cache[accountsPath];
+        for (const [k, v] of Object.entries(prevEnv)) {
+            if (v === undefined) delete process.env[k];
+            else process.env[k] = v;
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('hook and UI patches deduplicate subframe injections and avoid rapid DOM intervals', () => {
+    const repoRoot = path.resolve(__dirname, '..');
+    for (const rel of [
+        'bin/lib/patch/rtl/rtl_app_hook.js',
+        'bin/lib/patch/rtl/rtl_ide_main.js',
+        'bin/lib/patch/experiments/experiments_app_hook.js',
+        'bin/lib/patch/experiments/experiments_ide_main.js',
+    ]) {
+        const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        assert.ok(src.includes('did-frame-navigate'), `${rel} must use did-frame-navigate subframe dedupe`);
+        assert.ok(src.includes('webFrameMain'), `${rel} must use webFrameMain.fromId`);
+    }
+
+    const suiteUiSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+    assert.ok(suiteUiSrc.includes('registerUiAttachCallback'), 'suite_features_ui.js must use shared MutationObserver attach helper');
+    assert.ok(!/setInterval\s*\([^,]+,\s*1200\s*\)|setInterval\s*\([^,]+,\s*1500\s*\)/.test(suiteUiSrc), 'Rapid 1200ms/1500ms UI polling intervals must be removed');
+    assert.ok(suiteUiSrc.includes('visibilitychange'), 'Telemetry polling must react to visibilitychange');
+
+    const preloadSrc = fs.readFileSync(path.join(repoRoot, 'vendor/antigravity-model-proxy/dist/contextUsagePreload.js'), 'utf8');
+    assert.ok(!preloadSrc.includes('characterData: true'), 'contextUsagePreload observer must not trigger on every characterData keystroke');
+    assert.ok(preloadSrc.includes('document.hidden'), 'contextUsagePreload must skip work when tab hidden');
+});

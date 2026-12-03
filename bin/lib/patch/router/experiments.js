@@ -12,7 +12,7 @@ const {
     EXPERIMENT_CATALOG,
     MANAGED_FLAG_IDS,
     sanitizeExperimentsPayload,
-} = require('../experiments_catalog.js');
+} = require('./bindings.js').requireParentCompat('experiments_catalog');
 
 function resolveConfigPath() {
     const rh = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1'

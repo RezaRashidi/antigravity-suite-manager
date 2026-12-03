@@ -33,6 +33,9 @@ function copySubsystemFiles(distDir) {
                 } else {
                     fs.copyFileSync(src, path.join(distDir, f));
                 }
+            } else if (f === 'experiments_catalog.js' && isEsm) {
+                fs.copyFileSync(src, path.join(distDir, 'experiments_catalog.cjs'));
+                fs.rmSync(path.join(distDir, 'experiments_catalog.js'), { force: true });
             } else {
                 fs.copyFileSync(src, path.join(distDir, f));
             }

@@ -84,7 +84,7 @@ const {
     ARTIFACT_WIDTH_OPTIONS,
     EXPERIMENT_CATALOG,
     sanitizeExperimentsPayload,
-} = require('../experiments_catalog.js');
+} = require(fs.existsSync(path.join(__dirname, '..', 'experiments_catalog.cjs')) ? '../experiments_catalog.cjs' : '../experiments_catalog.js');
 
 function getConfigPath() {
     if (_expRouter) return _expRouter.resolveConfigPath();
@@ -224,14 +224,40 @@ module.exports = function attachAppExperimentsHook(win) {
         } catch (_) {}
     };
 
+    const injectedSubframes = new Map();
+    const injectSubframeOnce = (frame) => {
+        if (!frame || (typeof frame.isDestroyed === 'function' && frame.isDestroyed())) return;
+        const url = (typeof frame.getURL === 'function' ? frame.getURL() : frame.url) || '';
+        if (!url || !/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+/i.test(url)) return;
+        const fKey = `${frame.processId || 0}:${frame.routingId || 0}`;
+        if (injectedSubframes.get(fKey) === url) return;
+        injectedSubframes.set(fKey, url);
+        if (injectedSubframes.size > 64) injectedSubframes.clear();
+        void injectIntoTarget(frame, true);
+    };
+
     win.webContents.on('dom-ready', () => { schedulePushLsAuthToRouter(); injectIntoTarget(win.webContents, false); });
     win.webContents.on('did-finish-load', () => schedulePushLsAuthToRouter());
-    win.webContents.on('did-frame-finish-load', () => {
+    win.webContents.on('did-frame-navigate', (_e, _u, _hc, _rc, isMainFrame, frameProcessId, frameRoutingId) => {
+        if (!isMainFrame && frameRoutingId != null) {
+            injectedSubframes.delete(`${frameProcessId || 0}:${frameRoutingId || 0}`);
+        }
+    });
+    win.webContents.on('did-frame-finish-load', (_e, isMainFrame, frameProcessId, frameRoutingId) => {
+        if (isMainFrame) return;
         try {
+            const { webFrameMain } = require('electron');
+            if (webFrameMain && typeof webFrameMain.fromId === 'function' && frameRoutingId != null) {
+                const targetFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+                if (targetFrame) {
+                    injectSubframeOnce(targetFrame);
+                    return;
+                }
+            }
             const root = win.webContents.mainFrame;
             const frames = root && root.framesInSubtree ? root.framesInSubtree : [];
             for (const f of frames) {
-                if (f !== root) void injectIntoTarget(f, true);
+                if (f !== root) injectSubframeOnce(f);
             }
         } catch (_) {}
     });

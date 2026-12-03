@@ -39,7 +39,7 @@ let _bundleCache = null;
 let _mainCache = null;
 
 let _catalogMod = null;
-try { _catalogMod = require('../experiments_catalog.js'); } catch (_) {}
+try { _catalogMod = require(fs.existsSync(path.join(__dirname, '..', 'experiments_catalog.cjs')) ? '../experiments_catalog.cjs' : '../experiments_catalog.js'); } catch (_) {}
 
 function readActiveExperiments() {
     const defaults = _catalogMod ? _catalogMod.getDefaultFlags() : {

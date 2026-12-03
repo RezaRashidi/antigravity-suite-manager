@@ -839,11 +839,11 @@
     } catch (_) {}
 
     setInterval(() => {
-        if (Date.now() - lastTypingTs < 1000 || isTypingEl(document.activeElement)) {
+        if (document.hidden || Date.now() - lastTypingTs < 1000 || isTypingEl(document.activeElement)) {
             return;
         }
         checkPillAndCascade();
-    }, 2500);
+    }, 6000);
 
     render(); fetchState(false);
 })();

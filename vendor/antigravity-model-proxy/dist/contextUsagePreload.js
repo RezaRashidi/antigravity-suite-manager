@@ -273,15 +273,17 @@ window.addEventListener('DOMContentLoaded', () => {
         }
     }
     function schedule() {
-        if (stopped || debounce)
+        if (stopped || debounce || document.hidden)
             return;
-        debounce = setTimeout(() => { debounce = undefined; refresh(); }, 100);
+        debounce = setTimeout(() => { debounce = undefined; refresh(); }, 250);
     }
     const observer = new MutationObserver((records) => {
+        if (document.hidden)
+            return;
         if (records.some((record) => !(record.target instanceof Element && record.target.closest('[data-agy-context-ring]'))))
             schedule();
     });
-    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true,
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true,
         attributeFilter: ['class', 'hidden', 'aria-hidden', 'data-conversation-id', 'data-cascade-id'] });
     const focus = () => refresh(true);
     const route = () => refresh(true);
@@ -289,7 +291,7 @@ window.addEventListener('DOMContentLoaded', () => {
     window.addEventListener('popstate', route);
     window.addEventListener('hashchange', route);
     // Polling also catches transcript appends with no renderer DOM change and missed SPA route events.
-    const poll = setInterval(() => refresh(), 5000);
+    const poll = setInterval(() => { if (!document.hidden) refresh(); }, 10000);
     window.addEventListener('pagehide', () => {
         stopped = true;
         observer.disconnect();

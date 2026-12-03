@@ -584,9 +584,15 @@
             return el.closest ? el.closest(DIRTY_TARGET_SEL) : null;
         }
 
+        let deferredWhileHidden = false;
         function flushBlocks() {
             if (blockTimer) { clearTimeout(blockTimer); blockTimer = null; }
             if (blockMaxTimer) { clearTimeout(blockMaxTimer); blockMaxTimer = null; }
+            if (doc.hidden) {
+                deferredWhileHidden = true;
+                return;
+            }
+            deferredWhileHidden = false;
             const roots = keepTopmostElements(Array.from(dirtyRoots));
             dirtyRoots.clear();
             const state = getState();
@@ -601,6 +607,11 @@
                 updateScope(doc, doc.body, { isRTL: state.isRTL, forceRTL: state.forceRTL, skipInputs: true });
             }
             if (typeof onTick === 'function') onTick();
+        }
+        if (doc.addEventListener) {
+            doc.addEventListener('visibilitychange', () => {
+                if (!doc.hidden && deferredWhileHidden) flushBlocks();
+            });
         }
 
         function scheduleBlocks(rootCandidate) {
@@ -646,20 +657,27 @@
             observer = new Observer((mutations) => {
                 let needFullChat = false;
                 let needInput = false;
+                const checkedEls = new Set();
 
                 for (let i = 0; i < mutations.length; i++) {
                     const m = mutations[i];
                     const tEl = m.target && (m.target.nodeType === 1 ? m.target : m.target.parentElement);
                     if (!tEl || SKIP_PROSE_TAGS.has(tEl.tagName) || isOwnUiNode(tEl)) continue;
 
-                    if (tEl.closest && tEl.closest('[contenteditable="true"], textarea[data-testid="ask-question-writein"]')) {
-                        needInput = true;
+                    if (m.type === 'characterData') {
+                        if (checkedEls.has(tEl)) continue;
+                        checkedEls.add(tEl);
+                        if (tEl.closest && tEl.closest('[contenteditable="true"], textarea[data-testid="ask-question-writein"]')) {
+                            needInput = true;
+                            continue;
+                        }
+                        const r = resolveDirtyRoot(tEl);
+                        if (r) scheduleBlocks(r);
                         continue;
                     }
 
-                    if (m.type === 'characterData') {
-                        const r = resolveDirtyRoot(tEl);
-                        if (r) scheduleBlocks(r);
+                    if (tEl.closest && tEl.closest('[contenteditable="true"], textarea[data-testid="ask-question-writein"]')) {
+                        needInput = true;
                         continue;
                     }
 

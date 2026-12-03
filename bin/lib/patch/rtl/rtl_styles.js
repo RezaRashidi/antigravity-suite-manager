@@ -240,26 +240,26 @@
                 --vscode-chat-font-family: ${fontStack};
             }
 
-            /* Apply Persian-safe font stack across all weights (protect icon fonts, math & code) */
+            /* Apply Persian-safe font stack via inheritance & text/input elements (zero universal * selectors; protect icons, math & code) */
             [dir="rtl"],
-            [dir="rtl"] *:not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(.katex-display):not(.katex-display *):not(pre):not(code):not(kbd):not(samp):not(.monaco-editor):not(.monaco-editor *):not(.xterm):not(.xterm *),
+            [dir="rtl"] :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, a, strong, b, em, label, button, input, textarea, span, .truncate, .font-sans):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(.katex-display):not(.katex-display *):not(pre):not(code):not(kbd):not(samp):not(.monaco-editor):not(.monaco-editor *):not(.xterm):not(.xterm *),
             [role="navigation"][aria-label="Sidebar"],
-            [role="navigation"][aria-label="Sidebar"] *:not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(svg):not(path):not(pre):not(code),
+            [role="navigation"][aria-label="Sidebar"] :is(p, li, a, button, span, label, input, .truncate, .font-sans):not(.codicon):not([class*="codicon-"]):not(.google-symbols),
             [data-testid^="conversation-row-"],
-            [data-testid^="conversation-row-"] *:not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(svg):not(path),
+            [data-testid^="conversation-row-"] :is(span, a, button, div.truncate, .font-sans):not(.codicon):not([class*="codicon-"]):not(.google-symbols),
             [data-testid="section-header"],
             [data-testid="section-header"] .truncate,
             [data-testid="breadcrumb-segment"],
-            [data-testid="breadcrumb-segment"] *:not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(svg):not(path),
+            [data-testid="breadcrumb-segment"] :is(span, a, button, .truncate):not(.codicon):not([class*="codicon-"]):not(.google-symbols),
             [data-testid="history-search-input"],
             input[placeholder="Search conversations..."],
             [data-aux-pane-open] .truncate[title],
             [data-testid="diff-view-mode-detail"],
             [data-testid="diff-view-mode-option"],
             [data-testid="artifact-view"],
-            [data-testid="artifact-view"] *:not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(pre):not(code):not(svg):not(path),
+            [data-testid="artifact-view"] :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, a, strong, b, em, span, button, .truncate, .font-sans):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(pre):not(code),
             [data-testid="commentable-content"],
-            [data-testid="commentable-content"] *:not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(pre):not(code):not(svg):not(path),
+            [data-testid="commentable-content"] :is(p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th, a, strong, b, em, span, .truncate, .font-sans):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(pre):not(code),
             .artifact-card span:not(.codicon):not([class*="codicon-"]):not(.google-symbols),
             .artifact-card p,
             [data-testid="conversation-view"] p,

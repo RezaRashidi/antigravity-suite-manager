@@ -17,7 +17,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const tls = require('tls');
-const { logTraffic } = require('./bindings.js');
+const { logTraffic, requireParentCompat } = require('./bindings.js');
 const { isValidEmailIdentifier } = require('./accounts.js');
 const { proxyFirewalledWebSocket, encodeWsFrame } = require('./ws_proxy.js');
 
@@ -1870,7 +1870,7 @@ function serveSuiteAsset(pathname, share, res, req) {
             const expDir = path.join(distDir, 'experiments');
             const featPath = path.join(expDir, 'suite_features_ui.js');
             const uiPath = path.join(expDir, 'experiments_ui_app.js');
-            const cat = require('../experiments_catalog.js');
+            const cat = requireParentCompat('experiments_catalog');
             const expRouter = require('./experiments.js');
             const cfg = expRouter.readExperimentsState();
             const gwCfg = {
@@ -2558,7 +2558,7 @@ function renderEntryBlockedHtml(title, msg) {
 
 function listShareAccountsSafe() {
     try {
-        const mar = require('../multi_account_router');
+        const mar = requireParentCompat('multi_account_router');
         const { loadAllAccounts, sanitizeAccountForClient } = require('./accounts.js');
         const rawAccs = mar.loadAllAccountsWithQuotasSync ? mar.loadAllAccountsWithQuotasSync() : Object.values(loadAllAccounts());
         return rawAccs.map(sanitizeAccountForClient).map((a) => ({

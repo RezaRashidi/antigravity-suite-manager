@@ -5,7 +5,7 @@ const http = require('http');
 const https = require('https');
 const os = require('os');
 const path = require('path');
-const { ACCOUNTS_DIR } = require('./bindings.js');
+const { ACCOUNTS_DIR, requireParentCompat } = require('./bindings.js');
 const { getProxyAgent } = require('./proxy_agent.js');
 
 // Consumer Antigravity Client ID & Secret
@@ -502,7 +502,7 @@ function saveAccountRecordFromTokens(tokenData, clientId, options = {}) {
             r.end();
         } catch (_) {}
         try {
-            const mar = require('../multi_account_router.js');
+            const mar = requireParentCompat('multi_account_router');
             if (mar && typeof mar.refreshQuotasAsync === 'function') {
                 void mar.refreshQuotasAsync(true, email).catch(() => {});
             }

@@ -3,7 +3,7 @@
  * Prepended as `import './antigravity-experiments-main.js';` in resources/app/out/main.js.
  */
 import crypto from 'crypto';
-import { app, BrowserWindow, shell } from 'electron';
+import { app, BrowserWindow, shell, webFrameMain } from 'electron';
 import fs from 'fs';
 import { createRequire } from 'module';
 import os from 'os';
@@ -23,7 +23,16 @@ const SAFE_OPEN_EXTS = new Set([
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const require = createRequire(import.meta.url);
-const { EXPERIMENT_CATALOG, sanitizeExperimentsPayload } = require('./experiments_catalog.js');
+function requireCompatCjs(...relCandidatesNoExt) {
+    for (const rel of relCandidatesNoExt) {
+        for (const ext of ['.cjs', '.js']) {
+            const fp = path.join(__dirname, `${rel}${ext}`);
+            if (fs.existsSync(fp)) return require(fp);
+        }
+    }
+    return require(path.join(__dirname, `${relCandidatesNoExt[0]}.cjs`));
+}
+const { EXPERIMENT_CATALOG, sanitizeExperimentsPayload } = requireCompatCjs('./experiments_catalog');
 
 const CONFIG_FILE = path.join(process.env.REAL_HOME || os.homedir(), '.config', 'antigravity', 'experiments.json');
 
@@ -110,7 +119,7 @@ app.on('browser-window-created', (_event, win) => {
             handleFileAction(msg.substring(filePrefix.length));
         } else if (msg.startsWith(exportPrefix)) {
             try {
-                const exporter = require('./response_exporter.js');
+                const exporter = requireCompatCjs('./response_exporter');
                 void exporter.exportResponseBundle(msg.substring(exportPrefix.length), { BrowserWindow, shell, baseTmp: '/tmp' })
                     .catch((e) => console.error('[Suite Export] Error:', e && e.message ? e.message : String(e)));
             } catch (e) {
@@ -118,17 +127,13 @@ app.on('browser-window-created', (_event, win) => {
             }
         } else if (msg === relaunchMsg) {
             try {
-                require('./experiments/relaunch_helper.js').scheduleCleanRelaunch(app);
+                requireCompatCjs('./experiments/relaunch_helper', './relaunch_helper').scheduleCleanRelaunch(app);
             } catch (_) {
-                try {
-                    require('./relaunch_helper.js').scheduleCleanRelaunch(app);
-                } catch (_) {
-                    setTimeout(() => {
-                        try { app.releaseSingleInstanceLock?.(); } catch (_) {}
-                        try { app.relaunch(); } catch (_) {}
-                        try { app.quit(); } catch (_) {}
-                    }, 80);
-                }
+                setTimeout(() => {
+                    try { app.releaseSingleInstanceLock?.(); } catch (_) {}
+                    try { app.relaunch(); } catch (_) {}
+                    try { app.quit(); } catch (_) {}
+                }, 80);
             }
         }
     });
@@ -151,17 +156,47 @@ app.on('browser-window-created', (_event, win) => {
         } catch (_) {}
     };
 
-    const injectAll = async (subframesOnly) => {
-        if (!subframesOnly) await injectIntoTarget(win.webContents, false);
+    const injectedSubframes = new Map();
+    const injectSubframeOnce = (frame) => {
+        if (!frame || frame.isDestroyed?.()) return;
+        const url = (typeof frame.getURL === 'function' ? frame.getURL() : frame.url) || '';
+        const fKey = `${frame.processId || 0}:${frame.routingId || 0}`;
+        if (injectedSubframes.get(fKey) === url) return;
+        injectedSubframes.set(fKey, url);
+        if (injectedSubframes.size > 64) injectedSubframes.clear();
+        void injectIntoTarget(frame, true);
+    };
+
+    const injectAllSubframes = () => {
         try {
             const root = win.webContents.mainFrame;
             const frames = root && root.framesInSubtree ? root.framesInSubtree : [];
             for (const f of frames) {
-                if (f !== root) await injectIntoTarget(f, true);
+                if (f !== root) injectSubframeOnce(f);
             }
         } catch (_) {}
     };
 
-    win.webContents.on('dom-ready', () => injectAll(false));
-    win.webContents.on('did-frame-finish-load', () => injectAll(true));
+    win.webContents.on('dom-ready', () => {
+        void injectIntoTarget(win.webContents, false);
+        injectAllSubframes();
+    });
+    win.webContents.on('did-frame-navigate', (_e, _u, _hc, _rc, isMainFrame, frameProcessId, frameRoutingId) => {
+        if (!isMainFrame && frameRoutingId != null) {
+            injectedSubframes.delete(`${frameProcessId || 0}:${frameRoutingId || 0}`);
+        }
+    });
+    win.webContents.on('did-frame-finish-load', (_e, isMainFrame, frameProcessId, frameRoutingId) => {
+        if (isMainFrame) return;
+        try {
+            if (typeof webFrameMain?.fromId === 'function' && frameRoutingId != null) {
+                const targetFrame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+                if (targetFrame) {
+                    injectSubframeOnce(targetFrame);
+                    return;
+                }
+            }
+        } catch (_) {}
+        injectAllSubframes();
+    });
 });

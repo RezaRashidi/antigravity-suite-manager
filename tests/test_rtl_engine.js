@@ -338,6 +338,7 @@ function runTests() {
     assert.ok(!css.includes('data:font/woff2'), 'Dynamic CSS omits static base64 font payload');
     const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
     assert.ok(!/:has\(/i.test(cssNoComments), 'RTL CSS must NOT use :has() selectors');
+    assert.ok(!/\*\s*:not\(|\]\s+\*\s*[:{]/.test(cssNoComments), 'RTL CSS must NOT use universal * selector rules outside :not(.katex *)');
     assert.ok(!/\.w-11\b|\.h-6\b|\.h-7\b|\.bg-accent\b/.test(cssNoComments), 'RTL CSS must NOT override Tailwind utilities');
     assert.ok(css.includes('.md-table-host') && css.includes('table[dir="rtl"]'), 'RTL CSS must preserve .md-table-host LTR and fix table[dir="rtl"] borders');
     assert.ok(css.includes("local('Dana Regular')") && css.includes("local('Dana-Regular')"), 'User faFont must emit Regular FullName/PostScriptName for non-bold text');
@@ -486,7 +487,7 @@ async function invokeWindowLoadUrl(win, url) {
     streamP.append('مشکل برطرف شد و سیستم درست کار می‌کند');
     observedCb([{ type: 'characterData', target: streamP.childNodes[1], addedNodes: [] }]);
 
-    setTimeout(() => {
+    setTimeout(async () => {
         try {
             assert.strictEqual(streamP.getAttribute('dir'), 'rtl', 'Streaming chunk must flip block to RTL even while chat input is focused');
             watcher.disconnect();
@@ -661,6 +662,24 @@ async function invokeWindowLoadUrl(win, url) {
             rtP.setAttribute('dir', 'auto');
             lastDirObsCb([{ type: 'attributes', attributeName: 'dir', target: rtP, addedNodes: [] }]);
             assert.strictEqual(rtP.getAttribute('dir'), 'rtl', 'Observer must heal Lexical dir="auto" overwrite back to rtl on first char');
+
+            // Hidden tab optimization: chat block mutations when hidden are deferred until visibilitychange -> !hidden
+            rtDoc.hidden = true;
+            const hidMsg = makeUiNode('div');
+            const hidP = makeUiNode('p');
+            hidP.textContent = 'سلام دنیا';
+            hidMsg.appendChild(hidP);
+            rtDoc.appendChild(hidMsg);
+            lastDirObsCb([
+                { type: 'characterData', target: hidP },
+                { type: 'characterData', target: hidP },
+            ]);
+            await new Promise((r) => setTimeout(r, 130));
+            assert.strictEqual(hidP.getAttribute('dir'), null, 'Hidden tab must defer DOM scanning work until visible');
+            rtDoc.hidden = false;
+            assert.ok(typeof rtListeners.visibilitychange === 'function', 'Watcher must register visibilitychange listener');
+            rtListeners.visibilitychange();
+            assert.strictEqual(hidP.getAttribute('dir'), 'rtl', 'Becoming visible must flush deferred RTL scan');
             rtWatcher.disconnect();
 
             console.log('✓ Weighted code-stripped direction detection verified');

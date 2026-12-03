@@ -256,6 +256,8 @@
                 shareBtn.title = `Active LAN Shares: ${total} (${limited} Limited, ${full} Full Access)${srv ? ' · Server Mode: ON' : ''}`;
             }
 
+            let shareHasActiveOrServer = false;
+
             let lastBadgeFetchAt = 0;
             function isShareUiVisible() {
                 if (state.flags['enable-lan-chat-share'] === false) return false;
@@ -273,11 +275,14 @@
                     if (!r.ok) return;
                     const j = await r.json();
                     if (j && j.counts) {
-                        applyShareCounts(j.counts);
+                        const sActive = Boolean(j.server?.enabled);
+                        shareHasActiveOrServer = Number(j.counts.total || 0) > 0 || sActive;
+                        applyShareCounts({ ...j.counts, serverEnabled: sActive });
                     } else if (Array.isArray(j?.shares)) {
                         let limited = 0, full = 0;
                         for (const s of j.shares) { if (s?.scope === 'full') full += 1; else limited += 1; }
-                        applyShareCounts({ total: limited + full, limited, full });
+                        shareHasActiveOrServer = (limited + full) > 0 || Boolean(j?.server?.enabled);
+                        applyShareCounts({ total: limited + full, limited, full, serverEnabled: Boolean(j?.server?.enabled) });
                     }
                 } catch (_) {}
             }
@@ -579,15 +584,24 @@
             refreshUi();
             attach();
             void refreshShareBadge(true);
-            window.addEventListener('suite:share-counts', (ev) => applyShareCounts(ev?.detail));
+            window.addEventListener('suite:share-counts', (ev) => {
+                if (ev?.detail) shareHasActiveOrServer = Number(ev.detail.total || 0) > 0 || Boolean(ev.detail.serverEnabled);
+                applyShareCounts(ev?.detail);
+            });
             window.addEventListener('focus', () => { if (!document.hidden) void refreshShareBadge(false); });
-            const shareBadgeTimer = setInterval(() => {
-                if (!document.hidden && isShareUiVisible()) void refreshShareBadge(false);
-            }, 15000);
-            if (shareBadgeTimer && typeof shareBadgeTimer.unref === 'function') shareBadgeTimer.unref();
+            let shareBadgeTid = null;
+            const scheduleShareBadgePoll = () => {
+                if (shareBadgeTid) clearTimeout(shareBadgeTid);
+                shareBadgeTid = setTimeout(() => {
+                    if (!document.hidden && isShareUiVisible()) void refreshShareBadge(false);
+                    scheduleShareBadgePoll();
+                }, shareHasActiveOrServer ? 15000 : 60000);
+                if (shareBadgeTid && typeof shareBadgeTid.unref === 'function') shareBadgeTid.unref();
+            };
+            scheduleShareBadgePoll();
             let attachTimer = null;
             const obs = new MutationObserver(() => {
-                if (document.getElementById('suite-flags-topbar-wrapper') && document.getElementById('suite-flags-dropdown-panel')) return;
+                if (document.hidden || (document.getElementById('suite-flags-topbar-wrapper') && document.getElementById('suite-flags-dropdown-panel'))) return;
                 if (attachTimer) return;
                 attachTimer = setTimeout(() => { attachTimer = null; attach(); }, 300);
             });

@@ -1,5 +1,5 @@
 // Multi-Account Router: Web API and In-Chat Remote Control Interceptor
-const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, logTraffic } = require('./bindings.js');
+const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, logTraffic, requireParentCompat } = require('./bindings.js');
 const { loadAllAccounts, isAccountHealthy, pickHealthyFallbackAccount, isValidEmailIdentifier, sanitizeAccountForClient } = require('./accounts.js');
 
 function isAllowedOrigin(origin) {
@@ -52,7 +52,7 @@ function handleApiRequest(req, res, bodyStr) {
                     cid = u.searchParams.get('cascadeId') || '';
                     activeCid = u.searchParams.get('activeCascadeId') || '';
                 } catch (_) {}
-                const mar = require('../multi_account_router');
+                const mar = requireParentCompat('multi_account_router');
                 const rawAccs = mar.loadAllAccountsWithQuotasSync ? mar.loadAllAccountsWithQuotasSync() : Object.values(loadAllAccounts());
                 const accounts = rawAccs.map(sanitizeAccountForClient).map((a) => ({
                     email: a.email,
@@ -259,7 +259,7 @@ function handleApiRequest(req, res, bodyStr) {
         return true;
     }
     if (req.url.startsWith('/api/multi-account/state')) {
-        const mar = require('../multi_account_router');
+        const mar = requireParentCompat('multi_account_router');
         let wantsRefresh = false, wantsWait = false, targetEmail = null;
         try {
             const u = new URL(req.url, 'http://127.0.0.1');
@@ -274,18 +274,18 @@ function handleApiRequest(req, res, bodyStr) {
             Promise.race([mar.refreshQuotasAsync(true, targetEmail), new Promise(r => setTimeout(r, 4500))])
                 .catch(() => {})
                 .finally(() => {
-                    const accountsMap = loadAllAccounts();
-                    const accounts = mar.loadAllAccountsWithQuotasSync().map(sanitizeAccountForClient), bindings = getBindings();
+                    const rawAccs = mar.loadAllAccountsWithQuotasSync();
+                    const accounts = rawAccs.map(sanitizeAccountForClient), bindings = getBindings();
                     res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(accountsMap) }));
+                    res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(rawAccs) }));
                 });
             return true;
         }
         if (wantsRefresh) mar.refreshQuotasAsync(true, targetEmail).catch(() => {});
-        const accountsMap = loadAllAccounts();
-        const accounts = mar.loadAllAccountsWithQuotasSync().map(sanitizeAccountForClient), bindings = getBindings();
+        const rawAccs = mar.loadAllAccountsWithQuotasSync();
+        const accounts = rawAccs.map(sanitizeAccountForClient), bindings = getBindings();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(accountsMap) }));
+        res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(rawAccs) }));
         return true;
     }
     if (req.url === '/api/multi-account/bind' && req.method === 'POST') {
@@ -369,7 +369,7 @@ function handleApiRequest(req, res, bodyStr) {
                 res.end(JSON.stringify({ ok: false, error: 'order array required' }));
                 return true;
             }
-            const mar = require('../multi_account_router.js');
+            const mar = requireParentCompat('multi_account_router');
             const order = mar.setAccountOrder
                 ? mar.setAccountOrder(data.order)
                 : require('./accounts.js').setAccountOrder(data.order);
@@ -390,7 +390,7 @@ function handleApiRequest(req, res, bodyStr) {
                 res.end(JSON.stringify({ ok: false, error: 'invalid email' }));
                 return true;
             }
-            require('../multi_account_router').removeAccount?.(data.email);
+            requireParentCompat('multi_account_router').removeAccount?.(data.email);
             res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true }));
         } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
         return true;
