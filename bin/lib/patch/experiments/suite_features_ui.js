@@ -3320,6 +3320,66 @@
         ensureActiveMonitor();
     }
 
+    const COST_BAR_PATHS = ['M4 20h16', 'M7 16v-5', 'M12 16V6', 'M17 16v-8'];
+    let _costIconGuardMounted = false;
+
+    function isNativeCostDollarSvg(svg) {
+        if (!svg || typeof svg.querySelectorAll !== 'function') return false;
+        if (svg.getAttribute?.('data-suite-cost-icon') === 'bar-chart') return false;
+        if (svg.querySelector?.('path[d="M4 20h16"]')) {
+            try { svg.setAttribute('data-suite-cost-icon', 'bar-chart'); } catch (_) {}
+            return false;
+        }
+        const cls = String(svg.getAttribute?.('class') || '');
+        if (/\blucide-(?:circle-dollar-sign|dollar-sign)\b/.test(cls)) return true;
+        const paths = svg.querySelectorAll('path');
+        for (let i = 0; i < paths.length; i++) {
+            const d = String(paths[i]?.getAttribute?.('d') || '');
+            if (d.startsWith('M16 8h-6') || d.startsWith('M12 18V6') || d === 'M12 2v20' || d.includes('17 5H9.5')) {
+                return true;
+            }
+        }
+        return Boolean(svg.querySelector?.('circle') && paths.length > 0);
+    }
+
+    function swapCostDollarIconsInDom(doc) {
+        const d = doc || (typeof document !== 'undefined' ? document : null);
+        if (!d || typeof d.querySelectorAll !== 'function') return 0;
+        const svgs = d.querySelectorAll('button[aria-label*="Cost summary"] svg, button[title*="Cost summary"] svg');
+        let replaced = 0;
+        for (let i = 0; i < svgs.length; i++) {
+            const svg = svgs[i];
+            if (!isNativeCostDollarSvg(svg)) continue;
+            try {
+                while (svg.firstChild) svg.removeChild(svg.firstChild);
+                const ns = 'http://www.w3.org/2000/svg';
+                for (const pathD of COST_BAR_PATHS) {
+                    const p = d.createElementNS(ns, 'path');
+                    p.setAttribute('d', pathD);
+                    svg.appendChild(p);
+                }
+                if (!svg.getAttribute('viewBox')) svg.setAttribute('viewBox', '0 0 24 24');
+                if (!svg.getAttribute('fill')) svg.setAttribute('fill', 'none');
+                if (!svg.getAttribute('stroke')) svg.setAttribute('stroke', 'currentColor');
+                if (!svg.getAttribute('stroke-width')) svg.setAttribute('stroke-width', '1.8');
+                svg.setAttribute('data-suite-cost-icon', 'bar-chart');
+                replaced += 1;
+            } catch (_) {}
+        }
+        return replaced;
+    }
+
+    function mountCostIconGuard() {
+        if (_costIconGuardMounted || typeof document === 'undefined') return;
+        _costIconGuardMounted = true;
+        swapCostDollarIconsInDom(document);
+        registerUiAttachCallback(() => { void swapCostDollarIconsInDom(document); });
+    }
+
+    if (typeof document !== 'undefined') {
+        mountCostIconGuard();
+    }
+
     if (root) {
         root.__antigravitySuiteFeatures = {
             applyCompactLayout,
@@ -3328,6 +3388,8 @@
             mountSpeedTelemetry,
             mountResponseCopyAndSave,
             mountStallAutoRecover,
+            mountCostIconGuard,
+            swapCostDollarIconsInDom,
             evaluateStallRecoveryState,
             stripToolExecutionText,
             extractCleanMarkdownFromSteps,

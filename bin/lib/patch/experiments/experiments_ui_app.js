@@ -150,6 +150,7 @@
                 () => state.flags['enable-clean-copy-and-save'] !== false,
                 (exportPayload) => { if (_tok) console.log('SUITE_EXPORT_RESPONSE|' + _tok + '|' + JSON.stringify(exportPayload)); }
             );
+            feat.mountCostIconGuard?.();
         }
         if (headless) return;
 

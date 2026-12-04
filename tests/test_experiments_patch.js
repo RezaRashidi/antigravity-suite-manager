@@ -498,3 +498,102 @@ test('sidebar limit, context target patches, multi-account dashboard and fulltex
         fs.rmSync(tmpHome, { recursive: true, force: true });
     }
 });
+
+test('replaceCostDollarIcon and restoreCostDollarIcon handle bundler variants and tuple arrays', () => {
+    const variants = [
+        // Standard App newline formatting
+        'F.createElement("circle",{cx:"12",cy:"12",r:"10"}),F.createElement("path",\n{d:"M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"}),F.createElement("path",{d:"M12 18V6"})',
+        // React jsx-runtime with single quotes, numeric attrs, and key args
+        `r.jsx('circle',{key:'c',cx:12,cy:12,r:10},'0'),r.jsx('path',{d:'M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8'},'1'),r.jsx('path',{d:'M12 18V6'},'2')`,
+        // Mixed jsx/createElement children inside jsxs container
+        'e.jsx("circle",{cx:12,cy:"12",r:10}),e.createElement("path",{d:"M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"}),e.jsx("path",{d:"M12 18V6"})',
+        // Lucide icon tuple definition array
+        'const C=v("circle-dollar-sign",[["circle",{cx:"12",cy:"12",r:"10",key:"1"}],["path",{d:"M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8",key:"2"}],["path",{d:"M12 18V6",key:"3"}]]);',
+    ];
+
+    for (const sample of variants) {
+        const replaced = mainPatcher.replaceCostDollarIcon(sample);
+        assert.strictEqual(replaced.count, 1, `Expected replaceCostDollarIcon to match: ${sample}`);
+        assert.ok(!replaced.source.includes('M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8'));
+        assert.ok(replaced.source.includes('M4 20h16'));
+        assert.ok(replaced.source.includes('M17 16v-8'));
+
+        const restored = mainPatcher.restoreCostDollarIcon(replaced.source);
+        assert.strictEqual(restored.count, 1, `Expected restoreCostDollarIcon to restore: ${replaced.source}`);
+        assert.ok(restored.source.includes('M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8'));
+        assert.ok(!restored.source.includes('M4 20h16'));
+    }
+});
+
+test('suite_features_ui DOM cost icon guard replaces unpatched native dollar SVG without innerHTML', () => {
+    const featCode = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+    const sandbox = { window: null, globalThis: {} };
+    sandbox.window = sandbox;
+    new Function('window', 'globalThis', featCode)(sandbox.window, sandbox.globalThis);
+    const feats = sandbox.__antigravitySuiteFeatures;
+    assert.ok(feats && typeof feats.swapCostDollarIconsInDom === 'function');
+
+    function makeNode(tag, attrs = {}, children = []) {
+        const node = {
+            tagName: tag,
+            attrs: Object.assign({}, attrs),
+            children: [],
+            get firstChild() { return this.children[0] || null; },
+            getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? String(this.attrs[k]) : null; },
+            setAttribute(k, v) { this.attrs[k] = String(v); },
+            appendChild(c) { this.children.push(c); return c; },
+            removeChild(c) {
+                const i = this.children.indexOf(c);
+                if (i >= 0) this.children.splice(i, 1);
+            },
+            querySelector(sel) {
+                const list = this.querySelectorAll(sel);
+                return list[0] || null;
+            },
+            querySelectorAll(sel) {
+                const mAttr = sel.match(/^([a-z]+)\[d="([^"]+)"\]$/i);
+                const out = [];
+                const walk = (n) => {
+                    for (const ch of n.children) {
+                        if (mAttr) {
+                            if (ch.tagName === mAttr[1] && ch.getAttribute('d') === mAttr[2]) out.push(ch);
+                        } else if (ch.tagName === sel) {
+                            out.push(ch);
+                        }
+                        walk(ch);
+                    }
+                };
+                walk(this);
+                return out;
+            },
+        };
+        for (const c of children) node.appendChild(c);
+        return node;
+    }
+
+    const svgDollar = makeNode('svg', { viewBox: '0 0 24 24', class: 'h-4 w-4' }, [
+        makeNode('circle', { cx: '12', cy: '12', r: '10' }),
+        makeNode('path', { d: 'M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8' }),
+        makeNode('path', { d: 'M12 18V6' }),
+    ]);
+    const svgAlreadyPatched = makeNode('svg', { viewBox: '0 0 24 24' }, [
+        makeNode('path', { d: 'M4 20h16' }),
+    ]);
+
+    const mockDoc = {
+        createElementNS(_ns, tag) { return makeNode(tag); },
+        querySelectorAll(sel) {
+            if (sel.includes('Cost summary')) return [svgDollar, svgAlreadyPatched];
+            return [];
+        },
+    };
+
+    const swapped = feats.swapCostDollarIconsInDom(mockDoc);
+    assert.strictEqual(swapped, 1);
+    assert.strictEqual(svgDollar.getAttribute('data-suite-cost-icon'), 'bar-chart');
+    assert.deepStrictEqual(svgDollar.children.map((c) => c.getAttribute('d')), [
+        'M4 20h16', 'M7 16v-5', 'M12 16V6', 'M17 16v-8',
+    ]);
+    assert.strictEqual(svgAlreadyPatched.getAttribute('data-suite-cost-icon'), 'bar-chart');
+    assert.strictEqual(feats.swapCostDollarIconsInDom(mockDoc), 0);
+});

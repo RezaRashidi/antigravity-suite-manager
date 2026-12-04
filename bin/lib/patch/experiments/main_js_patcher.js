@@ -332,14 +332,14 @@ function findCostPlaces(source) {
     return places;
 }
 
-function replaceWindowSlice(source, marker, re, replacer) {
+function replaceWindowSlice(source, marker, re, replacer, beforePad = 280, afterPad = 220) {
     if (!source.includes(marker)) return { source, count: 0 };
     let out = '';
     let cursor = 0;
     let count = 0;
     for (let at = source.indexOf(marker); at !== -1; at = source.indexOf(marker, at + marker.length)) {
-        const winStart = Math.max(cursor, at - 220);
-        const winEnd = Math.min(source.length, at + marker.length + 140);
+        const winStart = Math.max(cursor, at - beforePad);
+        const winEnd = Math.min(source.length, at + marker.length + afterPad);
         const slice = source.slice(winStart, winEnd);
         const replaced = slice.replace(re, (...args) => {
             count += 1;
@@ -352,20 +352,42 @@ function replaceWindowSlice(source, marker, re, replacer) {
     return { source: out, count };
 }
 
+const BAR_CHART_PATHS = ['M4 20h16', 'M7 16v-5', 'M12 16V6', 'M17 16v-8'];
+const CALL_FN_RE = `${IDENT}(?:\\.(?:createElement|jsx|jsxs))?`;
+
+function buildCallDollarRegex() {
+    const fnAny = `(?:${CALL_FN_RE})`;
+    const q = `["']`;
+    const num12 = `(?:${q}12${q}|12\\b)`;
+    const num10 = `(?:${q}10${q}|10\\b)`;
+    const circle = `(${CALL_FN_RE})\\(\\s*${q}circle${q}\\s*,\\s*\\{[^}]*?\\bcx\\s*:\\s*${num12}[^}]*?\\br\\s*:\\s*${num10}[^}]*?\\}(?:\\s*,\\s*[^)]*)?\\)`;
+    const dollarPath = `${fnAny}\\(\\s*${q}path${q}\\s*,\\s*\\{[^}]*?\\bd\\s*:\\s*${q}M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8${q}[^}]*?\\}(?:\\s*,\\s*[^)]*)?\\)`;
+    const stemPath = `${fnAny}\\(\\s*${q}path${q}\\s*,\\s*\\{[^}]*?\\bd\\s*:\\s*${q}M12 18V6${q}[^}]*?\\}(?:\\s*,\\s*[^)]*)?\\)`;
+    return new RegExp(`${circle}\\s*,\\s*${dollarPath}\\s*,\\s*${stemPath}`, 'g');
+}
+
+function buildTupleDollarRegex() {
+    const q = `["']`;
+    const num12 = `(?:${q}12${q}|12\\b)`;
+    const num10 = `(?:${q}10${q}|10\\b)`;
+    const circle = `\\[\\s*${q}circle${q}\\s*,\\s*\\{[^}]*?\\bcx\\s*:\\s*${num12}[^}]*?\\br\\s*:\\s*${num10}[^}]*?\\}\\s*\\]`;
+    const dollarPath = `\\[\\s*${q}path${q}\\s*,\\s*\\{[^}]*?\\bd\\s*:\\s*${q}M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8${q}[^}]*?\\}\\s*\\]`;
+    const stemPath = `\\[\\s*${q}path${q}\\s*,\\s*\\{[^}]*?\\bd\\s*:\\s*${q}M12 18V6${q}[^}]*?\\}\\s*\\]`;
+    return new RegExp(`${circle}\\s*,\\s*${dollarPath}\\s*,\\s*${stemPath}`, 'g');
+}
+
 function replaceCostDollarIcon(source) {
-    // Matches the native 24x24 circular dollar SVG in App (`F.createElement(...)`) and IDE (`d(...)` / `v(...)`)
+    // Matches the native 24x24 circular dollar SVG in App (`F.createElement(...)` / `jsx(...)`),
+    // IDE (`d(...)` / `v(...)`), and `lucide-react` icon descriptor tuples (`["circle", ...]`).
     const marker = 'M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8';
-    const re = new RegExp(
-        `(${IDENT}(?:\\.createElement)?)\\(\\s*"circle"\\s*,\\s*\\{\\s*cx:"12"\\s*,\\s*cy:"12"\\s*,\\s*r:"10"\\s*\\}\\s*\\)\\s*,\\s*` +
-        `\\1\\(\\s*"path"\\s*,\\s*\\{\\s*d:"M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"\\s*\\}\\s*\\)\\s*,\\s*` +
-        `\\1\\(\\s*"path"\\s*,\\s*\\{\\s*d:"M12 18V6"\\s*\\}\\s*\\)`,
-        'g'
-    );
-    return replaceWindowSlice(source, marker, re, (_full, call) => (
-        `${call}("path",{d:"M4 20h16"}),` +
-        `${call}("path",{d:"M7 16v-5"}),` +
-        `${call}("path",{d:"M12 16V6"}),` +
-        `${call}("path",{d:"M17 16v-8"})`
+    const callRes = replaceWindowSlice(source, marker, buildCallDollarRegex(), (_full, call) => (
+        BAR_CHART_PATHS.map((d) => `${call}("path",{d:"${d}"})`).join(',')
+    ));
+    if (callRes.count > 0 || !callRes.source.includes(marker)) {
+        return callRes;
+    }
+    return replaceWindowSlice(callRes.source, marker, buildTupleDollarRegex(), () => (
+        BAR_CHART_PATHS.map((d, i) => `["path",{d:"${d}",key:"suite-${i}"}]`).join(',')
     ));
 }
 
@@ -460,18 +482,34 @@ function patchMainJs(source, { enableIndicator = false, priceTable = null, repla
 }
 
 function restoreCostDollarIcon(source) {
-    const marker = 'd:"M4 20h16"';
-    const re = new RegExp(
-        `(${IDENT}(?:\\.createElement)?)\\(\\s*"path"\\s*,\\s*\\{\\s*d:"M4 20h16"\\s*\\}\\s*\\)\\s*,\\s*` +
-        `\\1\\(\\s*"path"\\s*,\\s*\\{\\s*d:"M7 16v-5"\\s*\\}\\s*\\)\\s*,\\s*` +
-        `\\1\\(\\s*"path"\\s*,\\s*\\{\\s*d:"M12 16V6"\\s*\\}\\s*\\)\\s*,\\s*` +
-        `\\1\\(\\s*"path"\\s*,\\s*\\{\\s*d:"M17 16v-8"\\s*\\}\\s*\\)`,
+    const marker = 'M4 20h16';
+    const q = `["']`;
+    const callRe = new RegExp(
+        `(${CALL_FN_RE})\\(\\s*${q}path${q}\\s*,\\s*\\{\\s*d\\s*:\\s*${q}M4 20h16${q}[^}]*?\\}\\s*\\)\\s*,\\s*` +
+        `\\1\\(\\s*${q}path${q}\\s*,\\s*\\{\\s*d\\s*:\\s*${q}M7 16v-5${q}[^}]*?\\}\\s*\\)\\s*,\\s*` +
+        `\\1\\(\\s*${q}path${q}\\s*,\\s*\\{\\s*d\\s*:\\s*${q}M12 16V6${q}[^}]*?\\}\\s*\\)\\s*,\\s*` +
+        `\\1\\(\\s*${q}path${q}\\s*,\\s*\\{\\s*d\\s*:\\s*${q}M17 16v-8${q}[^}]*?\\}\\s*\\)`,
         'g'
     );
-    return replaceWindowSlice(source, marker, re, (_full, call) => (
+    const callRes = replaceWindowSlice(source, marker, callRe, (_full, call) => (
         `${call}("circle",{cx:"12",cy:"12",r:"10"}),` +
         `${call}("path",{d:"M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"}),` +
         `${call}("path",{d:"M12 18V6"})`
+    ));
+    if (callRes.count > 0 || !callRes.source.includes(marker)) {
+        return callRes;
+    }
+    const tupleRe = new RegExp(
+        `\\[\\s*${q}path${q}\\s*,\\s*\\{[^}]*?d\\s*:\\s*${q}M4 20h16${q}[^}]*?\\}\\s*\\]\\s*,\\s*` +
+        `\\[\\s*${q}path${q}\\s*,\\s*\\{[^}]*?d\\s*:\\s*${q}M7 16v-5${q}[^}]*?\\}\\s*\\]\\s*,\\s*` +
+        `\\[\\s*${q}path${q}\\s*,\\s*\\{[^}]*?d\\s*:\\s*${q}M12 16V6${q}[^}]*?\\}\\s*\\]\\s*,\\s*` +
+        `\\[\\s*${q}path${q}\\s*,\\s*\\{[^}]*?d\\s*:\\s*${q}M17 16v-8${q}[^}]*?\\}\\s*\\]`,
+        'g'
+    );
+    return replaceWindowSlice(callRes.source, marker, tupleRe, () => (
+        `["circle",{cx:"12",cy:"12",r:"10"}],` +
+        `["path",{d:"M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"}],` +
+        `["path",{d:"M12 18V6"}]`
     ));
 }
 
