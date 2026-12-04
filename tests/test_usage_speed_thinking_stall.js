@@ -521,11 +521,135 @@ test('auto-recover stall catalog defaults, proxy half-open socket cleanup, and U
     assert.equal(evalStall({ ...baseCtx, hidden: true }).action, 'idle');
     assert.equal(evalStall({ ...baseCtx, recoveryAttempts: 2 }).action, 'max_attempts');
     assert.equal(evalStall({ ...baseCtx, isStreaming: true, liveOutputTokens: 42, lastChunkAtMs: now - 5_000 }).action, 'wait');
-    // Post router watchdog abort escalates cleanly at 8s even before 90s full working timeout
+    // Post router watchdog abort escalates cleanly at >=10s even before 90s full working timeout
     assert.equal(evalStall({
         ...baseCtx,
         lastProgressAtMs: now - 15_000,
         routerAbortReason: 'thinking_stall_watchdog',
-        routerAbortAtMs: now - 9_000,
+        routerAbortAtMs: now - 11_000,
     }).action, 'trigger');
+    // Never collide with active router watchdog (100s) or its adaptive 1.5x (150s) window during streaming
+    assert.equal(evalStall({
+        ...baseCtx,
+        isStreaming: true,
+        thinkingTimeoutMs: 100_000,
+        lastProgressAtMs: now - 110_000,
+    }).action, 'wait');
+    assert.equal(evalStall({
+        ...baseCtx,
+        isStreaming: true,
+        thinkingTimeoutMs: 100_000,
+        watchdogExtendedMs: 150_000,
+        lastProgressAtMs: now - 155_000,
+    }).action, 'wait');
+    // Circuit breaker halts auto-retry loop after repeated stalls
+    assert.equal(evalStall({ ...baseCtx, stallLoopDetected: true }).action, 'circuit_open');
+});
+
+test('router sticky zero-token retry preserves same account and adaptive 1.5x escalation breaks stall loops across gzip streams', async () => {
+    const zlib = require('zlib');
+    let phase = 'adaptive_stall';
+    let attemptCount = 0;
+
+    const upstream = http.createServer((req, res) => {
+        attemptCount += 1;
+        if (phase === 'adaptive_stall') {
+            // Stream gzip-compressed SSE so Z_SYNC_FLUSH path is also exercised
+            const gz = zlib.createGzip({ flush: zlib.constants.Z_SYNC_FLUSH });
+            res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Content-Encoding': 'gzip' });
+            gz.pipe(res);
+            gz.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: 'Deep reasoning...' }] } }] })}\n\n`);
+            if (attemptCount === 1) {
+                // Keep thinking beyond base 220ms -> hits thinking_stall_watchdog (stall#1)
+                const iv = setInterval(() => {
+                    if (res.destroyed || res.writableEnded) { clearInterval(iv); return; }
+                    gz.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ thought: true, text: 'Still reasoning...' }] } }] })}\n\n`);
+                }, 60);
+                res.on('close', () => clearInterval(iv));
+                return;
+            }
+            // On attempt 2 (adaptive 1.5x = 330ms window), pause 260ms (> base 220ms, < escalated 330ms!) then emit final answer
+            setTimeout(() => {
+                if (!res.destroyed && !res.writableEnded) {
+                    gz.write(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Resolved inside 1.5x adaptive window!' }] }, finishReason: 'STOP' }] })}\n\n`);
+                    gz.end();
+                }
+            }, 260);
+            return;
+        }
+
+        if (phase === 'sticky_zero_tok') {
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            if (attemptCount === 1) {
+                res.write(':\n\n');
+                return;
+            }
+            res.end(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Sticky retry answer!' }] }, finishReason: 'STOP' }] })}\n\n`);
+        }
+    });
+
+    await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+    const routerSrv = routerServer.startMultiAccountRouter(0, {
+        allowNewInstance: true,
+        host: '127.0.0.1',
+        upstreamProtocol: 'http:',
+        upstreamHost: '127.0.0.1',
+        upstreamPort: upstream.address().port,
+        thinkingWatchdogMs: 220,
+        zeroTokenTimeoutMs: 110,
+        ttfbTimeoutMs: 500,
+    });
+    await new Promise((r) => routerSrv.once('listening', r));
+    const rPort = routerSrv.address().port;
+
+    const postGen = (cid) => new Promise((resolve, reject) => {
+        const req = http.request({
+            hostname: '127.0.0.1',
+            port: rPort,
+            path: '/v1internal:streamGenerateContent?alt=sse',
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+        }, (res) => {
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+                let raw = Buffer.concat(chunks);
+                if (String(res.headers['content-encoding'] || '').includes('gzip')) {
+                    try { raw = zlib.gunzipSync(raw); } catch (_) {}
+                }
+                resolve({ status: res.statusCode, body: raw.toString('utf8') });
+            });
+        });
+        req.on('error', reject);
+        req.end(JSON.stringify({ cascadeId: cid, model: 'gemini-4-neon-high', contents: [{ parts: [{ text: 'test' }] }] }));
+    });
+
+    try {
+        // 1. First request stalls at base 220ms -> sets consecutiveStalls = 1 and watchdogExtendedMs = 330
+        const cidAdapt = '5555aaaa-2222-3333-4444-555555555555';
+        const r1 = await postGen(cidAdapt);
+        assert.equal(r1.status, 200);
+        assert.ok(r1.body.includes('DEADLINE_EXCEEDED'));
+        const uAfterStall = usageLive.getActiveCascadeUsage(cidAdapt);
+        assert.equal(uAfterStall.consecutiveStalls, 1);
+        assert.equal(uAfterStall.watchdogExtendedMs, 330);
+
+        // 2. Immediate retry uses 1.5x window (330ms), survives 260ms pause cleanly, and resets stall state to 0
+        const r2 = await postGen(cidAdapt);
+        assert.equal(r2.status, 200);
+        assert.ok(r2.body.includes('Resolved inside 1.5x adaptive window!'), '2nd attempt must survive 260ms pause via 1.5x adaptive escalation');
+        const uRecovered = usageLive.getActiveCascadeUsage(cidAdapt);
+        assert.equal(uRecovered.consecutiveStalls, 0);
+        assert.equal(uRecovered.stallLoopDetected, false);
+
+        // 3. Zero-token retry resets attemptCount cleanly and succeeds transparently
+        phase = 'sticky_zero_tok';
+        attemptCount = 0;
+        const rZero = await postGen('6666aaaa-2222-3333-4444-555555555555');
+        assert.equal(attemptCount, 2);
+        assert.ok(rZero.body.includes('Sticky retry answer!'));
+    } finally {
+        routerSrv.close();
+        upstream.close();
+    }
 });

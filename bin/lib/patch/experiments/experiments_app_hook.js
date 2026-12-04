@@ -236,8 +236,15 @@ module.exports = function attachAppExperimentsHook(win) {
         void injectIntoTarget(frame, true);
     };
 
-    win.webContents.on('dom-ready', () => { schedulePushLsAuthToRouter(); injectIntoTarget(win.webContents, false); });
-    win.webContents.on('did-finish-load', () => schedulePushLsAuthToRouter());
+    if (win.webContents.__suiteExpHooked) return;
+    win.webContents.__suiteExpHooked = true;
+    try {
+        if (typeof win.webContents.setMaxListeners === 'function') {
+            win.webContents.setMaxListeners(Math.max(win.webContents.getMaxListeners?.() || 10, 24));
+        }
+    } catch (_) {}
+
+    win.webContents.on('did-finish-load', () => { schedulePushLsAuthToRouter(); injectIntoTarget(win.webContents, false); });
     win.webContents.on('did-frame-navigate', (_e, _u, _hc, _rc, isMainFrame, frameProcessId, frameRoutingId) => {
         if (!isMainFrame && frameRoutingId != null) {
             injectedSubframes.delete(`${frameProcessId || 0}:${frameRoutingId || 0}`);

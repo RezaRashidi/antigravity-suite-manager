@@ -1070,6 +1070,7 @@
                     padding-left: inherit;
                     padding-right: inherit;
                     box-sizing: border-box;
+                    contain: layout style;
                     font-size: 10.5px;
                     opacity: 0.62;
                     font-variant-numeric: tabular-nums;
@@ -1124,6 +1125,7 @@
                 ['Last Turn Dur.', d.lastTurnDurationMs ? `${(d.lastTurnDurationMs / 1000).toFixed(1)}s` : '-'],
                 ['Decode / E2E Speed', decSpeed ? `${decSpeed} t/s${d.e2eTokPerSec ? ` · ${d.e2eTokPerSec} e2e` : ''}` : (d.e2eTokPerSec ? `${d.e2eTokPerSec} e2e (buffered)` : '-')],
                 d.stallMs > 0 ? ['Thinking/Stall Gaps', `${fmtMs(d.stallMs)} excluded from decode`] : null,
+                d.watchdogExtendedMs > 0 ? ['Watchdog Mode', `Adaptive ${Math.round(d.watchdogExtendedMs / 1000)}s (same-acct, cache kept)`] : null,
                 d.quarantinedCount > 0 ? ['Filtered Samples', `${d.quarantinedCount} short/outlier excluded`] : null,
                 ['Cache Hit', `${d.cacheHitPct || 0}% (saved ${fmtUsd(d.cacheSavingsUsd)})`],
                 ['Session Spend', `${fmtUsd(d.sessionCostUsd)} (${d.turns || 0} turns)`],
@@ -1184,7 +1186,8 @@
                 const abCss = dark
                     ? 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.45);color:#fca5a5;font-size:10.5px;font-weight:500;'
                     : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#fee2e2;border:1px solid #dc2626;color:#7f1d1d;font-size:10.5px;font-weight:600;';
-                popNode.appendChild(el('div', abCss, `Last Stream Aborted: ${d.lastAbortReason}`));
+                const suffix = d.stallLoopDetected ? ' — circuit breaker active (manual check advised)' : '';
+                popNode.appendChild(el('div', abCss, `Last Stream Aborted: ${d.lastAbortReason}${suffix}`));
             }
             const actionsRow = el('div', 'margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;');
             if (d.isStreaming) {
@@ -1489,7 +1492,7 @@
         };
         onDomActivity();
         registerUiAttachCallback(onDomActivity);
-        setInterval(() => { if (!document.hidden && !pill.isConnected) attach(); }, 10000);
+        setInterval(() => { if (!document.hidden && !pill.isConnected) attach(); }, 30000);
         let liveUsageTid = null;
         const scheduleUsagePoll = (delayMs) => {
             if (liveUsageTid) clearTimeout(liveUsageTid);
@@ -1914,7 +1917,7 @@
         registerUiAttachCallback(attachSaveButtons);
         setInterval(() => {
             if (!document.hidden) attachSaveButtons();
-        }, 10000);
+        }, 30000);
     }
 
     // -------------------------------------------------------------------------
@@ -2996,6 +2999,9 @@
         if (!ctx.enabled || !(ctx.timeoutMs > 0) || !ctx.isWorking || ctx.suppressed || ctx.hidden) {
             return { action: 'idle', reason: 'inactive', idleMs: 0 };
         }
+        if (ctx.stallLoopDetected) {
+            return { action: 'circuit_open', reason: 'stall_loop_circuit_breaker', idleMs: 0 };
+        }
         if (ctx.hasPendingApproval) {
             return { action: 'blocked_approval', reason: 'pending_approval', idleMs: 0 };
         }
@@ -3011,16 +3017,24 @@
             Number(ctx.lastTranscriptMtimeMs || 0)
         );
         const idleMs = Math.max(0, now - effectiveProgressAt);
+        // Never collide with active router thinking watchdog or its adaptive 1.5x escalation window
+        let effectiveTimeoutMs = ctx.timeoutMs;
+        if (ctx.isStreaming) {
+            const thinkMs = Number(ctx.thinkingTimeoutMs || 0);
+            const extMs = Number(ctx.watchdogExtendedMs || 0);
+            if (thinkMs > 0) effectiveTimeoutMs = Math.max(effectiveTimeoutMs, thinkMs + 25000);
+            if (extMs > 0) effectiveTimeoutMs = Math.max(effectiveTimeoutMs, extMs + 15000);
+        }
         const routerAbortReason = String(ctx.routerAbortReason || '');
         const routerAbortAtMs = Number(ctx.routerAbortAtMs || 0);
         const postRouterStuck = Boolean(
             !ctx.isStreaming &&
             /^(thinking_stall_watchdog|stream_idle_timeout|repetitive_thought_loop)$/.test(routerAbortReason) &&
             routerAbortAtMs > 0 &&
-            (now - routerAbortAtMs) >= 8000 &&
+            (now - routerAbortAtMs) >= 10000 &&
             effectiveProgressAt <= (routerAbortAtMs + 1000)
         );
-        if (idleMs < ctx.timeoutMs && !postRouterStuck) {
+        if (idleMs < effectiveTimeoutMs && !postRouterStuck) {
             return { action: 'wait', reason: 'progress_within_window', idleMs };
         }
         const maxAttempts = Number(ctx.maxAttempts || 2);
@@ -3056,12 +3070,30 @@
         let countdownSec = 0;
         let lastCooldownAt = 0;
 
+        let monitorTid = null;
+        function stopIdleMonitor() {
+            if (monitorTid) {
+                clearInterval(monitorTid);
+                monitorTid = null;
+            }
+        }
+        function ensureActiveMonitor() {
+            if (monitorTid || document.hidden) return;
+            const snap = readDomWorkingSnapshot();
+            if (!snap.isWorking && !latestUsage?.isStreaming) return;
+            monitorTid = setInterval(() => {
+                if (!document.hidden) void tickCheck();
+            }, 2500);
+        }
+
         window.addEventListener('suite:usage-active', (ev) => {
             if (ev && ev.detail) {
                 latestUsage = ev.detail;
+                if (ev.detail.isStreaming) ensureActiveMonitor();
                 if (ev.detail.lastAbortReason && ev.detail.lastAbortReason !== lastSeenAbortReason && !ev.detail.isStreaming) {
                     lastSeenAbortReason = ev.detail.lastAbortReason;
                     routerAbortAtMs = Date.now();
+                    ensureActiveMonitor();
                 } else if (ev.detail.isStreaming && Number(ev.detail.liveOutputTokens || 0) > 0) {
                     routerAbortAtMs = 0;
                     lastSeenAbortReason = '';
@@ -3149,7 +3181,7 @@
                     showActionToast('Recovery stopped stuck turn; draft preserved (not sent).');
                     return;
                 }
-                const sent = insertAndSendPrompt('Continue', null, () => {
+                const sent = insertAndSendPrompt('Continue directly with the next tool call or final answer without re-analyzing previous steps.', null, () => {
                     showActionToast(`Auto-resumed stuck chat (${recoveryAttempts}/2)`);
                 }, { statusMessage: 'Resuming...' });
                 if (!sent) {
@@ -3203,6 +3235,9 @@
         const buildEvalCtx = (domSnap, u, nowMs) => ({
             enabled: Boolean(enabledCheck()),
             timeoutMs: Math.max(0, Number(timeoutSecCheck() || 0)) * 1000,
+            thinkingTimeoutMs: Math.max(0, Number(globalThis.__SUITE_THINKING_STALL_TIMEOUT_SEC !== undefined ? globalThis.__SUITE_THINKING_STALL_TIMEOUT_SEC : 100)) * 1000,
+            watchdogExtendedMs: Number(u?.watchdogExtendedMs || 0),
+            stallLoopDetected: Boolean(u?.stallLoopDetected),
             isWorking: domSnap.isWorking,
             hasPendingApproval: domSnap.hasPendingApproval,
             hasAliveSubagent: Boolean(u?.hasAliveSubagent),
@@ -3244,6 +3279,7 @@
                 lastProgressAtMs = Date.now();
                 suppressedForTurn = false;
                 removeBanner();
+                if (!latestUsage?.isStreaming) stopIdleMonitor();
                 return;
             }
 
@@ -3274,9 +3310,14 @@
             }
         }
 
-        setInterval(() => {
-            if (!document.hidden) void tickCheck();
-        }, 2500);
+        registerUiAttachCallback(ensureActiveMonitor);
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) stopIdleMonitor();
+                else ensureActiveMonitor();
+            });
+        }
+        ensureActiveMonitor();
     }
 
     if (root) {

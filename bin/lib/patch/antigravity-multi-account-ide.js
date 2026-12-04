@@ -289,19 +289,24 @@ function scanAllTargets() {
 }
 
 if (app) {
-    app.on('browser-window-created', (_event, win) => {
-        const wc = win.webContents;
-        if (!wc) return;
-        wc.on('dom-ready', () => processWebContents(wc));
+    const hookWebContents = (wc) => {
+        if (!wc || wc.__agyIdeMultiAccountHooked) return;
+        wc.__agyIdeMultiAccountHooked = true;
+        try {
+            if (typeof wc.setMaxListeners === 'function') {
+                wc.setMaxListeners(Math.max(wc.getMaxListeners?.() || 10, 24));
+            }
+        } catch (_) {}
         wc.on('did-finish-load', () => processWebContents(wc));
         wc.on('did-frame-finish-load', () => processWebContents(wc));
+    };
+
+    app.on('browser-window-created', (_event, win) => {
+        hookWebContents(win?.webContents);
     });
 
     app.on('web-contents-created', (_event, wc) => {
-        if (!wc) return;
-        wc.on('dom-ready', () => processWebContents(wc));
-        wc.on('did-finish-load', () => processWebContents(wc));
-        wc.on('did-frame-finish-load', () => processWebContents(wc));
+        hookWebContents(wc);
     });
 
     app.whenReady().then(() => {
@@ -309,6 +314,6 @@ if (app) {
             if (sessionModule?.defaultSession) relaxCsp(sessionModule.defaultSession);
         } catch (_) {}
         scanAllTargets();
-        setInterval(scanAllTargets, 4000);
+        setInterval(scanAllTargets, 15000);
     });
 }

@@ -842,8 +842,13 @@
         if (document.hidden || Date.now() - lastTypingTs < 1000 || isTypingEl(document.activeElement)) {
             return;
         }
+        const p = document.getElementById("antigravity-account-pill");
+        const curC = window.__antigravityDetectCascadeId?.(p) || "default";
+        if (p && p.isConnected !== false && curC === cascadeId) {
+            return;
+        }
         checkPillAndCascade();
-    }, 6000);
+    }, 20000);
 
     render(); fetchState(false);
 })();

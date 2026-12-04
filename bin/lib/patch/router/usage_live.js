@@ -350,6 +350,9 @@ function recordStreamStart(cascadeId, requestedModel) {
         phase: 'waiting',
         activeGenMs: 0,
         stallMs: 0,
+        consecutiveStalls: prev.consecutiveStalls || 0,
+        watchdogExtendedMs: prev.watchdogExtendedMs || 0,
+        stallLoopDetected: Boolean(prev.stallLoopDetected),
         lastTurnDurationMs: prev.lastTurnDurationMs || 0,
         promptTotal: 0,
         cacheRead: 0,
@@ -401,6 +404,9 @@ function recordStreamUsageChunk(cascadeId, chunkStr, requestedModel) {
     if (hasAnswerToken) {
         if (!cur.firstAnswerAt) cur.firstAnswerAt = now;
         cur.phase = 'streaming';
+        cur.consecutiveStalls = 0;
+        cur.watchdogExtendedMs = 0;
+        cur.stallLoopDetected = false;
     } else if (hasThoughtFlag && cur.phase !== 'streaming') {
         cur.phase = 'thinking';
     }
@@ -465,8 +471,16 @@ function recordStreamEnd(cascadeId, meta = null) {
     if (meta && meta.aborted) {
         cur.lastAbortReason = meta.reason || 'aborted';
         cur.lastAbortAt = now;
+        if (typeof meta.consecutiveStalls === 'number') cur.consecutiveStalls = meta.consecutiveStalls;
+        if (typeof meta.watchdogExtendedMs === 'number') cur.watchdogExtendedMs = meta.watchdogExtendedMs;
+        if (typeof meta.stallLoopDetected === 'boolean') cur.stallLoopDetected = meta.stallLoopDetected;
     } else {
         cur.lastAbortReason = null;
+        if (!meta || meta.resetStalls !== false) {
+            cur.consecutiveStalls = 0;
+            cur.watchdogExtendedMs = 0;
+            cur.stallLoopDetected = false;
+        }
     }
     const totalMs = cur.startedAt ? Math.max(1, now - cur.startedAt) : 0;
     if (totalMs > 0) cur.lastTurnDurationMs = totalMs;
@@ -1363,6 +1377,9 @@ function getActiveCascadeUsage(cascadeId) {
         stallMs: 0,
         rateQuality: null,
         lastAbortReason: null,
+        consecutiveStalls: 0,
+        watchdogExtendedMs: 0,
+        stallLoopDetected: false,
         cacheAnomalies: [],
         turnsList: [],
         subagents: [],
@@ -1394,6 +1411,9 @@ function getActiveCascadeUsage(cascadeId) {
             summary.stallMs = live.stallMs || 0;
             summary.rateQuality = live.rateQuality || null;
             summary.lastAbortReason = live.lastAbortReason || null;
+            summary.consecutiveStalls = live.consecutiveStalls || 0;
+            summary.watchdogExtendedMs = live.watchdogExtendedMs || 0;
+            summary.stallLoopDetected = Boolean(live.stallLoopDetected);
         }
         return summary;
     }
@@ -1446,6 +1466,9 @@ function getActiveCascadeUsage(cascadeId) {
         summary.stallMs = live.stallMs || 0;
         summary.rateQuality = live.rateQuality || null;
         summary.lastAbortReason = live.lastAbortReason || null;
+        summary.consecutiveStalls = live.consecutiveStalls || 0;
+        summary.watchdogExtendedMs = live.watchdogExtendedMs || 0;
+        summary.stallLoopDetected = Boolean(live.stallLoopDetected);
         if (live.active) {
             summary.tokPerSec = live.tokPerSec || 0;
         } else if (live.bufferedAfterWait) {

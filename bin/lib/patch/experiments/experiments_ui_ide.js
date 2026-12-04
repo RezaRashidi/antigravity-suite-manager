@@ -53,6 +53,9 @@
                 globalThis.__SUITE_SIDEBAR_LIMIT = Number(state.config.sidebarChatLimit || 0);
                 globalThis.__SUITE_CONTEXT_TARGET = Number(state.config.contextTarget || 0);
                 globalThis.__SUITE_AUTO_RECOVER_STALL = state.flags['enable-auto-recover-stall'] !== false;
+                globalThis.__SUITE_THINKING_STALL_TIMEOUT_SEC = state.flags['enable-thinking-stall-watchdog'] === false
+                    ? 0
+                    : Number(state.config.thinkingStallTimeoutSec !== undefined ? state.config.thinkingStallTimeoutSec : 100);
                 globalThis.__SUITE_WORKING_STALL_TIMEOUT_SEC = Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90);
             } catch (_) {}
         }
@@ -240,8 +243,17 @@
                 }
             }
             attachPill();
-            setInterval(attachPill, 1500);
-            setInterval(refreshPill, 4500);
+            if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
+                let idePillMoTid = null;
+                const idePillObs = new MutationObserver(() => {
+                    if (document.hidden || idePillMoTid) return;
+                    if (document.getElementById('suite-ide-context-cost-pill') || document.querySelector('[data-suite-context-indicator="native"]')) return;
+                    idePillMoTid = setTimeout(() => { idePillMoTid = null; attachPill(); }, 300);
+                });
+                idePillObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+            }
+            setInterval(() => { if (!document.hidden && !document.getElementById('suite-ide-context-cost-pill')) attachPill(); }, 15000);
+            setInterval(() => { if (!document.hidden && document.getElementById('suite-ide-context-cost-pill')) void refreshPill(); }, 12000);
         }
 
         if (headless) {
@@ -541,7 +553,15 @@
             }
         });
         tryInsertStatusBar();
-        setInterval(tryInsertStatusBar, 1500);
+        if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
+            let sbMoTid = null;
+            const sbObs = new MutationObserver(() => {
+                if (document.hidden || sbMoTid || document.getElementById('antigravity-flags-statusbar-btn')) return;
+                sbMoTid = setTimeout(() => { sbMoTid = null; tryInsertStatusBar(); }, 350);
+            });
+            sbObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+        }
+        setInterval(() => { if (!document.hidden && !document.getElementById('antigravity-flags-statusbar-btn')) tryInsertStatusBar(); }, 15000);
     }
 
     if (root) root.__antigravityMountIdeExperiments = mountIdeExperiments;

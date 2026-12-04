@@ -78,23 +78,40 @@ function patchUiInjection(distDir) {
     if (!code.includes('MULTI_ACCOUNT_UI_START')) {
         const snippet = `/* MULTI_ACCOUNT_UI_START */
     let __agyLastCssUrl = null;
+    let __agyLastJsUrl = null;
+    let __agyCachedCss = null;
+    let __agyCachedBundle = null;
+    const __getAgyBundle = () => {
+        if (__agyCachedBundle !== null) return __agyCachedBundle;
+        const pMod = require('path');
+        const fsMod = require('fs');
+        const __agyRouterPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+        const parts = ['window.__AGY_ROUTER_HOST__ = "http://127.0.0.1:' + __agyRouterPort + '";'];
+        for (const s of ['ui/flyout.js', 'ui/mount.js', 'multi_account_ui.js']) {
+            const sp = pMod.join(__dirname, s);
+            if (fsMod.existsSync(sp)) parts.push(fsMod.readFileSync(sp, 'utf8'));
+        }
+        __agyCachedBundle = parts.join('\\n;\\n');
+        return __agyCachedBundle;
+    };
     const __injectMultiAccountUI = () => {
         try {
+            if (!win || !win.webContents || win.webContents.isDestroyed?.()) return;
             const curUrl = typeof win.webContents.getURL === 'function' ? win.webContents.getURL() : '';
+            const fsMod = require('fs');
             const cssPath = require('path').join(__dirname, 'ui', 'styles.css');
-            if (__agyLastCssUrl !== curUrl && require('fs').existsSync(cssPath)) {
+            if (__agyLastCssUrl !== curUrl && fsMod.existsSync(cssPath)) {
                 __agyLastCssUrl = curUrl;
-                void win.webContents.insertCSS(require('fs').readFileSync(cssPath, 'utf8'));
+                if (__agyCachedCss === null) __agyCachedCss = fsMod.readFileSync(cssPath, 'utf8');
+                void win.webContents.insertCSS(__agyCachedCss);
             }
-            const __agyRouterPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
-            void win.webContents.executeJavaScript('window.__AGY_ROUTER_HOST__ = "http://127.0.0.1:' + __agyRouterPort + '";').catch(() => {});
-            for (const s of ['ui/flyout.js', 'ui/mount.js', 'multi_account_ui.js']) {
-                const sp = require('path').join(__dirname, s);
-                if (require('fs').existsSync(sp)) void win.webContents.executeJavaScript(require('fs').readFileSync(sp, 'utf8')).catch(e => console.error('[MultiAccount] ' + s + ' error:', e.message));
+            if (__agyLastJsUrl !== curUrl || !curUrl) {
+                __agyLastJsUrl = curUrl || '__loaded__';
+                void win.webContents.executeJavaScript(__getAgyBundle()).catch(e => console.error('[MultiAccount] UI bundle error:', e.message));
             }
         } catch (e) { console.error('[MultiAccount] UI injection error:', e.message); }
     };
-    win.webContents.on('dom-ready', __injectMultiAccountUI);
+    win.webContents.on('did-start-loading', () => { __agyLastJsUrl = null; });
     win.webContents.on('did-finish-load', __injectMultiAccountUI);
     /* MULTI_ACCOUNT_UI_END */`;
         if (code.includes('/* ANTIGRAVITY_SUITE_RTL_START */')) {

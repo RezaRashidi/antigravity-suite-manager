@@ -2127,9 +2127,16 @@ function buildGuestInjectScript(share, options = {}) {
       btn.addEventListener('click', function(){ try { switchBtn.click(); } catch(_) {} });
       box.appendChild(btn);
     }
-    if (document.body) document.body.appendChild(box);
+    if (document.body) { document.body.appendChild(box); return true; }
+    return false;
   };
-  setInterval(mountHelper, 1500);
+  if (!mountHelper()) {
+    var attempts = 0;
+    var hTid = setInterval(function(){
+      attempts++;
+      if (mountHelper() || attempts > 40) clearInterval(hTid);
+    }, 1500);
+  }
 })();`;
         const bootTokJs = options.bootstrapToken ? `
 try {
@@ -2219,7 +2226,9 @@ function mountBanner() {
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountBanner);
 else mountBanner();
-setInterval(function(){ enforceRoute(); mountBanner(); }, 1200);
+window.addEventListener('popstate', enforceRoute);
+window.addEventListener('hashchange', enforceRoute);
+setInterval(function(){ if (!document.hidden) { enforceRoute(); mountBanner(); } }, 10000);
 })();</script>\n${buildSuiteAssetTags(share)}`;
 }
 

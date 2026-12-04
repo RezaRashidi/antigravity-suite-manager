@@ -44,6 +44,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.startProxy = startProxy;
 exports.stopProxy = stopProxy;
 exports.getProxyPort = getProxyPort;
+exports.loadCustomModels = loadCustomModels;
 const http = __importStar(require("http"));
 const https = __importStar(require("https"));
 const fs = __importStar(require("fs"));
@@ -55,6 +56,10 @@ try {
     electron_1 = { app: { getPath: () => process.env.REAL_HOME || require('os').homedir(), getAppPath: () => process.cwd() } };
 }
 const electron_log_1 = __importDefault(require("electron-log"));
+const DEBUG_PROXY_LOGS = process.env.AGY_PROXY_DEBUG === '1';
+function logProxyDebug(...args) {
+    if (DEBUG_PROXY_LOGS) electron_log_1.default.info(...args);
+}
 // ─── Imports ──────────────────────────────────────────────────────────────
 let server = null;
 let proxyPort = 0;
@@ -354,10 +359,14 @@ function loadCustomModels() {
             }
         }
         const decrypted = cryptoStore.decryptModels(models);
+        let skippedApiKey = 0;
+        let skippedHeader = 0;
+        let skippedAccount = 0;
+        let skippedInvalid = 0;
         for (const model of decrypted) {
             if (/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(model.apiKey || '')) {
                 model.enabled = false;
-                electron_log_1.default.warn('[Proxy] Skipping a model whose API key could not be decrypted');
+                skippedApiKey += 1;
                 continue;
             }
             if (model.googleAccounts) {
@@ -370,7 +379,7 @@ function loadCustomModels() {
                         if (model.encryptedGoogleAccounts)
                             decryptedAccount[field] = cryptoStore.decryptString(value);
                         if (/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decryptedAccount[field] || '')) {
-                            electron_log_1.default.warn('[Proxy] Skipping a Google account whose credentials could not be decrypted');
+                            skippedAccount += 1;
                             return [];
                         }
                     }
@@ -379,14 +388,16 @@ function loadCustomModels() {
                 model.encryptedGoogleAccounts = false;
             }
             if (model.encryptedHeaders && model.customHeaders) {
+                let headerFailed = false;
                 model.customHeaders = Object.fromEntries(Object.entries(model.customHeaders).map(([key, value]) => {
                     const decryptedHeader = cryptoStore.decryptString(value);
                     if (/^(DECRYPTION_FAILED|enc:|fallback:|local-gcm:)/.test(decryptedHeader || '')) {
                         model.enabled = false;
-                        electron_log_1.default.warn('[Proxy] Skipping a model whose custom header could not be decrypted');
+                        headerFailed = true;
                     }
                     return [key, decryptedHeader];
                 }));
+                if (headerFailed) skippedHeader += 1;
                 model.encryptedHeaders = false;
             }
         }
@@ -399,11 +410,12 @@ function loadCustomModels() {
                     validModels.push(decrypted[i]);
             }
             else {
-                electron_log_1.default.warn(`[Proxy] Skipping invalid model at index ${i}: ${validation.error}`);
+                skippedInvalid += 1;
+                logProxyDebug(`[Proxy] Skipping invalid model at index ${i}: ${validation.error}`);
             }
         }
         if (validModels.length < decrypted.length) {
-            electron_log_1.default.info(`[Proxy] Loaded ${validModels.length}/${decrypted.length} valid models (${decrypted.length - validModels.length} skipped)`);
+            electron_log_1.default.warn(`[Proxy] Loaded ${validModels.length}/${decrypted.length} valid custom models (${decrypted.length - validModels.length} skipped: apiKey=${skippedApiKey}, headers=${skippedHeader}, accounts=${skippedAccount}, invalid=${skippedInvalid})`);
         }
         try {
             const freshStat = fs.statSync(filePath);
@@ -498,7 +510,7 @@ function proxyToGoogle(req, res, reqBody, allowMultiAccount = true) {
                 else {
                     text = fullResBody.toString('utf-8');
                 }
-                electron_log_1.default.info(`[Proxy] Response for ${req.url} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`);
+                logProxyDebug(`[Proxy] Response for ${req.url} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`);
                 // P0-3: Response body content is NOT logged to disk. Only metadata.
                 const proxyHost = req.headers.host || 'localhost';
                 text = text.replace(/https:(\/\/)daily-cloudcode-pa\.googleapis\.com/g, `http:$1${proxyHost}`);
@@ -933,7 +945,7 @@ function handleRequest(req, res) {
             return;
         const fullBody = Buffer.concat(bodyChunks);
         const bodyStr = fullBody.toString('utf-8');
-        electron_log_1.default.info(`[Proxy] Request: ${req.method} ${req.url}`);
+        logProxyDebug(`[Proxy] Request: ${req.method} ${req.url}`);
         // 0. Intercept GetAvailableModels (redirected from Electron webRequest)
         if (req.url.startsWith('/GetAvailableModels')) {
             const gavParsed = new URL(req.url, 'http://127.0.0.1');
@@ -948,7 +960,7 @@ function handleRequest(req, res) {
         }
         // 1. Intercept /v1internal:fetchAvailableModels
         if (req.url.includes('/v1internal:fetchAvailableModels')) {
-            electron_log_1.default.info('[Proxy] Intercepting fetchAvailableModels request');
+            logProxyDebug('[Proxy] Intercepting fetchAvailableModels request');
             const useMa = isMultiAccountAvailable();
             const targetUrl = useMa ? `http://127.0.0.1:${MULTI_ACCOUNT_PORT}` : 'https://daily-cloudcode-pa.googleapis.com';
             const parsedUrl = new URL(req.url, targetUrl);
@@ -976,13 +988,13 @@ function handleRequest(req, res) {
                 googleRes.on("data", (chunk) => (googleBody += chunk));
                 googleRes.on("end", () => {
                     try {
-                        electron_log_1.default.info(`[Proxy] fetchAvailableModels response status: ${googleRes.statusCode}, body length: ${googleBody.length}`);
+                        logProxyDebug(`[Proxy] fetchAvailableModels response status: ${googleRes.statusCode}, body length: ${googleBody.length}`);
                         if (googleRes.statusCode === 200 && googleBody && googleBody.length > 50) {
                             const googleJson = JSON.parse(googleBody);
                             if (!googleJson.error && (googleJson.models || googleJson.availableModels || googleJson.available_models)) {
                                 saveCachedCatalog(googleJson);
                                 const customModels = loadCustomModels();
-                                electron_log_1.default.info(`[Proxy] Loaded custom models count: ${customModels.length}`);
+                                logProxyDebug(`[Proxy] Loaded custom models count: ${customModels.length}`);
                                 const finalCatalog = buildModelsCatalogResponse(googleJson, customModels);
                                 res.writeHead(200, { "Content-Type": "application/json" });
                                 return res.end(JSON.stringify(finalCatalog));
@@ -1008,7 +1020,7 @@ function handleRequest(req, res) {
         }
         // 2. Intercept /v1beta/models or /v1/models list request
         if (req.method === 'GET' && (req.url.endsWith('/models') || req.url.includes('/models?'))) {
-            electron_log_1.default.info('[Proxy] Intercepting models list request');
+            logProxyDebug('[Proxy] Intercepting models list request');
             const targetUrl = 'https://generativelanguage.googleapis.com';
             const parsedUrl = new URL(req.url, targetUrl);
             const mdlHeaders = {
@@ -1104,7 +1116,7 @@ function handleRequest(req, res) {
                 const reqJson = JSON.parse(bodyStr);
                 const modelName = reqJson.model;
                 const modelId = (reqJson.modelId || reqJson.model_id);
-                electron_log_1.default.info(`[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`);
+                logProxyDebug(`[Proxy] Cloud Code generation request model: ${modelName}, modelId: ${modelId}, url: ${req.url}, bodyKeys: ${Object.keys(reqJson).join(',')}`);
                 if (modelName) {
                     const customModels = loadCustomModels();
                     const matchedCustomModel = customModels.find((m) => {

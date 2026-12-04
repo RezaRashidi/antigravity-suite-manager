@@ -31,6 +31,69 @@ const MAX_FAILOVER_ATTEMPTS = 6;
 let _server = null, _lastCascadeId = null, _lastCascadeTs = 0;
 let _knownModelCatalog = {};
 const _activeGenStreams = new Map();
+const _cascadeStallState = new Map();
+
+function getRecentStallEntry(cascadeId) {
+    if (!cascadeId) return null;
+    const entry = _cascadeStallState.get(cascadeId);
+    if (!entry) return null;
+    if (Date.now() - entry.lastAbortAt > 5 * 60 * 1000) {
+        _cascadeStallState.delete(cascadeId);
+        return null;
+    }
+    return entry;
+}
+
+function recordCascadeStallAbort(cascadeId, baseTimeoutMs) {
+    if (!cascadeId) return { count: 1, nextTimeoutMs: baseTimeoutMs, stallLoopDetected: false };
+    const prev = getRecentStallEntry(cascadeId);
+    const count = prev ? (prev.count + 1) : 1;
+    const nextTimeoutMs = baseTimeoutMs > 0
+        ? Math.min(Math.max(baseTimeoutMs, 180000), Math.round(baseTimeoutMs * 1.5))
+        : 0;
+    if (_cascadeStallState.size >= 256) {
+        _cascadeStallState.delete(_cascadeStallState.keys().next().value);
+    }
+    _cascadeStallState.set(cascadeId, { count, lastAbortAt: Date.now(), nextTimeoutMs });
+    return { count, nextTimeoutMs, stallLoopDetected: count >= 3 };
+}
+
+function clearCascadeStallState(cascadeId) {
+    if (cascadeId) _cascadeStallState.delete(cascadeId);
+}
+
+function resolveAdaptiveWatchdogTimeouts(cascadeId, watchdogCfg, options = {}) {
+    const baseMs = (watchdogCfg.enabled && watchdogCfg.timeoutMs > 0) ? watchdogCfg.timeoutMs : 0;
+    const recent = baseMs > 0 ? getRecentStallEntry(cascadeId) : null;
+    const escalated = Boolean(recent && recent.count >= 1);
+    const effectiveThinkingMs = escalated
+        ? Math.min(Math.max(baseMs, 180000), Math.round(baseMs * 1.5))
+        : baseMs;
+    const preAnswerIdleMs = typeof options.streamIdleTimeoutMs === 'number'
+        ? Math.max(0, options.streamIdleTimeoutMs)
+        : (effectiveThinkingMs > 0
+            ? (baseMs >= 30000 ? Math.max(effectiveThinkingMs, 120000) : effectiveThinkingMs)
+            : 300000);
+    const postAnswerIdleMs = typeof options.streamIdleTimeoutMs === 'number'
+        ? Math.max(0, options.streamIdleTimeoutMs)
+        : (baseMs > 0
+            ? (baseMs >= 30000 ? Math.max(baseMs, 90000) : baseMs)
+            : 300000);
+    const zeroTokenMs = typeof options.zeroTokenTimeoutMs === 'number'
+        ? Math.max(0, options.zeroTokenTimeoutMs)
+        : (effectiveThinkingMs > 0
+            ? (baseMs >= 30000 ? Math.min(90000, Math.max(60000, Math.round(baseMs * 0.6))) : Math.max(60, Math.round(baseMs * 0.6)))
+            : 0);
+    return {
+        baseMs,
+        escalated,
+        consecutiveStalls: recent ? recent.count : 0,
+        effectiveThinkingMs,
+        preAnswerIdleMs,
+        postAnswerIdleMs,
+        zeroTokenMs,
+    };
+}
 
 function getThinkingWatchdogConfig(options = {}) {
     if (typeof options.thinkingWatchdogMs === 'number') {
@@ -767,6 +830,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     if (isGenOk) {
                         let hasVisibleAnswer = false;
                         let hasMeaningfulChunk = false;
+                        const adaptiveCfg = resolveAdaptiveWatchdogTimeouts(cascadeId, watchdogCfg, options);
                         const canDeferHeaders = Boolean(watchdogCfg.enabled && attemptNum === 1 && !res.headersSent && !reqAborted);
                         let headersFlushed = !canDeferHeaders;
                         const pendingRawChunks = [];
@@ -796,8 +860,20 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         const abortGenStream = (reason, msg) => {
                             if (settled) return;
                             settled = true;
-                            logTraffic(`Chat: [${cascadeId || 'general'}] !! ${msg} on ${req.url}`);
-                            try { recordStreamEnd(cascadeId, { aborted: true, reason }); } catch (_) {}
+                            const isWatchdogAbort = reason === 'thinking_stall_watchdog' || reason === 'stream_idle_timeout' || reason === 'repetitive_thought_loop';
+                            const stallInfo = isWatchdogAbort ? recordCascadeStallAbort(cascadeId, adaptiveCfg.baseMs) : null;
+                            logTraffic(`Chat: [${cascadeId || 'general'}] !! ${msg} on ${req.url}${stallInfo ? ` (stall#${stallInfo.count})` : ''}`);
+                            try {
+                                recordStreamEnd(cascadeId, {
+                                    aborted: true,
+                                    reason,
+                                    ...(stallInfo ? {
+                                        consecutiveStalls: stallInfo.count,
+                                        watchdogExtendedMs: stallInfo.nextTimeoutMs,
+                                        stallLoopDetected: stallInfo.stallLoopDetected,
+                                    } : {}),
+                                });
+                            } catch (_) {}
                             finishInFlight();
                             try { upReq.destroy(new Error(msg)); } catch (_) {}
                             if (!res.headersSent) {
@@ -816,62 +892,43 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         };
                         _activeGenStreams.set(streamRegKey, { owner: upReqRef, startedAt: Date.now(), abort: abortGenStream });
 
-                        const streamIdleMs = typeof options.streamIdleTimeoutMs === 'number'
-                            ? Math.max(0, options.streamIdleTimeoutMs)
-                            : 45000;
                         const resetStreamIdle = () => {
                             if (streamTimer) clearTimeout(streamTimer);
-                            if (streamIdleMs > 0) {
+                            const idleWindowMs = hasVisibleAnswer ? adaptiveCfg.postAnswerIdleMs : adaptiveCfg.preAnswerIdleMs;
+                            if (idleWindowMs > 0) {
                                 streamTimer = setTimeout(() => {
-                                    abortGenStream('stream_idle_timeout', `Stream Idle Timeout (${Math.round(streamIdleMs / 1000)}s without tokens)`);
-                                }, streamIdleMs);
+                                    abortGenStream('stream_idle_timeout', `Stream Idle Timeout (${Math.round(idleWindowMs / 1000)}s without tokens)`);
+                                }, idleWindowMs);
                             }
                         };
                         resetStreamIdle();
 
-                        const zeroTokenMs = typeof options.zeroTokenTimeoutMs === 'number'
-                            ? Math.max(0, options.zeroTokenTimeoutMs)
-                            : (watchdogCfg.enabled ? 40000 : 0);
+                        const zeroTokenMs = adaptiveCfg.zeroTokenMs;
                         if (canDeferHeaders && zeroTokenMs > 0) {
-                            zeroTokenTimer = setTimeout(async () => {
+                            zeroTokenTimer = setTimeout(() => {
                                 if (settled || reqAborted || headersFlushed || hasMeaningfulChunk || res.headersSent) return;
                                 retryingTtfb = true;
                                 settled = true;
                                 finishInFlight();
                                 try { upReq.destroy(); } catch (_) {}
-                                let retryEmail = currentEmail;
-                                let retryToken = currentToken;
-                                if (isAccountRpc && attemptNum < maxAttempts) {
-                                    try {
-                                        const freshAccounts = loadAllAccounts();
-                                        const parentAcc = parentEmail ? freshAccounts[parentEmail.toLowerCase()] : null;
-                                        const preferredFallback = isSub ? parentEmail : null;
-                                        const nextEmail = pickHealthyFallbackAccount(freshAccounts, Array.from(triedEmails), preferredFallback, fallbackModel, parentAcc, parentModel);
-                                        if (nextEmail) {
-                                            const nextTok = await resolveTokenForAccount(nextEmail);
-                                            if (nextTok && !reqAborted) {
-                                                triedEmails.add(nextEmail.toLowerCase());
-                                                retryEmail = nextEmail;
-                                                retryToken = nextTok;
-                                            }
-                                        }
-                                    } catch (_) {}
-                                }
                                 if (reqAborted) return;
-                                logTraffic(`Chat: [${cascadeId || 'general'}] !! Zero-Token Stall (${Math.round(zeroTokenMs / 1000)}s post-200) — auto-retrying transparently with [${retryEmail}]`);
-                                sendAttempt(retryEmail, retryToken, attemptNum + 1);
+                                // Stay sticky on same account to preserve prompt KV cache across retries
+                                logTraffic(`Chat: [${cascadeId || 'general'}] !! Zero-Token Stall (${Math.round(zeroTokenMs / 1000)}s post-200) — sticky same-account retry [${currentEmail}] (cache preserved)`);
+                                sendAttempt(currentEmail, currentToken, attemptNum + 1);
                             }, zeroTokenMs);
                         }
 
-                        if (watchdogCfg.enabled && watchdogCfg.timeoutMs > 0) {
+                        if (watchdogCfg.enabled && adaptiveCfg.effectiveThinkingMs > 0) {
+                            const effMs = adaptiveCfg.effectiveThinkingMs;
+                            const effSec = Math.round(effMs / 1000);
                             thinkingTimer = setTimeout(() => {
                                 if (!hasVisibleAnswer) {
                                     abortGenStream(
                                         'thinking_stall_watchdog',
-                                        `Thinking Stall Watchdog (${watchdogCfg.timeoutSec}s without visible answer/tool output)`
+                                        `Thinking Stall Watchdog (${effSec}s${adaptiveCfg.escalated ? ' adaptive' : ''} without visible answer/tool output)`
                                     );
                                 }
-                            }, watchdogCfg.timeoutMs);
+                            }, effMs);
                         }
 
                         const handleDecodedText = (decodedStr) => {
@@ -885,7 +942,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             if (!hasVisibleAnswer) {
                                 if (sig.hasAnswer) {
                                     hasVisibleAnswer = true;
+                                    clearCascadeStallState(cascadeId);
                                     if (thinkingTimer) { clearTimeout(thinkingTimer); thinkingTimer = null; }
+                                    resetStreamIdle();
                                 } else if (watchdogCfg.enabled && sig.loopDetected) {
                                     abortGenStream('repetitive_thought_loop', 'Thinking Stall Watchdog (repetitive thought loop detected)');
                                 }
@@ -895,9 +954,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         const enc = String(upRes.headers['content-encoding'] || '').toLowerCase();
                         let usageTap = null;
                         if (enc.includes('gzip')) {
-                            usageTap = zlib.createGunzip();
+                            usageTap = zlib.createGunzip({ flush: zlib.constants.Z_SYNC_FLUSH });
                         } else if (enc.includes('deflate')) {
-                            usageTap = zlib.createInflate();
+                            usageTap = zlib.createInflate({ flush: zlib.constants.Z_SYNC_FLUSH });
                         }
                         if (usageTap) {
                             usageTap.on('data', (dec) => {
@@ -947,7 +1006,8 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             if (usageTap) { try { usageTap.end(); } catch (_) {} }
                             if (!headersFlushed) flushResponseHeaders();
                             settled = true;
-                            try { recordStreamEnd(cascadeId); } catch (_) {}
+                            if (hasVisibleAnswer) clearCascadeStallState(cascadeId);
+                            try { recordStreamEnd(cascadeId, { aborted: false, resetStalls: hasVisibleAnswer }); } catch (_) {}
                             finishInFlight();
                             if (!res.destroyed && !res.writableEnded) res.end();
                         });

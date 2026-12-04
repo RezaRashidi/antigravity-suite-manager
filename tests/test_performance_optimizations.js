@@ -201,4 +201,79 @@ test('hook and UI patches deduplicate subframe injections and avoid rapid DOM in
     assert.ok(suiteUiSrc.includes('padding-bottom: 22px !important'), 'Reserved bottom padding must prevent reflow shift when badges spawn');
     assert.ok(suiteUiSrc.includes('.suite-turn-telemetry-row') && suiteUiSrc.includes('position: absolute') && suiteUiSrc.includes('bottom: 2px'), 'Turn telemetry badge must sit inside reserved absolute slot with 0px height delta');
     assert.ok(suiteUiSrc.includes('cidCache.get(cid)') && suiteUiSrc.includes('triggerImmediateRefresh(true)'), 'Chat switch and finished turns must refresh immediately instead of waiting 12s idle timer');
+    assert.ok(suiteUiSrc.includes('contain: layout style;'), 'Turn telemetry badge must isolate layout/style invalidation');
+    assert.ok(suiteUiSrc.includes('stopIdleMonitor()'), 'Stall auto-recover monitor must stop interval when chat is idle');
+
+    // WebContents MaxListeners prevention & single-call consolidated UI injection
+    const uiInjectSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/patch_multi_account_ui_inject.js'), 'utf8');
+    assert.ok(uiInjectSrc.includes('__getAgyBundle'), 'patch_multi_account_ui_inject.js must bundle UI scripts into a single cached payload');
+    assert.ok(!uiInjectSrc.includes("on('dom-ready', __injectMultiAccountUI)"), 'patch_multi_account_ui_inject.js must inject on did-finish-load to avoid waitTillCanExecuteJavaScript listener buildup');
+
+    for (const rel of [
+        'bin/lib/patch/rtl/rtl_app_hook.js',
+        'bin/lib/patch/experiments/experiments_app_hook.js',
+        'bin/lib/patch/antigravity-multi-account-ide.js',
+    ]) {
+        const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        assert.ok(src.includes('setMaxListeners'), `${rel} must raise WebContents max listeners defensively`);
+        assert.ok(!src.includes("on('dom-ready'"), `${rel} must prefer did-finish-load over dom-ready for executeJavaScript`);
+    }
+
+    // Zero uncapped startup timers or rapid 1.2s/1.5s IDE/Share polling
+    const expUiAppSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/experiments/experiments_ui_app.js'), 'utf8');
+    assert.ok(expUiAppSrc.includes('waitAttempts > 120'), 'experiments_ui_app waitTimer must cap attempts');
+    const expUiIdeSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/experiments/experiments_ui_ide.js'), 'utf8');
+    assert.ok(!/setInterval\s*\([^,]+,\s*(?:1500|4500)\s*\)/.test(expUiIdeSrc), 'experiments_ui_ide.js must replace rapid 1.5s/4.5s timers');
+    const shareGwSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/router/share_gateway.js'), 'utf8');
+    assert.ok(!shareGwSrc.includes('setInterval(function(){ enforceRoute(); mountBanner(); }, 1200)'), 'share_gateway.js must not poll guest banner every 1.2s');
+});
+
+test('proxy.js summarizes undecryptable models in 1 warning and gates per-request info spam', (t) => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_perf_proxy_'));
+    const prevHome = process.env.HOME;
+    const prevRealHome = process.env.REAL_HOME;
+    const proxyModPath = require.resolve('../vendor/antigravity-model-proxy/dist/proxy.js');
+    const logModPath = require.resolve('electron-log', { paths: [path.resolve(__dirname, '../vendor/antigravity-model-proxy')] });
+    delete require.cache[proxyModPath];
+
+    const fakeLog = require(logModPath);
+    const warns = [];
+    const infos = [];
+    const wMock = t.mock.method(fakeLog, 'warn', (...a) => warns.push(a.join(' ')));
+    const iMock = t.mock.method(fakeLog, 'info', (...a) => infos.push(a.join(' ')));
+
+    try {
+        process.env.HOME = tmpHome;
+        process.env.REAL_HOME = tmpHome;
+        const agyDir = path.join(tmpHome, '.gemini', 'antigravity');
+        fs.mkdirSync(agyDir, { recursive: true });
+        fs.writeFileSync(path.join(agyDir, '.model-credentials-key'), Buffer.alloc(32, 7));
+        fs.writeFileSync(path.join(agyDir, 'custom_models.json'), JSON.stringify({
+            models: [1, 2, 3].map((n) => ({
+                name: `models/odirect/test/m-${n}`,
+                displayName: `Test ${n}`,
+                provider: 'openai',
+                apiKey: 'local-gcm:AAAAAAAAAAAAAAAAAAAA',
+                encrypted: true,
+                apiUrl: 'https://example.org/v1',
+            })),
+        }));
+
+        const proxyMod = require(proxyModPath);
+        const first = proxyMod.loadCustomModels();
+        const second = proxyMod.loadCustomModels();
+        assert.deepEqual(first, []);
+        assert.deepEqual(second, []);
+        assert.equal(warns.filter((w) => w.includes('custom models')).length, 1, 'Should emit only 1 summarized warning across both loadCustomModels calls');
+        assert.equal(infos.length, 0, 'Should emit zero per-model info noise when AGY_PROXY_DEBUG is unset');
+    } finally {
+        wMock.mock.restore();
+        iMock.mock.restore();
+        delete require.cache[proxyModPath];
+        if (prevHome === undefined) delete process.env.HOME;
+        else process.env.HOME = prevHome;
+        if (prevRealHome === undefined) delete process.env.REAL_HOME;
+        else process.env.REAL_HOME = prevRealHome;
+        fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
 });

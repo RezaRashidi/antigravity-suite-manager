@@ -62,6 +62,9 @@
                 globalThis.__SUITE_SIDEBAR_LIMIT = Number(state.config.sidebarChatLimit || 0);
                 globalThis.__SUITE_CONTEXT_TARGET = Number(state.config.contextTarget || 0);
                 globalThis.__SUITE_AUTO_RECOVER_STALL = state.flags['enable-auto-recover-stall'] !== false;
+                globalThis.__SUITE_THINKING_STALL_TIMEOUT_SEC = state.flags['enable-thinking-stall-watchdog'] === false
+                    ? 0
+                    : Number(state.config.thinkingStallTimeoutSec !== undefined ? state.config.thinkingStallTimeoutSec : 100);
                 globalThis.__SUITE_WORKING_STALL_TIMEOUT_SEC = Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90);
             } catch (_) {}
         }
@@ -652,12 +655,36 @@
             if (document.body) obs.observe(document.body, { childList: true, subtree: true });
         }
 
-        const waitTimer = setInterval(() => {
+        let expMounted = false;
+        let waitTimer = null;
+        let waitObs = null;
+        const tryInitPanel = () => {
+            if (expMounted) return true;
             if (document.getElementById('root')?.children?.length && (document.querySelector('#rtl-topbar-wrapper') || document.querySelector('[data-testid="titlebar-more-actions"]') || document.querySelector('[data-testid="install-editor"]'))) {
-                clearInterval(waitTimer);
+                expMounted = true;
+                if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
+                if (waitObs) { try { waitObs.disconnect(); } catch (_) {} waitObs = null; }
                 initPanel();
+                return true;
             }
-        }, 250);
+            return false;
+        };
+        if (!tryInitPanel()) {
+            let waitAttempts = 0;
+            try {
+                if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
+                    waitObs = new MutationObserver(() => { void tryInitPanel(); });
+                    waitObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+                }
+            } catch (_) {}
+            waitTimer = setInterval(() => {
+                waitAttempts += 1;
+                if (tryInitPanel() || waitAttempts > 120) {
+                    if (waitTimer) { clearInterval(waitTimer); waitTimer = null; }
+                    if (waitObs) { try { waitObs.disconnect(); } catch (_) {} waitObs = null; }
+                }
+            }, 350);
+        }
     }
 
     if (root) root.__antigravityMountAppExperiments = mountAppExperiments;
