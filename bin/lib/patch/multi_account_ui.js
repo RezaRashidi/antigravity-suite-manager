@@ -668,8 +668,11 @@
                 }, 2000);
             }
 
+            let _loginClickLockUntil = 0;
             document.getElementById("agy-acc-add")?.addEventListener("click", async (e) => {
                 e.stopPropagation();
+                if (Date.now() < _loginClickLockUntil) return;
+                _loginClickLockUntil = Date.now() + 2000;
                 toast("Opening browser sign-in...");
                 let launched = false;
                 let loginRes = null;

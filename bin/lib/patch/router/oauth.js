@@ -527,13 +527,18 @@ function pruneRemoteOAuthSessions() {
     }
 }
 
-function closeRemoteOAuthSessionServer(sess) {
+function closeRemoteOAuthSessionServer(sess, { forceImmediate = false } = {}) {
     if (!sess) return;
     if (sess.timer) { clearTimeout(sess.timer); sess.timer = null; }
-    if (sess.server) {
-        try { sess.server.closeAllConnections?.(); } catch (_) {}
-        try { sess.server.close(); } catch (_) {}
-        sess.server = null;
+    const srv = sess.server;
+    if (!srv) return;
+    sess.server = null;
+    try { srv.close(); } catch (_) {}
+    if (forceImmediate) {
+        try { srv.closeAllConnections?.(); } catch (_) {}
+    } else {
+        const t = setTimeout(() => { try { srv.closeAllConnections?.(); } catch (_) {} }, 1500);
+        if (typeof t.unref === 'function') t.unref();
     }
 }
 
@@ -575,7 +580,7 @@ async function finishRemoteOAuthExchange(sess, parsedInput, options = {}) {
         sess.status = 'success';
         sess.email = saved.email;
         sess.error = '';
-        closeRemoteOAuthSessionServer(sess);
+        closeRemoteOAuthSessionServer(sess, { forceImmediate: !options.deferServerClose });
         return { ok: true, email: saved.email, sessionId: sess.sessionId };
     } finally {
         sess.exchanging = false;
@@ -618,8 +623,13 @@ function startRemoteOAuthSession(options = {}) {
         const srv = http.createServer(async (req, res) => {
             try {
                 const u = new URL(req.url || '/', `http://127.0.0.1:${sess.redirectPort || 80}`);
+                if (u.pathname === '/favicon.ico') {
+                    res.writeHead(204);
+                    res.end();
+                    return;
+                }
                 const parsed = parseOAuthCallbackInput(u.search);
-                const result = await finishRemoteOAuthExchange(sess, parsed, options);
+                const result = await finishRemoteOAuthExchange(sess, parsed, { ...options, deferServerClose: true });
                 if (result.ok) {
                     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
                     res.end(`<!doctype html><html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;background:#1e293b;padding:28px;border-radius:12px;border:1px solid #334155;"><h2>Connected!</h2><p>Successfully authenticated <b>${escapeOAuthHtml(result.email)}</b>.</p><p>You can close this tab and return to Antigravity.</p></div></body></html>`);
@@ -656,7 +666,7 @@ function startRemoteOAuthSession(options = {}) {
             sess.authUrl = `https://accounts.google.com/o/oauth2/v2/auth?${authParams.toString()}`;
             sess.timer = setTimeout(() => {
                 if (sess.status === 'pending') sess.status = 'expired';
-                closeRemoteOAuthSessionServer(sess);
+                closeRemoteOAuthSessionServer(sess, { forceImmediate: true });
             }, Math.max(5000, expiresAt - Date.now()));
             if (typeof sess.timer.unref === 'function') sess.timer.unref();
             _remoteOAuthSessions.set(sessionId, sess);

@@ -8,12 +8,15 @@ from __future__ import annotations
 import http.server
 import os
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from unittest import mock
@@ -115,6 +118,56 @@ class TestSecurityHardening(unittest.TestCase):
         expected = os.path.join(self.tmp_dir, ".cache", "antigravity-suite")
         self.assertEqual(res.stdout, expected)
         self.assertEqual(stat.S_IMODE(os.stat(expected).st_mode), 0o700)
+
+    def test_start_login_flow_survives_preconnect_favicon_and_bad_state(self):
+        from antigravity_suite.multi_account.oauth import start_login_flow
+
+        captured_url = {}
+        ready_ev = threading.Event()
+        fake_rec = AccountRecord(email="user1@example.com", name="User One")
+
+        def fake_open(url):
+            captured_url["url"] = url
+            ready_ev.set()
+            return True
+
+        result_holder = {}
+
+        def run_flow():
+            result_holder["rec"] = start_login_flow(open_browser=True, timeout=15)
+
+        with mock.patch("antigravity_suite.multi_account.oauth.webbrowser.open", side_effect=fake_open):
+            with mock.patch("antigravity_suite.multi_account.oauth_exchange.exchange_auth_code", return_value=fake_rec):
+                t = threading.Thread(target=run_flow, daemon=True)
+                t.start()
+                self.assertTrue(ready_ev.wait(timeout=10), "OAuth URL was not opened")
+
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(captured_url["url"]).query)
+                redirect_uri = qs["redirect_uri"][0]
+                state = qs["state"][0]
+                parsed_redir = urllib.parse.urlparse(redirect_uri)
+                port = parsed_redir.port
+
+                # 1) Simulate browser speculative TCP preconnect (0-byte EOF)
+                with socket.create_connection(("127.0.0.1", port), timeout=2):
+                    pass
+                # 2) Simulate automatic /favicon.ico probe
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/favicon.ico", timeout=2) as fav_resp:
+                    self.assertEqual(fav_resp.status, 204)
+                # 3) Simulate forged/bad state probe
+                with self.assertRaises(urllib.error.HTTPError) as bad_ctx:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/callback?code=c0&state=wrong", timeout=2)
+                self.assertEqual(bad_ctx.exception.code, 400)
+                # 4) Server must STILL be listening for the real Google redirect callback
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/callback?code=real-code&state={urllib.parse.quote(state)}", timeout=3
+                ) as ok_resp:
+                    self.assertEqual(ok_resp.status, 200)
+                    self.assertIn("user1@example.com", ok_resp.read().decode("utf-8"))
+
+                t.join(timeout=5)
+        self.assertIsNotNone(result_holder.get("rec"))
+        self.assertEqual(result_holder["rec"].email, "user1@example.com")
 
 
 if __name__ == "__main__":

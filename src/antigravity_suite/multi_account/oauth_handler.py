@@ -46,6 +46,10 @@ _FAIL_HTML = (
 class OAuthHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
+        if url.path == "/favicon.ico":
+            self.send_response(204)
+            self.end_headers()
+            return
         qs = urllib.parse.parse_qs(url.query)
         if "code" in qs:
             expected_state = getattr(self.server, "expected_state", None)
@@ -62,7 +66,10 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
             self.server.auth_code = code  # type: ignore
             port = self.server.server_port
             redirect_uri = f"http://127.0.0.1:{port}/callback"
-            rec: AccountRecord | None = exchange_auth_code(code, redirect_uri)
+            try:
+                rec: AccountRecord | None = exchange_auth_code(code, redirect_uri)
+            except Exception:
+                rec = None
             self.server.account_record = rec  # type: ignore
 
             if rec:
@@ -75,8 +82,15 @@ class OAuthHandler(http.server.BaseHTTPRequestHandler):
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
                 self.wfile.write(_FAIL_HTML.encode("utf-8"))
-        else:
+            self.server.callback_done = True  # type: ignore
+        elif "error" in qs:
             self.send_response(400)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(_FAIL_HTML.encode("utf-8"))
+            self.server.callback_done = True  # type: ignore
+        else:
+            self.send_response(204)
             self.end_headers()
 
     def log_message(self, *args):

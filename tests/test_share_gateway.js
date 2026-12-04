@@ -1478,6 +1478,16 @@ test('Remote Google OAuth Relay completes 127.0.0.1 redirect flows securely for 
         );
         assert.equal(directDone.ok, true);
         assert.equal(directDone.email, 'user2@example.com');
+
+        // 3. Real HTTP /favicon.ico followed by HTTP /callback must finish 200 HTML before closing socket
+        const s3 = await oauth.startRemoteOAuthSession({ accountsDir, tokenEndpointUrl, skipWarmup: true, primaryTokenFile: primaryTokFile });
+        const st3 = new URL(s3.authUrl).searchParams.get('state');
+        const favRes = await reqHttp(s3.redirectPort, 'GET', '/favicon.ico');
+        assert.equal(favRes.status, 204);
+        const cbRes = await reqHttp(s3.redirectPort, 'GET', `/callback?state=${encodeURIComponent(st3)}&code=user3`);
+        assert.equal(cbRes.status, 200);
+        assert.ok(cbRes.body.includes('user3@example.com'));
+        assert.equal(oauth.getRemoteOAuthStatus(s3.sessionId).status, 'success');
     } finally {
         oauth.clearRemoteOAuthSessionsForTest();
         mockTokenSrv.closeAllConnections?.();

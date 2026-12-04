@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import http.server
 import secrets
+import threading
+import time
 import urllib.parse
 import webbrowser
 from typing import Optional
@@ -25,12 +27,18 @@ __all__ = [
 ]
 
 
-def start_login_flow(open_browser: bool = True, timeout: int = 180) -> Optional[AccountRecord]:
+class _OAuthLoopbackServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def start_login_flow(open_browser: bool = True, timeout: int = 600) -> Optional[AccountRecord]:
     acquire_login_lock()
-    srv = http.server.HTTPServer(("127.0.0.1", 0), OAuthHandler)
-    srv.timeout = timeout
+    srv = _OAuthLoopbackServer(("127.0.0.1", 0), OAuthHandler)
+    srv.timeout = 1.0
     srv.auth_code = None  # type: ignore
     srv.account_record = None  # type: ignore
+    srv.callback_done = False  # type: ignore
     state = secrets.token_urlsafe(32)
     srv.expected_state = state  # type: ignore
     try:
@@ -53,8 +61,12 @@ def start_login_flow(open_browser: bool = True, timeout: int = 180) -> Optional[
         }
         url = f"https://accounts.google.com/o/oauth2/v2/auth?{urllib.parse.urlencode(params)}"
         if open_browser:
-            webbrowser.open(url)
-        srv.handle_request()
+            threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+        deadline = time.monotonic() + max(1, int(timeout))
+        while not getattr(srv, "callback_done", False) and time.monotonic() < deadline:
+            srv.handle_request()
+        if getattr(srv, "callback_done", False):
+            time.sleep(0.2)
         return getattr(srv, "account_record", None)
     finally:
         srv.server_close()
