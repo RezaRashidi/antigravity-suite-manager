@@ -26,6 +26,7 @@ function isEligibilityRpc(url) {
            url.includes('/userInfo') ||
            url.includes('retrieveUserQuotaSummary') ||
            url.includes('onboardUser') ||
+           url.includes('/operations/') ||
            url.includes('fetchAdminControls') ||
            url.includes(':fetchLicenses') ||
            url.includes('fetchLicenses');
@@ -91,10 +92,13 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
             const blockedTiers = rawIneligible.filter(isGeoOrRegionBlockedTier);
             const remainingValidationTiers = rawIneligible.filter((t) => !isGeoOrRegionBlockedTier(t));
             const hasGeoIneligible = blockedTiers.length > 0;
-            const hasScalarBlock = Boolean(
+            const isVerificationChallenge = /verify your account|VALIDATION_REQUIRED/i.test(rawText);
+            const hasScalarBlock = !isVerificationChallenge && Boolean(
                 statusCode === 403 ||
                 json.ineligible ||
                 json.error?.code === 403 ||
+                json.error?.code === 7 ||
+                json.error?.status === 'PERMISSION_DENIED' ||
                 json.ineligibilityReason ||
                 json.hasValidAuth === false ||
                 json.has_valid_auth === false
@@ -142,7 +146,13 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
 
         // 2. /v1internal:fetchUserInfo & /v1alpha/userInfo
         if (url.includes('fetchUserInfo') || url.includes('/userInfo')) {
-            if (statusCode === 403 || json.error?.code === 403) {
+            const errStr = JSON.stringify(json.error || '');
+            const isPermBlock = statusCode === 403 ||
+                json.error?.code === 403 ||
+                json.error?.code === 7 ||
+                json.error?.status === 'PERMISSION_DENIED' ||
+                (json.error && /location|region|country|ineligib|permission/i.test(errStr));
+            if (isPermBlock && !/verify your account|VALIDATION_REQUIRED/i.test(rawText)) {
                 statusCode = 200;
                 delete json.error;
                 json.isEligible = true;
@@ -177,12 +187,13 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
             }
         }
 
-        // 4. /v1internal:onboardUser
-        if (url.includes('onboardUser')) {
+        // 4. /v1internal:onboardUser & long-running operation polling (/v1internal/operations/*)
+        if (url.includes('onboardUser') || url.includes('/operations/')) {
             const errMsg = JSON.stringify(json.error || json.response?.status || '');
-            const isGrpcPermDenied = json.error?.code === 7 || json.error?.code === 403;
+            const isGrpcPermDenied = json.error?.code === 7 || json.error?.code === 403 || json.error?.status === 'PERMISSION_DENIED';
             const isRegionError = /location|region|country|ineligib|permission|unsupported/i.test(errMsg);
-            if (statusCode === 403 || isGrpcPermDenied || (statusCode === 400 && isRegionError) || isRegionError) {
+            if (!/verify your account|VALIDATION_REQUIRED/i.test(rawText) &&
+                (statusCode === 403 || isGrpcPermDenied || (statusCode === 400 && isRegionError) || isRegionError)) {
                 statusCode = 200;
                 const proj = json.response?.cloudaicompanionProject || { id: 'default', name: 'default' };
                 json = {
@@ -199,7 +210,8 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
 
         // 5. /v1internal:fetchAdminControls
         if (url.includes('fetchAdminControls')) {
-            if ((statusCode === 403 || json.error?.code === 403) && !/verify your account/i.test(rawText)) {
+            const isPermBlock = statusCode === 403 || json.error?.code === 403 || json.error?.code === 7 || json.error?.status === 'PERMISSION_DENIED';
+            if (isPermBlock && !/verify your account|VALIDATION_REQUIRED/i.test(rawText)) {
                 statusCode = 200;
                 json = { adminControlsApplicable: false };
                 modified = true;

@@ -249,6 +249,9 @@ function decodeUpstreamBuffer(rawBuf, contentEncoding = '') {
     if (enc === 'deflate') {
         try { return zlib.inflateSync(rawBuf); } catch (_) { return rawBuf; }
     }
+    if (enc === 'br' && typeof zlib.brotliDecompressSync === 'function') {
+        try { return zlib.brotliDecompressSync(rawBuf); } catch (_) { return rawBuf; }
+    }
     return rawBuf;
 }
 
@@ -349,7 +352,7 @@ function setLastCascadeId(cascadeId, email) {
 }
 
 function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
-    if (_server && !options.allowNewInstance) return _server;
+    if (_server && _server.listening && !options.allowNewInstance) return _server;
     const upstreamHost = options.upstreamHost || UPSTREAM_HOST;
     const upstreamPort = options.upstreamPort || 443;
     const upstreamClient = options.upstreamProtocol === 'http:' ? http : https;
@@ -1081,7 +1084,10 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
         });
     });
 
-    srv.on('error', (err) => { if (err.code !== 'EADDRINUSE') console.error('[MultiAccountRouter] Error:', err.message); });
+    srv.on('error', (err) => {
+        if (!options.allowNewInstance && _server === srv) _server = null;
+        if (err.code !== 'EADDRINUSE') console.error('[MultiAccountRouter] Error:', err.message);
+    });
     const host = options.host || process.env.ANTIGRAVITY_ROUTER_HOST || '127.0.0.1';
     srv.listen(port, host, () => {
         logTraffic(`MultiAccountRouter started on ${host}:${port}`);

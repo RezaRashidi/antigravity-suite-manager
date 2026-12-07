@@ -20,8 +20,8 @@ patch_models_ide() {
     if [ -f "$mpy" ] && command -v python3 >/dev/null 2>&1; then
         python3 "$mpy" apply-ide || log_warn "Failed to apply IDE proxy settings."
     fi
-    start_model_proxy_service 2>/dev/null || true
-    log_success "Custom Models proxy bridge active for Antigravity IDE (jetski.cloudCodeUrl -> 50999)."
+    start_model_proxy_service 50998 2>/dev/null || true
+    log_success "Custom Models proxy bridge active for Antigravity IDE (IDE proxy :50998, App proxy :50999)."
 }
 
 unpatch_models_ide() {

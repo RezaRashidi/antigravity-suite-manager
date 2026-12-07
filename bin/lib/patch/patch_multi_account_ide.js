@@ -175,6 +175,10 @@ function patchIdeCloudCodeEndpoints(outDir) {
     const prodTag = '/* AGY_CLOUDCODE_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
     const overrideOrig = 'cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")';
     const overridePatched = 'cloudCodeUrlOverride:/* AGY_CLOUDCODE_OVERRIDE */(globalThis.__agyResolveCloudCodeUrl?globalThis.__agyResolveCloudCodeUrl(this._configurationService.getValue("jetski.cloudCodeUrl")):this._configurationService.getValue("jetski.cloudCodeUrl"))';
+    const postOrig = 'const u=this.getBaseUrl(l);try{const f=await DKe(l,';
+    const postPatched = 'const u=/* AGY_CC_POST_URL */(globalThis.__agySelectCloudCodeUrl?globalThis.__agySelectCloudCodeUrl(this.getBaseUrl(l),t):this.getBaseUrl(l));try{const f=await DKe(l,';
+    const getOrig = 'const o=this.getBaseUrl(s);try{const u=await DKe(s,';
+    const getPatched = 'const o=/* AGY_CC_GET_URL */(globalThis.__agySelectCloudCodeUrl?globalThis.__agySelectCloudCodeUrl(this.getBaseUrl(s),t):this.getBaseUrl(s));try{const u=await DKe(s,';
     for (const rel of ['main.js', path.join('jetskiAgent', 'main.js')]) {
         const filePath = path.join(outDir, rel);
         if (!fs.existsSync(filePath)) continue;
@@ -196,6 +200,14 @@ function patchIdeCloudCodeEndpoints(outDir) {
             code = code.replace(overrideOrig, overridePatched);
             changed = true;
         }
+        if (code.includes(postOrig) && !code.includes('/* AGY_CC_POST_URL */')) {
+            code = code.replace(postOrig, postPatched);
+            changed = true;
+        }
+        if (code.includes(getOrig) && !code.includes('/* AGY_CC_GET_URL */')) {
+            code = code.replace(getOrig, getPatched);
+            changed = true;
+        }
         if (changed) {
             fs.writeFileSync(filePath, code, 'utf8');
         }
@@ -207,15 +219,21 @@ function unpatchIdeCloudCodeEndpoints(outDir) {
     const prodTag = '/* AGY_CLOUDCODE_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
     const overrideOrig = 'cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")';
     const overridePatched = 'cloudCodeUrlOverride:/* AGY_CLOUDCODE_OVERRIDE */(globalThis.__agyResolveCloudCodeUrl?globalThis.__agyResolveCloudCodeUrl(this._configurationService.getValue("jetski.cloudCodeUrl")):this._configurationService.getValue("jetski.cloudCodeUrl"))';
+    const postOrig = 'const u=this.getBaseUrl(l);try{const f=await DKe(l,';
+    const postPatched = 'const u=/* AGY_CC_POST_URL */(globalThis.__agySelectCloudCodeUrl?globalThis.__agySelectCloudCodeUrl(this.getBaseUrl(l),t):this.getBaseUrl(l));try{const f=await DKe(l,';
+    const getOrig = 'const o=this.getBaseUrl(s);try{const u=await DKe(s,';
+    const getPatched = 'const o=/* AGY_CC_GET_URL */(globalThis.__agySelectCloudCodeUrl?globalThis.__agySelectCloudCodeUrl(this.getBaseUrl(s),t):this.getBaseUrl(s));try{const u=await DKe(s,';
     for (const rel of ['main.js', path.join('jetskiAgent', 'main.js')]) {
         const filePath = path.join(outDir, rel);
         if (!fs.existsSync(filePath)) continue;
         let code = fs.readFileSync(filePath, 'utf8');
-        if (!code.includes('/* AGY_CLOUDCODE_')) continue;
+        if (!code.includes('/* AGY_CLOUDCODE_') && !code.includes('/* AGY_CC_')) continue;
         code = code
             .replace(dailyTag, '"https://daily-cloudcode-pa.googleapis.com"')
             .replace(prodTag, '"https://cloudcode-pa.googleapis.com"')
-            .replace(overridePatched, overrideOrig);
+            .replace(overridePatched, overrideOrig)
+            .replace(postPatched, postOrig)
+            .replace(getPatched, getOrig);
         fs.writeFileSync(filePath, code, 'utf8');
     }
 }

@@ -42,10 +42,15 @@ dispatch_custom_models() {
 }
 
 start_model_proxy_service() {
+    local target_port="${1:-50998}"
     local vscript
     vscript="$(get_vendor_proxy_script)"
     if [ -f "$vscript" ] && command -v node >/dev/null 2>&1; then
-        node "$vscript" start
+        local st_json; st_json=$(node "$vscript" status 2>/dev/null || true)
+        if echo "$st_json" | grep -q '"status": *"running"' && ! echo "$st_json" | grep -q "\"port\": *${target_port}"; then
+            node "$vscript" stop >/dev/null 2>&1 || true
+        fi
+        node "$vscript" start --port "$target_port"
         return $?
     fi
     dispatch_custom_models proxy-start

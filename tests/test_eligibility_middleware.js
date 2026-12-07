@@ -7,6 +7,7 @@ assert.strictEqual(isEligibilityRpc('/v1internal:fetchUserInfo'), true);
 assert.strictEqual(isEligibilityRpc('/v1alpha/userInfo'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:retrieveUserQuotaSummary'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:onboardUser'), true);
+assert.strictEqual(isEligibilityRpc('/v1internal/operations/op-123'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:fetchAdminControls'), true);
 assert.strictEqual(isEligibilityRpc('/v1alpha:fetchLicenses'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:streamGenerateContent'), false);
@@ -99,10 +100,20 @@ assert.strictEqual(resOnboardGrpc7.modified, true);
 assert.strictEqual(resOnboardGrpc7.statusCode, 200);
 assert.strictEqual(JSON.parse(resOnboardGrpc7.bodyStr).done, true);
 
+const resOpPoll = normalizeEligibilityResponse('/v1internal/operations/op-123', 200, JSON.stringify({ done: true, error: { code: 7, status: 'PERMISSION_DENIED', message: 'unsupported location' } }));
+assert.strictEqual(resOpPoll.modified, true);
+assert.strictEqual(resOpPoll.statusCode, 200);
+assert.strictEqual(JSON.parse(resOpPoll.bodyStr).done, true);
+
 const resAdmin = normalizeEligibilityResponse('/v1internal:fetchAdminControls', 403, rawQuotaError);
 assert.strictEqual(resAdmin.modified, true);
 assert.strictEqual(resAdmin.statusCode, 200);
 assert.strictEqual(JSON.parse(resAdmin.bodyStr).adminControlsApplicable, false);
+
+const resUserGrpc7 = normalizeEligibilityResponse('/v1internal:fetchUserInfo', 400, JSON.stringify({ error: { code: 7, status: 'PERMISSION_DENIED', message: 'not available in your location' } }));
+assert.strictEqual(resUserGrpc7.modified, true);
+assert.strictEqual(resUserGrpc7.statusCode, 200);
+assert.strictEqual(JSON.parse(resUserGrpc7.bodyStr).isEligible, true);
 
 const resLic = normalizeEligibilityResponse('/v1alpha:fetchLicenses', 403, rawQuotaError);
 assert.strictEqual(resLic.modified, true);
@@ -145,12 +156,15 @@ assert.strictEqual(JSON.parse(resLic.bodyStr).licenses[0].userTier, 'free-tier')
         fsTmp.writeFileSync(
             pathTmp.join(outDir, 'main.js'),
             'var x="out-build/vs/base/common/cloudCode.js"(){"use strict";q3a="https://daily-cloudcode-pa.googleapis.com",eXa="https://cloudcode-pa.googleapis.com"};\n' +
-            'function getBaseUrl(t){return NBo({cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")});}\n'
+            'function getBaseUrl(t){return NBo({cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")});}\n' +
+            'async makePostRequest(t,n,r,i,a){const u=this.getBaseUrl(l);try{const f=await DKe(l,s).request({});}catch(e){}}\n' +
+            'async makeGetRequest(t,n,r){const o=this.getBaseUrl(s);try{const u=await DKe(s,a).request({});}catch(e){}}\n'
         );
         patchIdeMultiAccount(tmpIde);
         const patched = fsTmp.readFileSync(pathTmp.join(outDir, 'main.js'), 'utf8');
         assert.ok(patched.includes('AGY_CLOUDCODE_DAILY') && patched.includes('AGY_CLOUDCODE_PROD'));
         assert.ok(patched.includes('AGY_CLOUDCODE_OVERRIDE') && patched.includes('__agyResolveCloudCodeUrl'));
+        assert.ok(patched.includes('AGY_CC_POST_URL') && patched.includes('AGY_CC_GET_URL') && patched.includes('__agySelectCloudCodeUrl'));
         assert.ok(!patched.includes('"https://daily-cloudcode-pa.googleapis.com"'));
         assert.ok(!patched.includes('"https://cloudcode-pa.googleapis.com"'));
         unpatchIdeMultiAccount(tmpIde);
@@ -158,7 +172,9 @@ assert.strictEqual(JSON.parse(resLic.bodyStr).licenses[0].userTier, 'free-tier')
         assert.ok(restored.includes('"https://daily-cloudcode-pa.googleapis.com"'));
         assert.ok(restored.includes('"https://cloudcode-pa.googleapis.com"'));
         assert.ok(restored.includes('cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")'));
-        assert.ok(!restored.includes('AGY_CLOUDCODE_'));
+        assert.ok(restored.includes('const u=this.getBaseUrl(l);try{const f=await DKe(l,'));
+        assert.ok(restored.includes('const o=this.getBaseUrl(s);try{const u=await DKe(s,'));
+        assert.ok(!restored.includes('AGY_CLOUDCODE_') && !restored.includes('AGY_CC_'));
     } finally {
         fsTmp.rmSync(tmpIde, { recursive: true, force: true });
     }
@@ -181,6 +197,137 @@ assert.strictEqual(JSON.parse(resLic.bodyStr).licenses[0].userTier, 'free-tier')
         assert.ok(out.includes('SEL=true'), `Expected SEL=true, got: ${out}`);
     } finally {
         fsTmp.rmSync(tmpIde, { recursive: true, force: true });
+    }
+}
+
+// Test 4e: __agySelectCloudCodeUrl routes onboarding/eligibility directly to 41999 even when 50999 is alive
+{
+    const fsTmp = require('fs');
+    const osTmp = require('os');
+    const pathTmp = require('path');
+    const vmMod = require('vm');
+    const hookSrc = fsTmp.readFileSync(pathTmp.join(__dirname, '../bin/lib/patch/antigravity-multi-account-ide.js'), 'utf8');
+    const bodyOnly = hookSrc
+        .replace(/^import\b.*$/gm, '')
+        .replace(/import\.meta\.url/g, JSON.stringify('file://' + __filename))
+        .replace(/await\s+Promise\.all\(bootTasks\);/g, 'void bootTasks;')
+        .replace(/if\s*\(app\?\.isReady\?\.\(\)\)[\s\S]*$/, '');
+    const sb = {
+        electronModule: {},
+        fs: fsTmp,
+        net: { createConnection: () => ({ setTimeout(){}, once(){}, destroy(){} }) },
+        os: osTmp,
+        path: pathTmp,
+        fileURLToPath: () => __filename,
+        createRequire: () => require,
+        process: { env: { ANTIGRAVITY_ROUTER_PORT: '41999' } },
+        globalThis: {},
+        Date,
+        setInterval,
+        clearInterval,
+        setTimeout,
+        clearTimeout,
+        Promise,
+        console,
+    };
+    sb.globalThis = sb;
+    vmMod.runInNewContext(bodyOnly, sb);
+    sb.__agyModelProxyAlive = true;
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal:loadCodeAssist'), 'http://127.0.0.1:41999');
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal:onboardUser'), 'http://127.0.0.1:41999');
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal/operations/op-1'), 'http://127.0.0.1:41999');
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal:fetchUserInfo'), 'http://127.0.0.1:41999');
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal:fetchAdminControls'), 'http://127.0.0.1:41999');
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal:fetchAvailableModels'), 'http://127.0.0.1:50999');
+    sb.__agyIdeModelProxyAlive = true;
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal:fetchAvailableModels'), 'http://127.0.0.1:50998');
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal:loadCodeAssist'), 'http://127.0.0.1:41999');
+    assert.strictEqual(sb.__agySelectCloudCodeUrl('http://127.0.0.1:50999', 'v1internal:onboardUser'), 'http://127.0.0.1:41999');
+    assert.ok(String(sb.process.env.NO_PROXY || '').includes('127.0.0.1'));
+}
+
+// Test 4f: Concurrent router EADDRINUSE does not poison _server state; failover binds once blocker exits, and bindings.js leaves no stale .tmp files
+{
+    const fsTmp = require('fs');
+    const osTmp = require('os');
+    const pathTmp = require('path');
+    const { execFileSync } = require('child_process');
+    const tmpRoot = fsTmp.mkdtempSync(pathTmp.join(osTmp.tmpdir(), 'agy-router-concurrency-'));
+    try {
+        const routerPath = pathTmp.join(__dirname, '../bin/lib/patch/router/server.js');
+        const bindingsPath = pathTmp.join(__dirname, '../bin/lib/patch/router/bindings.js');
+        const childScript = `
+            const assert = require('assert');
+            const net = require('net');
+            const { startMultiAccountRouter } = require(${JSON.stringify(routerPath)});
+            const bindings = require(${JSON.stringify(bindingsPath)});
+            (async () => {
+                const blocker = net.createServer();
+                await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+                const freePort = blocker.address().port;
+
+                const s1 = startMultiAccountRouter(freePort);
+                await new Promise((r) => setTimeout(r, 150));
+                assert.strictEqual(s1.listening, false, 'EADDRINUSE server must not stay listening');
+
+                await new Promise((r) => blocker.close(r));
+                const s2 = startMultiAccountRouter(freePort);
+                assert.notStrictEqual(s2, s1, '_server cache must clear on EADDRINUSE so failover can re-bind');
+                await new Promise((resolve, reject) => {
+                    s2.once('listening', resolve);
+                    s2.once('error', reject);
+                    setTimeout(() => reject(new Error('failover listen timeout')), 3000);
+                });
+                assert.strictEqual(s2.listening, true, 'failover router bind must listen cleanly');
+                await Promise.all([
+                    bindings.setActiveAccount('user1@example.com'),
+                    bindings.setBinding('conv-1', 'user2@example.com'),
+                ]);
+                process.exit(0);
+            })().catch((err) => { console.error(err); process.exit(1); });
+        `;
+        execFileSync(process.execPath, ['-e', childScript], {
+            env: { ...process.env, ANTIGRAVITY_ACCOUNTS_DIR: tmpRoot },
+            stdio: 'pipe',
+            timeout: 10000,
+        });
+        const leftovers = fsTmp.readdirSync(tmpRoot).filter((f) => f.includes('.tmp'));
+        assert.deepStrictEqual(leftovers, [], 'No stale .tmp files should remain after concurrent bindings writes');
+    } finally {
+        fsTmp.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+}
+
+// Test 4g: patchLanguageServer preserves/upgrades ROUTER_BOOT_SNIPPET cleanly across re-patching
+{
+    const fsTmp = require('fs');
+    const osTmp = require('os');
+    const pathTmp = require('path');
+    const { patchLanguageServer, unpatchLanguageServer } = require('../bin/lib/patch/patch_multi_account_ls.js');
+    const tmpDist = fsTmp.mkdtempSync(pathTmp.join(osTmp.tmpdir(), 'agy-ls-patch-'));
+    try {
+        const legacyBoot = "try { globalThis.__agyRouterStartPromise = new Promise((r) => { r(); }); } catch (_) {}\n";
+        const baseLs = [
+            '"use strict";',
+            "async function startLanguageServer(a) {",
+            "    /* AGY_ROUTER_WAIT_START */",
+            "    try { if (globalThis.__agyRouterStartPromise) await globalThis.__agyRouterStartPromise; } catch (_) {}",
+            "    /* AGY_ROUTER_WAIT_END */",
+            "    return a;",
+            "}",
+        ].join('\n');
+        fsTmp.writeFileSync(pathTmp.join(tmpDist, 'languageServer.js'), legacyBoot + baseLs, 'utf8');
+        patchLanguageServer(tmpDist);
+        patchLanguageServer(tmpDist);
+        const patched = fsTmp.readFileSync(pathTmp.join(tmpDist, 'languageServer.js'), 'utf8');
+        assert.ok(patched.includes('AGY_ROUTER_BOOT_START'), 'Upgraded boot marker must be present');
+        assert.ok(patched.includes('__agyRouterTakeoverTimer'), 'Takeover timer must be present after re-patch');
+        assert.strictEqual(patched.split('AGY_ROUTER_BOOT_START').length - 1, 1, 'Boot snippet must appear exactly once');
+        unpatchLanguageServer(tmpDist);
+        const unpatched = fsTmp.readFileSync(pathTmp.join(tmpDist, 'languageServer.js'), 'utf8');
+        assert.ok(!unpatched.includes('__agyRouterStartPromise'), 'Unpatch must remove boot and wait snippets');
+    } finally {
+        fsTmp.rmSync(tmpDist, { recursive: true, force: true });
     }
 }
 

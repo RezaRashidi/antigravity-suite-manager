@@ -440,7 +440,8 @@ let _multiAccountAvailable = null;
 let _lastMultiAccountCheck = 0;
 
 function isMultiAccountAvailable() {
-    if (_multiAccountAvailable !== null && Date.now() - _lastMultiAccountCheck < 15000) {
+    const ttl = _multiAccountAvailable === true ? 15000 : 1500;
+    if (_multiAccountAvailable !== null && Date.now() - _lastMultiAccountCheck < ttl) {
         return _multiAccountAvailable;
     }
     _lastMultiAccountCheck = Date.now();
@@ -450,11 +451,12 @@ function isMultiAccountAvailable() {
             port: MULTI_ACCOUNT_PORT,
             path: '/healthz',
             method: 'GET',
-            timeout: 800,
+            timeout: 250,
         }, (testRes) => {
             _multiAccountAvailable = (testRes.statusCode === 200);
         });
         testReq.on('error', () => { _multiAccountAvailable = false; });
+        testReq.on('timeout', () => { testReq.destroy(); _multiAccountAvailable = false; });
         testReq.end();
     } catch (_) {
         _multiAccountAvailable = false;
@@ -462,10 +464,51 @@ function isMultiAccountAvailable() {
     return _multiAccountAvailable ?? true;
 }
 
+function checkMultiAccountNow() {
+    if (_multiAccountAvailable === true && Date.now() - _lastMultiAccountCheck < 15000) {
+        return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+        _lastMultiAccountCheck = Date.now();
+        let done = false;
+        const finish = (ok) => {
+            if (done) return;
+            done = true;
+            _multiAccountAvailable = ok;
+            resolve(ok);
+        };
+        try {
+            const testReq = http.request({
+                hostname: '127.0.0.1',
+                port: MULTI_ACCOUNT_PORT,
+                path: '/healthz',
+                method: 'GET',
+                timeout: 150,
+            }, (testRes) => {
+                testRes.resume();
+                finish(testRes.statusCode === 200);
+            });
+            testReq.on('error', () => finish(false));
+            testReq.on('timeout', () => { try { testReq.destroy(); } catch (_) {} finish(false); });
+            testReq.end();
+        } catch (_) {
+            finish(false);
+        }
+    });
+}
+
 // ─── Google Proxy ─────────────────────────────────────────────────────────
 function proxyToGoogle(req, res, reqBody, allowMultiAccount = true) {
     const isCloudCodeUrl = req.url.includes('v1internal') || req.url.includes('daily-cloudcode');
-    const useMultiAccount = isCloudCodeUrl && allowMultiAccount && isMultiAccountAvailable();
+    if (isCloudCodeUrl && allowMultiAccount && _multiAccountAvailable !== true) {
+        checkMultiAccountNow().then((ok) => _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, ok));
+        return;
+    }
+    _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, isCloudCodeUrl && allowMultiAccount && isMultiAccountAvailable());
+}
+
+function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAccount) {
+    const isCloudCodeUrl = req.url.includes('v1internal') || req.url.includes('daily-cloudcode');
     const targetUrl = useMultiAccount
         ? `http://127.0.0.1:${MULTI_ACCOUNT_PORT}`
         : (isCloudCodeUrl
@@ -1189,6 +1232,40 @@ function handleRequest(req, res) {
     });
 }
 // ─── Server Start/Stop ────────────────────────────────────────────────────
+async function tryReclaimIdeProxyPort(port) {
+    if (port !== 50999)
+        return false;
+    try {
+        const home = process.env.REAL_HOME || electron_1.app.getPath('home');
+        const statePath = path.join(home, '.gemini', 'antigravity', '.ide-proxy', 'state.json');
+        if (!fs.existsSync(statePath))
+            return false;
+        const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        if (!st || st.port !== port || typeof st.token !== 'string' || !st.token)
+            return false;
+        await new Promise((resolve) => {
+            const req = http.request({
+                hostname: '127.0.0.1',
+                port,
+                path: '/_addon/stop',
+                method: 'POST',
+                headers: { Authorization: `Bearer ${st.token}` },
+                timeout: 800,
+            }, (res) => {
+                res.resume();
+                resolve(res.statusCode === 200);
+            });
+            req.on('error', () => resolve(false));
+            req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(false); });
+            req.end();
+        });
+        await new Promise((r) => setTimeout(r, 250));
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 async function startProxy(options) {
     if (options?.handleManagement) globalManagementHandler = options.handleManagement;
     if (stoppingProxy)
@@ -1198,10 +1275,21 @@ async function startProxy(options) {
     if (startingProxy)
         return startingProxy;
     const requiredPort = options?.port ?? (0, listen_1.getRequiredProxyPort)(electron_1.app.getAppPath());
-    const newServer = http.createServer(handleRequest);
+    let newServer = http.createServer(handleRequest);
     server = newServer;
     (0, shared_1.startCleanupInterval)();
-    startingProxy = (0, listen_1.listenProxy)(newServer, requiredPort ?? 50999, requiredPort === undefined)
+    startingProxy = (async () => {
+        try {
+            return await (0, listen_1.listenProxy)(newServer, requiredPort ?? 50999, requiredPort === undefined);
+        } catch (err) {
+            if (err && err.code === 'EADDRINUSE' && (await tryReclaimIdeProxyPort(requiredPort ?? 50999))) {
+                newServer = http.createServer(handleRequest);
+                server = newServer;
+                return await (0, listen_1.listenProxy)(newServer, requiredPort ?? 50999, requiredPort === undefined);
+            }
+            throw err;
+        }
+    })()
         .then((port) => {
         proxyPort = port;
         electron_log_1.default.info(`[Proxy] Server listening on http://127.0.0.1:${proxyPort}`);

@@ -34,6 +34,11 @@ if (!app || !webContents) {
 const ROUTER_PORT = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
 const ROUTER_BASE = `http://127.0.0.1:${ROUTER_PORT}`;
 const MODEL_PROXY_PORT = 50999;
+const IDE_MODEL_PROXY_PORT = 50998;
+
+function getRouterEndpoint() {
+    return process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || `http://127.0.0.1:${Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999}`;
+}
 
 function ensureLoopbackNoProxy() {
     for (const key of ['NO_PROXY', 'no_proxy']) {
@@ -70,32 +75,55 @@ function probeLocalPort(port, timeoutMs = 150) {
 
 let _lastModelProxyProbeAt = 0;
 globalThis.__agyModelProxyAlive = false;
+globalThis.__agyIdeModelProxyAlive = false;
 function refreshModelProxyStatus() {
     _lastModelProxyProbeAt = Date.now();
-    return probeLocalPort(MODEL_PROXY_PORT, 150).then((alive) => {
-        globalThis.__agyModelProxyAlive = alive;
-        return alive;
+    return Promise.all([
+        probeLocalPort(IDE_MODEL_PROXY_PORT, 150),
+        probeLocalPort(MODEL_PROXY_PORT, 150),
+    ]).then(([ideAlive, appAlive]) => {
+        globalThis.__agyIdeModelProxyAlive = ideAlive;
+        globalThis.__agyModelProxyAlive = ideAlive || appAlive;
+        return globalThis.__agyModelProxyAlive;
     }).catch(() => {
+        globalThis.__agyIdeModelProxyAlive = false;
         globalThis.__agyModelProxyAlive = false;
         return false;
     });
 }
 
 globalThis.__agyResolveCloudCodeUrl = (overrideUrl) => {
-    const routerEndpoint = process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || ROUTER_BASE;
+    ensureLoopbackNoProxy();
+    const routerEndpoint = getRouterEndpoint();
     if (!overrideUrl || typeof overrideUrl !== 'string') return undefined;
     const trimmed = overrideUrl.trim();
     if (!trimmed) return undefined;
     if (/^https?:\/\/(?:daily-|autopush-|preprod-daily-)?cloudcode-pa(?:\.sandbox)?\.googleapis\.com(?:$|[/?#])/i.test(trimmed)) {
         return routerEndpoint;
     }
-    if (/^https?:\/\/(?:127\.0\.0\.1|localhost):50999(?:$|[/?#])/i.test(trimmed)) {
+    if (/^https?:\/\/(?:127\.0\.0\.1|localhost):5099[89](?:$|[/?#])/i.test(trimmed)) {
         if (Date.now() - _lastModelProxyProbeAt > 5000) {
             void refreshModelProxyStatus();
         }
-        return globalThis.__agyModelProxyAlive ? trimmed : routerEndpoint;
+        if (globalThis.__agyIdeModelProxyAlive) {
+            return `http://127.0.0.1:${IDE_MODEL_PROXY_PORT}`;
+        }
+        return globalThis.__agyModelProxyAlive ? `http://127.0.0.1:${MODEL_PROXY_PORT}` : routerEndpoint;
     }
     return trimmed;
+};
+
+globalThis.__agySelectCloudCodeUrl = (baseUrl, rpcPath) => {
+    ensureLoopbackNoProxy();
+    const routerEndpoint = getRouterEndpoint();
+    const rpc = String(rpcPath || '');
+    // Onboarding, eligibility, auth, admin, and quota RPCs must always hit 41999 directly
+    // so a stale or standalone 50999 model-proxy daemon can never bypass region normalization.
+    if (!rpc.includes('fetchAvailableModels')) {
+        return routerEndpoint;
+    }
+    const resolved = globalThis.__agyResolveCloudCodeUrl(baseUrl);
+    return resolved || baseUrl || routerEndpoint;
 };
 
 function relaxCsp(ses) {
@@ -142,11 +170,33 @@ function getRouter() {
     }
 }
 
+let _ideRouterSrv = null;
+async function ensureIdeRouterAlive() {
+    if (_ideRouterSrv?.listening) return true;
+    const rPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || ROUTER_PORT) || ROUTER_PORT;
+    const alive = await probeLocalPort(rPort, 150);
+    if (alive) return true;
+    const router = getRouter();
+    if (!router?.startMultiAccountRouter) return false;
+    const srv = router.startMultiAccountRouter(rPort);
+    _ideRouterSrv = srv || null;
+    if (srv && !srv.listening && typeof srv.once === 'function') {
+        await new Promise((resolve) => {
+            srv.once('listening', resolve);
+            srv.once('error', resolve);
+            const t = setTimeout(resolve, 1500);
+            if (t && typeof t.unref === 'function') t.unref();
+        });
+    }
+    return Boolean(srv?.listening);
+}
+
 try {
     const router = getRouter();
     const bootTasks = [refreshModelProxyStatus()];
     if (router?.startMultiAccountRouter) {
         const srv = router.startMultiAccountRouter(ROUTER_PORT);
+        _ideRouterSrv = srv || null;
         if (srv && !srv.listening && typeof srv.once === 'function') {
             bootTasks.push(new Promise((resolve) => {
                 srv.once('listening', resolve);
@@ -157,7 +207,10 @@ try {
         }
     }
     await Promise.all(bootTasks);
-    const probeTimer = setInterval(() => { void refreshModelProxyStatus(); }, 5000);
+    const probeTimer = setInterval(() => {
+        void refreshModelProxyStatus();
+        void ensureIdeRouterAlive();
+    }, 5000);
     if (probeTimer && typeof probeTimer.unref === 'function') probeTimer.unref();
 } catch (e) {
     console.error('[MultiAccount IDE] Error starting router:', e?.message || e);

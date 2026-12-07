@@ -70,7 +70,7 @@ function setActiveAccount(email) {
     const b = getBindings();
     b.__active_account = email;
     try {
-        const tmp = BINDINGS_FILE + '.tmp';
+        const tmp = `${BINDINGS_FILE}.tmp.${process.pid}.${Date.now()}`;
         fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
         try { fs.chmodSync(tmp, 0o600); } catch (_) {}
         fs.renameSync(tmp, BINDINGS_FILE);
@@ -145,7 +145,7 @@ function setBinding(cascadeId, email = null, model = null) {
         _activeAccountEmail = finalEmail;
     }
     try {
-        const tmp = BINDINGS_FILE + '.tmp';
+        const tmp = `${BINDINGS_FILE}.tmp.${process.pid}.${Date.now()}`;
         fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
         try { fs.chmodSync(tmp, 0o600); } catch (_) {}
         fs.renameSync(tmp, BINDINGS_FILE);
