@@ -26,6 +26,7 @@ function isEligibilityRpc(url) {
            url.includes('/userInfo') ||
            url.includes('retrieveUserQuotaSummary') ||
            url.includes('onboardUser') ||
+           url.includes('fetchAdminControls') ||
            url.includes(':fetchLicenses') ||
            url.includes('fetchLicenses');
 }
@@ -179,7 +180,9 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
         // 4. /v1internal:onboardUser
         if (url.includes('onboardUser')) {
             const errMsg = JSON.stringify(json.error || json.response?.status || '');
-            if (statusCode === 403 || json.error?.code === 403 || /location|region|country|ineligib|permission/i.test(errMsg)) {
+            const isGrpcPermDenied = json.error?.code === 7 || json.error?.code === 403;
+            const isRegionError = /location|region|country|ineligib|permission|unsupported/i.test(errMsg);
+            if (statusCode === 403 || isGrpcPermDenied || (statusCode === 400 && isRegionError) || isRegionError) {
                 statusCode = 200;
                 const proj = json.response?.cloudaicompanionProject || { id: 'default', name: 'default' };
                 json = {
@@ -194,7 +197,16 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
             }
         }
 
-        // 5. :fetchLicenses
+        // 5. /v1internal:fetchAdminControls
+        if (url.includes('fetchAdminControls')) {
+            if ((statusCode === 403 || json.error?.code === 403) && !/verify your account/i.test(rawText)) {
+                statusCode = 200;
+                json = { adminControlsApplicable: false };
+                modified = true;
+            }
+        }
+
+        // 6. :fetchLicenses
         if (url.includes(':fetchLicenses') || url.includes('fetchLicenses')) {
             if ((statusCode === 403 || json.error?.code === 403) && !/verify your account/i.test(rawText)) {
                 statusCode = 200;

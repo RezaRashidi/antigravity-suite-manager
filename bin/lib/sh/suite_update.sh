@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Full suite update orchestrator
 
-reapply_detected_patches() {
-    log_info "Re-applying previously applied patches..."
+reapply_detected_app_patches() {
+    if [ "$HAD_APP_MODELS" != true ] && [ "$HAD_APP_RTL" != true ] && \
+       [ "$HAD_APP_SELECTOR" != true ] && [ "$HAD_APP_EXPERIMENTS" != true ] && \
+       [ "$HAD_APP_WINDOW_BOUNDS" != true ]; then
+        return 0
+    fi
+    terminate_running_app
+    log_info "Re-applying previously applied App patches..."
     if [ "$HAD_APP_MODELS" = true ]; then
         log_info "Re-applying Custom Models UI patch to App..."
         FORCE_INSTALL=true patch_models_app
@@ -23,6 +29,14 @@ reapply_detected_patches() {
         log_info "Re-applying X11 Window Bounds patch to App..."
         FORCE_INSTALL=true patch_window_bounds_app
     fi
+}
+
+reapply_detected_ide_patches() {
+    if [ "$HAD_IDE_RTL" != true ] && [ "$HAD_IDE_SELECTOR" != true ] && [ "$HAD_IDE_EXPERIMENTS" != true ]; then
+        return 0
+    fi
+    terminate_running_ide
+    log_info "Re-applying previously applied IDE patches..."
     if [ "$HAD_IDE_RTL" = true ] && [ "$SKIP_RTL" != true ]; then
         log_info "Re-applying RTL patch to IDE..."
         FORCE_INSTALL=true patch_rtl_ide --force
@@ -35,9 +49,13 @@ reapply_detected_patches() {
         log_info "Re-applying Unified Experiments, Forking & Cost patch to IDE..."
         FORCE_INSTALL=true patch_experiments_ide
     fi
-    if [ "$HAD_IDE_SELECTOR" = true ] || [ "$HAD_IDE_RTL" = true ] || [ "$HAD_IDE_EXPERIMENTS" = true ]; then
-        fix_ide_checksums "${IDE_INSTALL_DIR}"
-    fi
+    fix_ide_checksums "${IDE_INSTALL_DIR}"
+}
+
+reapply_detected_patches() {
+    log_info "Re-applying previously applied patches..."
+    reapply_detected_app_patches
+    reapply_detected_ide_patches
 }
 
 update_all() {
@@ -61,11 +79,12 @@ update_all() {
     if [ -d "$PROFILE2_DIR" ] && [ -f "${LOCAL_BIN}/antigravity-acc2" ]; then
         setup_account_2
     fi
+    reapply_detected_app_patches
 
+    terminate_running_ide
     install_binary "Antigravity-IDE" "$IDE_URL" "$TARGET_IDE_VER" "$IDE_INSTALL_DIR"
     setup_ide_shortcuts
-
-    reapply_detected_patches
+    reapply_detected_ide_patches
 
     log_info "Verifying post-update status & patches..."
     check_status

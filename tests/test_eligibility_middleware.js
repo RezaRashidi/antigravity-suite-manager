@@ -7,6 +7,7 @@ assert.strictEqual(isEligibilityRpc('/v1internal:fetchUserInfo'), true);
 assert.strictEqual(isEligibilityRpc('/v1alpha/userInfo'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:retrieveUserQuotaSummary'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:onboardUser'), true);
+assert.strictEqual(isEligibilityRpc('/v1internal:fetchAdminControls'), true);
 assert.strictEqual(isEligibilityRpc('/v1alpha:fetchLicenses'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:streamGenerateContent'), false);
 assert.strictEqual(isEligibilityRpc(null), false);
@@ -93,6 +94,16 @@ const parsedOnboard = JSON.parse(resOnboard.bodyStr);
 assert.strictEqual(parsedOnboard.done, true);
 assert.ok(parsedOnboard.response.cloudaicompanionProject.id);
 
+const resOnboardGrpc7 = normalizeEligibilityResponse('/v1internal:onboardUser', 200, JSON.stringify({ done: true, error: { code: 7, message: 'PERMISSION_DENIED' } }));
+assert.strictEqual(resOnboardGrpc7.modified, true);
+assert.strictEqual(resOnboardGrpc7.statusCode, 200);
+assert.strictEqual(JSON.parse(resOnboardGrpc7.bodyStr).done, true);
+
+const resAdmin = normalizeEligibilityResponse('/v1internal:fetchAdminControls', 403, rawQuotaError);
+assert.strictEqual(resAdmin.modified, true);
+assert.strictEqual(resAdmin.statusCode, 200);
+assert.strictEqual(JSON.parse(resAdmin.bodyStr).adminControlsApplicable, false);
+
 const resLic = normalizeEligibilityResponse('/v1alpha:fetchLicenses', 403, rawQuotaError);
 assert.strictEqual(resLic.modified, true);
 assert.strictEqual(resLic.statusCode, 200);
@@ -133,18 +144,41 @@ assert.strictEqual(JSON.parse(resLic.bodyStr).licenses[0].userTier, 'free-tier')
         fsTmp.mkdirSync(pathTmp.join(outDir, 'vs', 'workbench'), { recursive: true });
         fsTmp.writeFileSync(
             pathTmp.join(outDir, 'main.js'),
-            'var x="out-build/vs/base/common/cloudCode.js"(){"use strict";q3a="https://daily-cloudcode-pa.googleapis.com",eXa="https://cloudcode-pa.googleapis.com"};\n'
+            'var x="out-build/vs/base/common/cloudCode.js"(){"use strict";q3a="https://daily-cloudcode-pa.googleapis.com",eXa="https://cloudcode-pa.googleapis.com"};\n' +
+            'function getBaseUrl(t){return NBo({cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")});}\n'
         );
         patchIdeMultiAccount(tmpIde);
         const patched = fsTmp.readFileSync(pathTmp.join(outDir, 'main.js'), 'utf8');
         assert.ok(patched.includes('AGY_CLOUDCODE_DAILY') && patched.includes('AGY_CLOUDCODE_PROD'));
+        assert.ok(patched.includes('AGY_CLOUDCODE_OVERRIDE') && patched.includes('__agyResolveCloudCodeUrl'));
         assert.ok(!patched.includes('"https://daily-cloudcode-pa.googleapis.com"'));
         assert.ok(!patched.includes('"https://cloudcode-pa.googleapis.com"'));
         unpatchIdeMultiAccount(tmpIde);
         const restored = fsTmp.readFileSync(pathTmp.join(outDir, 'main.js'), 'utf8');
         assert.ok(restored.includes('"https://daily-cloudcode-pa.googleapis.com"'));
         assert.ok(restored.includes('"https://cloudcode-pa.googleapis.com"'));
+        assert.ok(restored.includes('cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")'));
         assert.ok(!restored.includes('AGY_CLOUDCODE_'));
+    } finally {
+        fsTmp.rmSync(tmpIde, { recursive: true, force: true });
+    }
+}
+
+// Test 4d: detect_active_ide_patches detects IDE selector from out/main.js and marker
+{
+    const fsTmp = require('fs');
+    const osTmp = require('os');
+    const pathTmp = require('path');
+    const { execFileSync } = require('child_process');
+    const tmpIde = fsTmp.mkdtempSync(pathTmp.join(osTmp.tmpdir(), 'ide-det-'));
+    try {
+        const outDir = pathTmp.join(tmpIde, 'resources', 'app', 'out');
+        fsTmp.mkdirSync(pathTmp.join(outDir, 'vs', 'workbench'), { recursive: true });
+        fsTmp.writeFileSync(pathTmp.join(outDir, 'main.js'), "import './antigravity-multi-account-ide.js';\n");
+        fsTmp.writeFileSync(pathTmp.join(outDir, 'vs', 'workbench', 'workbench.desktop.main.js'), '// clean wb\n');
+        const detectScript = pathTmp.join(__dirname, '../bin/lib/sh/suite_update_detect.sh');
+        const out = execFileSync('bash', ['-c', `IDE_INSTALL_DIR="${tmpIde}"; ensure_ide_install_dir(){ :; }; source "${detectScript}"; detect_active_ide_patches; echo "SEL=$HAD_IDE_SELECTOR RTL=$HAD_IDE_RTL EXP=$HAD_IDE_EXPERIMENTS"`], { encoding: 'utf8' });
+        assert.ok(out.includes('SEL=true'), `Expected SEL=true, got: ${out}`);
     } finally {
         fsTmp.rmSync(tmpIde, { recursive: true, force: true });
     }

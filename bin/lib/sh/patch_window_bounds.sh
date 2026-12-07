@@ -71,7 +71,7 @@ _run_window_bounds_asar_op() {
         return 1
     fi
 
-    cp "$tmp/app.asar.patched" "$asar"
+    cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || cp -f "$tmp/app.asar.patched" "$asar"
     rm -rf "$tmp"
     if [ "$mode" = "patch" ]; then
         log_success "X11 Window Bounds fix applied to Antigravity App."

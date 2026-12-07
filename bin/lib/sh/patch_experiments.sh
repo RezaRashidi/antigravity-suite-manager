@@ -52,7 +52,7 @@ patch_experiments_app() {
         return 1
     fi
 
-    cp "$tmp/app.asar.patched" "$asar"
+    cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || cp -f "$tmp/app.asar.patched" "$asar"
     rm -rf "$tmp"
     log_success "Experiment Flags & Context/Cost applied to Antigravity App (${APP_INSTALL_DIR})."
 }

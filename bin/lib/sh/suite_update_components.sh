@@ -15,6 +15,7 @@ update_app() {
         setup_account_2
     fi
 
+    terminate_running_app
     log_info "Re-applying previously applied App patches..."
     [ "$HAD_APP_MODELS" = true ] && { FORCE_INSTALL=true patch_models_app; }
     [ "$HAD_APP_RTL" = true ] && [ "$SKIP_RTL" != true ] && { FORCE_INSTALL=true patch_rtl_app --force; }
@@ -32,6 +33,7 @@ update_ide() {
     detect_active_ide_patches
     log_info "Pre-update active IDE patches: Selector=${HAD_IDE_SELECTOR}, RTL=${HAD_IDE_RTL}, Experiments/Fork=${HAD_IDE_EXPERIMENTS}"
 
+    terminate_running_ide
     install_binary "Antigravity-IDE" "$IDE_URL" "$TARGET_IDE_VER" "$IDE_INSTALL_DIR"
     setup_ide_shortcuts
 

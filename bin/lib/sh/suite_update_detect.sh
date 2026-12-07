@@ -12,6 +12,16 @@ terminate_running_app() {
     fi
 }
 
+terminate_running_ide() {
+    local running
+    running=$(pgrep -f "${IDE_INSTALL_DIR}/antigravity-ide" || true)
+    if [ -n "$running" ]; then
+        log_info "Stopping active Antigravity IDE processes before update..."
+        pkill -f "${IDE_INSTALL_DIR}/antigravity-ide" 2>/dev/null || true
+        sleep 1.2
+    fi
+}
+
 detect_active_app_patches() {
     ensure_app_install_dir
     local asar="${APP_INSTALL_DIR}/resources/app.asar"
@@ -44,6 +54,7 @@ detect_active_ide_patches() {
     ensure_ide_install_dir 2>/dev/null || ensure_rtl_dirs 2>/dev/null || true
     local wb_js="${IDE_INSTALL_DIR}/resources/app/out/vs/workbench/workbench.desktop.main.js"
     local main_js="${IDE_INSTALL_DIR}/resources/app/out/main.js"
+    local sel_marker="${IDE_INSTALL_DIR}/resources/app/out/antigravity_ide_selector_patch.marker"
     local fork_marker="${IDE_INSTALL_DIR}/resources/app/out/antigravity_fork_patch.marker"
     local exp_marker="${IDE_INSTALL_DIR}/resources/app/out/antigravity_ide_experiments_patch.marker"
     HAD_IDE_SELECTOR=false
@@ -52,7 +63,9 @@ detect_active_ide_patches() {
 
     [ ! -d "$IDE_INSTALL_DIR" ] && return 0
 
-    if [ -f "$wb_js" ] && (grep -qa "antigravity-multi-account-ide.js" "$wb_js" 2>/dev/null || grep -qa "MULTI_ACCOUNT_IDE_PATCH" "$wb_js" 2>/dev/null); then
+    if [ -f "$sel_marker" ] || \
+       ([ -f "$main_js" ] && (grep -qa "antigravity-multi-account-ide.js" "$main_js" 2>/dev/null || grep -qa "AGY_CLOUDCODE_DAILY" "$main_js" 2>/dev/null)) || \
+       ([ -f "$wb_js" ] && (grep -qa "antigravity-multi-account-ide.js" "$wb_js" 2>/dev/null || grep -qa "MULTI_ACCOUNT_IDE_PATCH" "$wb_js" 2>/dev/null)); then
         HAD_IDE_SELECTOR=true
     fi
     if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_rtl_patch.marker" ] || ([ -f "$main_js" ] && (grep -qa "antigravity-rtl-main.js" "$main_js" 2>/dev/null || [ -f "${main_js}.rtl-bak" ])); then

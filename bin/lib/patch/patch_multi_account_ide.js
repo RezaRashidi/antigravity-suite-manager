@@ -173,19 +173,30 @@ function patchIdeCloudCodeEndpoints(outDir) {
     const modMarker = '"out-build/vs/base/common/cloudCode.js"';
     const dailyTag = '/* AGY_CLOUDCODE_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
     const prodTag = '/* AGY_CLOUDCODE_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
+    const overrideOrig = 'cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")';
+    const overridePatched = 'cloudCodeUrlOverride:/* AGY_CLOUDCODE_OVERRIDE */(globalThis.__agyResolveCloudCodeUrl?globalThis.__agyResolveCloudCodeUrl(this._configurationService.getValue("jetski.cloudCodeUrl")):this._configurationService.getValue("jetski.cloudCodeUrl"))';
     for (const rel of ['main.js', path.join('jetskiAgent', 'main.js')]) {
         const filePath = path.join(outDir, rel);
         if (!fs.existsSync(filePath)) continue;
         let code = fs.readFileSync(filePath, 'utf8');
+        let changed = false;
         const at = code.indexOf(modMarker);
-        if (at === -1) continue;
-        const winEnd = Math.min(code.length, at + 700);
-        let slice = code.slice(at, winEnd);
-        const nextSlice = slice
-            .replace('"https://daily-cloudcode-pa.googleapis.com"', dailyTag)
-            .replace('"https://cloudcode-pa.googleapis.com"', prodTag);
-        if (nextSlice !== slice) {
-            code = code.slice(0, at) + nextSlice + code.slice(winEnd);
+        if (at !== -1) {
+            const winEnd = Math.min(code.length, at + 700);
+            const slice = code.slice(at, winEnd);
+            const nextSlice = slice
+                .replace('"https://daily-cloudcode-pa.googleapis.com"', dailyTag)
+                .replace('"https://cloudcode-pa.googleapis.com"', prodTag);
+            if (nextSlice !== slice) {
+                code = code.slice(0, at) + nextSlice + code.slice(winEnd);
+                changed = true;
+            }
+        }
+        if (code.includes(overrideOrig) && !code.includes('/* AGY_CLOUDCODE_OVERRIDE */')) {
+            code = code.replace(overrideOrig, overridePatched);
+            changed = true;
+        }
+        if (changed) {
             fs.writeFileSync(filePath, code, 'utf8');
         }
     }
@@ -194,6 +205,8 @@ function patchIdeCloudCodeEndpoints(outDir) {
 function unpatchIdeCloudCodeEndpoints(outDir) {
     const dailyTag = '/* AGY_CLOUDCODE_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
     const prodTag = '/* AGY_CLOUDCODE_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
+    const overrideOrig = 'cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")';
+    const overridePatched = 'cloudCodeUrlOverride:/* AGY_CLOUDCODE_OVERRIDE */(globalThis.__agyResolveCloudCodeUrl?globalThis.__agyResolveCloudCodeUrl(this._configurationService.getValue("jetski.cloudCodeUrl")):this._configurationService.getValue("jetski.cloudCodeUrl"))';
     for (const rel of ['main.js', path.join('jetskiAgent', 'main.js')]) {
         const filePath = path.join(outDir, rel);
         if (!fs.existsSync(filePath)) continue;
@@ -201,7 +214,8 @@ function unpatchIdeCloudCodeEndpoints(outDir) {
         if (!code.includes('/* AGY_CLOUDCODE_')) continue;
         code = code
             .replace(dailyTag, '"https://daily-cloudcode-pa.googleapis.com"')
-            .replace(prodTag, '"https://cloudcode-pa.googleapis.com"');
+            .replace(prodTag, '"https://cloudcode-pa.googleapis.com"')
+            .replace(overridePatched, overrideOrig);
         fs.writeFileSync(filePath, code, 'utf8');
     }
 }
@@ -253,4 +267,4 @@ function unpatchIdeMultiAccount(ideDir) {
     if (fs.existsSync(marker)) fs.unlinkSync(marker);
 }
 
-module.exports = { patchIdeMultiAccount, unpatchIdeMultiAccount };
+module.exports = { patchIdeMultiAccount, unpatchIdeMultiAccount, patchIdeCloudCodeEndpoints, unpatchIdeCloudCodeEndpoints };

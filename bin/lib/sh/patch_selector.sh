@@ -18,7 +18,10 @@ patch_selector_ide() {
     fi
 
     local marker="${ide}/resources/app/out/antigravity_ide_selector_patch.marker"
-    if [ "$FORCE_INSTALL" != true ] && [ -f "$marker" ]; then
+    local main_js="${ide}/resources/app/out/main.js"
+    if [ "$FORCE_INSTALL" != true ] && [ -f "$marker" ] && [ -f "$main_js" ] && \
+       grep -qa "antigravity-multi-account-ide.js" "$main_js" 2>/dev/null && \
+       grep -qa "AGY_CLOUDCODE_DAILY" "$main_js" 2>/dev/null; then
         log_info "Account selector already applied to IDE (${ide})."
         return 0
     fi
