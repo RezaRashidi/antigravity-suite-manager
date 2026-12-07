@@ -79,7 +79,17 @@ function getRouter() {
 
 try {
     const router = getRouter();
-    if (router?.startMultiAccountRouter) router.startMultiAccountRouter(ROUTER_PORT);
+    if (router?.startMultiAccountRouter) {
+        const srv = router.startMultiAccountRouter(ROUTER_PORT);
+        if (srv && !srv.listening && typeof srv.once === 'function') {
+            await new Promise((resolve) => {
+                srv.once('listening', resolve);
+                srv.once('error', resolve);
+                const t = setTimeout(resolve, 1500);
+                if (t && typeof t.unref === 'function') t.unref();
+            });
+        }
+    }
 } catch (e) {
     console.error('[MultiAccount IDE] Error starting router:', e?.message || e);
 }

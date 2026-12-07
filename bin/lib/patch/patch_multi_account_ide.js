@@ -169,6 +169,43 @@ function unpatchIdeLanguageServer(ideDir) {
     }
 }
 
+function patchIdeCloudCodeEndpoints(outDir) {
+    const modMarker = '"out-build/vs/base/common/cloudCode.js"';
+    const dailyTag = '/* AGY_CLOUDCODE_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
+    const prodTag = '/* AGY_CLOUDCODE_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
+    for (const rel of ['main.js', path.join('jetskiAgent', 'main.js')]) {
+        const filePath = path.join(outDir, rel);
+        if (!fs.existsSync(filePath)) continue;
+        let code = fs.readFileSync(filePath, 'utf8');
+        const at = code.indexOf(modMarker);
+        if (at === -1) continue;
+        const winEnd = Math.min(code.length, at + 700);
+        let slice = code.slice(at, winEnd);
+        const nextSlice = slice
+            .replace('"https://daily-cloudcode-pa.googleapis.com"', dailyTag)
+            .replace('"https://cloudcode-pa.googleapis.com"', prodTag);
+        if (nextSlice !== slice) {
+            code = code.slice(0, at) + nextSlice + code.slice(winEnd);
+            fs.writeFileSync(filePath, code, 'utf8');
+        }
+    }
+}
+
+function unpatchIdeCloudCodeEndpoints(outDir) {
+    const dailyTag = '/* AGY_CLOUDCODE_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
+    const prodTag = '/* AGY_CLOUDCODE_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
+    for (const rel of ['main.js', path.join('jetskiAgent', 'main.js')]) {
+        const filePath = path.join(outDir, rel);
+        if (!fs.existsSync(filePath)) continue;
+        let code = fs.readFileSync(filePath, 'utf8');
+        if (!code.includes('/* AGY_CLOUDCODE_')) continue;
+        code = code
+            .replace(dailyTag, '"https://daily-cloudcode-pa.googleapis.com"')
+            .replace(prodTag, '"https://cloudcode-pa.googleapis.com"');
+        fs.writeFileSync(filePath, code, 'utf8');
+    }
+}
+
 function patchIdeMultiAccount(ideDir) {
     console.log('[Patch] Applying Multi-Account selector to Antigravity IDE in:', ideDir);
     const outDir = path.join(ideDir, 'resources/app/out');
@@ -187,6 +224,7 @@ function patchIdeMultiAccount(ideDir) {
             fs.writeFileSync(mainJs, code, 'utf8');
         }
     }
+    patchIdeCloudCodeEndpoints(outDir);
     patchIdeLanguageServer(ideDir);
     patchIdeConversationForking(ideDir);
     const marker = path.join(outDir, 'antigravity_ide_selector_patch.marker');
@@ -204,6 +242,7 @@ function unpatchIdeMultiAccount(ideDir) {
         code = code.replace("import './antigravity-multi-account-ide.js';\n", '');
         fs.writeFileSync(mainJs, code, 'utf8');
     }
+    unpatchIdeCloudCodeEndpoints(outDir);
     unpatchUiInjection(outDir);
     const hookDst = path.join(outDir, 'antigravity-multi-account-ide.js');
     if (fs.existsSync(hookDst)) fs.unlinkSync(hookDst);

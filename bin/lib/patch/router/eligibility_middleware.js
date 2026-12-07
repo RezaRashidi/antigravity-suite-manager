@@ -126,8 +126,11 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
                 if (!json.currentTier || typeof json.currentTier !== 'object') {
                     json.currentTier = tierObj;
                 }
+                const freeTierObj = buildUserTierObject(null);
                 if (!Array.isArray(json.allowedTiers) || json.allowedTiers.length === 0) {
-                    json.allowedTiers = [tierObj];
+                    json.allowedTiers = tierObj.id === 'free-tier' ? [tierObj] : [freeTierObj, tierObj];
+                } else if (!json.allowedTiers.some((t) => t && t.id === 'free-tier')) {
+                    json.allowedTiers = [freeTierObj, ...json.allowedTiers];
                 }
                 json.hasValidAuth = true;
                 json.has_valid_auth = true;

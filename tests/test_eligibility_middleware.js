@@ -50,7 +50,7 @@ const parsedLoc = JSON.parse(resLoc.bodyStr);
 assert.strictEqual(parsedLoc.ineligibleTiers, undefined);
 assert.strictEqual(typeof parsedLoc.currentTier, 'object');
 assert.strictEqual(parsedLoc.currentTier.id, 'legacy-tier');
-assert.ok(Array.isArray(parsedLoc.allowedTiers) && parsedLoc.allowedTiers[0].id === 'legacy-tier');
+assert.ok(Array.isArray(parsedLoc.allowedTiers) && parsedLoc.allowedTiers.some((t) => t.id === 'free-tier'));
 
 // Test 2c: loadCodeAssist preserves VALIDATION_REQUIRED challenge when no location block exists
 const rawValidation = JSON.stringify({
@@ -118,6 +118,35 @@ assert.strictEqual(JSON.parse(resLic.bodyStr).licenses[0].userTier, 'free-tier')
         assert.ok(!fsTmp.readFileSync(pathTmp.join(dir, 'languageServer.js'), 'utf8').includes('AGY_ROUTER_WAIT_START'));
     } finally {
         fsTmp.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+// Test 4c: patchIdeMultiAccount patches out/main.js cloudCode endpoints & unpatch restores cleanly
+{
+    const fsTmp = require('fs');
+    const osTmp = require('os');
+    const pathTmp = require('path');
+    const { patchIdeMultiAccount, unpatchIdeMultiAccount } = require('../bin/lib/patch/patch_multi_account_ide.js');
+    const tmpIde = fsTmp.mkdtempSync(pathTmp.join(osTmp.tmpdir(), 'ide-cc-'));
+    try {
+        const outDir = pathTmp.join(tmpIde, 'resources', 'app', 'out');
+        fsTmp.mkdirSync(pathTmp.join(outDir, 'vs', 'workbench'), { recursive: true });
+        fsTmp.writeFileSync(
+            pathTmp.join(outDir, 'main.js'),
+            'var x="out-build/vs/base/common/cloudCode.js"(){"use strict";q3a="https://daily-cloudcode-pa.googleapis.com",eXa="https://cloudcode-pa.googleapis.com"};\n'
+        );
+        patchIdeMultiAccount(tmpIde);
+        const patched = fsTmp.readFileSync(pathTmp.join(outDir, 'main.js'), 'utf8');
+        assert.ok(patched.includes('AGY_CLOUDCODE_DAILY') && patched.includes('AGY_CLOUDCODE_PROD'));
+        assert.ok(!patched.includes('"https://daily-cloudcode-pa.googleapis.com"'));
+        assert.ok(!patched.includes('"https://cloudcode-pa.googleapis.com"'));
+        unpatchIdeMultiAccount(tmpIde);
+        const restored = fsTmp.readFileSync(pathTmp.join(outDir, 'main.js'), 'utf8');
+        assert.ok(restored.includes('"https://daily-cloudcode-pa.googleapis.com"'));
+        assert.ok(restored.includes('"https://cloudcode-pa.googleapis.com"'));
+        assert.ok(!restored.includes('AGY_CLOUDCODE_'));
+    } finally {
+        fsTmp.rmSync(tmpIde, { recursive: true, force: true });
     }
 }
 

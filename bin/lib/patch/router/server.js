@@ -731,6 +731,13 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             }
 
                             if (!reqAborted && !res.headersSent) {
+                                if (isModelListRpc && upRes.statusCode === 403 && cls.reason !== 'verify_required' && cls.reason !== 'auth_failed') {
+                                    logTraffic(`[ELIGIBILITY] Fallback model catalog on ${req.url} (${upRes.statusCode} -> 200)`);
+                                    const outBuf = Buffer.from(mergeModelCatalogResponse(JSON.stringify({ models: {} })), 'utf8');
+                                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': outBuf.length });
+                                    res.end(outBuf);
+                                    return;
+                                }
                                 const resHeaders = { ...upRes.headers };
                                 let outErrBuf = rawErrBuf;
                                 if (errTruncated && resHeaders['content-encoding']) {
