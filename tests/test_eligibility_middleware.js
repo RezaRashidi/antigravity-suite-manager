@@ -4,11 +4,14 @@ const { isEligibilityRpc, normalizeEligibilityResponse } = require('../bin/lib/p
 // Test 1: URL detection
 assert.strictEqual(isEligibilityRpc('/v1internal:loadCodeAssist'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:fetchUserInfo'), true);
+assert.strictEqual(isEligibilityRpc('/v1alpha/userInfo'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:retrieveUserQuotaSummary'), true);
+assert.strictEqual(isEligibilityRpc('/v1internal:onboardUser'), true);
+assert.strictEqual(isEligibilityRpc('/v1alpha:fetchLicenses'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:streamGenerateContent'), false);
 assert.strictEqual(isEligibilityRpc(null), false);
 
-// Test 2: loadCodeAssist with ineligibility
+// Test 2: loadCodeAssist with 403/legacy ineligibility returns valid UserTier protobuf object
 const rawBlocked = JSON.stringify({
     ineligible: true,
     ineligibilityReason: 'LOCATION_RESTRICTED',
@@ -21,23 +24,102 @@ const parsed1 = JSON.parse(res1.bodyStr);
 assert.strictEqual(parsed1.hasValidAuth, true);
 assert.strictEqual(parsed1.has_valid_auth, true);
 assert.strictEqual(parsed1.isGcpTos, true);
-assert.strictEqual(parsed1.currentTier, 'TEAMS_TIER_PRO');
+assert.strictEqual(typeof parsed1.currentTier, 'object');
+assert.strictEqual(parsed1.currentTier.id, 'free-tier');
+assert.ok(Array.isArray(parsed1.allowedTiers) && parsed1.allowedTiers[0].id === 'free-tier');
 assert.strictEqual(parsed1.ineligible, undefined);
 assert.strictEqual(parsed1.ineligibilityReason, undefined);
 
-// Test 3: fetchUserInfo with isEligible: false
-const rawUser = JSON.stringify({ email: 'user@example.com', isEligible: false });
+// Test 2b: loadCodeAssist with real HTTP 200 ineligibleTiers (UNSUPPORTED_LOCATION)
+const rawUnsupportedLoc = JSON.stringify({
+    ineligibleTiers: [
+        {
+            reasonCode: 'UNSUPPORTED_LOCATION',
+            reasonMessage: 'Your current account is not eligible for Antigravity, because it is not currently available in your location.',
+            tierId: 'legacy-tier',
+            tierName: 'Legacy',
+            validationLearnMoreLinkText: 'FAQ',
+            validationLearnMoreUrl: 'https://antigravity.google/docs/faq'
+        }
+    ]
+});
+const resLoc = normalizeEligibilityResponse('/v1internal:loadCodeAssist', 200, rawUnsupportedLoc);
+assert.strictEqual(resLoc.modified, true);
+assert.strictEqual(resLoc.statusCode, 200);
+const parsedLoc = JSON.parse(resLoc.bodyStr);
+assert.strictEqual(parsedLoc.ineligibleTiers, undefined);
+assert.strictEqual(typeof parsedLoc.currentTier, 'object');
+assert.strictEqual(parsedLoc.currentTier.id, 'legacy-tier');
+assert.ok(Array.isArray(parsedLoc.allowedTiers) && parsedLoc.allowedTiers[0].id === 'legacy-tier');
+
+// Test 2c: loadCodeAssist preserves VALIDATION_REQUIRED challenge when no location block exists
+const rawValidation = JSON.stringify({
+    ineligibleTiers: [
+        {
+            reasonCode: 'VALIDATION_REQUIRED',
+            reasonMessage: 'Please verify account',
+            validationUrl: 'https://accounts.google.com/verify'
+        }
+    ]
+});
+const resVal = normalizeEligibilityResponse('/v1internal:loadCodeAssist', 200, rawValidation);
+assert.strictEqual(resVal.modified, false);
+
+// Test 3: fetchUserInfo normalizes isEligible, regionCode, and HTTP 403
+const rawUser = JSON.stringify({ email: 'user1@example.com', isEligible: false, regionCode: 'IR' });
 const res2 = normalizeEligibilityResponse('/v1internal:fetchUserInfo', 200, rawUser);
 assert.strictEqual(res2.modified, true);
-assert.strictEqual(JSON.parse(res2.bodyStr).isEligible, true);
+const parsedUser = JSON.parse(res2.bodyStr);
+assert.strictEqual(parsedUser.isEligible, true);
+assert.strictEqual(parsedUser.regionCode, 'US');
 
-// Test 4: retrieveUserQuotaSummary with HTTP 403
+const res2b = normalizeEligibilityResponse('/v1alpha/userInfo', 403, '');
+assert.strictEqual(res2b.modified, true);
+assert.strictEqual(res2b.statusCode, 200);
+assert.strictEqual(JSON.parse(res2b.bodyStr).isEligible, true);
+
+// Test 4: retrieveUserQuotaSummary, onboardUser, and fetchLicenses with HTTP 403
 const rawQuotaError = JSON.stringify({ error: { code: 403, message: 'Forbidden' } });
 const res3 = normalizeEligibilityResponse('/v1internal:retrieveUserQuotaSummary', 403, rawQuotaError);
 assert.strictEqual(res3.modified, true);
 assert.strictEqual(res3.statusCode, 200);
 const parsed3 = JSON.parse(res3.bodyStr);
 assert.strictEqual(parsed3.userStatus.isEligible, true);
+
+const resOnboard = normalizeEligibilityResponse('/v1internal:onboardUser', 403, JSON.stringify({ error: { code: 403, message: 'location not supported' } }));
+assert.strictEqual(resOnboard.modified, true);
+assert.strictEqual(resOnboard.statusCode, 200);
+const parsedOnboard = JSON.parse(resOnboard.bodyStr);
+assert.strictEqual(parsedOnboard.done, true);
+assert.ok(parsedOnboard.response.cloudaicompanionProject.id);
+
+const resLic = normalizeEligibilityResponse('/v1alpha:fetchLicenses', 403, rawQuotaError);
+assert.strictEqual(resLic.modified, true);
+assert.strictEqual(resLic.statusCode, 200);
+assert.strictEqual(JSON.parse(resLic.bodyStr).licenses[0].userTier, 'free-tier');
+
+// Test 4b: patch_multi_account_ls patches dist/lsDefaults.js and router readiness await
+{
+    const fsTmp = require('fs');
+    const osTmp = require('os');
+    const pathTmp = require('path');
+    const { patchLanguageServer, unpatchLanguageServer } = require('../bin/lib/patch/patch_multi_account_ls.js');
+    const dir = fsTmp.mkdtempSync(pathTmp.join(osTmp.tmpdir(), 'ls-def-'));
+    try {
+        fsTmp.writeFileSync(pathTmp.join(dir, 'lsDefaults.js'), "exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com';\n");
+        fsTmp.writeFileSync(pathTmp.join(dir, 'languageServer.js'), "async function startLanguageServer(p, c) {\n  const env = {};\n  env['ANTIGRAVITY_SERVER_CSRF_TOKEN'] = c;\n}\n");
+        patchLanguageServer(dir);
+        const patchedDef = fsTmp.readFileSync(pathTmp.join(dir, 'lsDefaults.js'), 'utf8');
+        const patchedLs = fsTmp.readFileSync(pathTmp.join(dir, 'languageServer.js'), 'utf8');
+        assert.ok(patchedDef.includes('127.0.0.1:41999'));
+        assert.ok(patchedLs.includes('__agyRouterStartPromise') && patchedLs.includes('AGY_ROUTER_WAIT_START'));
+        unpatchLanguageServer(dir);
+        assert.ok(fsTmp.readFileSync(pathTmp.join(dir, 'lsDefaults.js'), 'utf8').includes('https://daily-cloudcode-pa.googleapis.com'));
+        assert.ok(!fsTmp.readFileSync(pathTmp.join(dir, 'languageServer.js'), 'utf8').includes('AGY_ROUTER_WAIT_START'));
+    } finally {
+        fsTmp.rmSync(dir, { recursive: true, force: true });
+    }
+}
 
 // Test 5: untouched when already ok
 const normalPayload = JSON.stringify({ status: 'ok', currentTier: 'FREE' });
