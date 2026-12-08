@@ -83,7 +83,7 @@ dispatch_command() {
         patch-updater) FORCE_INSTALL=true dispatch_patch_updater "${CMD_ARGS[@]}" ;;
         unpatch-updater) dispatch_unpatch_updater "${CMD_ARGS[@]}" ;;
         patch-all|apply-all|patch-everything) FORCE_INSTALL=true dispatch_patch_all "${CMD_ARGS[@]}" ;;
-        unpatch|restore|revert-patch|unpatch-all) auto_detect_installations; unpatch_antigravity ;;
+        unpatch-all|all-unpatch|unpatch|restore|revert-patch) dispatch_unpatch_all "${CMD_ARGS[@]}" ;;
         traffic|trace|monitor) dispatch_traffic ;;
         update) dispatch_update ;;
         downgrade) dispatch_downgrade "${CMD_ARGS[@]}" ;;

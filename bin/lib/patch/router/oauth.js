@@ -642,7 +642,7 @@ function startRemoteOAuthSession(options = {}) {
     const shouldOpenBrowser = Boolean(options.openBrowser);
     const shouldCopyClipboard = Boolean(options.copyToClipboard);
     const sessionId = crypto.randomBytes(16).toString('hex');
-    const expectedState = crypto.randomBytes(24).toString('base64url');
+    const expectedState = crypto.randomBytes(24).toString('hex');
     const expiresAt = Date.now() + Number(options.ttlMs || REMOTE_OAUTH_TTL_MS);
 
     const cred = getOAuthClientCredentials();

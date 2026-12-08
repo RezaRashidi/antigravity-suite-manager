@@ -67,7 +67,7 @@ def start_login_flow(open_browser: bool = True, timeout: int = 600) -> Optional[
     srv.auth_code = None  # type: ignore
     srv.account_record = None  # type: ignore
     srv.callback_done = False  # type: ignore
-    state = secrets.token_urlsafe(32)
+    state = secrets.token_hex(24)
     srv.expected_state = state  # type: ignore
     try:
         port = srv.server_port

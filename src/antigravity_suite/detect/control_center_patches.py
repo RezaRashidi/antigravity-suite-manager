@@ -78,15 +78,15 @@ def handle_control_center_models_patch(manage_sh: str, unified: Optional[List[Di
 
 
 def handle_control_center_patch_all(manage_sh: str, unified: Optional[List[Dict[str, Any]]] = None) -> None:
-    print(f"\n{CYAN}--- Apply All Antigravity Patches (Models, RTL, Selector, Experiments/Fork/IDE, WB) ---{NC}")
+    print(f"\n{CYAN}--- Apply / Revert All Antigravity Patches (Models, RTL, Selector, Experiments, WB, Updater) ---{NC}")
     print("  [1] Apply All Patches (App & IDE in dependency order)")
-    print("  [2] Revert / Restore All Patches (Clean pristine state)")
+    print("  [2] Revert / Restore All Patches (All Unpatch)")
     print("  [0] Return")
     c = input("Select action [1-2, Default: 1]: ").strip()
     if c in ["0"]:
         return
     if c == "2":
-        subprocess.run(["bash", manage_sh, "unpatch"], check=False)
+        run_target_patch(manage_sh, "unpatch-all", unified, "Revert All Patches", force=False)
     else:
         run_target_patch(manage_sh, "patch-all", unified, "All Patches", force=True)
 

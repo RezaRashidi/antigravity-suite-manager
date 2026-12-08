@@ -62,6 +62,8 @@ test('oauth copyUrl login returns authUrl locally without launching real browser
     assert.strictEqual(sessOut.remote, false);
     assert.strictEqual(sessOut.clipboardCopied, true);
     assert.ok(sessOut.authUrl.startsWith('https://accounts.google.com/o/oauth2/v2/auth?'));
+    const parsedState = new URL(sessOut.authUrl).searchParams.get('state') || '';
+    assert.match(parsedState, /^[0-9a-f]{48}$/, 'OAuth state must be strictly hex (no trailing underscore for chat links)');
     assert.strictEqual(copiedInput, sessOut.authUrl);
     assert.ok(openedArgs && openedArgs.args[0] === sessOut.authUrl);
 

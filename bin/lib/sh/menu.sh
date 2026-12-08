@@ -74,8 +74,9 @@ show_classic_menu() {
     echo "45) Downgrade Antigravity App or IDE to Previous Version"
     echo "46) Apply X11 Window Bounds Fix Patch (App)"
     echo "47) Revert / Unpatch X11 Window Bounds Fix (App)"
+    echo "48) Revert / Unpatch All Patches (App & IDE)"
     echo "0) Exit"
     echo -e "${CYAN}-----------------------------------------------------${NC}"
-    read -rp "Select an option [0-47]: " choice
+    read -rp "Select an option [0-48]: " choice
     execute_menu_choice "$choice"
 }

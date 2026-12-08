@@ -46,7 +46,7 @@ def render_unified_header(u_item: Dict[str, Any], c: Dict[str, Any] | None, p_di
         print("  [CM] Custom Models UI Patch       [R] Apply RTL Typography Patch")
         print("  [SA] Subagents Swarm Patch        [AU] Auto-Updater Patch")
         print("  [WB] X11 Window Bounds Fix        [AP] Apply All Patches")
-        print("  [0] Done (Return)")
+        print("  [UA] Unpatch All Patches          [0] Done (Return)")
     else:
         print(f"{BOLD}Engine & Installation Settings:{NC}")
         print("  [1] Relocate Directory            [2] Set Primary Target")
@@ -57,5 +57,5 @@ def render_unified_header(u_item: Dict[str, Any], c: Dict[str, Any] | None, p_di
         print("  [CM] Custom Models UI Patch       [R] Apply RTL Typography Patch")
         print("  [SA] Subagents Swarm Patch        [AU] Auto-Updater Patch")
         print("  [WB] X11 Window Bounds Fix        [AP] Apply All Patches")
-        print("  [0] Done (Return)")
+        print("  [UA] Unpatch All Patches          [0] Done (Return)")
     print(f"{CYAN}----------------------------------------------------------------------------------------{NC}")

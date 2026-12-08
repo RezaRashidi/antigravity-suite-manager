@@ -9,6 +9,7 @@ import sys
 from typing import Any, Dict, List
 
 from antigravity_suite.detect.constants import NC, RED
+from antigravity_suite.detect.control_center_patches_helpers import run_target_patch
 from antigravity_suite.detect.control_center_actions import (
     handle_control_center_backups,
     handle_control_center_clean_data,
@@ -65,6 +66,8 @@ def dispatch_control_center_choice(choice: str, manage_sh: str, installer_sh: st
     elif up in ["CM", "MODELS"]: handle_control_center_models_patch(manage_sh, unified)
     elif up in ["SA", "SUBAGENTS", "SUBAGENT", "SWARM"]: handle_control_center_subagents_patch(manage_sh)
     elif up in ["AP", "ALL-PATCHES", "PATCH-ALL"]: handle_control_center_patch_all(manage_sh, unified)
+    elif up in ["UA", "UNPATCH-ALL", "ALL-UNPATCH"]:
+        run_target_patch(manage_sh, "unpatch-all", unified, "Revert All Patches", force=False)
     elif up == "O": handle_control_center_icons(manage_sh)
     elif up == "G": handle_control_center_keyring_global(manage_sh)
     elif up == "X": handle_control_center_clean_data(manage_sh)

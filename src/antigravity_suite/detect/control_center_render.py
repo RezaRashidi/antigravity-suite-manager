@@ -51,7 +51,7 @@ def render_control_center_overview(unified: List[Dict[str, Any]]) -> None:
     print("  [T] Multi-Account Selector   [R] RTL Typography Patch     [CM] Custom Models UI Patch")
     print("  [EX] Flags, Fork, Cost & IDE [WB] X11 Window Bounds Fix   [SA] Subagents Swarm Patch")
     print("  [AU] Auto-Updater UI Patch   [G] Keyring Storage Mode     [O] Icons & Visual Theme")
-    print("  [AP] Apply All Patches       [X] Clean Data & Cache\n")
+    print("  [AP] Apply All Patches       [UA] Unpatch All Patches     [X] Clean Data & Cache\n")
     print(f"{BOLD}{CYAN}[ ACCOUNTS & SYSTEM ]{NC}")
     print("  [A] Multi-Account Manager    [M] Live Request Traffic     [K] Speed Benchmark")
     print("  [TU] Token Usage & Cost      [D] Restart Services         [Q] Exit Setup")

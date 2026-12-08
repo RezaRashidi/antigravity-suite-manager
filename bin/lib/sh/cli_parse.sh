@@ -54,6 +54,7 @@ parse_cli_args() {
             patch-updater|updater|auto-updater|patch-auto-updater) COMMAND="patch-updater"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             unpatch-updater|unpatch-auto-updater) COMMAND="unpatch-updater"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             patch-all|apply-all|patch-everything) COMMAND="patch-all"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            unpatch-all|all-unpatch|unpatch|restore|revert-patch) COMMAND="unpatch-all"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             clean-data|delete-data|purge-data) COMMAND="clean-data"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             uninstall) COMMAND="uninstall"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             set-icons|icons) COMMAND="set-icons"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
@@ -96,7 +97,6 @@ parse_cli_args() {
             benchmark|bench|speed-test|26) COMMAND="benchmark"; shift; CMD_ARGS=("$@"); break ;;
             usage|tokens|usage-report|costs) COMMAND="usage"; shift; CMD_ARGS=("$@"); break ;;
             multi-account|multiaccount|accounts|27) COMMAND="multi-account"; shift; CMD_ARGS=("$@"); break ;;
-            unpatch|restore|revert-patch|unpatch-all) COMMAND="unpatch"; shift ;;
             trace|monitor|traffic) COMMAND="traffic"; shift; break ;;
             restart-services|restart-service|restart-daemon|25) COMMAND="restart-services"; shift ;;
             status|all|app|ide|app1|app2|ide-shortcuts|update-rtl|clean-cache|help) COMMAND="$1"; shift ;;

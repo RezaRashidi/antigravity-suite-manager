@@ -129,3 +129,9 @@ dispatch_patch_all() {
     patch_all "$PATCH_DISPATCH_TARGET" "${PATCH_DISPATCH_ARGS[@]}"
 }
 
+dispatch_unpatch_all() {
+    auto_detect_installations
+    _resolve_patch_target_and_args "$@"
+    unpatch_all "$PATCH_DISPATCH_TARGET" "${PATCH_DISPATCH_ARGS[@]}"
+}
+

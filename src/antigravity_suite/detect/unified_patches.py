@@ -52,4 +52,7 @@ def handle_unified_patches_and_reinstall(choice: str, u_item: Dict[str, Any], en
     elif up in ["AP", "ALL", "PATCH-ALL"]:
         print(f"\n{CYAN}Applying all available patches to {u_item['type']} at {eng_p}...{NC}")
         subprocess.run(["bash", manage_sh, "patch-all", c_type, flag, eng_p, "--force"], check=False)
+    elif up in ["UA", "UNPATCH-ALL", "ALL-UNPATCH"]:
+        print(f"\n{CYAN}Reverting all patches from {u_item['type']} at {eng_p}...{NC}")
+        subprocess.run(["bash", manage_sh, "unpatch-all", c_type, flag, eng_p], check=False)
 
