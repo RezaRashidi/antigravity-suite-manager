@@ -83,12 +83,14 @@ function patchAppExperiments(unpackedDir) {
     if (fs.existsSync(lsPath)) {
         let lsCode = fs.readFileSync(lsPath, 'utf8');
         const lsWaitAnchor = /([ \t]*const loginShellEnv = await shellEnvReads\.take\(\);)/;
-        if (lsWaitAnchor.test(lsCode)) {
+        const lsFnAnchor = /([ \t]*async function startLanguageServer\([^\n]*\)\s*\{)/;
+        const matchedLsAnchor = lsWaitAnchor.test(lsCode) ? lsWaitAnchor : (lsFnAnchor.test(lsCode) ? lsFnAnchor : null);
+        if (matchedLsAnchor) {
             const initSnippet =
                 `    ${DEV_UI_START}\n` +
                 `    const __suiteDevUiUrl = (!options?.wsl && !process.env.AGY_DEV_UI_URL) ? await require('./experiments/dev_ui_server.js').ensureDevUiServer(exports.LS_BINARY) : null;\n` +
                 `    ${DEV_UI_END}`;
-            lsCode = lsCode.replace(lsWaitAnchor, `$1\n${initSnippet}`);
+            lsCode = lsCode.replace(matchedLsAnchor, `$1\n${initSnippet}`);
         }
         const envAnchor = /(env\['ANTIGRAVITY_SERVER_CSRF_TOKEN'\]\s*=\s*csrf;)/;
         if (envAnchor.test(lsCode)) {
@@ -167,8 +169,9 @@ function patchIdeExperiments(ideDir) {
             replaceCostIcon: true,
             enableSidebarLimit: true,
             enableContextTarget: true,
+            enableDefaultNoProject: true,
         });
-        if (patched.report.costs.ok || patched.report.costIcon.count > 0 || patched.report.contextTarget.count > 0) {
+        if (patched.report.costs.ok || patched.report.costIcon.count > 0 || patched.report.contextTarget.count > 0 || patched.report.defaultNoProject?.count > 0) {
             fs.writeFileSync(jetskiMain, patched.source, 'utf8');
         }
     }

@@ -115,6 +115,7 @@ function getPatchedMain(bundle) {
             priceTable,
             enableSidebarLimit: true,
             enableContextTarget: true,
+            enableDefaultNoProject: true,
         });
         const buf = Buffer.from(buildBootFlagPreamble(prefs) + res.source, 'utf8');
         _mainCache = { key: cacheKey, data: buf };

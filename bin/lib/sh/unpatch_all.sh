@@ -39,19 +39,17 @@ unpatch_all_ide() {
     ensure_rtl_dirs 2>/dev/null || auto_detect_installations 2>/dev/null || true
     log_info "Reverting all patches from Antigravity IDE (${IDE_INSTALL_DIR})..."
 
-    log_info "[1/7] In-IDE Auto-Updater patch..."
+    log_info "[1/6] In-IDE Auto-Updater patch..."
     unpatch_auto_updater_ide || log_warn "Auto-Updater IDE unpatch skipped or failed."
-    log_info "[2/7] Subagent Dynamic Multi-Account & Swarm patch..."
-    unpatch_subagents || log_warn "Subagents unpatch skipped or failed."
-    log_info "[3/7] Unified Experiments, Forking & Cost patch..."
+    log_info "[2/6] Unified Experiments, Forking & Cost patch..."
     unpatch_experiments_ide || log_warn "Unified Experiments IDE unpatch skipped or failed."
-    log_info "[4/7] Multi-Account Selector patch..."
+    log_info "[3/6] Multi-Account Selector patch..."
     unpatch_selector_ide || log_warn "Selector IDE unpatch skipped or failed."
-    log_info "[5/7] RTL Typography patch..."
+    log_info "[4/6] RTL Typography patch..."
     unpatch_rtl_ide || log_warn "RTL IDE unpatch skipped or failed."
-    log_info "[6/7] Custom Models IDE bridge patch..."
+    log_info "[5/6] Custom Models IDE bridge patch..."
     unpatch_models_ide || log_warn "Custom Models IDE unpatch skipped or failed."
-    log_info "[7/7] Fixing IDE workbench checksums..."
+    log_info "[6/6] Fixing IDE workbench checksums..."
     fix_ide_checksums "${IDE_INSTALL_DIR}" || true
 
     log_success "All patches reverted from Antigravity IDE (${IDE_INSTALL_DIR})."

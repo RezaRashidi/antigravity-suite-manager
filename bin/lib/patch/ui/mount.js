@@ -136,10 +136,160 @@
     window.__antigravityHideDevFooter = hideDevFooter;
     hideDevFooter();
 
+    function toResetDateMs(rt) {
+        if (!rt) return 0;
+        if (typeof rt === 'string' || typeof rt === 'number') {
+            const ms = new Date(rt).getTime();
+            return Number.isFinite(ms) ? ms : 0;
+        }
+        if (typeof rt === 'object' && rt.seconds !== undefined) {
+            return Number(rt.seconds) * 1000 + Math.round(Number(rt.nanos || 0) / 1e6);
+        }
+        return 0;
+    }
+
+    function isConfigExhausted(cfg) {
+        const qi = cfg?.quotaInfo;
+        if (!qi || typeof qi.remainingFraction !== 'number' || qi.remainingFraction > 0) return false;
+        const resetMs = toResetDateMs(qi.resetTime);
+        return !resetMs || resetMs > Date.now();
+    }
+
+    function findMatchingAccountBucket(cfg, quotas) {
+        if (!Array.isArray(quotas) || !quotas.length) return null;
+        const label = String(cfg?.label || '').toLowerCase();
+        if (/claude|opus|sonnet|haiku/.test(label)) {
+            return quotas.find(b => b && (b.family === 'claude' || /claude/i.test(b.label || ''))) || null;
+        }
+        if (/flash|lite|hydrogen/.test(label)) {
+            return quotas.find(b => b && /flash|hydrogen/i.test(b.label || ''))
+                || quotas.find(b => b && b.family === 'gemini')
+                || null;
+        }
+        if (/gemini|pro|neon|carbon|argon|ultra/.test(label)) {
+            return quotas.find(b => b && /pro|neon|carbon|argon/i.test(b.label || ''))
+                || quotas.find(b => b && b.family === 'gemini')
+                || null;
+        }
+        if (/gpt|openai|oss|o1|o3|o4/.test(label)) {
+            return quotas.find(b => b && /gpt|openai|oss/i.test(b.label || '')) || null;
+        }
+        return null;
+    }
+
+    function toProtoTimestamp(raw) {
+        if (!raw) return undefined;
+        if (typeof raw === 'object' && raw.seconds !== undefined) return raw;
+        const ms = new Date(raw).getTime();
+        if (!Number.isFinite(ms) || ms <= Date.now()) return undefined;
+        const sec = Math.floor(ms / 1000);
+        const nanos = (ms % 1000) * 1000000;
+        return { seconds: typeof BigInt === 'function' ? BigInt(sec) : sec, nanos };
+    }
+
+    function reconcileModelConfigsQuota(configs, activeAcc, quotaSummaryGroups) {
+        if (!Array.isArray(configs) || !configs.length) return configs;
+        const acc = activeAcc && typeof activeAcc === 'object' ? activeAcc : null;
+        const quotas = Array.isArray(acc?.quotas) ? acc.quotas : [];
+        const hasExhaustedBucket = quotas.some(b => {
+            const frac = typeof b?.fraction === 'number' ? b.fraction : (typeof b?.percent === 'number' ? b.percent / 100 : 1);
+            return frac <= 0;
+        });
+        const accIsHealthy = acc && acc.license_status !== 'exhausted' && acc.license_status !== 'verify_required'
+            && acc.license_status !== 'auth_failed' && acc.license_status !== 'no_license';
+
+        const flatSummaryBuckets = [];
+        if (Array.isArray(quotaSummaryGroups)) {
+            for (const grp of quotaSummaryGroups) {
+                for (const b of (grp?.buckets || [])) {
+                    if (b) flatSummaryBuckets.push({ ...b, groupName: grp.displayName || '' });
+                }
+            }
+        }
+
+        let changed = false;
+        const nextConfigs = configs.map((cfg) => {
+            if (!cfg || typeof cfg !== 'object') return cfg;
+            const labelLower = String(cfg.label || '').toLowerCase();
+            let targetFrac = null;
+            let targetReset = undefined;
+
+            // 1. Prefer direct account quotas synced by router for switched account
+            const matchedBucket = findMatchingAccountBucket(cfg, quotas);
+            if (matchedBucket) {
+                const f = typeof matchedBucket.fraction === 'number'
+                    ? matchedBucket.fraction
+                    : (typeof matchedBucket.percent === 'number' ? matchedBucket.percent / 100 : null);
+                if (typeof f === 'number' && Number.isFinite(f)) {
+                    targetFrac = Math.max(0, Math.min(1, f));
+                    if (targetFrac <= 0) {
+                        targetReset = toProtoTimestamp(matchedBucket.reset_time || matchedBucket.resetTime) || cfg.quotaInfo?.resetTime;
+                    }
+                }
+            }
+
+            // 2. Fallback to live retrieveUserQuotaSummary response buckets if family matches
+            if (targetFrac === null && flatSummaryBuckets.length > 0) {
+                const sb = flatSummaryBuckets.find(b => {
+                    const txt = `${b.bucketId || ''} ${b.displayName || ''} ${b.groupName || ''}`.toLowerCase();
+                    if (/claude|opus|sonnet|haiku/.test(labelLower)) return /claude/.test(txt);
+                    if (/flash|hydrogen|lite/.test(labelLower)) return /flash|gemini/.test(txt);
+                    if (/gemini|pro|neon|carbon|argon/.test(labelLower)) return /gemini|pro/.test(txt);
+                    return false;
+                });
+                if (sb && sb.remaining?.case === 'remainingFraction' && typeof sb.remaining.value === 'number') {
+                    targetFrac = Math.max(0, Math.min(1, sb.remaining.value));
+                    if (targetFrac <= 0) targetReset = toProtoTimestamp(sb.resetTime) || cfg.quotaInfo?.resetTime;
+                }
+            }
+
+            // 3. If switching to an account whose status is healthy with no exhausted buckets, clear stale 0% exhaustion from previous account
+            if (targetFrac === null && accIsHealthy && !hasExhaustedBucket && isConfigExhausted(cfg)) {
+                targetFrac = 1;
+                targetReset = undefined;
+            }
+
+            if (targetFrac === null) return cfg;
+
+            const curFrac = cfg.quotaInfo?.remainingFraction;
+            const exhaustedBefore = isConfigExhausted(cfg);
+            if (curFrac === targetFrac && ((targetFrac > 0 && !exhaustedBefore) || targetFrac <= 0)) {
+                return cfg;
+            }
+
+            changed = true;
+            const nextQi = { ...(cfg.quotaInfo || {}), remainingFraction: targetFrac };
+            if (targetFrac > 0) {
+                delete nextQi.resetTime;
+            } else if (targetReset) {
+                nextQi.resetTime = targetReset;
+            }
+            return { ...cfg, quotaInfo: nextQi };
+        });
+
+        return changed ? nextConfigs : configs;
+    }
+
+    window.__antigravityReconcileQuota = reconcileModelConfigsQuota;
+
     let activeRefreshSeq = 0;
-    function triggerDynamicModelRefresh() {
+    let activeRefreshStartTs = 0;
+    let lastSwitchDetail = null;
+
+    function triggerDynamicModelRefresh(switchDetail) {
+        const now = Date.now();
+        if (switchDetail && typeof switchDetail === 'object' && switchDetail.email) {
+            lastSwitchDetail = switchDetail;
+            window.__antigravityLastSwitchDetail = switchDetail;
+        } else if (window.__antigravityActiveRefreshPromise && (now - activeRefreshStartTs < 150)) {
+            return window.__antigravityActiveRefreshPromise;
+        }
+        const effDetail = (switchDetail && switchDetail.email) ? switchDetail : (lastSwitchDetail || window.__antigravityLastSwitchDetail || null);
         const seq = ++activeRefreshSeq;
+        activeRefreshStartTs = now;
+
         const p = (async () => {
+            const startedAt = Date.now();
             if (typeof window.__customModelsRefreshChatSelector === 'function') {
                 try { await window.__customModelsRefreshChatSelector(); } catch (_) {}
             }
@@ -159,7 +309,7 @@
             }
 
             try {
-                const root = document.getElementById('root') || document.body.firstElementChild;
+                const root = document.getElementById('root') || document.body?.firstElementChild;
                 if (!root) return;
                 const keys = Object.keys(root);
                 const fiberKey = keys.find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$') || k.startsWith('__reactInternalInstance$'))
@@ -170,8 +320,8 @@
                 const rootNode = startNode.current || startNode;
 
                 const queue = [rootNode];
-                let client = null, store = null, visited = 0;
-                while (queue.length > 0 && visited < 8000) {
+                let client = null, store = null, cloudCodeService = null, visited = 0;
+                while (queue.length > 0 && visited < 12000) {
                     const node = queue.shift();
                     visited++;
                     if (!node) continue;
@@ -186,7 +336,21 @@
                             client = node.memoizedProps.client;
                         }
                     }
-                    if (store && client) break;
+                    if (!cloudCodeService) {
+                        const candidates = [
+                            node.memoizedProps?.value,
+                            node.memoizedProps?.value?.core?.cloudCodeService,
+                            node.memoizedProps?.core?.cloudCodeService,
+                            node.memoizedProps?.cloudCodeService,
+                        ];
+                        for (const cand of candidates) {
+                            if (cand && typeof cand.getAvailableModels === 'function' && typeof cand.loadCodeAssist === 'function') {
+                                cloudCodeService = cand;
+                                break;
+                            }
+                        }
+                    }
+                    if (store && client && cloudCodeService) break;
                     if (node.child) queue.push(node.child);
                     if (node.sibling) queue.push(node.sibling);
                 }
@@ -194,6 +358,55 @@
                 if (store) {
                     window.__antigravityStore = store;
                     window.__antigravityClient = client;
+                    try { store.dispatch({ type: 'modelQuotaApi/resetApiState' }); } catch (_) {}
+
+                    let quotaSummaryGroups = null;
+                    const rpcTasks = [];
+                    if (client && typeof client.retrieveUserQuotaSummary === 'function') {
+                        rpcTasks.push(
+                            Promise.race([
+                                client.retrieveUserQuotaSummary({ forceRefresh: true }).then((qRes) => {
+                                    const payload = qRes?.response || qRes;
+                                    if (Array.isArray(payload?.groups)) quotaSummaryGroups = payload.groups;
+                                }),
+                                new Promise(r => setTimeout(r, 1200)),
+                            ]).catch(() => {})
+                        );
+                    }
+                    if (cloudCodeService && typeof cloudCodeService.getAvailableModels === 'function') {
+                        rpcTasks.push(
+                            Promise.race([
+                                cloudCodeService.getAvailableModels(),
+                                new Promise(r => setTimeout(r, 1200)),
+                            ]).catch(() => {})
+                        );
+                    }
+
+                    let activeAcc = effDetail?.account || null;
+                    const routerHost = window.__AGY_ROUTER_HOST__ || (typeof localStorage !== 'undefined' && localStorage.getItem('agy_router_host')) || 'http://127.0.0.1:41999';
+                    if (effDetail?.email && (!activeAcc || !Array.isArray(activeAcc.quotas) || !activeAcc.quotas.length)) {
+                        rpcTasks.push(
+                            Promise.race([
+                                fetch(`${routerHost}/api/multi-account/state`)
+                                    .then(r => r.json())
+                                    .then(st => {
+                                        const found = (st?.accounts || []).find(a => a?.email?.toLowerCase() === String(effDetail.email).toLowerCase());
+                                        if (found) activeAcc = found;
+                                    }),
+                                new Promise(r => setTimeout(r, 900)),
+                            ]).catch(() => {})
+                        );
+                    }
+
+                    if (rpcTasks.length > 0) await Promise.all(rpcTasks);
+
+                    // Wait past any 60ms customPreload timer so our reconciled userStatus dispatch wins
+                    const elapsed = Date.now() - startedAt;
+                    if (elapsed < 95) {
+                        await new Promise(r => setTimeout(r, 95 - elapsed));
+                    }
+                    if (seq !== activeRefreshSeq) return;
+
                     let statusObj = null;
                     if (client && typeof client.getUserStatus === 'function') {
                         try {
@@ -206,11 +419,26 @@
                     if (!statusObj && typeof store.getState === 'function') {
                         statusObj = store.getState()?.userStatus;
                     }
+                    if (seq !== activeRefreshSeq) return;
+
                     if (statusObj && statusObj.cascadeModelConfigData) {
-                        if (Array.isArray(statusObj.cascadeModelConfigData.clientModelConfigs)) {
-                            window.__antigravityAvailableConfigs = statusObj.cascadeModelConfigData.clientModelConfigs;
-                        }
-                        store.dispatch({ type: 'userStatus/setUserStatus', payload: { ...statusObj } });
+                        const rawConfigs = Array.isArray(statusObj.cascadeModelConfigData.clientModelConfigs)
+                            ? statusObj.cascadeModelConfigData.clientModelConfigs
+                            : [];
+                        const nextConfigs = (effDetail || quotaSummaryGroups)
+                            ? reconcileModelConfigsQuota(rawConfigs, activeAcc, quotaSummaryGroups)
+                            : rawConfigs;
+                        window.__antigravityAvailableConfigs = nextConfigs;
+                        const nextStatus = nextConfigs !== rawConfigs
+                            ? {
+                                ...statusObj,
+                                cascadeModelConfigData: {
+                                    ...statusObj.cascadeModelConfigData,
+                                    clientModelConfigs: nextConfigs,
+                                },
+                            }
+                            : { ...statusObj };
+                        store.dispatch({ type: 'userStatus/setUserStatus', payload: nextStatus });
                     }
                 }
             } catch (err) {
@@ -271,7 +499,7 @@
                 if (!name || !configs.length) return true;
                 const n = norm(name);
                 return configs.some(cfg => {
-                    if (!cfg || cfg.disabled) return false;
+                    if (!cfg || cfg.disabled || isConfigExhausted(cfg)) return false;
                     const l = norm(cfg.label);
                     const m = norm(cfg.modelOrAlias?.model || cfg.modelOrAlias?.choice?.value);
                     return (l && (l.includes(n) || n.includes(l))) || (m && (m.includes(n) || n.includes(m)));
@@ -284,7 +512,9 @@
                 if (!chosenTarget && current && isModelValidInConfigs(current)) {
                     chosenTarget = current;
                 } else if (configs.length > 0) {
-                    const fallback = configs.find(c => /flash/i.test(c.label)) || configs.find(c => /pro/i.test(c.label)) || configs[0];
+                    const availableConfigs = configs.filter(c => c && !c.disabled && !isConfigExhausted(c));
+                    const pool = availableConfigs.length > 0 ? availableConfigs : configs;
+                    const fallback = pool.find(c => /flash/i.test(c.label)) || pool.find(c => /pro/i.test(c.label)) || pool[0];
                     chosenTarget = fallback?.label || null;
                 }
             }
@@ -343,8 +573,8 @@
     };
 
     window.__antigravityRefreshModels = triggerDynamicModelRefresh;
-    window.addEventListener('antigravity:account-switched', () => {
-        void triggerDynamicModelRefresh();
+    window.addEventListener('antigravity:account-switched', (ev) => {
+        void triggerDynamicModelRefresh(ev?.detail);
     });
 
     if (typeof document !== 'undefined') {

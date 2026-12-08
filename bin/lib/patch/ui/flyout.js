@@ -38,7 +38,7 @@
 
     function computeFlyoutModel(acc) {
         const rawEmail = String(acc.email || 'Account');
-        const rawPlanName = String(acc.plan || (acc.userTier?.name) || (acc.tier === 'PRO' ? 'Google AI Pro' : (acc.tier || 'Google AI Pro')));
+        const rawPlanName = String(acc.plan || (acc.userTier?.name) || (acc.tier === 'FREE' || acc.tier_type === 'Free' ? 'Free' : (acc.tier === 'PRO' ? 'Google AI Pro' : (acc.tier || 'Free'))));
         let badgeText = 'PRO';
         if (acc.tier === 'Verify Required' || acc.license_status === 'verify_required') badgeText = 'VERIFY';
         else if (acc.tier === 'Auth Required' || acc.license_status === 'auth_failed') badgeText = 'LOGGED OUT';
@@ -47,8 +47,8 @@
         else if (acc.license_status === 'refresh_failed' || acc.license_status === 'network_error') badgeText = 'REFRESH ERR';
         else if (acc.tier_type === 'Paid Pro' || acc.tier === 'Paid Pro') badgeText = 'PAID PRO';
         else if (acc.tier_type === 'Free Pro' || acc.tier === 'Free Pro') badgeText = 'FREE PRO';
+        else if (acc.tier_type === 'Free' || (acc.tier && (acc.tier.toLowerCase().includes('free') || acc.tier === 'UNKNOWN_TIER'))) badgeText = 'FREE';
         else if (rawPlanName.toLowerCase().includes('pro') || acc.tier === 'PRO' || acc.tier === 'TEAMS_TIER_PRO') badgeText = 'PRO';
-        else if (acc.tier && (acc.tier.toLowerCase().includes('free') || acc.tier === 'UNKNOWN_TIER')) badgeText = 'FREE';
         const modelCount = Number((acc.available_models && acc.available_models.length) || acc.model_count || 0) || 0;
         const errDetail = String(acc.license_message || acc.refresh_error || '');
         const safeUrl = sanitizeHttpsUrl(acc.verify_url);
@@ -108,6 +108,12 @@
             const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude');
             const claudeExhausted = claude.some(q => q.fraction === 0);
             let gh = '';
+            if (acc.plan_notice) {
+                const noticeLink = acc.plan_notice_url
+                    ? `<div style="margin-top:4px;"><a href="${escHtml(sanitizeHttpsUrl(acc.plan_notice_url))}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa;text-decoration:underline;font-size:10px;font-weight:600;">Learn more ↗</a></div>`
+                    : '';
+                gh += `<div class="agy-usage-alert alert-warning" style="margin-bottom:6px;"><div style="font-weight:600;margin-bottom:2px;">Google AI Plan Ineligible</div><div>${escHtml(acc.plan_notice)}</div>${noticeLink}</div>`;
+            }
             if (acc.refresh_error) gh += `<div class="agy-usage-alert alert-warning" style="margin-bottom:6px;"><div style="font-weight:600;margin-bottom:1px;">Not Refreshed (Cached)</div><div>${escHtml(acc.refresh_error)}</div></div>`;
             if (gemini.length) gh += `<div class="agy-usage-group"><div class="agy-group-title">Gemini Models</div>${gemini.map(renderBucketHtml).join('')}</div>`;
             if (argon.length) gh += `<div class="agy-usage-group" style="margin-top:6px;"><div class="agy-group-title">Gemini 4 Argon</div>${argon.map(renderBucketHtml).join('')}</div>`;
@@ -127,12 +133,17 @@
         const bypassBadge = acc.is_bypassed ? '<div class="agy-bypass-badge" style="display:inline-block;font-size:10px;color:#10b981;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.3);padding:1px 6px;border-radius:3px;font-weight:600;margin-top:3px;">Region Bypass</div>' : '';
         const modelsSummary = modelCount ? `<div style="font-size:11px;color:var(--agy-dropdown-text);background:var(--agy-dropdown-hover);border:1px solid var(--agy-dropdown-border);padding:6px 10px;border-radius:6px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;"><strong style="color:var(--agy-dropdown-text);font-weight:600;">Models:</strong><span style="font-weight:600;color:var(--agy-dropdown-text);">${modelCount}</span></div>` : '';
         const footer = `<div class="agy-usage-footer" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">${!acc.is_primary ? `<button class="agy-flyout-primary-btn" data-email="${email}" style="background:#3b82f6;color:#fff;border:none;padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;font-weight:600;">⭐ Make Primary</button>` : ''}<button class="agy-flyout-logout-btn" data-email="${email}">Log Out (${email})</button></div>`;
-        const badgeStyle = badgeText === 'PAID PRO' ? 'background:rgba(168,85,247,0.2);color:#c084fc;border:1px solid rgba(168,85,247,0.4);' : (badgeText === 'FREE PRO' ? 'background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);' : '');
+        const badgeStyle = badgeText === 'PAID PRO' ? 'background:rgba(168,85,247,0.2);color:#c084fc;border:1px solid rgba(168,85,247,0.4);' : (badgeText === 'FREE PRO' ? 'background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);' : (badgeText === 'FREE' ? 'background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.35);' : ''));
+
+        const REFRESH_SVG_PATH = 'M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z';
+        const spinBadge = acc._isUpdating
+            ? `<span class="agy-spin-icon" title="Refreshing status &amp; quota"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="${REFRESH_SVG_PATH}"/></svg></span>`
+            : '';
 
         return `
             <div class="agy-usage-flyout-header">
                 <div>
-                    <div class="agy-usage-title">Usage limits</div>
+                    <div class="agy-usage-title" style="display:flex;align-items:center;gap:6px;"><span>Usage limits</span>${spinBadge}</div>
                     <div class="agy-usage-email-sub">${email} • <span style="color:var(--agy-accent,#38bdf8);font-weight:600;">${planName}</span></div>
                     ${primBadge}
                     ${bypassBadge}
@@ -144,6 +155,20 @@
             ${footer}
         `;
     };
+
+    function buildFlyoutRefreshSvg() {
+        if (typeof document.createElementNS !== 'function') return null;
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 -960 960 960');
+        svg.setAttribute('width', '13');
+        svg.setAttribute('height', '13');
+        svg.setAttribute('fill', 'currentColor');
+        svg.setAttribute('aria-hidden', 'true');
+        const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        p.setAttribute('d', 'M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z');
+        svg.appendChild(p);
+        return svg;
+    }
 
     function domEl(tag, opts, children) {
         const node = document.createElement(tag);
@@ -207,11 +232,16 @@
 
         const badgeStyle = badgeText === 'PAID PRO'
             ? 'background:rgba(168,85,247,0.2);color:#c084fc;border:1px solid rgba(168,85,247,0.4);'
-            : (badgeText === 'FREE PRO' ? 'background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);' : '');
+            : (badgeText === 'FREE PRO'
+                ? 'background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);'
+                : (badgeText === 'FREE' ? 'background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.35);' : ''));
 
         nodes.push(domEl('div', { className: 'agy-usage-flyout-header' }, [
             domEl('div', null, [
-                domEl('div', { className: 'agy-usage-title', text: 'Usage limits' }),
+                domEl('div', { className: 'agy-usage-title', style: 'display:flex;align-items:center;gap:6px;' }, [
+                    domEl('span', { text: 'Usage limits' }),
+                    acc._isUpdating ? domEl('span', { className: 'agy-spin-icon', attrs: { title: 'Refreshing status & quota' } }, [buildFlyoutRefreshSvg()]) : null,
+                ]),
                 domEl('div', { className: 'agy-usage-email-sub' }, [
                     `${rawEmail} • `,
                     domEl('span', { style: 'color:var(--agy-accent,#38bdf8);font-weight:600;', text: rawPlanName }),
@@ -260,6 +290,20 @@
         } else if (acc.license_status === 'no_license' || acc.tier === 'No License') {
             nodes.push(buildAlertEl('alert-warning', 'Subscription Required', errDetail || 'This account does not have an active Gemini license.'));
         } else if (acc.quotas && acc.quotas.length > 0) {
+            if (acc.plan_notice) {
+                const extra = acc.plan_notice_url ? [
+                    domEl('div', { style: 'margin-top:4px;' }, [
+                        domEl('a', {
+                            style: 'color:#60a5fa;text-decoration:underline;font-size:10px;font-weight:600;',
+                            text: 'Learn more ↗',
+                            attrs: { href: sanitizeHttpsUrl(acc.plan_notice_url), target: '_blank', rel: 'noopener noreferrer' },
+                        }),
+                    ]),
+                ] : [];
+                const noteEl = buildAlertEl('alert-warning', 'Google AI Plan Ineligible', String(acc.plan_notice), extra);
+                noteEl.style.marginBottom = '6px';
+                nodes.push(noteEl);
+            }
             const uq = dedupeQuotas(acc.quotas);
             const gemini = uq.filter(q => q.family === 'gemini');
             const argon = uq.filter(q => q.family === 'argon');

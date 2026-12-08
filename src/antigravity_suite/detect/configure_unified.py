@@ -121,7 +121,7 @@ def configure_unified_instance(u_item: Dict[str, Any], curr_app: str, curr_ide: 
                 deleted, curr_app, curr_ide = handle_unified_engine_delete(eng_p, is_p_app, is_p_ide, curr_app, curr_ide, custom_paths, u_item)
                 if deleted:
                     break
-            elif choice.upper() in ["R", "F", "U", "T", "EX", "EXP", "EXPERIMENTS", "FLAGS", "J", "Y", "CM", "MODELS", "WB", "WINDOW", "WINDOW-BOUNDS", "PATCH-WINDOW", "TP", "TYPING", "TYPING-PERF", "PATCH-TYPING", "SA", "SUBAGENTS", "AU", "UPDATER", "AUTO-UPDATER", "AP", "ALL", "PATCH-ALL", "UA", "UNPATCH-ALL", "ALL-UNPATCH"]: handle_unified_patches_and_reinstall(choice, u_item, eng_p, manage_sh)
+            elif choice.upper() in ["R", "F", "U", "T", "EX", "EXP", "EXPERIMENTS", "FLAGS", "J", "Y", "CM", "MODELS", "WB", "WINDOW", "WINDOW-BOUNDS", "PATCH-WINDOW", "TP", "TYPING", "TYPING-PERF", "PATCH-TYPING", "AU", "UPDATER", "AUTO-UPDATER", "AP", "ALL", "PATCH-ALL", "UA", "UNPATCH-ALL", "ALL-UNPATCH"]: handle_unified_patches_and_reinstall(choice, u_item, eng_p, manage_sh)
         else:
             if choice == "1": eng_p, curr_app, curr_ide = handle_unified_engine_relocate(eng_p, is_p_app, is_p_ide, curr_app, curr_ide, custom_paths, launcher_f, u_item)
             elif choice == "2": curr_app, curr_ide = handle_unified_target_role(eng_p, is_p_app, is_p_ide, curr_app, curr_ide); save_paths_config(curr_app, curr_ide, custom_paths)
@@ -133,5 +133,5 @@ def configure_unified_instance(u_item: Dict[str, Any], curr_app: str, curr_ide: 
                 deleted, curr_app, curr_ide = handle_unified_engine_delete(eng_p, is_p_app, is_p_ide, curr_app, curr_ide, custom_paths, u_item)
                 if deleted:
                     break
-            elif choice.upper() in ["5", "R", "F", "U", "T", "EX", "EXP", "EXPERIMENTS", "FLAGS", "J", "Y", "CM", "MODELS", "WB", "WINDOW", "WINDOW-BOUNDS", "PATCH-WINDOW", "TP", "TYPING", "TYPING-PERF", "PATCH-TYPING", "SA", "SUBAGENTS", "AU", "UPDATER", "AUTO-UPDATER", "AP", "ALL", "PATCH-ALL", "UA", "UNPATCH-ALL", "ALL-UNPATCH"]: handle_unified_patches_and_reinstall(choice, u_item, eng_p, manage_sh)
+            elif choice.upper() in ["5", "R", "F", "U", "T", "EX", "EXP", "EXPERIMENTS", "FLAGS", "J", "Y", "CM", "MODELS", "WB", "WINDOW", "WINDOW-BOUNDS", "PATCH-WINDOW", "TP", "TYPING", "TYPING-PERF", "PATCH-TYPING", "AU", "UPDATER", "AUTO-UPDATER", "AP", "ALL", "PATCH-ALL", "UA", "UNPATCH-ALL", "ALL-UNPATCH"]: handle_unified_patches_and_reinstall(choice, u_item, eng_p, manage_sh)
     return curr_app, curr_ide

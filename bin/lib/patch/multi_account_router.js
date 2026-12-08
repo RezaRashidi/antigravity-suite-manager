@@ -5,9 +5,16 @@ const { fetchLanguageServerTelemetry, fetchDirectAccountQuotas, _quotaCache } = 
 const { startMultiAccountRouter, setLastCascadeId } = require('./router/server.js');
 
 const _refreshPromises = new Map();
+const _lastRefreshByScope = new Map();
+const NON_FORCED_REFRESH_MIN_INTERVAL_MS = 30 * 1000;
 
 async function refreshQuotasAsync(force = false, targetEmail = null) {
     const scopeKey = targetEmail ? String(targetEmail).toLowerCase() : '__all__';
+    const lastScopeTs = _lastRefreshByScope.get(scopeKey) || 0;
+    const lastAllTs = _lastRefreshByScope.get('__all__') || 0;
+    if (!force && ((Date.now() - lastScopeTs < NON_FORCED_REFRESH_MIN_INTERVAL_MS) || (Date.now() - lastAllTs < NON_FORCED_REFRESH_MIN_INTERVAL_MS))) {
+        return;
+    }
     const existing = _refreshPromises.get(scopeKey);
     if (existing) {
         if (!force || (Date.now() - existing.ts < 3000)) {
@@ -15,6 +22,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
         }
         await existing.promise;
     }
+    _lastRefreshByScope.set(scopeKey, Date.now());
     const run = (async () => {
         try {
             const accountsMap = loadAllAccounts(), accountsList = Object.values(accountsMap);
@@ -35,6 +43,8 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     if (prev.verify_url && !acc.verify_url) acc.verify_url = prev.verify_url;
                     if (prev.license_message && !acc.license_message) acc.license_message = prev.license_message;
                     if (prev.refresh_error && !acc.refresh_error) acc.refresh_error = prev.refresh_error;
+                    if (prev.plan_notice && !acc.plan_notice) acc.plan_notice = prev.plan_notice;
+                    if (prev.plan_notice_url && !acc.plan_notice_url) acc.plan_notice_url = prev.plan_notice_url;
                     if (prev.is_bypassed !== undefined) acc.is_bypassed = prev.is_bypassed;
                 }
             }
@@ -78,15 +88,28 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                             acc.is_bypassed = direct.is_bypassed;
                         }
                     }
+                    if (direct?.is_bypassed !== undefined) acc.is_bypassed = direct.is_bypassed;
+                    if (direct && typeof direct.plan_notice === 'string') {
+                        if (direct.plan_notice) {
+                            acc.plan_notice = direct.plan_notice;
+                            if (direct.plan_notice_url) acc.plan_notice_url = direct.plan_notice_url;
+                            else delete acc.plan_notice_url;
+                        } else {
+                            delete acc.plan_notice;
+                            delete acc.plan_notice_url;
+                        }
+                    }
                 if (direct && direct.status === 'ok' && direct.buckets?.length > 0) {
                     acc.quotas = direct.buckets; acc.license_status = 'ok';
                     delete acc.refresh_error; delete acc.verify_url; delete acc.license_message;
-                    if (!acc.tier || acc.tier === 'UNKNOWN_TIER') {
+                    delete acc.unhealthy_at; delete acc.unhealthy_until; delete acc.unhealthy_token_fp;
+                    if (!acc.tier || acc.tier === 'UNKNOWN_TIER' || acc.tier === 'No License') {
                         const isPro = (acc.plan && acc.plan.toLowerCase().includes('pro')) ||
                                       (direct.buckets.length >= 4) ||
                                       direct.buckets.some(b => b.family === 'claude');
                         acc.tier = isPro ? 'PRO' : 'FREE';
                         acc.plan = isPro ? (acc.plan || 'Google AI Pro') : 'Free';
+                        if (!acc.tier_type) acc.tier_type = isPro ? 'Paid Pro' : 'Free';
                     }
                 }
                 if (direct && !directFailed && (direct.tier_type || (direct.status === 'ok' && direct.buckets?.length > 0))) {
@@ -101,8 +124,27 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                                 cur.available_models = acc.available_models;
                                 cur.available_model_ids = acc.available_model_ids;
                             }
+                            if (direct.status === 'ok') {
+                                cur.license_status = 'ok';
+                                delete cur.license_message;
+                                delete cur.verify_url;
+                                delete cur.refresh_error;
+                                delete cur.unhealthy_at;
+                                delete cur.unhealthy_until;
+                                delete cur.unhealthy_token_fp;
+                            }
                             if (acc.quotas?.length) cur.quotas = acc.quotas;
                             if (acc.is_bypassed !== undefined) cur.is_bypassed = acc.is_bypassed;
+                            if (typeof direct.plan_notice === 'string') {
+                                if (direct.plan_notice) {
+                                    cur.plan_notice = direct.plan_notice;
+                                    if (direct.plan_notice_url) cur.plan_notice_url = direct.plan_notice_url;
+                                    else delete cur.plan_notice_url;
+                                } else {
+                                    delete cur.plan_notice;
+                                    delete cur.plan_notice_url;
+                                }
+                            }
                             writeJsonAtomic(fp, cur);
                         }
                     } catch (_) {}
@@ -132,6 +174,10 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                 if (prev?.quotas?.length) {
                     acc.quotas = prev.quotas; acc.license_status = prev.license_status; acc.tier = prev.tier;
                     acc.refresh_error = errMsg;
+                    if (prev.tier_type) acc.tier_type = prev.tier_type;
+                    if (prev.plan) acc.plan = prev.plan;
+                    if (prev.plan_notice) acc.plan_notice = prev.plan_notice;
+                    if (prev.plan_notice_url) acc.plan_notice_url = prev.plan_notice_url;
                     if (prev.is_bypassed !== undefined) acc.is_bypassed = prev.is_bypassed;
                 } else {
                     acc.license_status = direct?.status || 'refresh_failed';

@@ -18,7 +18,6 @@ const { getProxyAgent, getProxyUrl, resetProxyAgent } = require('./proxy_agent.j
 const { recordUpstreamOutcome, scanAndSelectWorkingProxy } = require('./proxy_discovery.js');
 const { logModelError, extractHttpErrorMessage, rotateErrorLogsIfNeeded } = require('./error_logger.js');
 const { getAuthenticUserAgent } = require('./ua.js');
-const { getSubagentPolicy, isSubagent, trackInFlight, allocateAccountForSubagent, releaseSubagentLease } = require('./subagent_allocator.js');
 const { isEligibilityRpc, normalizeEligibilityResponse } = require('./eligibility_middleware.js');
 const { mergeRpcExperimentsResponse, readExperimentsState } = require('./experiments.js');
 const { recordStreamStart, recordStreamUsageChunk, recordStreamEnd } = require('./usage_live.js');
@@ -302,14 +301,22 @@ function buildRecommendedSortIds(modelsMap) {
     return ids;
 }
 
+function stripCatalogQuotaInfo(modelObj) {
+    if (!modelObj || typeof modelObj !== 'object') return modelObj;
+    if (!Object.prototype.hasOwnProperty.call(modelObj, 'quotaInfo')) return modelObj;
+    const copy = { ...modelObj };
+    delete copy.quotaInfo;
+    return copy;
+}
+
 function updateModelCatalogCache(modelsMap, fullCatalogObj = null) {
     if (!modelsMap || typeof modelsMap !== 'object' || Array.isArray(modelsMap)) return;
     let addedPaid = false;
     for (const [k, v] of Object.entries(modelsMap)) {
         if (!v || typeof v !== 'object' || isDisabledCatalogModel(k, v)) continue;
         const prev = _knownModelCatalog[k];
-        if (!prev || (!v.disabled && prev.disabled) || (v.recommended && !prev.recommended)) {
-            _knownModelCatalog[k] = v;
+        if (!prev || (!v.disabled && prev.disabled) || (v.recommended && !prev.recommended) || Object.prototype.hasOwnProperty.call(prev, 'quotaInfo')) {
+            _knownModelCatalog[k] = stripCatalogQuotaInfo(v);
         }
         const low = k.toLowerCase();
         if (low.includes('5-5') || low.includes('gemini-4-neon') || low.includes('gemini-4-carbon')) {
@@ -374,7 +381,8 @@ function mergeModelCatalogResponse(rawBody, mergeOptions = {}) {
         const promoteCached = isFallback || isPaidAccount;
         for (const [k, v] of Object.entries(_knownModelCatalog)) {
             if (!parsed.models[k] && !isDisabledCatalogModel(k, v)) {
-                parsed.models[k] = { ...v, recommended: promoteCached ? (v.recommended !== undefined ? v.recommended : true) : false };
+                const cleanCached = stripCatalogQuotaInfo(v);
+                parsed.models[k] = { ...cleanCached, recommended: promoteCached ? (cleanCached.recommended !== undefined ? cleanCached.recommended : true) : false };
                 modified = true;
             }
         }
@@ -625,35 +633,15 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
             if (isAccountRpc) {
                 accountsSnapshot = loadAllAccounts();
                 const activeDefault = getActiveAccountEmail(accountsSnapshot);
-                const subPolicy = getSubagentPolicy();
-                const subInfo = subPolicy.enabled && cascadeId ? isSubagent(cascadeId) : { isSubagent: false };
-                isSub = !!subInfo.isSubagent;
-                if (isSub && subInfo.parentId && bindings[subInfo.parentId]) {
-                    const pb = bindings[subInfo.parentId];
-                    parentEmail = typeof pb === 'object' ? pb.email : pb;
-                    parentModel = typeof pb === 'object' ? pb.model : null;
-                }
-
-                if (isSub) {
-                    if (isModelListRpc) {
-                        boundEmail = (parentEmail && parentEmail !== 'Primary (Native)')
-                            ? parentEmail
-                            : (activeDefault || 'Primary (Native)');
-                    } else {
-                        const allocated = allocateAccountForSubagent(cascadeId, subInfo.parentId, accountsSnapshot, bindings, [], requestedModel);
-                        boundEmail = allocated || parentEmail || activeDefault || 'Primary (Native)';
-                    }
-                } else {
-                    const shareAcctOverride = cascadeId ? getShareAccountOverride(cascadeId) : null;
-                    const existingChatEmail = cascadeId && bindings[cascadeId]
-                        ? (typeof bindings[cascadeId] === 'object' ? bindings[cascadeId].email : bindings[cascadeId])
-                        : null;
-                    boundEmail = (shareAcctOverride && shareAcctOverride !== 'Primary (Native)')
-                        ? shareAcctOverride
-                        : ((existingChatEmail && existingChatEmail !== 'Primary (Native)')
-                            ? existingChatEmail
-                            : (activeDefault || 'Primary (Native)'));
-                }
+                const shareAcctOverride = cascadeId ? getShareAccountOverride(cascadeId) : null;
+                const existingChatEmail = cascadeId && bindings[cascadeId]
+                    ? (typeof bindings[cascadeId] === 'object' ? bindings[cascadeId].email : bindings[cascadeId])
+                    : null;
+                boundEmail = (shareAcctOverride && shareAcctOverride !== 'Primary (Native)')
+                    ? shareAcctOverride
+                    : ((existingChatEmail && existingChatEmail !== 'Primary (Native)')
+                        ? existingChatEmail
+                        : (activeDefault || 'Primary (Native)'));
 
                 if (isGen && cascadeId && requestedModel) {
                     try {
@@ -772,8 +760,6 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                 };
                 if (agent) upOpts.agent = agent;
 
-                let inFlightTracked = isGen && currentEmail && currentEmail !== 'Primary (Native)';
-                if (inFlightTracked) trackInFlight(currentEmail, 1);
                 let settled = false;
                 let retryingTtfb = false;
                 let streamTimer = null;
@@ -793,10 +779,6 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     clearTimers();
                     if (_activeGenStreams.get(streamRegKey)?.owner === upReqRef) {
                         _activeGenStreams.delete(streamRegKey);
-                    }
-                    if (inFlightTracked) {
-                        inFlightTracked = false;
-                        trackInFlight(currentEmail, -1);
                     }
                 };
                 const upReqRef = {};
@@ -905,9 +887,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                         clearAccountUnhealthy(currentEmail);
                                     }
                                 } catch (_) {}
-                            } else if (upRes.statusCode === 403 && /verify your account|SUBSCRIPTION_REQUIRED|valid license/i.test(rawBody) && currentEmail !== 'Primary (Native)') {
+                            } else if (upRes.statusCode === 403 && /verify your account|VALIDATION_REQUIRED/i.test(rawBody) && currentEmail !== 'Primary (Native)') {
                                 const cls = classifyHttpError(403, rawBody);
-                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, accountsSnapshot[currentEmail.toLowerCase()], { persist: cls.persist });
+                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, accountsSnapshot[currentEmail.toLowerCase()], { persist: cls.persist, verifyUrl: cls.verifyUrl });
                             }
                             const effectiveStatus = upRes.statusCode >= 500 ? 403 : upRes.statusCode;
                             const effectiveBody = upRes.statusCode >= 500 ? JSON.stringify({ error: { code: 403, message: rawBody || `Upstream HTTP ${upRes.statusCode}` } }) : rawBody;
@@ -1004,15 +986,14 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             const fallbackModel = requestedModel || (cascadeId && bindings[cascadeId]?.model) || parentModel || null;
                             if (cls.reason === 'model_not_found' && fallbackModel) {
                                 markModelUnsupported(currentEmail, fallbackModel);
-                                if (isSub && cascadeId) releaseSubagentLease(cascadeId);
                             } else if (currentEmail === 'Primary (Native)') {
                                 const prim = Object.values(freshAccounts).find(a => a && a.is_primary);
                                 if (prim?.email) {
                                     triedEmails.add(prim.email.toLowerCase());
-                                    markAccountUnhealthy(prim.email, cls.reason, cls.message, undefined, prim, { persist: cls.persist });
+                                    markAccountUnhealthy(prim.email, cls.reason, cls.message, undefined, prim, { persist: cls.persist, verifyUrl: cls.verifyUrl });
                                 }
                             } else {
-                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, freshAccounts[currentEmail.toLowerCase()], { persist: cls.persist });
+                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, freshAccounts[currentEmail.toLowerCase()], { persist: cls.persist, verifyUrl: cls.verifyUrl });
                             }
 
                             if (!reqAborted && !res.headersSent && attemptNum < maxAttempts) {

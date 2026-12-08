@@ -282,3 +282,363 @@ test('oauth HTTP callback persists account using ANTIGRAVITY_ACCOUNTS_DIR withou
         fs.rmSync(tmpAccDir, { recursive: true, force: true });
     }
 });
+
+test('Free starter accounts with 403 #3501 on retrieveUserQuotaSummary recover via fetchAvailableModels and become usable Free accounts', async () => {
+    const https = require('https');
+    const { EventEmitter } = require('events');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_free_quota_'));
+    const origAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    const origHome = process.env.REAL_HOME;
+    process.env.ANTIGRAVITY_ACCOUNTS_DIR = tmpDir;
+    process.env.REAL_HOME = tmpDir;
+
+    const futureIso = new Date(Date.now() + 3600 * 1000).toISOString();
+    const staleFreeFile = path.join(tmpDir, 'free-user@example.com.json');
+    fs.writeFileSync(staleFreeFile, JSON.stringify({
+        email: 'free-user@example.com',
+        is_primary: false,
+        tier: 'No License',
+        plan: 'Unknown',
+        license_status: 'no_license',
+        license_message: 'Subscription Required',
+        unhealthy_at: new Date().toISOString(),
+        unhealthy_until: futureIso,
+        token: { access_token: 'tok-free-1', refresh_token: 'rt-free-1', expiry: futureIso },
+    }, null, 2));
+
+    for (const k of Object.keys(require.cache)) {
+        if (k.includes(`${path.sep}bin${path.sep}lib${path.sep}patch${path.sep}`)) {
+            delete require.cache[k];
+        }
+    }
+
+    const origHttpsRequest = https.request;
+    let mockMode = 'free_ok';
+    let httpsHitCount = 0;
+    https.request = (opts, cb) => {
+        httpsHitCount += 1;
+        const req = new EventEmitter();
+        req.write = () => {};
+        req.end = () => {
+            const res = new EventEmitter();
+            res.setEncoding = () => {};
+            let code = 200;
+            let bodyObj = {};
+            const reqPath = String(opts.path || '');
+            if (reqPath.includes('retrieveUserQuotaSummary')) {
+                code = 403;
+                bodyObj = mockMode === 'verify'
+                    ? { error: { code: 403, message: 'Verify your account to continue.', details: [{ metadata: { validation_url: 'https://accounts.google.com/verify' } }] } }
+                    : { error: { code: 403, message: 'You do not have a valid license of this product. (#3501)', status: 'PERMISSION_DENIED' } };
+            } else if (reqPath.includes('loadCodeAssist')) {
+                code = 200;
+                if (mockMode === 'lca_verify') {
+                    bodyObj = {
+                        ineligibleTiers: [{
+                            reasonCode: 'VALIDATION_REQUIRED',
+                            reasonMessage: 'Your current account is not eligible for Antigravity. Verify your account to continue.',
+                            validationErrorMessage: 'Verify your account to continue.',
+                            validationUrl: 'https://accounts.google.com/v3/signin/continue?plt=mock123',
+                        }],
+                    };
+                } else if (mockMode === 'geo_ineligible') {
+                    bodyObj = {
+                        ineligibleTiers: [{
+                            reasonCode: 'UNSUPPORTED_LOCATION',
+                            reasonMessage: 'Your current account is not eligible for Antigravity, because it is not currently available in your location.',
+                            tierId: 'free-tier',
+                        }],
+                        paidTier: {
+                            id: 'free-tier',
+                            name: 'Antigravity Starter Quota',
+                            upgradeSubscriptionText: 'This account is ineligible for higher rate limits through a Google AI plan at this time.',
+                            upgradeSubscriptionUri: 'https://antigravity.google/docs/faq#why-am-i-ineligible-for-a-google-one-ai-plan',
+                        },
+                    };
+                } else {
+                    bodyObj = { currentTier: { id: 'free-tier', name: 'Antigravity' } };
+                }
+            } else if (reqPath.includes('fetchAvailableModels')) {
+                if (mockMode === 'empty_models') {
+                    code = 200;
+                    bodyObj = { models: {} };
+                } else {
+                    code = 200;
+                    bodyObj = {
+                        models: {
+                            'gemini-4-hydrogen-high': {
+                                displayName: 'Gemini 4 Hydrogen (High)',
+                                quotaInfo: { remainingFraction: 0.87, resetTime: '2026-12-15T12:00:00Z' },
+                            },
+                            'gemini-3-flash': {
+                                displayName: 'Gemini 3 Flash',
+                                quotaInfo: { remainingFraction: 0.87, resetTime: '2026-12-15T12:00:00Z' },
+                            },
+                            'tab_flash_lite_preview': {
+                                quotaInfo: { remainingFraction: 1 },
+                            },
+                            'gemini-4-carbon-disabled': {
+                                displayName: 'Gemini 4 Carbon',
+                                disabled: true,
+                                tagTitle: 'Paid Pro',
+                                tagDescription: 'Available on paid Google AI Pro and Ultra plans.',
+                            },
+                        },
+                    };
+                }
+            }
+            res.statusCode = code;
+            process.nextTick(() => {
+                cb(res);
+                res.emit('data', JSON.stringify(bodyObj));
+                res.emit('end');
+            });
+        };
+        return req;
+    };
+
+    try {
+        const telemetry = require(path.join(ROOT, 'bin/lib/patch/router/telemetry.js'));
+        const { isAccountHealthy, loadAllAccounts } = require(path.join(ROOT, 'bin/lib/patch/router/accounts.js'));
+        const router = require(path.join(ROOT, 'bin/lib/patch/multi_account_router.js'));
+
+        // 1. parseModelsToQuotaBuckets uses primary model fraction (87%), ignoring tab_* 100%
+        const buckets = telemetry.parseModelsToQuotaBuckets({
+            'gemini-4-hydrogen-high': { quotaInfo: { remainingFraction: 0.87, resetTime: '2026-12-15T12:00:00Z' } },
+            'tab_flash_lite_preview': { quotaInfo: { remainingFraction: 1 } },
+        });
+        assert.strictEqual(buckets.length, 1);
+        assert.strictEqual(buckets[0].family, 'gemini');
+        assert.strictEqual(buckets[0].percent, 87);
+
+        // 2. refreshQuotasAsync recovers stale no_license Free account into healthy FREE account
+        await router.refreshQuotasAsync(true, 'free-user@example.com');
+        const reloaded = loadAllAccounts()['free-user@example.com'];
+        assert.strictEqual(reloaded.license_status, 'ok');
+        assert.strictEqual(reloaded.tier_type, 'Free');
+        assert.strictEqual(reloaded.tier, 'FREE');
+        assert.strictEqual(reloaded.plan, 'Free');
+        assert.strictEqual(isAccountHealthy(reloaded), true);
+        assert.strictEqual(reloaded.quotas[0].percent, 87);
+
+        // 3. Truly empty-models account with 403 #3501 stays no_license
+        mockMode = 'empty_models';
+        const emptyRes = await telemetry.fetchDirectAccountQuotas({
+            email: 'empty-user@example.com',
+            token: { access_token: 'tok-empty', refresh_token: 'rt-empty', expiry: futureIso },
+        }, true);
+        assert.strictEqual(emptyRes.status, 'no_license');
+
+        // 4. verify_required 403 is never overridden by fetchAvailableModels
+        mockMode = 'verify';
+        const verRes = await telemetry.fetchDirectAccountQuotas({
+            email: 'ver-user@example.com',
+            token: { access_token: 'tok-ver', refresh_token: 'rt-ver', expiry: futureIso },
+        }, true);
+        assert.strictEqual(verRes.status, 'verify_required');
+
+        // 5. Region-restricted UNSUPPORTED_LOCATION + Google AI plan ineligible notice
+        const geoFile = path.join(tmpDir, 'geo-user@example.com.json');
+        fs.writeFileSync(geoFile, JSON.stringify({
+            email: 'geo-user@example.com',
+            is_primary: false,
+            license_status: 'no_license',
+            token: { access_token: 'tok-geo', refresh_token: 'rt-geo', expiry: futureIso },
+        }, null, 2));
+        mockMode = 'geo_ineligible';
+        await router.refreshQuotasAsync(true, 'geo-user@example.com');
+        const geoAcc = loadAllAccounts()['geo-user@example.com'];
+        assert.strictEqual(geoAcc.license_status, 'ok');
+        assert.strictEqual(geoAcc.tier, 'FREE');
+        assert.strictEqual(geoAcc.is_bypassed, true, 'UNSUPPORTED_LOCATION must auto-enable Region Bypass');
+        assert.ok(geoAcc.plan_notice.includes('ineligible for higher rate limits'));
+        assert.ok(geoAcc.plan_notice_url.includes('why-am-i-ineligible'));
+
+        // Verify flyout.js renders plan notice, Learn more link, and Region Bypass badge
+        const vm = require('vm');
+        const winCtx = { window: {}, URL };
+        winCtx.window = winCtx;
+        vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8'), winCtx);
+        const flyHtml = winCtx.__antigravityBuildFlyout(geoAcc);
+        assert.ok(flyHtml.includes('Region Bypass'));
+        assert.ok(flyHtml.includes('Google AI Plan Ineligible'));
+        assert.ok(flyHtml.includes('This account is ineligible for higher rate limits through a Google AI plan at this time.'));
+        assert.ok(flyHtml.includes('why-am-i-ineligible'));
+
+        // 6. loadCodeAssist VALIDATION_REQUIRED is detected on hover/quota refresh even if fetchAvailableModels returns 200
+        const verLcaFile = path.join(tmpDir, 'lca-verify@example.com.json');
+        fs.writeFileSync(verLcaFile, JSON.stringify({
+            email: 'lca-verify@example.com',
+            is_primary: false,
+            license_status: 'ok',
+            token: { access_token: 'tok-lca-v', refresh_token: 'rt-lca-v', expiry: futureIso },
+        }, null, 2));
+        mockMode = 'lca_verify';
+        await router.refreshQuotasAsync(true, 'lca-verify@example.com');
+        const lcaVerAcc = loadAllAccounts()['lca-verify@example.com'];
+        assert.strictEqual(lcaVerAcc.license_status, 'verify_required');
+        assert.strictEqual(lcaVerAcc.tier, 'Verify Required');
+        assert.strictEqual(lcaVerAcc.verify_url, 'https://accounts.google.com/v3/signin/continue?plt=mock123');
+        assert.strictEqual(isAccountHealthy(lcaVerAcc), false);
+
+        const verFlyHtml = winCtx.__antigravityBuildFlyout({ ...lcaVerAcc, _isUpdating: true });
+        assert.ok(verFlyHtml.includes('agy-spin-icon'));
+        assert.ok(verFlyHtml.includes('<svg ') && verFlyHtml.includes('M480-160q-134 0-227-93'), 'Flyout refresh icon must use browser-style SVG');
+        assert.ok(!verFlyHtml.includes('Updating status & quota...'), 'Spinner should render cleanly without noisy updating text');
+        assert.ok(verFlyHtml.includes('Verify Account ↗'));
+        assert.ok(verFlyHtml.includes('https://accounts.google.com/v3/signin/continue?plt=mock123'));
+
+        const maUiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+        const stylesCss = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
+        assert.ok(stylesCss.includes('@keyframes agy-spin') && stylesCss.includes('.agy-spin-icon') && stylesCss.includes('.agy-refresh-icon'));
+        assert.ok(maUiSrc.includes('agy-spin-icon') && maUiSrc.includes('buildRefreshSvgEl') && maUiSrc.includes('HOVER_REFRESH_COOLDOWN_MS = 30 * 1000'));
+        assert.ok(maUiSrc.includes("params.push('force=1')"));
+
+        // 7. Non-forced refresh within 30s skips network; forced refresh runs immediately
+        const hitsBeforeThrottle = httpsHitCount;
+        await router.refreshQuotasAsync(false, 'lca-verify@example.com');
+        assert.strictEqual(httpsHitCount, hitsBeforeThrottle, 'Non-forced hover refresh within 30s must be throttled');
+        await router.refreshQuotasAsync(true, 'lca-verify@example.com');
+        assert.ok(httpsHitCount > hitsBeforeThrottle, 'Forced refresh (button click) must hit upstream immediately');
+
+        // 8. Model catalog cache must NOT leak exhausted quotaInfo (remainingFraction: 0) across accounts
+        const serverMod = require(path.join(ROOT, 'bin/lib/patch/router/server.js'));
+        serverMod.updateModelCatalogCache({
+            'claude-opus-5-5-high': {
+                displayName: 'Claude Opus 5.5 (High)',
+                recommended: true,
+                quotaInfo: { remainingFraction: 0, resetTime: '2099-12-08T19:26:25Z' },
+            },
+        });
+        const mergedOther = JSON.parse(serverMod.mergeModelCatalogResponse(JSON.stringify({
+            models: {
+                'gemini-3-flash': { displayName: 'Gemini 3 Flash', recommended: true, quotaInfo: { remainingFraction: 1 } },
+            },
+        }), { isPaidAccount: true, isFallback: true }));
+        assert.ok(mergedOther.models['claude-opus-5-5-high'], 'Missing model metadata should still be restored');
+        assert.strictEqual(mergedOther.models['claude-opus-5-5-high'].quotaInfo, undefined, 'Cached catalog entry must strip exhausted per-account quotaInfo');
+
+        // 9. Switching accounts on Hub clears stale remainingFraction: 0 in Redux userStatus & selects non-exhausted fallback
+        const dispatches = [];
+        let quotaSummaryCalled = 0;
+        let cloudGetModelsCalled = 0;
+        const futureSec = BigInt(Math.floor((Date.now() + 3600 * 1000) / 1000));
+        const staleStatus = {
+            email: 'user1@example.com',
+            cascadeModelConfigData: {
+                clientModelConfigs: [
+                    { label: 'Claude Opus 5.5 (High)', modelOrAlias: { choice: { case: 'model', value: 'claude-opus-5-5-high' } }, quotaInfo: { remainingFraction: 0, resetTime: { seconds: futureSec, nanos: 0 } } },
+                    { label: 'Gemini 3.1 Pro (High)', modelOrAlias: { choice: { case: 'model', value: 'gemini-3-1-pro-high' } }, quotaInfo: { remainingFraction: 0, resetTime: { seconds: futureSec, nanos: 0 } } },
+                    { label: 'Gemini 3 Flash', modelOrAlias: { choice: { case: 'model', value: 'gemini-3-flash' } }, quotaInfo: { remainingFraction: 1 } },
+                ],
+            },
+        };
+        const fakeStore = {
+            getState: () => ({ userStatus: staleStatus }),
+            dispatch: (action) => dispatches.push(action),
+        };
+        const fakeClient = {
+            getUserStatus: async () => ({ userStatus: JSON.parse(JSON.stringify(staleStatus, (_k, v) => (typeof v === 'bigint' ? Number(v) : v))) }),
+            retrieveUserQuotaSummary: async () => { quotaSummaryCalled++; return { groups: [] }; },
+        };
+        const fakeCloudCode = {
+            getAvailableModels: async () => { cloudGetModelsCalled++; return { models: {} }; },
+            loadCodeAssist: async () => ({}),
+        };
+        const listeners = {};
+        let clickedItem = null;
+        const mountWin = {
+            __APP_CONFIG__: { csrfToken: '' },
+            __AGY_ROUTER_HOST__: 'http://127.0.0.1:41999',
+            addEventListener: (ev, fn) => { listeners[ev] = fn; },
+            dispatchEvent: () => {},
+            location: { href: 'http://127.0.0.1:35141/' },
+        };
+        mountWin.window = mountWin;
+        const fakeDoc = {
+            readyState: 'complete',
+            activeElement: null,
+            body: { firstElementChild: { __reactFiber$test: { memoizedProps: { store: fakeStore, value: fakeClient }, child: { memoizedProps: { value: fakeCloudCode } } } } },
+            getElementById: () => mountWin.document.body,
+            querySelector: () => null,
+            querySelectorAll: (sel) => {
+                if (sel === '[data-testid="model-selector-trigger"]') {
+                    return [{ textContent: 'Claude Opus 5.5 (High)', closest: () => null, click: () => {} }];
+                }
+                if (sel.includes('menuitem')) {
+                    return [
+                        { textContent: 'Claude Opus 5.5 (High)', click: () => { clickedItem = 'Claude Opus 5.5 (High)'; } },
+                        { textContent: 'Gemini 3 Flash', click: () => { clickedItem = 'Gemini 3 Flash'; } },
+                    ];
+                }
+                return [];
+            },
+            addEventListener: () => {},
+            dispatchEvent: () => {},
+        };
+        mountWin.document = fakeDoc;
+        const mountCtx = {
+            window: mountWin,
+            document: fakeDoc,
+            CustomEvent: function (t, o) { this.type = t; this.detail = o?.detail; },
+            KeyboardEvent: function (t, o) { this.type = t; this.key = o?.key; },
+            fetch: async () => ({ ok: true, json: async () => ({}) }),
+            console,
+            setTimeout,
+            clearTimeout,
+            BigInt,
+        };
+        vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/mount.js'), 'utf8'), mountCtx);
+
+        // Switch to healthy Account B (Claude 100%, Gemini Pro 87%)
+        await mountWin.__antigravityRefreshModels({
+            email: 'user2@example.com',
+            cascadeId: 'cid-switch-1',
+            account: {
+                email: 'user2@example.com',
+                license_status: 'ok',
+                quotas: [
+                    { family: 'claude', label: 'Claude', percent: 100 },
+                    { family: 'gemini', label: 'Gemini Pro', percent: 87 },
+                ],
+            },
+        });
+        assert.ok(quotaSummaryCalled >= 1, 'retrieveUserQuotaSummary({ forceRefresh: true }) must run on account switch');
+        assert.ok(cloudGetModelsCalled >= 1, 'cloudCodeService.getAvailableModels() must run when present on fiber');
+        assert.ok(dispatches.some(a => a.type === 'modelQuotaApi/resetApiState'), 'RTK Query modelQuotaApi cache must reset on switch');
+        const userStatusAction = dispatches.find(a => a.type === 'userStatus/setUserStatus');
+        assert.ok(userStatusAction, 'Must dispatch userStatus/setUserStatus with reconciled quotas');
+        const updatedCfgs = userStatusAction.payload.cascadeModelConfigData.clientModelConfigs;
+        assert.strictEqual(updatedCfgs[0].quotaInfo.remainingFraction, 1, 'Claude 0% must clear to 100% for healthy Account B');
+        assert.strictEqual(updatedCfgs[0].quotaInfo.resetTime, undefined, 'Stale resetTime must be cleared once fraction > 0');
+        assert.strictEqual(updatedCfgs[1].quotaInfo.remainingFraction, 0.87, 'Gemini Pro must reflect Account B 87%');
+
+        // Switch to Account C where Claude IS exhausted (0%) while Gemini Flash is 100%, then verify __antigravitySelectModel avoids exhausted Claude
+        const futureIsoTomorrow = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+        const exhaustedConfigs = mountWin.__antigravityReconcileQuota(staleStatus.cascadeModelConfigData.clientModelConfigs, {
+            email: 'user3@example.com',
+            license_status: 'ok',
+            quotas: [
+                { family: 'claude', label: 'Claude', percent: 0, reset_time: futureIsoTomorrow },
+                { family: 'gemini', label: 'Gemini Flash', percent: 100 },
+            ],
+        });
+        assert.strictEqual(exhaustedConfigs[0].quotaInfo.remainingFraction, 0, 'Genuinely exhausted Claude on target account stays 0%');
+        assert.strictEqual(exhaustedConfigs[2].quotaInfo.remainingFraction, 1);
+        const pickedFallback = await mountWin.__antigravitySelectModel('Claude Opus 5.5 (High)', exhaustedConfigs);
+        assert.strictEqual(clickedItem, 'Gemini 3 Flash', '__antigravitySelectModel must fall back from exhausted model to available Flash');
+        assert.ok(pickedFallback);
+    } finally {
+        https.request = origHttpsRequest;
+        if (origAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+        else process.env.ANTIGRAVITY_ACCOUNTS_DIR = origAccDir;
+        if (origHome === undefined) delete process.env.REAL_HOME;
+        else process.env.REAL_HOME = origHome;
+        for (const k of Object.keys(require.cache)) {
+            if (k.includes(`${path.sep}bin${path.sep}lib${path.sep}patch${path.sep}`)) {
+                delete require.cache[k];
+            }
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});

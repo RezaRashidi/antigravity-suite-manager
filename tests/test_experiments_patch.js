@@ -161,6 +161,16 @@ test('patchAppExperiments and patchIdeExperiments unify Experiments, Forking, Co
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8').split('ANTIGRAVITY_SUITE_EXPERIMENTS_START').length - 1, 1);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8').split('OPEN_IDE_PRELOAD_START').length - 1, 1);
 
+        // Verify v2.38+ Promise.all([shellEnvReads.take(), ...]) layout also injects SUITE_DEV_UI_START
+        const modernLs = "async function startLanguageServer(port, csrf, options = {}) {\n    const [loginShellEnv] = await Promise.all([shellEnvReads.take()]);\n    const env = {};\n    env['ANTIGRAVITY_SERVER_CSRF_TOKEN'] = csrf;\n}\n";
+        fs.writeFileSync(path.join(distDir, 'languageServer.js'), modernLs);
+        patchAppExperiments(appDir);
+        const patchedModernLs = fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8');
+        assert.ok(patchedModernLs.includes('SUITE_DEV_UI_START') && patchedModernLs.includes('SUITE_DEV_UI_ENV_START'), 'v2.38+ languageServer.js must inject both DEV_UI hooks');
+        // Restore origLs before unpatch check
+        fs.writeFileSync(path.join(distDir, 'languageServer.js'), origLs);
+        patchAppExperiments(appDir);
+
         unpatchAppExperiments(appDir);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8'), origUtils);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8'), origPreload);
@@ -596,4 +606,36 @@ test('suite_features_ui DOM cost icon guard replaces unpatched native dollar SVG
     ]);
     assert.strictEqual(svgAlreadyPatched.getAttribute('data-suite-cost-icon'), 'bar-chart');
     assert.strictEqual(feats.swapCostDollarIconsInDom(mockDoc), 0);
+});
+
+test('patchDefaultNoProject defaults new conversations to outside-of-project when standalone or no workspace', () => {
+    const sample = [
+        'var hOc=({workspaceUri:w})=>w?{kind:"project",projectId:"ide-proj"}:null;',
+        'var Yye=({goToNewConversation:a,selectPseudoProject:b,projects:c,ideWorkspaceUri:d,enablePseudoProject:f,projectId:g})=>{(c=hOc({enablePseudoProject:f,workspaceUri:d,projects:c}))?c.kind==="project"?a(c.projectId):b(c.workspaceUri):a(g)};',
+        'const N_b=(a,b,c,d,f,g)=>c?c:f&&g?"outside-of-project":b&&(a=a.find(h=>h.kind!=="standalone"&&h.conversationIds.includes(b)))?a.id:d?"outside-of-project":void 0;',
+        'var Kpc=["newWorkspace","noProject","lastWorkspace"];function Npc(a){return Kpc.includes(a)?a:"newWorkspace"}\nfunction Opc(a){return a}function Ppc(){return Qk("newConversationDefault",Opc,Npc,"newWorkspace")}',
+    ].join('\n');
+
+    const res = mainPatcher.patchDefaultNoProject(sample);
+    assert.strictEqual(res.count, 3, 'All 3 new-chat project default anchors must patch cleanly');
+
+    let openedProject = null;
+    const fn = new Function('Qk', `${res.source}; return { Yye, N_b, Ppc };`);
+    const { Yye, N_b, Ppc } = fn((_k, _o, norm, fallback) => norm(fallback));
+
+    // Standalone App: no ideWorkspaceUri -> opens outside-of-project even if previous projectId was "proj-1"
+    Yye({ goToNewConversation: (p) => { openedProject = p; }, selectPseudoProject: () => {}, projects: [], ideWorkspaceUri: undefined, enablePseudoProject: false, projectId: 'proj-1' });
+    assert.strictEqual(openedProject, 'outside-of-project');
+
+    // IDE with active workspace folder keeps IDE project
+    Yye({ goToNewConversation: (p) => { openedProject = p; }, selectPseudoProject: () => {}, projects: [], ideWorkspaceUri: 'file:///ws', enablePseudoProject: false, projectId: 'proj-1' });
+    assert.strictEqual(openedProject, 'ide-proj');
+
+    // Empty workspace Hub initial route defaults to outside-of-project even when last chat belonged to proj-1
+    const projects = [{ kind: 'project', id: 'proj-1', conversationIds: ['conv-1'] }];
+    assert.strictEqual(N_b(projects, 'conv-1', undefined, true, false, true), 'outside-of-project');
+    // Explicit ?project=proj-1 URL selection is preserved
+    assert.strictEqual(N_b(projects, 'conv-1', 'proj-1', true, false, true), 'proj-1');
+    // Persistent default falls back to noProject
+    assert.strictEqual(Ppc(), 'noProject');
 });

@@ -42,19 +42,17 @@ patch_all_ide() {
     check_ide_min_version "${IDE_INSTALL_DIR}" || return 1
     log_info "Applying all patches to Antigravity IDE (${IDE_INSTALL_DIR})..."
 
-    log_info "[1/7] Custom Models IDE bridge patch..."
+    log_info "[1/6] Custom Models IDE bridge patch..."
     FORCE_INSTALL=true patch_models_ide || log_warn "Custom Models IDE patch skipped or failed."
-    log_info "[2/7] RTL Typography patch..."
+    log_info "[2/6] RTL Typography patch..."
     FORCE_INSTALL=true patch_rtl_ide || log_warn "RTL patch skipped or failed."
-    log_info "[3/7] Multi-Account Selector patch..."
+    log_info "[3/6] Multi-Account Selector patch..."
     FORCE_INSTALL=true patch_selector_ide || log_warn "Selector patch skipped or failed."
-    log_info "[4/7] Unified Experiments, Forking & Cost patch..."
+    log_info "[4/6] Unified Experiments, Forking & Cost patch..."
     FORCE_INSTALL=true patch_experiments_ide || log_warn "Unified Experiments IDE patch skipped or failed."
-    log_info "[5/7] Subagent Dynamic Multi-Account & Swarm patch..."
-    FORCE_INSTALL=true patch_subagents || log_warn "Subagents patch skipped or failed."
-    log_info "[6/7] In-IDE Auto-Updater patch..."
+    log_info "[5/6] In-IDE Auto-Updater patch..."
     FORCE_INSTALL=true patch_auto_updater_ide || log_warn "Auto-Updater IDE patch skipped or failed."
-    log_info "[7/7] Fixing IDE workbench checksums..."
+    log_info "[6/6] Fixing IDE workbench checksums..."
     fix_ide_checksums "${IDE_INSTALL_DIR}" || true
 
     log_success "All patches applied to Antigravity IDE (${IDE_INSTALL_DIR})."

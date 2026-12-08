@@ -44,8 +44,6 @@ execute_menu_choice() {
         40) FORCE_INSTALL=true patch_models_all ;;
         41) unpatch_models_all ;;
         42) FORCE_INSTALL=true patch_all all ;;
-        43) FORCE_INSTALL=true patch_subagents ;;
-        44) unpatch_subagents ;;
         45) downgrade_interactive_or_target ;;
         46) FORCE_INSTALL=true patch_window_bounds_app ;;
         47) unpatch_window_bounds_app ;;

@@ -55,6 +55,49 @@ def fetch_account_quotas(account: AccountRecord) -> List[QuotaBucket]:
             account.quotas = buckets
             return buckets
     except Exception:
+        pass
+
+    # Fallback for Free / Starter Quota accounts where retrieveUserQuotaSummary returns 403 (#3501)
+    try:
+        m_req = urllib.request.Request(
+            "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+            data=b'{"project": "aicode-consumers"}',
+            headers={
+                "Authorization": f"Bearer {account.token.access_token}",
+                "Content-Type": "application/json",
+                "User-Agent": get_authentic_user_agent(),
+            },
+        )
+        with urllib.request.urlopen(m_req, timeout=5.0) as resp:
+            m_data = json.loads(resp.read().decode("utf-8", "ignore"))
+            models = m_data.get("models", {})
+            fam_entries = {}
+            for k, m in models.items():
+                if not isinstance(m, dict) or k.endswith("-disabled") or m.get("disabled"):
+                    continue
+                qi = m.get("quotaInfo") or {}
+                if "remainingFraction" not in qi:
+                    continue
+                low = k.lower()
+                fam = "argon" if "argon" in low else ("claude" if ("claude" in low or "gpt" in low or "oss" in low) else "gemini")
+                slot = fam_entries.setdefault(fam, {"primary": [], "fallback": []})
+                slot["fallback" if (low.startswith("tab_") or low.startswith("chat_")) else "primary"].append(
+                    (float(qi.get("remainingFraction", 1.0)), str(qi.get("resetTime", "")))
+                )
+            out = []
+            for fam in ("gemini", "argon", "claude"):
+                g = fam_entries.get(fam)
+                if not g:
+                    continue
+                items = g["primary"] or g["fallback"]
+                if not items:
+                    continue
+                min_frac = min(x[0] for x in items)
+                rst = next((x[1] for x in items if x[1]), "")
+                out.append(QuotaBucket(family=fam, window="weekly", fraction=min_frac, reset_time=rst))
+            account.quotas = out
+            return out
+    except Exception:
         return []
 
 
@@ -81,22 +124,37 @@ def fetch_account_tier(account: AccountRecord) -> str:
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             data = json.loads(resp.read().decode("utf-8", "ignore"))
             models = data.get("models", {})
-            model_names = [m.get("displayName") or k for k, m in models.items() if isinstance(m, dict) and (m.get("displayName") or k)]
+            enabled_ids = [
+                k for k, m in models.items()
+                if isinstance(m, dict) and not k.endswith("-disabled") and not m.get("disabled")
+            ]
+            model_names = [
+                models[k].get("displayName") or k for k in enabled_ids if (models[k].get("displayName") or k)
+            ]
             account.available_models = model_names
 
-            has_paid_exclusive = any("5-5" in k or m.get("tagTitle") == "New" for k, m in models.items() if isinstance(m, dict))
-            has_free_notice = any("paid pro" in str(m.get("tagDescription", "")).lower() for m in models.values() if isinstance(m, dict))
+            has_free_notice = any(
+                k.endswith("-disabled")
+                or str(m.get("tagTitle", "")).lower() == "paid pro"
+                or "not included with your current plan" in str(m.get("tagDescription", "")).lower()
+                or "available on paid" in str(m.get("tagDescription", "")).lower()
+                for k, m in models.items()
+                if isinstance(m, dict)
+            )
+            has_paid_exclusive = (not has_free_notice) and any(
+                ("5-5" in k or "gemini-4-neon" in k or "gemini-4-carbon" in k)
+                for k in enabled_ids
+            )
 
             if has_paid_exclusive:
                 account.tier_type = "Paid Pro"
                 account.tier = "Paid Pro"
                 account.plan = "Google AI Pro (Paid)"
                 return account.tier
-            elif has_free_notice or len(models) >= 15:
-                account.tier_type = "Free Pro"
-                account.tier = "Free Pro"
-                account.plan = "Google AI Pro (Free)"
-                return account.tier
+            account.tier_type = "Free"
+            account.tier = "FREE"
+            account.plan = "Free"
+            return account.tier
     except Exception:
         pass
 

@@ -45,8 +45,6 @@ Commands:
   models        Custom models & multi-provider discovery/selection (alias: custom-models)
   patch-models  Connect custom models proxy & UI [all|app|ide] (alias: models-patch)
   unpatch-models Revert custom models patch [all|app|ide]
-  subagents     Apply Subagent Dynamic Multi-Account & Swarm patch (alias: sa, patch-subagents)
-  unpatch-subagents Revert Subagent Dynamic Multi-Account & Swarm patch
   patch-all     Apply all available patches in dependency order [all|app|ide]
   unpatch       Restore clean unmodified original app.asar (revert all patches)
   rtl           Apply / re-apply internal Suite RTL patch to App and IDE

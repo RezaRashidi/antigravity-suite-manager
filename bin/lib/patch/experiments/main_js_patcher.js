@@ -423,7 +423,44 @@ function patchContextTarget(source) {
     return { source: out, count };
 }
 
-function patchMainJs(source, { enableIndicator = false, priceTable = null, replaceCostIcon = true, enableSidebarLimit = false, enableContextTarget = false } = {}) {
+function patchDefaultNoProject(source) {
+    let out = source;
+    let count = 0;
+
+    // 1. BAe/Yye non-Google cohort new-conversation handler: default standalone App / empty IDE to "outside-of-project"
+    const yyeRe = new RegExp(
+        `(\\(\\{goToNewConversation:(${IDENT}),selectPseudoProject:${IDENT},projects:${IDENT},ideWorkspaceUri:${IDENT},enablePseudoProject:${IDENT},projectId:(${IDENT})\\}\\)=>\\{\\(${IDENT}=${IDENT}\\(\\{enablePseudoProject:${IDENT},workspaceUri:${IDENT},projects:${IDENT}\\}\\)\\)\\?${IDENT}\\.kind==="project"\\?\\2\\(${IDENT}\\.projectId\\):${IDENT}\\(${IDENT}\\.workspaceUri\\)):\\2\\(\\3\\)\\}`,
+        'g'
+    );
+    const r1 = replaceWindowSlice(out, 'selectPseudoProject:', yyeRe, (_m, head, goFn) => `${head}:${goFn}("outside-of-project")}`, 120, 260);
+    out = r1.source;
+    count += r1.count;
+
+    // 2. Draft/New-chat project resolver N_b: prefer "outside-of-project" when no ?project= param and workspace is empty
+    const nbRe = new RegExp(
+        `(${IDENT})=\\((${IDENT}),(${IDENT}),(${IDENT}),(${IDENT}),(${IDENT}),(${IDENT})\\)=>\\4\\?\\4:\\6&&\\7\\?"outside-of-project":(\\3&&\\(\\2=\\2\\.find\\(${IDENT}=>${IDENT}\\.kind!=="standalone"&&${IDENT}\\.conversationIds\\.includes\\(\\3\\)\\)\\)\\?\\2\\.id:\\5\\?"outside-of-project":void 0)`,
+        'g'
+    );
+    const r2 = replaceWindowSlice(out, 'conversationIds.includes(', nbRe, (_m, fnName, a, b, c, d, f, g, tail) => (
+        `${fnName}=(${a},${b},${c},${d},${f},${g})=>${c}?${c}:(${d}&&${g})||(${f}&&${g})?"outside-of-project":${tail}`
+    ), 160, 120);
+    out = r2.source;
+    count += r2.count;
+
+    // 3. Fallback default for persistent "newConversationDefault" setting ("newWorkspace" -> "noProject")
+    const WS = '\\s*';
+    const ppcRe = new RegExp(
+        `(function (${IDENT})\\(${IDENT}\\)\\{return ${IDENT}\\.includes\\(${IDENT}\\)\\?${IDENT}:)"newWorkspace"(\\}` + WS + `function ${IDENT}\\(${IDENT}\\)\\{return ${IDENT}\\}` + WS + `function ${IDENT}\\(\\)\\{return ${IDENT}\\("newConversationDefault",${IDENT},\\2,)"newWorkspace"(\\)\\})`,
+        'g'
+    );
+    const r3 = replaceWindowSlice(out, '"newConversationDefault"', ppcRe, (_m, head, _npc, mid, tail) => `${head}"noProject"${mid}"noProject"${tail}`, 160, 100);
+    out = r3.source;
+    count += r3.count;
+
+    return { source: out, count };
+}
+
+function patchMainJs(source, { enableIndicator = false, priceTable = null, replaceCostIcon = true, enableSidebarLimit = false, enableContextTarget = false, enableDefaultNoProject = true } = {}) {
     let out = source;
     const report = {
         indicator: { ok: false, skipped: true },
@@ -431,6 +468,7 @@ function patchMainJs(source, { enableIndicator = false, priceTable = null, repla
         costIcon: { count: 0 },
         sidebarLimit: { count: 0 },
         contextTarget: { count: 0 },
+        defaultNoProject: { count: 0 },
     };
 
     if (enableIndicator) {
@@ -478,6 +516,12 @@ function patchMainJs(source, { enableIndicator = false, priceTable = null, repla
         report.contextTarget = { count: ctRes.count };
     }
 
+    if (enableDefaultNoProject) {
+        const npRes = patchDefaultNoProject(out);
+        out = npRes.source;
+        report.defaultNoProject = { count: npRes.count };
+    }
+
     return { source: out, report };
 }
 
@@ -522,6 +566,7 @@ module.exports = {
     restoreCostDollarIcon,
     patchSidebarChatLimit,
     patchContextTarget,
+    patchDefaultNoProject,
     patchMainJs,
     indicatorFactory,
     costRepricerFactory,

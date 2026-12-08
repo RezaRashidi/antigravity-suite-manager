@@ -30,7 +30,6 @@ from antigravity_suite.detect.control_center_actions import (
     handle_control_center_selector_patch,
     handle_control_center_status,
     handle_control_center_steps,
-    handle_control_center_subagents_patch,
     handle_control_center_traffic,
     handle_control_center_uninstall,
     handle_control_center_update,
@@ -64,7 +63,6 @@ def dispatch_control_center_choice(choice: str, manage_sh: str, installer_sh: st
     elif up in ["AU", "UPDATER", "AUTO-UPDATER"]: handle_control_center_updater_patch(manage_sh, unified)
     elif up == "R": handle_control_center_rtl_patch(manage_sh, unified)
     elif up in ["CM", "MODELS"]: handle_control_center_models_patch(manage_sh, unified)
-    elif up in ["SA", "SUBAGENTS", "SUBAGENT", "SWARM"]: handle_control_center_subagents_patch(manage_sh)
     elif up in ["AP", "ALL-PATCHES", "PATCH-ALL"]: handle_control_center_patch_all(manage_sh, unified)
     elif up in ["UA", "UNPATCH-ALL", "ALL-UNPATCH"]:
         run_target_patch(manage_sh, "unpatch-all", unified, "Revert All Patches", force=False)

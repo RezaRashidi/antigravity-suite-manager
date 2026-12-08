@@ -73,7 +73,7 @@ class TestSuiteNewFeatures(unittest.TestCase):
         self.assertEqual(by_id["selector"]["status"], "outdated")
         self.assertEqual(by_id["auto_updater"]["status"], "inactive")
         summary = format_patch_summary("app", str(app_dir), real_home=str(self.tmp))
-        self.assertIn("2/7 active", summary)
+        self.assertIn("2/6 active", summary)
         self.assertTrue(any("RTL Typography" in line for line in render_target_patches_lines("app", str(app_dir), real_home=str(self.tmp))))
 
     def test_path_hygiene_and_downloads_discovery_and_relocation(self) -> None:

@@ -26,7 +26,6 @@ _DEFAULT_PATCHES: Dict[str, Dict[str, Any]] = {
     "experiments": {"label": "Experiments, Fork & Cost", "version": "2.4.0", "targets": ["app", "ide"]},
     "models": {"label": "Custom Models UI/Bridge", "version": "1.3.0", "targets": ["app", "ide"]},
     "window_bounds": {"label": "X11 Window Bounds", "version": "1.1.0", "targets": ["app"]},
-    "subagents": {"label": "Subagents Swarm", "version": "1.2.0", "targets": ["app", "ide"]},
     "auto_updater": {"label": "In-App Auto-Updater", "version": "1.0.0", "targets": ["app", "ide"]},
 }
 

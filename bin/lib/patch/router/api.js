@@ -453,18 +453,20 @@ function handleApiRequest(req, res, bodyStr) {
     }
     if (req.url.startsWith('/api/multi-account/state')) {
         const mar = requireParentCompat('multi_account_router');
-        let wantsRefresh = false, wantsWait = false, targetEmail = null;
+        let wantsRefresh = false, wantsWait = false, wantsForce = false, targetEmail = null;
         try {
             const u = new URL(req.url, 'http://127.0.0.1');
             wantsRefresh = u.searchParams.has('refresh');
             wantsWait = u.searchParams.get('wait') === '1';
+            wantsForce = u.searchParams.get('force') === '1';
             targetEmail = u.searchParams.get('email') || null;
         } catch (_) {
             wantsRefresh = req.url.includes('refresh');
             wantsWait = req.url.includes('wait=1');
+            wantsForce = req.url.includes('force=1');
         }
         if (wantsRefresh && wantsWait) {
-            Promise.race([mar.refreshQuotasAsync(true, targetEmail), new Promise(r => setTimeout(r, 4500))])
+            Promise.race([mar.refreshQuotasAsync(wantsForce, targetEmail), new Promise(r => setTimeout(r, 4500))])
                 .catch(() => {})
                 .finally(() => {
                     const rawAccs = mar.loadAllAccountsWithQuotasSync();
@@ -474,16 +476,33 @@ function handleApiRequest(req, res, bodyStr) {
                 });
             return true;
         }
-        if (wantsRefresh) mar.refreshQuotasAsync(true, targetEmail).catch(() => {});
+        if (wantsRefresh) mar.refreshQuotasAsync(wantsForce, targetEmail).catch(() => {});
         const rawAccs = mar.loadAllAccountsWithQuotasSync();
         const accounts = rawAccs.map(sanitizeAccountForClient), bindings = getBindings();
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(rawAccs) }));
         return true;
     }
+    const getSwitchedAccountSummary = (email) => {
+        if (!email) return null;
+        try {
+            const mar = requireParentCompat('multi_account_router');
+            const list = typeof mar?.loadAllAccountsWithQuotasSync === 'function'
+                ? mar.loadAllAccountsWithQuotasSync()
+                : Object.values(loadAllAccounts());
+            const found = list.find(a => a && a.email && a.email.toLowerCase() === String(email).toLowerCase());
+            if (found && (!found.quotas || !found.quotas.length) && typeof mar?.refreshQuotasAsync === 'function') {
+                void mar.refreshQuotasAsync(false, found.email);
+            }
+            return found ? sanitizeAccountForClient(found) : null;
+        } catch (_) {
+            return null;
+        }
+    };
     if (req.url === '/api/multi-account/bind' && req.method === 'POST') {
         try {
             const data = JSON.parse(bodyStr);
+            let switchedAccount = null;
             if (data.cascadeId && data.email) {
                 const accounts = loadAllAccounts();
                 const acc = accounts[data.email.toLowerCase()];
@@ -506,9 +525,10 @@ function handleApiRequest(req, res, bodyStr) {
                 const s = require('./server.js');
                 if (s.setLastCascadeId) s.setLastCascadeId(data.cascadeId, data.email);
                 try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
+                switchedAccount = getSwitchedAccountSummary(data.email);
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: true }));
+            res.end(JSON.stringify({ ok: true, account: switchedAccount }));
         } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
         return true;
     }
@@ -534,11 +554,13 @@ function handleApiRequest(req, res, bodyStr) {
                 const s = require('./server.js');
                 if (s.setLastCascadeId) s.setLastCascadeId(data.cascadeId, data.email);
             }
+            let switchedAccount = null;
             if (!skipped) {
                 try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
+                switchedAccount = getSwitchedAccountSummary(data.email);
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(skipped ? { ok: false, skipped: true, unhealthy: true, reason: skipReason } : { ok: true }));
+            res.end(JSON.stringify(skipped ? { ok: false, skipped: true, unhealthy: true, reason: skipReason } : { ok: true, account: switchedAccount }));
         } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
         return true;
     }

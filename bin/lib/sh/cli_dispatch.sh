@@ -78,8 +78,6 @@ dispatch_command() {
         unpatch-window-bounds|unpatch-window) dispatch_unpatch_window_bounds "${CMD_ARGS[@]}" ;;
         patch-models|models-patch) dispatch_patch_models "${CMD_ARGS[@]}" ;;
         unpatch-models) dispatch_unpatch_models "${CMD_ARGS[@]}" ;;
-        subagents|patch-subagents|sa) dispatch_subagents "${CMD_ARGS[@]}" ;;
-        unpatch-subagents) dispatch_unpatch_subagents "${CMD_ARGS[@]}" ;;
         patch-updater) FORCE_INSTALL=true dispatch_patch_updater "${CMD_ARGS[@]}" ;;
         unpatch-updater) dispatch_unpatch_updater "${CMD_ARGS[@]}" ;;
         patch-all|apply-all|patch-everything) FORCE_INSTALL=true dispatch_patch_all "${CMD_ARGS[@]}" ;;

@@ -49,8 +49,6 @@ parse_cli_args() {
             unpatch-window-bounds|unpatch-window) COMMAND="unpatch-window-bounds"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
             patch-models|models-patch) COMMAND="patch-models"; shift; CMD_ARGS=("$@"); break ;;
             unpatch-models) COMMAND="unpatch-models"; shift; CMD_ARGS=("$@"); break ;;
-            subagents|patch-subagents|sa) COMMAND="subagents"; shift; CMD_ARGS=("$@"); break ;;
-            unpatch-subagents) COMMAND="unpatch-subagents"; shift; CMD_ARGS=("$@"); break ;;
             patch-updater|updater|auto-updater|patch-auto-updater) COMMAND="patch-updater"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             unpatch-updater|unpatch-auto-updater) COMMAND="unpatch-updater"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             patch-all|apply-all|patch-everything) COMMAND="patch-all"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;

@@ -38,11 +38,6 @@
       "targets": ["app"],
       "appMarker": "ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH_V1"
     },
-    "subagents": {
-      "label": "Subagents Swarm",
-      "version": "1.2.0",
-      "targets": ["app", "ide"]
-    },
     "auto_updater": {
       "label": "In-App Auto-Updater",
       "version": "1.0.0",

@@ -32,8 +32,8 @@ function runTests() {
         'gemini-4-neon-disabled': { displayName: 'Gemini 4 Neon', tagTitle: 'Paid Pro', tagDescription: 'Available on paid Google AI Pro and Ultra plans. Not included with your current plan.' },
     };
     for (let i = 0; i < 16; i++) freeProModels[`gemini-3-${i}`] = { displayName: `Model ${i}` };
-    const freeProTier = classifyAccountTier(freeProModels);
-    assert.strictEqual(freeProTier.tierType, 'Free Pro', 'Account with hydrogen New + -disabled Paid Pro notice must be Free Pro, NOT Paid Pro');
+    const freeTier = classifyAccountTier(freeProModels);
+    assert.strictEqual(freeTier.tierType, 'Free', 'Account with hydrogen New + -disabled Paid Pro notice must be Free, NOT Paid Pro');
     const vRes = classifyHttpError(403, JSON.stringify({ error: { message: 'Please verify your account', details: [{ metadata: { validation_url: 'https://accounts.google.com/signin/continue?sarp=1' } }] } }));
     assert.strictEqual(vRes.reason, 'verify_required');
     assert.strictEqual(vRes.verifyUrl, 'https://accounts.google.com/signin/continue?sarp=1');
