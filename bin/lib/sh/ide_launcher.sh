@@ -6,6 +6,10 @@ write_ide_launcher_and_desktop() {
 
     cat <<EOF > "${LOCAL_BIN}/antigravity-ide"
 #!/usr/bin/env bash
+export REAL_HOME="${REAL_HOME}"
+export ANTIGRAVITY_ACCOUNTS_DIR="${REAL_HOME}/.config/antigravity/accounts"
+export ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS="0"
+export ANTIGRAVITY_ROUTER_PORT="\${ANTIGRAVITY_ROUTER_PORT:-41999}"
 $(emit_launcher_ozone_detect)
 
 if [ "\$1" = "--restart" ] || [ "\$1" = "-r" ]; then

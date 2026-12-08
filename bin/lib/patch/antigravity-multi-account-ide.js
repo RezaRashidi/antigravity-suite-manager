@@ -56,6 +56,17 @@ function ensureLoopbackNoProxy() {
 }
 ensureLoopbackNoProxy();
 
+function syncRouterProcessEnv(rPort = ROUTER_PORT) {
+    const port = Number(rPort || ROUTER_PORT || 41999) || 41999;
+    const ep = process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || `http://127.0.0.1:${port}`;
+    process.env.ANTIGRAVITY_ROUTER_PORT = String(port);
+    process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT = ep;
+    process.env.CLOUD_CODE_URL = ep;
+    process.env.AICODE_ENDPOINT_URL = ep;
+    process.env.ANTIGRAVITY_ROUTER_ALIVE = '1';
+    ensureLoopbackNoProxy();
+}
+
 function probeLocalPort(port, timeoutMs = 150) {
     return new Promise((resolve) => {
         let settled = false;
@@ -172,10 +183,16 @@ function getRouter() {
 
 let _ideRouterSrv = null;
 async function ensureIdeRouterAlive() {
-    if (_ideRouterSrv?.listening) return true;
     const rPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || ROUTER_PORT) || ROUTER_PORT;
+    if (_ideRouterSrv?.listening) {
+        syncRouterProcessEnv(rPort);
+        return true;
+    }
     const alive = await probeLocalPort(rPort, 150);
-    if (alive) return true;
+    if (alive) {
+        syncRouterProcessEnv(rPort);
+        return true;
+    }
     const router = getRouter();
     if (!router?.startMultiAccountRouter) return false;
     const srv = router.startMultiAccountRouter(rPort);
@@ -188,7 +205,9 @@ async function ensureIdeRouterAlive() {
             if (t && typeof t.unref === 'function') t.unref();
         });
     }
-    return Boolean(srv?.listening);
+    const ok = Boolean(srv?.listening) || await probeLocalPort(rPort, 150);
+    if (ok) syncRouterProcessEnv(rPort);
+    return ok;
 }
 
 try {
@@ -207,6 +226,9 @@ try {
         }
     }
     await Promise.all(bootTasks);
+    if (_ideRouterSrv?.listening || await probeLocalPort(ROUTER_PORT, 150)) {
+        syncRouterProcessEnv(ROUTER_PORT);
+    }
     const probeTimer = setInterval(() => {
         void refreshModelProxyStatus();
         void ensureIdeRouterAlive();
@@ -334,7 +356,7 @@ function getInjectionScripts() {
         } catch (_) {}
     }
 
-    for (const s of ['ui/flyout.js', 'ui/mount.js', 'multi_account_ui.js']) {
+    for (const s of ['ui/flyout.js', 'ui/mount.js', 'ui/vpn_banner.js', 'multi_account_ui.js']) {
         const sp = path.join(__dirname, s);
         if (fs.existsSync(sp)) {
             try { scripts.push(fs.readFileSync(sp, 'utf8')); } catch (_) {}
