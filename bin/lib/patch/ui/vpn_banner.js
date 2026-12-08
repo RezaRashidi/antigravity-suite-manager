@@ -1,4 +1,4 @@
-// Antigravity Multi-Account UI: VPN / Proxy Status Top Banner & SOCKS5 Settings Modal (Pure-DOM, Zero innerHTML)
+// Antigravity Multi-Account UI: VPN / Proxy Status Pill & SOCKS5 Settings Modal (Pure-DOM, Zero innerHTML)
 (function initVpnBannerModule() {
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
     if (window.__antigravityVpnBannerInit) return;
@@ -81,8 +81,36 @@
         document.getElementById('agy-vpn-banner')?.remove();
     }
 
+    function formatProxySummary(st) {
+        const via = (st?.activeProxy && st.activeProxy !== 'direct')
+            ? st.activeProxy
+            : 'Direct (no proxy)';
+        const reason = st?.lastStatusCode === 403
+            ? 'HTTP 403'
+            : (st?.lastError ? String(st.lastError).slice(0, 48) : 'Unreachable');
+        return { via, reason };
+    }
+
+    function updateProxyPillIndicator(st) {
+        const dot = document.getElementById('agy-proxy-pill-dot');
+        const proxyBtn = document.getElementById('agy-acc-proxy');
+        if (dot && dot.style) {
+            dot.style.background = st?.vpnStatus === 'vpn_disconnected'
+                ? '#ef4444'
+                : (st?.vpnStatus === 'ok' ? '#10b981' : '#f59e0b');
+        }
+        if (proxyBtn && typeof proxyBtn.setAttribute === 'function') {
+            const via = st?.activeProxy || 'auto';
+            const stateLabel = st?.vpnStatus === 'vpn_disconnected'
+                ? `Proxy offline (${st?.lastError || 'HTTP 403'})`
+                : (st?.vpnStatus === 'ok' ? `Proxy connected (${via})` : `Proxy (${via})`);
+            proxyBtn.setAttribute('title', stateLabel);
+        }
+    }
+
     function renderBanner(st) {
         if (!document.body) return;
+        updateProxyPillIndicator(st);
         const isDisconnected = Boolean(st && st.vpnStatus === 'vpn_disconnected');
         if (!isDisconnected) {
             dismissedAtDisconnect = false;
@@ -96,20 +124,16 @@
 
         let bar = document.getElementById('agy-vpn-banner');
         if (!bar) {
-            bar = domEl('div', { id: 'agy-vpn-banner', className: 'agy-vpn-banner', attrs: { dir: 'rtl', role: 'alert' } });
+            bar = domEl('div', { id: 'agy-vpn-banner', className: 'agy-vpn-banner', attrs: { dir: 'ltr', role: 'alert' } });
             document.body.appendChild(bar);
         }
 
-        const detailParts = [];
-        if (st.activeProxy && st.activeProxy !== 'direct') detailParts.push(`پراکسی فعلی: ${st.activeProxy}`);
-        else detailParts.push('مسیر فعلی: مستقیم (Direct)');
-        if (st.lastStatusCode === 403) detailParts.push('پاسخ سرور: 403');
-        else if (st.lastError) detailParts.push(String(st.lastError).slice(0, 70));
+        const { via, reason } = formatProxySummary(st);
 
         const scanBtn = domEl('button', {
             type: 'button',
             className: 'agy-vpn-btn primary',
-            text: (scanningNow || st.scanning) ? 'در حال اسکن...' : 'اسکن پورت‌ها و تست',
+            text: (scanningNow || st.scanning) ? 'Scanning...' : 'Scan & Fix',
         });
         scanBtn.disabled = Boolean(scanningNow || st.scanning);
         scanBtn.addEventListener('click', () => { void triggerProxyScan(); });
@@ -117,7 +141,7 @@
         const cfgBtn = domEl('button', {
             type: 'button',
             className: 'agy-vpn-btn',
-            text: 'تنظیمات پراکسی / SOCKS5',
+            text: 'Proxy Settings',
         });
         cfgBtn.addEventListener('click', () => { openProxySettingsModal(); });
 
@@ -125,7 +149,7 @@
             type: 'button',
             className: 'agy-vpn-close',
             text: '×',
-            attrs: { title: 'بستن موقت هشدار', 'aria-label': 'Close VPN warning' },
+            attrs: { title: 'Dismiss until connection changes', 'aria-label': 'Dismiss proxy alert' },
         });
         closeBtn.addEventListener('click', () => {
             dismissedAtDisconnect = true;
@@ -136,9 +160,9 @@
             domEl('div', { className: 'agy-vpn-msg-col' }, [
                 domEl('div', { className: 'agy-vpn-title' }, [
                     domEl('span', { className: 'agy-vpn-dot' }),
-                    domEl('span', { text: 'وی‌پی‌ان یا پراکسی متصل نیست — سرور آنتی‌گرویتی خطای 403 می‌دهد (چت‌های محلی باز هستند)' }),
+                    domEl('span', { text: `Proxy disconnected (${reason})` }),
                 ]),
-                domEl('div', { className: 'agy-vpn-sub', text: detailParts.join(' • ') }),
+                domEl('div', { className: 'agy-vpn-sub', text: `${via} · Local chats still accessible` }),
             ]),
             domEl('div', { className: 'agy-vpn-actions' }, [scanBtn, cfgBtn, closeBtn])
         );
@@ -153,7 +177,7 @@
         const backdrop = domEl('div', {
             id: 'agy-proxy-modal-backdrop',
             className: 'agy-proxy-backdrop',
-            attrs: { dir: 'rtl' },
+            attrs: { dir: 'ltr' },
         });
         const card = domEl('div', { className: 'agy-proxy-card', attrs: { role: 'dialog', 'aria-label': 'Proxy & SOCKS5 Settings' } });
 
@@ -162,10 +186,11 @@
             backdrop.remove();
         };
 
-        const hdrTitle = domEl('div', { style: 'display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;' }, [
-            domEl('span', { text: 'تنظیمات پراکسی و تست آنتی‌گرویتی' }),
+        const hdrTitle = domEl('div', { className: 'agy-proxy-title-wrap' }, [
+            domEl('div', { className: 'agy-proxy-title', text: 'Proxy & Connection Settings' }),
+            domEl('div', { className: 'agy-proxy-subtitle', text: 'Route Google upstream traffic via VPN, SOCKS5, or HTTP proxy' }),
         ]);
-        const hdrClose = domEl('button', { type: 'button', className: 'agy-vpn-close', text: '×', attrs: { title: 'بستن' } });
+        const hdrClose = domEl('button', { type: 'button', className: 'agy-vpn-close', text: '×', attrs: { title: 'Close' } });
         hdrClose.addEventListener('click', close);
         const hdr = domEl('div', { className: 'agy-proxy-hdr' }, [hdrTitle, hdrClose]);
 
@@ -174,31 +199,31 @@
             const ok = st?.vpnStatus === 'ok';
             const bad = st?.vpnStatus === 'vpn_disconnected';
             const badgeText = ok
-                ? `متصل ✓ (${st.activeProxy || 'direct'}, HTTP ${st.lastStatusCode || 200})`
+                ? `Connected (${st.activeProxy || 'direct'}, HTTP ${st.lastStatusCode || 200})`
                 : bad
-                    ? `قطع / مسدود ✗ (${st.lastError || 'HTTP 403'})`
-                    : `وضعیت نامشخص (${st?.activeProxy || 'auto'})`;
+                    ? `Disconnected (${st.lastError || 'HTTP 403'})`
+                    : `Unknown status (${st?.activeProxy || 'auto'})`;
             statusBadge.className = `agy-proxy-status-box ${ok ? 'is-ok' : bad ? 'is-err' : ''}`;
             statusBadge.textContent = badgeText;
         };
         updateStatusBox(lastStatus);
 
         const modeSel = domEl('select', { className: 'agy-proxy-input' }, [
-            domEl('option', { value: 'auto', text: 'Auto-Detect (اسکن خودکار پورت‌های سیستم و gsettings)' }),
-            domEl('option', { value: 'socks5', text: 'SOCKS5 Proxy (socks5:// با پشتیبانی از DNS ریموت)' }),
+            domEl('option', { value: 'auto', text: 'Auto-Detect (Scan local ports & system env)' }),
+            domEl('option', { value: 'socks5', text: 'SOCKS5 Proxy (socks5:// with remote DNS)' }),
             domEl('option', { value: 'http', text: 'HTTP / HTTPS Proxy (http://)' }),
-            domEl('option', { value: 'direct', text: 'Direct (اتصال مستقیم بدون پراکسی)' }),
+            domEl('option', { value: 'direct', text: 'Direct (No proxy)' }),
         ]);
         modeSel.value = cfg.mode || 'auto';
 
         const hostIn = domEl('input', { type: 'text', className: 'agy-proxy-input', value: cfg.host || '127.0.0.1', placeholder: '127.0.0.1', attrs: { dir: 'ltr' } });
         const portIn = domEl('input', { type: 'number', className: 'agy-proxy-input', value: String(cfg.port || 1080), placeholder: '1080', attrs: { dir: 'ltr', min: '1', max: '65535' } });
-        const userIn = domEl('input', { type: 'text', className: 'agy-proxy-input', value: cfg.username || '', placeholder: 'Username (اختیاری)', attrs: { dir: 'ltr' } });
+        const userIn = domEl('input', { type: 'text', className: 'agy-proxy-input', value: cfg.username || '', placeholder: 'Optional', attrs: { dir: 'ltr' } });
         const passIn = domEl('input', {
             type: 'password',
             className: 'agy-proxy-input',
             value: '',
-            placeholder: cfg.hasPassword ? '•••••••• (خالی بگذارید تا حفظ شود)' : 'Password (اختیاری)',
+            placeholder: cfg.hasPassword ? '•••••••• (leave blank to keep)' : 'Optional',
             attrs: { dir: 'ltr', autocomplete: 'new-password' },
         });
 
@@ -223,8 +248,8 @@
             }
             logBox.replaceChildren(...list.slice(0, 8).map((r) => {
                 const line = r.ok
-                    ? `✓ ${r.url} (${r.source}) → HTTP ${r.statusCode} (${r.latencyMs}ms)`
-                    : `✗ ${r.url} (${r.source}) → ${r.blocked403 ? 'HTTP 403' : (r.error || 'failed')}`;
+                    ? `✓ ${r.url} (${r.source}) -> HTTP ${r.statusCode} (${r.latencyMs}ms)`
+                    : `✗ ${r.url} (${r.source}) -> ${r.blocked403 ? 'HTTP 403' : (r.error || 'failed')}`;
                 return domEl('div', { className: r.ok ? 'agy-res-ok' : 'agy-res-err', text: line, attrs: { dir: 'ltr' } });
             }));
         };
@@ -242,9 +267,11 @@
             return p;
         };
 
-        const testBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: 'تست Antigravity' });
-        const scanBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: 'اسکن پورت‌های سیستم' });
-        const saveBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn primary', text: 'ذخیره و اعمال' });
+        const testBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: 'Test' });
+        const scanBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: 'Scan Ports' });
+        const cancelBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn', text: 'Close' });
+        cancelBtn.addEventListener('click', close);
+        const saveBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn primary', text: 'Save & Apply' });
 
         const setBusy = (busy) => {
             testBtn.disabled = busy;
@@ -254,7 +281,7 @@
 
         testBtn.addEventListener('click', async () => {
             setBusy(true);
-            logBox.textContent = 'در حال تست اتصال به Antigravity...';
+            logBox.textContent = 'Testing connection to upstream...';
             try {
                 const res = await fetch(apiH() + '/api/multi-account/proxy-test', {
                     method: 'POST',
@@ -272,7 +299,7 @@
                     error: out.error || '',
                 }]);
             } catch (err) {
-                logBox.textContent = `خطا در تست: ${err?.message || 'network error'}`;
+                logBox.textContent = `Test failed: ${err?.message || 'network error'}`;
             } finally {
                 setBusy(false);
             }
@@ -280,7 +307,7 @@
 
         scanBtn.addEventListener('click', async () => {
             setBusy(true);
-            logBox.textContent = 'در حال اسکن پورت‌های فعال سیستم و تست روی آنتی‌گرویتی...';
+            logBox.textContent = 'Scanning active system ports...';
             try {
                 const out = await triggerProxyScan();
                 if (out?.status) {
@@ -297,7 +324,7 @@
 
         saveBtn.addEventListener('click', async () => {
             setBusy(true);
-            logBox.textContent = 'در حال ذخیره و بررسی اتصال...';
+            logBox.textContent = 'Saving and verifying connection...';
             try {
                 const res = await fetch(apiH() + '/api/multi-account/proxy-config', {
                     method: 'POST',
@@ -306,7 +333,7 @@
                 });
                 const out = await res.json();
                 if (!out.ok) {
-                    logBox.textContent = out.error || 'خطا در ذخیره تنظیمات';
+                    logBox.textContent = out.error || 'Failed to save proxy settings';
                     return;
                 }
                 if (out.status) {
@@ -325,7 +352,7 @@
                     renderScanResults([{ ...out.probeResult, url: out.probeResult.redactedProxy || modeSel.value, source: 'saved' }]);
                 }
             } catch (err) {
-                logBox.textContent = `خطا: ${err?.message || 'save failed'}`;
+                logBox.textContent = `Error: ${err?.message || 'save failed'}`;
             } finally {
                 setBusy(false);
             }
@@ -338,10 +365,13 @@
         card.replaceChildren(
             hdr,
             statusBadge,
-            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'حالت پراکسی' }), modeSel]),
+            domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Proxy Mode' }), modeSel]),
             manualFields,
             logBox,
-            domEl('div', { className: 'agy-proxy-actions' }, [testBtn, scanBtn, saveBtn])
+            domEl('div', { className: 'agy-proxy-actions' }, [
+                domEl('div', { className: 'agy-proxy-actions-group' }, [testBtn, scanBtn]),
+                domEl('div', { className: 'agy-proxy-actions-group' }, [cancelBtn, saveBtn]),
+            ])
         );
         backdrop.appendChild(card);
         document.body.appendChild(backdrop);
@@ -358,10 +388,6 @@
             try { window.__antigravityRefreshModels?.(); } catch (_) {}
         }
         renderBanner(st);
-        const dot = document.getElementById('agy-proxy-pill-dot');
-        if (dot) {
-            dot.style.background = st.vpnStatus === 'vpn_disconnected' ? '#ef4444' : (st.vpnStatus === 'ok' ? '#10b981' : '#f59e0b');
-        }
     }
 
     window.__antigravityOpenProxySettings = openProxySettingsModal;

@@ -487,11 +487,21 @@ test('Free starter accounts with 403 #3501 on retrieveUserQuotaSummary recover v
         assert.ok(!verFlyHtml.includes('Updating status & quota...'), 'Spinner should render cleanly without noisy updating text');
         assert.ok(verFlyHtml.includes('Verify Account ↗'));
         assert.ok(verFlyHtml.includes('https://accounts.google.com/v3/signin/continue?plt=mock123'));
+        assert.ok(verFlyHtml.includes('agy-flyout-copy-email'), 'Flyout must include icon-only Copy Email button');
+        assert.ok(verFlyHtml.includes('agy-flyout-refresh-btn'), 'Flyout must include icon-only Refresh button');
+        assert.ok(!verFlyHtml.includes('>Copy Email<'), 'Copy email button must be icon-only without words');
 
         const maUiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+        const flyoutSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8');
+        const vpnSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/vpn_banner.js'), 'utf8');
         const stylesCss = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
         assert.ok(stylesCss.includes('@keyframes agy-spin') && stylesCss.includes('.agy-spin-icon') && stylesCss.includes('.agy-refresh-icon'));
+        assert.ok(stylesCss.includes('.agy-flyout-refresh-btn') && stylesCss.includes('.agy-flyout-copy-email'));
         assert.ok(maUiSrc.includes('agy-spin-icon') && maUiSrc.includes('buildRefreshSvgEl') && maUiSrc.includes('HOVER_REFRESH_COOLDOWN_MS = 30 * 1000'));
+        assert.ok(!maUiSrc.includes('agy-item-refresh-btn') && !maUiSrc.includes("id: 'agy-acc-ref'"), 'Refresh button must live inside Account Details flyout, not account rows or footer');
+        assert.ok(maUiSrc.includes('agy-flyout-refresh-btn'), 'Flyout click handler must trigger per-account refresh');
+        assert.ok(maUiSrc.includes('agy-flyout-copy-email'), 'Flyout click handler must copy account email');
+        assert.strictEqual(/[\u0600-\u06FF]/.test(maUiSrc + flyoutSrc + vpnSrc), false, 'Account & proxy UI files must remain strictly English');
         assert.ok(maUiSrc.includes("params.push('force=1')"));
 
         // 7. Non-forced refresh within 30s skips network; forced refresh runs immediately
@@ -517,6 +527,28 @@ test('Free starter accounts with 403 #3501 on retrieveUserQuotaSummary recover v
         }), { isPaidAccount: true, isFallback: true }));
         assert.ok(mergedOther.models['claude-opus-5-5-high'], 'Missing model metadata should still be restored');
         assert.strictEqual(mergedOther.models['claude-opus-5-5-high'].quotaInfo, undefined, 'Cached catalog entry must strip exhausted per-account quotaInfo');
+
+        // 8b. Paid Pro accounts expose canonical Orchestrator (MODEL_PLACEHOLDER_M667) + roles without resurrecting dead legacy variants
+        serverMod.updateModelCatalogCache({
+            'gemini-pro-orchestrator-neon': { displayName: 'Orchestrator (Neon)', recommended: true },
+        }, null, { skipLegacyOrchestrator: true });
+        const paidLiveWithOrch = JSON.parse(serverMod.mergeModelCatalogResponse(JSON.stringify({
+            models: {
+                'gemini-4-neon-high': { displayName: 'Gemini 4 Neon', recommended: true },
+                'gemini-4-hydrogen-high': { displayName: 'Gemini 4 Hydrogen (High)', recommended: true },
+            },
+            agentModelSorts: [{ displayName: 'Recommended', groups: [{ modelIds: ['gemini-4-neon-high', 'gemini-4-hydrogen-high'] }] }],
+        }), { isPaidAccount: true, isFallback: false }));
+        assert.ok(paidLiveWithOrch.models['gemini-pro-orchestrator'], 'Paid Pro catalog must expose canonical gemini-pro-orchestrator');
+        assert.strictEqual(paidLiveWithOrch.models['gemini-pro-orchestrator'].model, 'MODEL_PLACEHOLDER_M667');
+        assert.ok(paidLiveWithOrch.agentModelSorts[0].groups[0].modelIds.includes('gemini-pro-orchestrator'), 'Recommended sort must include gemini-pro-orchestrator for Orchestrator dropdown item');
+        assert.strictEqual(paidLiveWithOrch.models['gemini-pro-orchestrator-neon'], undefined, 'Dead legacy orchestrator variant must stay excluded');
+        const expCat = require(path.join(ROOT, 'bin/lib/patch/experiments_catalog.js'));
+        assert.strictEqual(expCat.getDefaultFlags()['enable-orchestrator-model-selection'], true, 'Orchestrator model selection flag must default to enabled');
+        const expRouterMod = require(path.join(ROOT, 'bin/lib/patch/router/experiments.js'));
+        const mergedExp = JSON.parse(expRouterMod.mergeRpcExperimentsResponse('{}', '/v1internal:listExperiments'));
+        assert.strictEqual(mergedExp.flags.find((f) => f.name === 'enable-orchestrator-model-selection')?.boolValue, true);
+        assert.ok(mergedExp.flags.find((f) => f.name === 'orchestrator-model-roles')?.stringValue?.includes('gemini-4-neon'), 'listExperiments must guarantee orchestrator-model-roles');
 
         // 9. Switching accounts on Hub clears stale remainingFraction: 0 in Redux userStatus & selects non-exhausted fallback
         const dispatches = [];

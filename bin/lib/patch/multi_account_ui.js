@@ -174,10 +174,6 @@
     }
     function buildStatusBadgeEl(a) {
         if (!a) return null;
-        const emLow = String(a.email || '').toLowerCase();
-        if ((emLow && inFlightByEmail[emLow]) || inFlightRefresh || a._isUpdating) {
-            return buildRefreshSvgEl(true, true, 'Refreshing status & quota');
-        }
         const tip = String(a.license_message || a.refresh_error || '');
         if (a.license_status === 'verify_required') return uiEl('span', { style: 'font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'VERIFY', attrs: { title: tip || 'Verification Required' } });
         if (a.license_status === 'auth_failed') return uiEl('span', { style: 'font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'LOGGED OUT', attrs: { title: tip || 'Logged Out / Session Expired' } });
@@ -222,22 +218,6 @@
                     }
                 }
             });
-            const refBtn = document.getElementById("agy-acc-ref");
-            if (refBtn && typeof refBtn.replaceChildren === 'function') {
-                const refSig = inFlightRefresh ? 'spin' : 'idle';
-                if (refBtn.dataset.spinSig !== refSig) {
-                    refBtn.dataset.spinSig = refSig;
-                    if (inFlightRefresh) {
-                        refBtn.disabled = true;
-                        refBtn.setAttribute('title', 'Refreshing');
-                        refBtn.replaceChildren(buildRefreshSvgEl(true, true, 'Refreshing'));
-                    } else {
-                        refBtn.disabled = false;
-                        refBtn.setAttribute('title', 'Refresh limits');
-                        refBtn.replaceChildren(buildRefreshSvgEl(false, true), ' Refresh');
-                    }
-                }
-            }
             if (fly && fly.classList.contains("visible") && fly.dataset.email) {
                 const fa = state.accounts?.find(x => x.email?.toLowerCase() === fly.dataset.email.toLowerCase());
                 if (fa) {
@@ -416,12 +396,12 @@
                     uiEl('div', { className: 'agy-acc-header', text: 'Google Accounts' }),
                     uiEl('div', { className: 'agy-acc-list' }, buildAccItemNodes(state.accounts, active.email)),
                     uiEl('div', { className: 'agy-acc-footer' }, [
-                        uiEl('button', { id: 'agy-acc-add', className: 'agy-acc-btn-action', text: '+ Add Account', attrs: { type: 'button' } }),
+                        uiEl('button', { id: 'agy-acc-add', className: 'agy-acc-btn-action', text: '+ Add Account', attrs: { type: 'button', title: 'Add another Google account' } }),
+                        uiEl('span', { className: 'agy-acc-footer-sep' }),
                         uiEl('button', { id: 'agy-acc-proxy', className: 'agy-acc-btn-action', attrs: { type: 'button', title: 'Proxy / SOCKS5 Settings' } }, [
-                            uiEl('span', { id: 'agy-proxy-pill-dot', style: 'display:inline-block;width:6px;height:6px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;' }),
+                            uiEl('span', { id: 'agy-proxy-pill-dot', style: 'display:inline-block;width:6px;height:6px;border-radius:50%;background:#10b981;vertical-align:middle;flex-shrink:0;' }),
                             'Proxy',
                         ]),
-                        uiEl('button', { id: 'agy-acc-ref', className: 'agy-acc-btn-action', style: 'display:inline-flex;align-items:center;justify-content:center;gap:4px;', attrs: { type: 'button', title: 'Refresh limits' } }, [buildRefreshSvgEl(false, true), ' Refresh']),
                     ]),
                     uiEl('div', { id: 'agy-flyout', className: 'agy-usage-flyout' }),
                 ]);
@@ -431,6 +411,35 @@
             if (btn && dd) btn.onclick = (e) => { e.stopPropagation(); if (!dd.classList.toggle("open")) return fly?.classList.remove("visible"); updateDdPos(); };
             let hTimer = null, dragEmail = null;
             if (fly) fly.onclick = async (e) => {
+                const rf = e.target.closest(".agy-flyout-refresh-btn");
+                if (rf) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    const rem = rf.getAttribute("data-email");
+                    if (rem) {
+                        delete lastAccRefresh[rem.toLowerCase()];
+                        if (hTimer) clearTimeout(hTimer);
+                        const curAcc = state.accounts?.find(x => x.email?.toLowerCase() === rem.toLowerCase());
+                        if (curAcc) window.__antigravityShowFlyout?.(fly, { ...curAcc, _isUpdating: true }, dd, null);
+                        await fetchState(true, true, rem, true);
+                        const updatedAcc = state.accounts?.find(x => x.email?.toLowerCase() === rem.toLowerCase());
+                        if (fly.classList.contains("visible") && updatedAcc) {
+                            window.__antigravityShowFlyout?.(fly, updatedAcc, dd, null);
+                        }
+                        toast(`✓ Refreshed ${rem.split("@")[0]}`);
+                    }
+                    return;
+                }
+                const cpe = e.target.closest(".agy-flyout-copy-email");
+                if (cpe) {
+                    e.stopPropagation();
+                    const emVal = cpe.getAttribute("data-email");
+                    if (emVal) {
+                        const ok = await copyTextToClipboard(emVal);
+                        toast(ok ? `✓ Copied ${emVal}` : emVal);
+                    }
+                    return;
+                }
                 const cp = e.target.closest(".agy-flyout-copy-url");
                 if (cp) {
                     e.stopPropagation();
@@ -849,7 +858,6 @@
                 fly?.classList.remove("visible");
                 try { window.__antigravityOpenProxySettings?.(); } catch (_) {}
             });
-            document.getElementById("agy-acc-ref")?.addEventListener("click", async (e) => { e.stopPropagation(); lastAccRefresh = {}; await fetchState(true, true, null, true); toast("Refreshed limits"); });
         } catch (_) {}
     }
     function persistChatModel(cid, curModel) {

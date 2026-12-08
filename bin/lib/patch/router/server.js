@@ -222,6 +222,39 @@ function isDisabledCatalogModel(modelId, modelObj) {
     return id.endsWith('-disabled') || Boolean(modelObj && modelObj.disabled === true);
 }
 
+function isDeadLegacyOrchestratorVariant(modelId) {
+    const id = String(modelId || '').toLowerCase();
+    return id.startsWith('gemini-pro-orchestrator-') || id === 'gemini-flash-worker-agy';
+}
+
+function hasOrchestratorCapablePaidModel(modelsMap) {
+    if (!modelsMap || typeof modelsMap !== 'object') return false;
+    return Object.entries(modelsMap).some(([id, obj]) => {
+        if (isDisabledCatalogModel(id, obj)) return false;
+        const low = id.toLowerCase();
+        return low.startsWith('gemini-4-neon-') || low.startsWith('gemini-4-carbon-') || low.startsWith('claude-opus-5-5-');
+    });
+}
+
+function buildCanonicalOrchestratorModel(modelsMap) {
+    const template = modelsMap?.['gemini-4-neon-high'] || modelsMap?.['gemini-4-carbon-high'] || modelsMap?.['claude-opus-5-5-high'] || null;
+    const base = (template && typeof template === 'object') ? { ...template } : {};
+    delete base.quotaInfo;
+    delete base.disabled;
+    delete base.tagTitle;
+    delete base.isDefault;
+    return {
+        ...base,
+        displayName: 'Orchestrator',
+        model: 'MODEL_PLACEHOLDER_M667',
+        recommended: true,
+        supportsImages: true,
+        supportsThinking: true,
+        maxTokens: base.maxTokens || 1000000,
+        maxOutputTokens: base.maxOutputTokens || 65535,
+    };
+}
+
 function getModelFamilyPrefix(modelId) {
     return String(modelId || '').toLowerCase()
         .replace(/-(?:disabled|low|medium|high|xhigh|max|tiered-high|tiered-xhigh|tiered|sonar|preview)$/g, '');
@@ -239,7 +272,7 @@ function seedModelCatalogFromDisk() {
         if (!fs.existsSync(cachePath)) return;
         const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
         if (parsed && typeof parsed === 'object' && parsed.models && typeof parsed.models === 'object') {
-            updateModelCatalogCache(parsed.models, parsed);
+            updateModelCatalogCache(parsed.models, parsed, { skipLegacyOrchestrator: true });
         }
     } catch (_) {}
 }
@@ -309,11 +342,13 @@ function stripCatalogQuotaInfo(modelObj) {
     return copy;
 }
 
-function updateModelCatalogCache(modelsMap, fullCatalogObj = null) {
+function updateModelCatalogCache(modelsMap, fullCatalogObj = null, cacheOptions = {}) {
     if (!modelsMap || typeof modelsMap !== 'object' || Array.isArray(modelsMap)) return;
     let addedPaid = false;
+    const skipLegacyOrch = Boolean(cacheOptions.skipLegacyOrchestrator);
     for (const [k, v] of Object.entries(modelsMap)) {
         if (!v || typeof v !== 'object' || isDisabledCatalogModel(k, v)) continue;
+        if (skipLegacyOrch && isDeadLegacyOrchestratorVariant(k)) continue;
         const prev = _knownModelCatalog[k];
         if (!prev || (!v.disabled && prev.disabled) || (v.recommended && !prev.recommended) || Object.prototype.hasOwnProperty.call(prev, 'quotaInfo')) {
             _knownModelCatalog[k] = stripCatalogQuotaInfo(v);
@@ -356,14 +391,19 @@ function mergeModelCatalogResponse(rawBody, mergeOptions = {}) {
         if (!parsed || typeof parsed !== 'object' || !parsed.models || typeof parsed.models !== 'object' || Array.isArray(parsed.models)) {
             return rawBody;
         }
-        updateModelCatalogCache(parsed.models, parsed);
-        let modified = false;
-
         const isFallback = Boolean(mergeOptions.isFallback);
+        const upstreamHasLegacyOrch = Object.keys(parsed.models).some((id) => isDeadLegacyOrchestratorVariant(id) && !isDisabledCatalogModel(id, parsed.models[id]));
         const isPaidAccount = mergeOptions.isPaidAccount === true || (mergeOptions.isPaidAccount !== false && Object.keys(_knownModelCatalog).some((id) => {
             const low = id.toLowerCase();
             return (low.includes('5-5') || low.includes('gemini-4-neon') || low.includes('gemini-4-carbon')) && parsed.models[id] && !isDisabledCatalogModel(id, parsed.models[id]);
         }));
+        if (!isFallback && isPaidAccount && !upstreamHasLegacyOrch) {
+            for (const ck of Object.keys(_knownModelCatalog)) {
+                if (isDeadLegacyOrchestratorVariant(ck)) delete _knownModelCatalog[ck];
+            }
+        }
+        updateModelCatalogCache(parsed.models, parsed, { skipLegacyOrchestrator: !upstreamHasLegacyOrch });
+        let modified = false;
 
         const enabledFamilies = new Set();
         for (const [k, v] of Object.entries(_knownModelCatalog)) {
@@ -380,11 +420,22 @@ function mergeModelCatalogResponse(rawBody, mergeOptions = {}) {
 
         const promoteCached = isFallback || isPaidAccount;
         for (const [k, v] of Object.entries(_knownModelCatalog)) {
+            if (isDeadLegacyOrchestratorVariant(k) && !upstreamHasLegacyOrch) continue;
             if (!parsed.models[k] && !isDisabledCatalogModel(k, v)) {
                 const cleanCached = stripCatalogQuotaInfo(v);
                 parsed.models[k] = { ...cleanCached, recommended: promoteCached ? (cleanCached.recommended !== undefined ? cleanCached.recommended : true) : false };
                 modified = true;
             }
+        }
+
+        const hasOrchestratorTrigger = Boolean(
+            (parsed.models['gemini-pro-orchestrator'] && !isDisabledCatalogModel('gemini-pro-orchestrator', parsed.models['gemini-pro-orchestrator'])) ||
+            (parsed.models['gemini-pro-coordinator'] && !isDisabledCatalogModel('gemini-pro-coordinator', parsed.models['gemini-pro-coordinator']))
+        );
+        const allowOrchestratorTrigger = Boolean(isPaidAccount && hasOrchestratorCapablePaidModel(parsed.models));
+        if (allowOrchestratorTrigger && !hasOrchestratorTrigger) {
+            parsed.models['gemini-pro-orchestrator'] = buildCanonicalOrchestratorModel(parsed.models);
+            modified = true;
         }
 
         for (const [mk, mv] of Object.entries(_knownCatalogMeta)) {
@@ -412,6 +463,11 @@ function mergeModelCatalogResponse(rawBody, mergeOptions = {}) {
             } else if (recExisting && Array.isArray(recExisting.groups) && recExisting.groups[0] && Array.isArray(recExisting.groups[0].modelIds)) {
                 const curIds = recExisting.groups[0].modelIds;
                 const curSet = new Set(curIds);
+                if (allowOrchestratorTrigger && parsed.models['gemini-pro-orchestrator'] && !curSet.has('gemini-pro-orchestrator') && !curSet.has('gemini-pro-coordinator')) {
+                    curIds.unshift('gemini-pro-orchestrator');
+                    curSet.add('gemini-pro-orchestrator');
+                    modified = true;
+                }
                 for (const id of desiredRecIds) {
                     if (!curSet.has(id) && parsed.models[id] && !isDisabledCatalogModel(id, parsed.models[id])) {
                         curIds.push(id);

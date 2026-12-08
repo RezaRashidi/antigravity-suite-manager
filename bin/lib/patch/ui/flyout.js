@@ -136,19 +136,20 @@
         const badgeStyle = badgeText === 'PAID PRO' ? 'background:rgba(168,85,247,0.2);color:#c084fc;border:1px solid rgba(168,85,247,0.4);' : (badgeText === 'FREE PRO' ? 'background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);' : (badgeText === 'FREE' ? 'background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.35);' : ''));
 
         const REFRESH_SVG_PATH = 'M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z';
-        const spinBadge = acc._isUpdating
-            ? `<span class="agy-spin-icon" title="Refreshing status &amp; quota"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="${REFRESH_SVG_PATH}"/></svg></span>`
-            : '';
+        const COPY_SVG_PATH = 'M360-240q-33 0-56.5-23.5T280-320v-480q0-33 23.5-56.5T360-880h360q33 0 56.5 23.5T800-800v480q0 33-23.5 56.5T720-240H360Zm0-80h360v-480H360v480ZM200-80q-33 0-56.5-23.5T120-160v-560h80v560h440v80H200Zm160-240v-480 480Z';
+        const refIconCls = acc._isUpdating ? 'agy-spin-icon' : 'agy-refresh-icon';
+        const refreshBtn = `<button type="button" class="agy-flyout-refresh-btn${acc._isUpdating ? ' is-spinning' : ''}" data-email="${email}" title="${acc._isUpdating ? 'Refreshing status &amp; quota' : 'Refresh account quota'}" aria-label="Refresh account quota"><span class="${refIconCls}"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="${REFRESH_SVG_PATH}"/></svg></span></button>`;
+        const copyIconBtn = `<button type="button" class="agy-flyout-copy-email" data-email="${email}" title="Copy email" aria-label="Copy email"><svg viewBox="0 -960 960 960" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="${COPY_SVG_PATH}"/></svg></button>`;
 
         return `
             <div class="agy-usage-flyout-header">
                 <div>
-                    <div class="agy-usage-title" style="display:flex;align-items:center;gap:6px;"><span>Usage limits</span>${spinBadge}</div>
-                    <div class="agy-usage-email-sub">${email} • <span style="color:var(--agy-accent,#38bdf8);font-weight:600;">${planName}</span></div>
+                    <div class="agy-usage-title">Usage limits</div>
+                    <div class="agy-usage-email-sub"><span>${email}</span>${copyIconBtn}<span>•</span><span style="color:var(--agy-accent,#38bdf8);font-weight:600;">${planName}</span></div>
                     ${primBadge}
                     ${bypassBadge}
                 </div>
-                <span class="agy-tier-badge" style="${badgeStyle}">${escHtml(badgeText)}</span>
+                <div class="agy-flyout-header-right">${refreshBtn}<span class="agy-tier-badge" style="${badgeStyle}">${escHtml(badgeText)}</span></div>
             </div>
             ${modelsSummary}
             ${body}
@@ -156,18 +157,27 @@
         `;
     };
 
-    function buildFlyoutRefreshSvg() {
+    function buildFlyoutSvg(pathD, size) {
         if (typeof document.createElementNS !== 'function') return null;
+        const sz = String(size || 13);
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('viewBox', '0 -960 960 960');
-        svg.setAttribute('width', '13');
-        svg.setAttribute('height', '13');
+        svg.setAttribute('width', sz);
+        svg.setAttribute('height', sz);
         svg.setAttribute('fill', 'currentColor');
         svg.setAttribute('aria-hidden', 'true');
         const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        p.setAttribute('d', 'M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z');
+        p.setAttribute('d', pathD);
         svg.appendChild(p);
         return svg;
+    }
+
+    function buildFlyoutRefreshSvg() {
+        return buildFlyoutSvg('M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z', 13);
+    }
+
+    function buildFlyoutCopySvg() {
+        return buildFlyoutSvg('M360-240q-33 0-56.5-23.5T280-320v-480q0-33 23.5-56.5T360-880h360q33 0 56.5 23.5T800-800v480q0 33-23.5 56.5T720-240H360Zm0-80h360v-480H360v480ZM200-80q-33 0-56.5-23.5T120-160v-560h80v560h440v80H200Zm160-240v-480 480Z', 12);
     }
 
     function domEl(tag, opts, children) {
@@ -238,12 +248,15 @@
 
         nodes.push(domEl('div', { className: 'agy-usage-flyout-header' }, [
             domEl('div', null, [
-                domEl('div', { className: 'agy-usage-title', style: 'display:flex;align-items:center;gap:6px;' }, [
-                    domEl('span', { text: 'Usage limits' }),
-                    acc._isUpdating ? domEl('span', { className: 'agy-spin-icon', attrs: { title: 'Refreshing status & quota' } }, [buildFlyoutRefreshSvg()]) : null,
-                ]),
+                domEl('div', { className: 'agy-usage-title', text: 'Usage limits' }),
                 domEl('div', { className: 'agy-usage-email-sub' }, [
-                    `${rawEmail} • `,
+                    domEl('span', { text: rawEmail }),
+                    rawEmail ? domEl('button', {
+                        type: 'button',
+                        className: 'agy-flyout-copy-email',
+                        attrs: { type: 'button', 'data-email': rawEmail, title: 'Copy email', 'aria-label': 'Copy email' },
+                    }, [buildFlyoutCopySvg()]) : null,
+                    '•',
                     domEl('span', { style: 'color:var(--agy-accent,#38bdf8);font-weight:600;', text: rawPlanName }),
                 ]),
                 acc.is_primary
@@ -253,7 +266,18 @@
                     ? domEl('div', { className: 'agy-bypass-badge', style: 'display:inline-block;font-size:10px;color:#10b981;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.3);padding:1px 6px;border-radius:3px;font-weight:600;margin-top:3px;', text: 'Region Bypass' })
                     : null,
             ]),
-            domEl('span', { className: 'agy-tier-badge', style: badgeStyle, text: badgeText }),
+            domEl('div', { className: 'agy-flyout-header-right' }, [
+                rawEmail ? domEl('button', {
+                    className: `agy-flyout-refresh-btn${acc._isUpdating ? ' is-spinning' : ''}`,
+                    attrs: {
+                        type: 'button',
+                        'data-email': rawEmail,
+                        title: acc._isUpdating ? 'Refreshing status & quota' : 'Refresh account quota',
+                        'aria-label': 'Refresh account quota',
+                    },
+                }, [domEl('span', { className: acc._isUpdating ? 'agy-spin-icon' : 'agy-refresh-icon' }, [buildFlyoutRefreshSvg()])]) : null,
+                domEl('span', { className: 'agy-tier-badge', style: badgeStyle, text: badgeText }),
+            ]),
         ]));
 
         if (modelCount) {

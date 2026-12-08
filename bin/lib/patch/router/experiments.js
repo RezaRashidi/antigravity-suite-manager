@@ -131,6 +131,11 @@ function getPublicExperimentsPayload() {
     };
 }
 
+const DEFAULT_ORCHESTRATOR_ROLES_JSON = JSON.stringify({
+    orchestrators: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
+    executors: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
+});
+
 function upsertProtoFlagArray(arr, state) {
     if (!Array.isArray(arr)) return false;
     let changed = false;
@@ -157,6 +162,16 @@ function upsertProtoFlagArray(arr, state) {
             }
         } else {
             arr.push({ name: item.id, boolValue: enabled });
+            changed = true;
+        }
+    }
+    if (state.flags['enable-orchestrator-model-selection'] !== false) {
+        const rolesEntry = byName.get('orchestrator-model-roles');
+        if (!rolesEntry) {
+            arr.push({ name: 'orchestrator-model-roles', stringValue: DEFAULT_ORCHESTRATOR_ROLES_JSON });
+            changed = true;
+        } else if (!rolesEntry.stringValue || typeof rolesEntry.stringValue !== 'string') {
+            rolesEntry.stringValue = DEFAULT_ORCHESTRATOR_ROLES_JSON;
             changed = true;
         }
     }

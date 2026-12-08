@@ -190,6 +190,15 @@ const EXPERIMENT_CATALOG = [
         defaultEnabled: true,
     },
     {
+        id: 'enable-orchestrator-model-selection',
+        label: 'Orchestrator Model Selection',
+        description: 'Expose Orchestrator & Executor model selectors (Carbon/Neon/Opus/Sonnet)',
+        group: 'agent',
+        layer: 'both',
+        requiresRestart: false,
+        defaultEnabled: true,
+    },
+    {
         id: 'enable-thinking-stall-watchdog',
         label: 'Thinking Stall Watchdog',
         description: 'Abort stuck thinking streams (default 100s) & auto-retry silent TTFB/0-token hangs (live)',

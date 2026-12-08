@@ -755,8 +755,9 @@ describe('UI VPN Banner Security & DOM Behavior', () => {
 
         // Trigger scan via button click -> hides banner & refreshes models
         const buttons = findButtons(banner);
-        const scanBtn = buttons.find((b) => String(b.textContent).includes('اسکن'));
+        const scanBtn = buttons.find((b) => String(b.textContent).includes('Scan'));
         assert.ok(scanBtn, 'Banner must include Scan button');
+        assert.strictEqual(banner.attrs.dir, 'ltr', 'Banner must use clean LTR English layout');
         await win.__antigravityScanProxy();
         assert.strictEqual(modelsRefreshed, 1, 'Successful proxy scan must trigger model refresh');
         assert.strictEqual(doc.getElementById('agy-vpn-banner'), null, 'Banner must disappear once VPN/proxy recovers');
@@ -765,5 +766,7 @@ describe('UI VPN Banner Security & DOM Behavior', () => {
         win.__antigravityOpenProxySettings();
         const modal = doc.getElementById('agy-proxy-modal-backdrop');
         assert.ok(modal, 'SOCKS5/Proxy settings modal must mount in body');
+        assert.strictEqual(modal.attrs.dir, 'ltr', 'Proxy settings modal must use LTR English layout');
+        assert.strictEqual(/[\u0600-\u06FF]/.test(bannerCode), false, 'vpn_banner.js must be strictly English without Persian strings');
     });
 });
