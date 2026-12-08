@@ -64,6 +64,13 @@ done
 # shellcheck source=/dev/null
 source "${LIB_SH_DIR}/env.sh"
 
+# Automatically pull latest suite updates before loading the rest of the runtime
+if [ -f "${LIB_SH_DIR}/repo_update.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${LIB_SH_DIR}/repo_update.sh"
+    auto_update_suite_repo "$SCRIPT_PATH" "$@"
+fi
+
 # Source installer step modules if available
 if [ -n "$LIB_INSTALLER_DIR" ]; then
     for mod in "${LIB_INSTALLER_DIR}"/*.sh; do

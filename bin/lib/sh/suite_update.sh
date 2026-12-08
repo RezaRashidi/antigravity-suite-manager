@@ -4,7 +4,7 @@
 reapply_detected_app_patches() {
     if [ "$HAD_APP_MODELS" != true ] && [ "$HAD_APP_RTL" != true ] && \
        [ "$HAD_APP_SELECTOR" != true ] && [ "$HAD_APP_EXPERIMENTS" != true ] && \
-       [ "$HAD_APP_WINDOW_BOUNDS" != true ]; then
+       [ "$HAD_APP_WINDOW_BOUNDS" != true ] && [ "$HAD_APP_AUTO_UPDATER" != true ]; then
         return 0
     fi
     terminate_running_app
@@ -29,10 +29,15 @@ reapply_detected_app_patches() {
         log_info "Re-applying X11 Window Bounds patch to App..."
         FORCE_INSTALL=true patch_window_bounds_app
     fi
+    if [ "$HAD_APP_AUTO_UPDATER" = true ]; then
+        log_info "Re-applying In-App Auto-Updater patch to App..."
+        FORCE_INSTALL=true patch_auto_updater_app
+    fi
 }
 
 reapply_detected_ide_patches() {
-    if [ "$HAD_IDE_RTL" != true ] && [ "$HAD_IDE_SELECTOR" != true ] && [ "$HAD_IDE_EXPERIMENTS" != true ]; then
+    if [ "$HAD_IDE_RTL" != true ] && [ "$HAD_IDE_SELECTOR" != true ] && \
+       [ "$HAD_IDE_EXPERIMENTS" != true ] && [ "$HAD_IDE_AUTO_UPDATER" != true ]; then
         return 0
     fi
     terminate_running_ide
@@ -48,6 +53,10 @@ reapply_detected_ide_patches() {
     if [ "$HAD_IDE_EXPERIMENTS" = true ]; then
         log_info "Re-applying Unified Experiments, Forking & Cost patch to IDE..."
         FORCE_INSTALL=true patch_experiments_ide
+    fi
+    if [ "$HAD_IDE_AUTO_UPDATER" = true ]; then
+        log_info "Re-applying In-IDE Auto-Updater patch to IDE..."
+        FORCE_INSTALL=true patch_auto_updater_ide
     fi
     fix_ide_checksums "${IDE_INSTALL_DIR}"
 }
@@ -67,8 +76,8 @@ update_all() {
     detect_active_app_patches
     detect_active_ide_patches
     log_info "Pre-update active patch detection:"
-    log_info "  • App: Selector=${HAD_APP_SELECTOR}, RTL=${HAD_APP_RTL}, Experiments/Fork/OpenIDE=${HAD_APP_EXPERIMENTS}, WinBounds=${HAD_APP_WINDOW_BOUNDS}, Models=${HAD_APP_MODELS}"
-    log_info "  • IDE: Selector=${HAD_IDE_SELECTOR}, RTL=${HAD_IDE_RTL}, Experiments/Fork=${HAD_IDE_EXPERIMENTS}"
+    log_info "  • App: Selector=${HAD_APP_SELECTOR}, RTL=${HAD_APP_RTL}, Experiments/Fork/OpenIDE=${HAD_APP_EXPERIMENTS}, WinBounds=${HAD_APP_WINDOW_BOUNDS}, Models=${HAD_APP_MODELS}, AutoUpdater=${HAD_APP_AUTO_UPDATER}"
+    log_info "  • IDE: Selector=${HAD_IDE_SELECTOR}, RTL=${HAD_IDE_RTL}, Experiments/Fork=${HAD_IDE_EXPERIMENTS}, AutoUpdater=${HAD_IDE_AUTO_UPDATER}"
 
     log_info "Starting full suite update..."
     log_info "User configs, databases, keys, and history will be preserved."

@@ -21,6 +21,7 @@ patch_models_ide() {
         python3 "$mpy" apply-ide || log_warn "Failed to apply IDE proxy settings."
     fi
     start_model_proxy_service 50998 2>/dev/null || true
+    record_target_patch_manifest "ide" "${IDE_INSTALL_DIR}" "models" 2>/dev/null || true
     log_success "Custom Models proxy bridge active for Antigravity IDE (IDE proxy :50998, App proxy :50999)."
 }
 
@@ -37,6 +38,7 @@ unpatch_models_ide() {
     if [ -f "$mpy" ] && command -v python3 >/dev/null 2>&1; then
         python3 "$mpy" restore-ide || log_warn "Failed to restore IDE settings."
     fi
+    remove_target_patch_manifest "ide" "${IDE_INSTALL_DIR}" "models" 2>/dev/null || true
     log_success "Custom Models proxy bridge disconnected from Antigravity IDE."
 }
 

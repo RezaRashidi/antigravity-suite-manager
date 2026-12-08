@@ -20,12 +20,51 @@ def get_scan_candidates() -> Set[str]:
         os.path.expanduser("~/.local/share"), os.path.expanduser("~/.local/lib"),
         os.path.expanduser("~/opt"), os.path.expanduser("~/.antigravity"),
     ]
-    for r in roots:
+    user_extract_roots = [
+        os.path.expanduser("~/Downloads"),
+        os.path.expanduser("~/Desktop"),
+        os.path.expanduser("~/Documents"),
+        os.path.expanduser("~/Apps"),
+        os.path.expanduser("~/Applications"),
+        os.path.expanduser("~"),
+    ]
+    extra_env = os.environ.get("ANTIGRAVITY_EXTRA_SCAN_ROOTS", "")
+    if extra_env:
+        for er in extra_env.split(os.pathsep):
+            if er.strip():
+                user_extract_roots.append(os.path.expanduser(er.strip()))
+
+    for r in roots + user_extract_roots:
         if os.path.isdir(r):
             for pat in ["*antigravity*", "*Antigravity*"]:
                 for m in glob.glob(os.path.join(r, pat)):
                     if os.path.isdir(m):
                         cands.add(os.path.realpath(m))
+
+    # Depth-2 shallow scan inside Downloads / Desktop / extra extraction folders (e.g. ~/Downloads/Antigravity-2.10/Antigravity IDE)
+    for ur in user_extract_roots:
+        if not os.path.isdir(ur) or ur == os.path.expanduser("~"):
+            continue
+        try:
+            for d1 in os.listdir(ur):
+                if d1.startswith(".") or d1 in {"node_modules", "__pycache__"}:
+                    continue
+                p1 = os.path.join(ur, d1)
+                if not os.path.isdir(p1):
+                    continue
+                if "antigravity" in d1.lower() or "agy" in d1.lower():
+                    cands.add(os.path.realpath(p1))
+                try:
+                    for d2 in os.listdir(p1):
+                        if d2.startswith(".") or d2 in {"node_modules", "__pycache__", "resources"}:
+                            continue
+                        p2 = os.path.join(p1, d2)
+                        if os.path.isdir(p2) and ("antigravity" in d2.lower() or "agy" in d2.lower()):
+                            cands.add(os.path.realpath(p2))
+                except OSError:
+                    pass
+        except OSError:
+            pass
 
     if os.path.isfile(PATHS_CONF):
         try:

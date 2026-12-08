@@ -42,6 +42,14 @@ def handle_control_center_window_bounds_patch(manage_sh: str, unified: Optional[
         run_target_patch(manage_sh, "unpatch-window" if c == "2" else "patch-window", unified, "Window Bounds Patch", force=True)
 
 
+def handle_control_center_updater_patch(manage_sh: str, unified: Optional[List[Dict[str, Any]]] = None) -> None:
+    print(f"\n{CYAN}--- In-App & In-IDE Auto-Updater Patch ---{NC}")
+    print("  [1] Apply / Update Auto-Updater Topbar Patch\n  [2] Revert / Unpatch Auto-Updater Patch\n  [0] Return")
+    c = input("Select action [1-2, Default: 1]: ").strip()
+    if c not in ["0"]:
+        run_target_patch(manage_sh, "unpatch-updater" if c == "2" else "patch-updater", unified, "Auto-Updater Patch", force=True)
+
+
 
 def handle_control_center_rtl_patch(manage_sh: str, unified: Optional[List[Dict[str, Any]]] = None) -> None:
     print(f"\n{CYAN}--- RTL Layout & Font Patch (Suite Internal) ---{NC}")

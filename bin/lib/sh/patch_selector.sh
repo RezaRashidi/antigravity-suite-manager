@@ -20,11 +20,9 @@ patch_selector_ide() {
     local marker="${ide}/resources/app/out/antigravity_ide_selector_patch.marker"
     local main_js="${ide}/resources/app/out/main.js"
     local agy_ext_js="${ide}/resources/app/extensions/agy/vscode/extension.js"
-    if [ "$FORCE_INSTALL" != true ] && [ -f "$marker" ] && [ -f "$main_js" ] && \
-       grep -qa "antigravity-multi-account-ide.js" "$main_js" 2>/dev/null && \
-       grep -qa "AGY_CLOUDCODE_DAILY" "$main_js" 2>/dev/null && \
+    if [ "$FORCE_INSTALL" != true ] && is_target_patch_current "ide" "$ide" "selector" && \
        ( [ ! -f "$agy_ext_js" ] || grep -qa "AGY_IDE_ROUTER_SPAWN_ENV_START" "$agy_ext_js" 2>/dev/null ); then
-        log_info "Account selector already applied to IDE (${ide})."
+        log_info "Account selector (latest version) already applied to IDE (${ide})."
         return 0
     fi
     log_info "Applying account selector to Antigravity IDE at ${ide}..."

@@ -19,11 +19,17 @@ sync_subagent_plugin() {
 set_subagent_config() {
     local en="${1:-true}" pro="${2:-true}"
     local acc_dir="${REAL_HOME:-$HOME}/.config/antigravity/accounts"
+    local sa_ver="1.2.0"
+    local reg_f="${ANTIGRAVITY_SUITE_DIR:-${SCRIPT_DIR:-}}/bin/lib/patch/patch_versions.json"
+    if [ -f "$reg_f" ] && command -v python3 >/dev/null 2>&1; then
+        sa_ver=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["patches"]["subagents"]["version"])' "$reg_f" 2>/dev/null || echo "1.2.0")
+    fi
     mkdir -p "$acc_dir" 2>/dev/null || true
     cat <<EOF > "${acc_dir}/subagent_policy.json"
 {
   "enabled": ${en},
   "proactive_mode": ${pro},
+  "version": "${sa_ver}",
   "updated_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF
@@ -37,10 +43,12 @@ patch_subagents() {
     # If App is installed and patch_selector_app is available, refresh router in asar
     if [ -f "${APP_INSTALL_DIR}/resources/app.asar" ] && declare -f patch_selector_app >/dev/null 2>&1; then
         FORCE_INSTALL=true patch_selector_app >/dev/null 2>&1 || true
+        record_target_patch_manifest "app" "${APP_INSTALL_DIR}" "subagents" 2>/dev/null || true
     fi
     # If IDE is installed and patch_selector_ide is available, refresh router in IDE out
     if [ -d "${IDE_INSTALL_DIR}/resources/app/out" ] && declare -f patch_selector_ide >/dev/null 2>&1; then
         FORCE_INSTALL=true patch_selector_ide >/dev/null 2>&1 || true
+        record_target_patch_manifest "ide" "${IDE_INSTALL_DIR}" "subagents" 2>/dev/null || true
     fi
 
     log_success "Subagent Dynamic Multi-Account & Swarm patch active."

@@ -14,6 +14,7 @@ const {
     unpatchIdeConversationForking,
 } = require('./patch_conversation_forking.js');
 const { patchAppOpenIde, unpatchAppOpenIde } = require('./patch_open_ide.js');
+const { recordPatchApplied, removePatchRecorded, getPatchVersion } = require('./patch_manifest.js');
 
 const EXP_APP_START = '/* ANTIGRAVITY_SUITE_EXPERIMENTS_START */';
 const EXP_APP_END = '/* ANTIGRAVITY_SUITE_EXPERIMENTS_END */';
@@ -104,7 +105,8 @@ function patchAppExperiments(unpackedDir) {
     patchAppConversationForking(unpackedDir);
     patchAppOpenIde(unpackedDir);
 
-    fs.writeFileSync(path.join(distDir, 'antigravity_experiments_patch.marker'), 'ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH_V1\n', 'utf8');
+    fs.writeFileSync(path.join(distDir, 'antigravity_experiments_patch.marker'), `ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH_V1|VER=${getPatchVersion('experiments')}\n`, 'utf8');
+    recordPatchApplied('app', distDir, 'experiments');
 }
 
 function unpatchAppExperiments(unpackedDir) {
@@ -114,6 +116,7 @@ function unpatchAppExperiments(unpackedDir) {
     stripAppExperimentsHooks(distDir);
     fs.rmSync(path.join(distDir, 'experiments'), { recursive: true, force: true });
     fs.rmSync(path.join(distDir, 'antigravity_experiments_patch.marker'), { force: true });
+    removePatchRecorded('app', distDir, 'experiments');
 }
 
 function resolveIdeAppDir(inputPath) {
@@ -181,7 +184,8 @@ function patchIdeExperiments(ideDir) {
     const rootIdeDir = path.resolve(ideAppDir, '..', '..');
     patchIdeConversationForking(rootIdeDir);
 
-    fs.writeFileSync(path.join(outDir, 'antigravity_ide_experiments_patch.marker'), 'ANTIGRAVITY_SUITE_IDE_EXPERIMENTS_PATCH_V1\n', 'utf8');
+    fs.writeFileSync(path.join(outDir, 'antigravity_ide_experiments_patch.marker'), `ANTIGRAVITY_SUITE_IDE_EXPERIMENTS_PATCH_V1|VER=${getPatchVersion('experiments')}\n`, 'utf8');
+    recordPatchApplied('ide', outDir, 'experiments');
 }
 
 function unpatchIdeExperiments(ideDir) {
@@ -219,6 +223,7 @@ function unpatchIdeExperiments(ideDir) {
     for (const f of ['experiments_ui_ide.js', 'suite_features_ui.js', 'antigravity-experiments-main.js', 'experiments_catalog.cjs', 'experiments_catalog.js', 'relaunch_helper.cjs', 'relaunch_helper.js', 'response_exporter.cjs', 'response_exporter.js', 'antigravity_ide_experiments_patch.marker']) {
         fs.rmSync(path.join(outDir, f), { force: true });
     }
+    removePatchRecorded('ide', outDir, 'experiments');
 }
 
 module.exports = {

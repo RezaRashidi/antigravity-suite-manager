@@ -7,8 +7,9 @@ from __future__ import annotations
 import os
 from typing import Any, Dict, List, Set
 
-from antigravity_suite.detect.constants import BLUE, BOLD, CYAN, GREEN, NC, RED, YELLOW
+from antigravity_suite.detect.constants import BLUE, BOLD, CYAN, GREEN, NC, REAL_HOME, RED, YELLOW
 from antigravity_suite.detect.inspectors import inspect_app_dir, inspect_ide_dir
+from antigravity_suite.detect.path_hygiene import evaluate_install_path
 from antigravity_suite.detect.scan_candidates import get_scan_candidates
 
 
@@ -45,9 +46,20 @@ def print_table(installs: List[Dict[str, Any]]) -> None:
         return
     print(f"{BOLD}{BLUE}Type                 Version     Writable    Executable                  Path{NC}")
     print(f"----------------------------------------------------------------------------------------")
+    non_std_warnings: List[str] = []
     for item in installs:
         t, v = item["type"], f"v{item['version']}" if item["version"] != "Unknown" else "Unknown"
         w = f"{GREEN}Yes{NC}" if item["writable"] else f"{RED}No (Root){NC}"
         exe_base = os.path.basename(item["executable"]) if item["executable"] else f"{RED}None{NC}"
-        print(f"{t:<20} {v:<11} {w:<20} {exe_base:<27} {item['path']}")
+        hyg = evaluate_install_path(t, item["path"], real_home=REAL_HOME)
+        warn_suffix = f" {YELLOW}[Non-Standard: {hyg['reason']}]{NC}" if hyg["is_non_standard"] else ""
+        if hyg["is_non_standard"]:
+            non_std_warnings.append(f"  • {t} ({item['path']}) -> {hyg['reason']}. Recommended: {hyg['suggested_path']}")
+        print(f"{t:<20} {v:<11} {w:<20} {exe_base:<27} {item['path']}{warn_suffix}")
+    if non_std_warnings:
+        print(f"----------------------------------------------------------------------------------------")
+        print(f"{YELLOW}[WARN] Non-standard extraction path(s) detected:{NC}")
+        for wl in non_std_warnings:
+            print(wl)
+        print(f"  Run {BOLD}manage-antigravity.sh relocate{NC} to move to a standard location and repair shortcuts.")
     print(f"{CYAN}========================================================================================{NC}")

@@ -262,7 +262,11 @@ function patchIdeMultiAccount(ideDir) {
     patchIdeAgyExtension(ideDir);
     patchIdeConversationForking(ideDir);
     const marker = path.join(outDir, 'antigravity_ide_selector_patch.marker');
-    try { fs.writeFileSync(marker, 'ANTIGRAVITY_SUITE_IDE_SELECTOR_PATCH_V1\n', 'utf8'); } catch (_) {}
+    try {
+        const { recordPatchApplied, getPatchVersion } = require('./patch_manifest');
+        fs.writeFileSync(marker, `ANTIGRAVITY_SUITE_IDE_SELECTOR_PATCH_V1|VER=${getPatchVersion('selector')}\n`, 'utf8');
+        recordPatchApplied('ide', outDir, 'selector');
+    } catch (_) {}
 }
 
 function unpatchIdeMultiAccount(ideDir) {
@@ -286,6 +290,7 @@ function unpatchIdeMultiAccount(ideDir) {
 
     const marker = path.join(outDir, 'antigravity_ide_selector_patch.marker');
     if (fs.existsSync(marker)) fs.unlinkSync(marker);
+    try { require('./patch_manifest').removePatchRecorded('ide', outDir, 'selector'); } catch (_) {}
 }
 
 module.exports = { patchIdeMultiAccount, unpatchIdeMultiAccount, patchIdeCloudCodeEndpoints, unpatchIdeCloudCodeEndpoints };

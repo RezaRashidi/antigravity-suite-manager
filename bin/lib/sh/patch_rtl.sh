@@ -15,8 +15,8 @@ patch_rtl_app() {
 
     local p_js; p_js="$(get_rtl_patch_js)" || { log_err "Internal rtl/patch_rtl.js not found."; return 1; }
 
-    if [ "$FORCE_INSTALL" != true ] && grep -qa "ANTIGRAVITY_SUITE_RTL_PATCH_V1" "$asar"; then
-        log_info "Internal RTL patch is already applied to Antigravity App. Skipping."
+    if [ "$FORCE_INSTALL" != true ] && is_target_patch_current "app" "${APP_INSTALL_DIR}" "rtl"; then
+        log_info "Internal RTL patch (latest version) is already applied to Antigravity App. Skipping."
         return 0
     fi
 
@@ -72,8 +72,8 @@ patch_rtl_ide() {
     local p_js; p_js="$(get_rtl_patch_js)" || { log_err "Internal rtl/patch_rtl.js not found."; return 1; }
     local marker="${IDE_INSTALL_DIR}/resources/app/out/antigravity_rtl_patch.marker"
 
-    if [ "$FORCE_INSTALL" != true ] && [ -f "$marker" ]; then
-        log_info "Internal RTL patch is already applied to Antigravity IDE. Skipping."
+    if [ "$FORCE_INSTALL" != true ] && is_target_patch_current "ide" "${IDE_INSTALL_DIR}" "rtl"; then
+        log_info "Internal RTL patch (latest version) is already applied to Antigravity IDE. Skipping."
         return 0
     fi
 

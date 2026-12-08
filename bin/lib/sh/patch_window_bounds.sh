@@ -35,8 +35,8 @@ _run_window_bounds_asar_op() {
         return 1
     fi
 
-    if [ "$mode" = "patch" ] && [ "$FORCE_INSTALL" != true ] && grep -qa "ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH_V1" "$asar"; then
-        log_info "Window Bounds patch already applied in app.asar (${APP_INSTALL_DIR})."
+    if [ "$mode" = "patch" ] && [ "$FORCE_INSTALL" != true ] && is_target_patch_current "app" "${APP_INSTALL_DIR}" "window_bounds"; then
+        log_info "Window Bounds patch (latest version) already applied in app.asar (${APP_INSTALL_DIR})."
         return 0
     fi
     fix_permissions "$APP_INSTALL_DIR"

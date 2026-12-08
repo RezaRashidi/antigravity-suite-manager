@@ -7,6 +7,7 @@ from __future__ import annotations
 import subprocess
 from typing import Any, Dict, List, Optional
 from antigravity_suite.detect.constants import BOLD, NC, RED
+from antigravity_suite.patch.manifest import format_patch_summary
 
 
 def run_target_patch(manage_sh: str, action_cmd: str, unified: Optional[List[Dict[str, Any]]], name: str, force: bool = True) -> None:
@@ -16,7 +17,8 @@ def run_target_patch(manage_sh: str, action_cmd: str, unified: Optional[List[Dic
         print(f"\n{BOLD}Target Instances for {name}:{NC}")
         print("  [A] All Detected Instances (IDE & App)")
         for idx, item in enumerate(unified, 1):
-            print(f"  [{idx}] {item['name']} ({item['type']}) at {item['engine_path']}")
+            p_sum = format_patch_summary(item.get("type", ""), item.get("engine_path", ""))
+            print(f"  [{idx}] {item['name']} ({item['type']}) at {item['engine_path']} -> {p_sum}")
         print("  [0] Cancel")
         t_choice = input(f"Select target [A, 1-{len(unified)}, Default: A]: ").strip()
         if t_choice in ["0"]:

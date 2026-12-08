@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import os
 from typing import Any, Dict, List
-from antigravity_suite.detect.constants import BLUE, BOLD, CYAN, GREEN, NC, YELLOW
+from antigravity_suite.detect.constants import BLUE, BOLD, CYAN, GREEN, NC, REAL_HOME, YELLOW
+from antigravity_suite.detect.path_hygiene import evaluate_install_path
+from antigravity_suite.patch.manifest import format_patch_summary
 
 
 def render_control_center_overview(unified: List[Dict[str, Any]]) -> None:
@@ -30,13 +32,17 @@ def render_control_center_overview(unified: List[Dict[str, Any]]) -> None:
         s_tag = f"{GREEN}{s_short}{NC}" if s_short == "Shared" else (f"{YELLOW}{s_short}{NC}" if s_short == "Isol" else f"{BLUE}{s_short}{NC}")
         a_tag = f"{GREEN}{a_short}{NC}" if a_short == "Shared" else (f"{YELLOW}{a_short}{NC}" if a_short.startswith("Isol") else f"{BLUE}{a_short}{NC}")
         bin_note = f"{YELLOW}[shared x{shared_cnt}]{NC}" if shared_cnt > 1 else ""
-        print(f"  [{idx}] {item['name']:<32} {v_str:<8} {item['engine_path']} {bin_note}")
+        hyg = evaluate_install_path(item.get("type", ""), item.get("engine_path", ""), real_home=REAL_HOME)
+        path_warn = f" {YELLOW}[Non-Standard Path -> Use RM]{NC}" if hyg["is_non_standard"] else ""
+        print(f"  [{idx}] {item['name']:<32} {v_str:<8} {item['engine_path']} {bin_note}{path_warn}")
         print(f"      Chats: {h_tag} | Skills: {s_tag} | Accounts: {a_tag} | Launcher: {lnch}")
+        print(f"      Patches: {format_patch_summary(item['type'], item['engine_path'])}")
     print("----------------------------------------------------------------------------------------")
     print(f"{BOLD}Select an installation or clone [1-{len(unified)}] to EDIT its settings.{NC}\n")
     print(f"{BOLD}{CYAN}[ INSTANCES & PROFILES ]{NC}")
     print("  [C] Create Clone Profile     [L] Launch Instance          [H] Migrate Chats (v2.5->v2.6)")
-    print("  [B] History Backups          [E] Export Archive           [I] Import Archive\n")
+    print("  [B] History Backups          [E] Export Archive           [I] Import Archive")
+    print("  [RM] Relocate Non-Standard Path & Repair Shortcuts\n")
     print(f"{BOLD}{CYAN}[ INSTALLATION & UPDATES ]{NC}")
     print("  [N] Install New Binary       [U] Smart Update All         [W] Step-by-Step Wizard")
     print("  [S] Run Setup Step (1-8)     [V] Version & Status Table   [P] Update Repository")
@@ -44,8 +50,8 @@ def render_control_center_overview(unified: List[Dict[str, Any]]) -> None:
     print(f"{BOLD}{CYAN}[ PATCHES & CUSTOMIZATION ]{NC}")
     print("  [T] Multi-Account Selector   [R] RTL Typography Patch     [CM] Custom Models UI Patch")
     print("  [EX] Flags, Fork, Cost & IDE [WB] X11 Window Bounds Fix   [SA] Subagents Swarm Patch")
-    print("  [G] Keyring Storage Mode     [O] Icons & Visual Theme     [AP] Apply All Patches")
-    print("  [X] Clean Data & Cache\n")
+    print("  [AU] Auto-Updater UI Patch   [G] Keyring Storage Mode     [O] Icons & Visual Theme")
+    print("  [AP] Apply All Patches       [X] Clean Data & Cache\n")
     print(f"{BOLD}{CYAN}[ ACCOUNTS & SYSTEM ]{NC}")
     print("  [A] Multi-Account Manager    [M] Live Request Traffic     [K] Speed Benchmark")
     print("  [TU] Token Usage & Cost      [D] Restart Services         [Q] Exit Setup")

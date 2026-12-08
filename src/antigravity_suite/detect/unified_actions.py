@@ -8,32 +8,39 @@ import os
 import subprocess
 from typing import Any, Dict, List, Tuple
 
-from antigravity_suite.detect.constants import GREEN, NC
-from antigravity_suite.detect.launchers import get_launcher_binary, update_launcher_binary
-from antigravity_suite.detect.paths_config import save_paths_config
+from antigravity_suite.detect.constants import GREEN, NC, RED, YELLOW
+from antigravity_suite.detect.path_hygiene import evaluate_install_path
+from antigravity_suite.detect.path_relocate import relocate_installation
 from antigravity_suite.detect.unified_patches import handle_unified_patches_and_reinstall
 
 
 def handle_unified_engine_relocate(eng_p: str, is_p_app: bool, is_p_ide: bool, curr_app: str, curr_ide: str, custom_paths: List[str], launcher_f: str, u_item: Dict[str, Any]) -> Tuple[str, str, str]:
     old_p = eng_p
-    new_p = input(f"\nEnter new installation directory path [current: {old_p}]: ").strip()
-    if new_p and new_p != old_p:
-        new_p = os.path.realpath(os.path.expanduser(new_p))
-        if not os.path.isdir(new_p): os.makedirs(new_p, exist_ok=True)
-        if input(f"Copy existing installation files from {old_p} to {new_p}? [Y/n]: ").strip().lower() not in ["n", "no"]:
-            subprocess.run(["cp", "-a", f"{old_p}/.", f"{new_p}/"], check=False)
-        if is_p_app: curr_app = new_p
-        if is_p_ide: curr_ide = new_p
+    hyg = evaluate_install_path(u_item.get("type", ""), old_p)
+    default_dest = hyg["suggested_path"]
+    if hyg["is_non_standard"]:
+        print(f"{YELLOW}[NOTICE] Non-standard location detected ({hyg['reason']}). Recommended: {default_dest}{NC}")
+    new_p = input(f"\nEnter new installation directory path [current: {old_p}, recommended: {default_dest}]: ").strip() or default_dest
+    if new_p and os.path.realpath(os.path.expanduser(new_p)) != os.path.realpath(os.path.expanduser(old_p)):
+        rm_ans = input(f"Remove old directory {old_p} after transfer? [Y/n]: ").strip().lower()
+        res = relocate_installation(
+            target_type=u_item.get("type", "Antigravity App"),
+            old_path=old_p,
+            new_path=new_p,
+            remove_old=rm_ans not in ["n", "no"],
+            make_primary=bool(is_p_app or is_p_ide),
+        )
+        if not res.get("ok"):
+            print(f"{RED}[ERROR] {res.get('error')}{NC}")
+            return eng_p, curr_app, curr_ide
+        new_real = res["new_path"]
+        if is_p_app: curr_app = new_real
+        if is_p_ide: curr_ide = new_real
         if old_p in custom_paths: custom_paths.remove(old_p)
-        if new_p not in custom_paths and new_p not in [curr_app, curr_ide]: custom_paths.append(new_p)
-        u_item["engine_path"] = new_p
-        eng_p = new_p
-        if launcher_f and os.path.isfile(launcher_f):
-            old_bin = get_launcher_binary(launcher_f)
-            if old_bin.startswith(old_p):
-                update_launcher_binary(launcher_f, old_bin.replace(old_p, new_p, 1))
-        save_paths_config(curr_app, curr_ide, custom_paths)
-        print(f"{GREEN}[SUCCESS] Engine directory relocated to: {new_p}{NC}")
+        if new_real not in custom_paths and new_real not in [curr_app, curr_ide]: custom_paths.append(new_real)
+        u_item["engine_path"] = new_real
+        eng_p = new_real
+        print(f"{GREEN}[SUCCESS] Engine directory relocated to: {new_real} (shortcuts & desktop files repaired){NC}")
     return eng_p, curr_app, curr_ide
 
 

@@ -33,6 +33,7 @@ from antigravity_suite.detect.control_center_actions import (
     handle_control_center_traffic,
     handle_control_center_uninstall,
     handle_control_center_update,
+    handle_control_center_updater_patch,
     handle_control_center_usage,
     handle_control_center_window_bounds_patch,
 )
@@ -43,6 +44,9 @@ def dispatch_control_center_choice(choice: str, manage_sh: str, installer_sh: st
     if up == "C": handle_control_center_clone(manage_sh)
     elif up == "L": handle_control_center_launch(unified)
     elif up == "H": handle_control_center_merge_history(manage_sh)
+    elif up in ["RM", "RELOCATE"]:
+        subprocess.run(["bash", manage_sh, "relocate"], check=False)
+        input("\nPress Enter to return to Control Center...")
     elif up == "B": handle_control_center_backups(local_bin)
     elif up in ["E", "I"]: handle_control_center_export_import(choice, local_bin)
     elif up == "N": handle_control_center_install(manage_sh)
@@ -56,6 +60,7 @@ def dispatch_control_center_choice(choice: str, manage_sh: str, installer_sh: st
     elif up == "T": handle_control_center_selector_patch(manage_sh, unified)
     elif up in ["EX", "EXP", "EXPERIMENTS", "FLAGS", "J", "Y", "FORK", "OPEN-IDE"]: handle_control_center_experiments_patch(manage_sh, unified)
     elif up in ["WB", "WINDOW", "WINDOW-BOUNDS", "PATCH-WINDOW"]: handle_control_center_window_bounds_patch(manage_sh, unified)
+    elif up in ["AU", "UPDATER", "AUTO-UPDATER"]: handle_control_center_updater_patch(manage_sh, unified)
     elif up == "R": handle_control_center_rtl_patch(manage_sh, unified)
     elif up in ["CM", "MODELS"]: handle_control_center_models_patch(manage_sh, unified)
     elif up in ["SA", "SUBAGENTS", "SUBAGENT", "SWARM"]: handle_control_center_subagents_patch(manage_sh)

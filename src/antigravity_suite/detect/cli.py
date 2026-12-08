@@ -11,8 +11,9 @@ import shlex
 
 from antigravity_suite.detect.clones_scan import scan_clones
 from antigravity_suite.detect.configure_paths import configure_paths_interactive
-from antigravity_suite.detect.constants import GREEN, NC, PATHS_CONF
+from antigravity_suite.detect.constants import GREEN, NC, PATHS_CONF, REAL_HOME, RED
 from antigravity_suite.detect.control_center import run_control_center
+from antigravity_suite.detect.path_relocate import relocate_installation, relocate_interactive
 from antigravity_suite.detect.paths_config import load_paths_config, save_paths_config
 from antigravity_suite.detect.scan import print_table, scan_installations
 
@@ -28,6 +29,11 @@ def main() -> None:
     parser.add_argument("--set-app-dir", type=str, help="Set custom Antigravity App installation directory")
     parser.add_argument("--set-ide-dir", type=str, help="Set custom Antigravity IDE installation directory")
     parser.add_argument("--set-defaults-if-missing", action="store_true", help="Create default paths.conf if not existing")
+    parser.add_argument("--relocate", action="store_true", help="Detect non-standard paths and relocate installation + repair shortcuts")
+    parser.add_argument("--relocate-type", type=str, default="", help="Optional target filter: app or ide")
+    parser.add_argument("--from-dir", type=str, default="", help="Source directory for direct relocation")
+    parser.add_argument("--to-dir", type=str, default="", help="Destination directory for direct relocation")
+    parser.add_argument("--remove-old", action="store_true", help="Remove old directory after copying files")
     args = parser.parse_args()
 
     installs = scan_installations()
@@ -50,6 +56,23 @@ def main() -> None:
             save_paths_config(app_p, ide_p, custom_paths)
     elif args.control_center:
         run_control_center()
+    elif args.relocate:
+        if args.from_dir and args.to_dir:
+            t_label = "Antigravity IDE" if "ide" in args.relocate_type.lower() else "Antigravity App"
+            res = relocate_installation(
+                target_type=t_label,
+                old_path=args.from_dir,
+                new_path=args.to_dir,
+                remove_old=args.remove_old,
+                make_primary=True,
+                real_home=REAL_HOME,
+            )
+            if not res.get("ok"):
+                print(f"{RED}[ERROR] {res.get('error')}{NC}")
+                raise SystemExit(1)
+            print(f"{GREEN}[SUCCESS] Relocated {t_label} to {res['new_path']}{NC}")
+        else:
+            raise SystemExit(relocate_interactive(installs, filter_type=args.relocate_type or None))
     elif args.clones:
         print(json.dumps(scan_clones(), indent=2))
     elif args.configure_paths:

@@ -31,6 +31,7 @@ dispatch_command() {
         wizard_step) run_installer_step "$START_STEP" ;;
         only_step) run_installer_only_step "$ONLY_STEP" ;;
         detect) auto_detect_installations; detect_installations ;;
+        relocate) handle_relocate_command ;;
         install) dispatch_install ;;
         keyring) dispatch_keyring ;;
         paths) handle_paths_command ;;
@@ -79,6 +80,8 @@ dispatch_command() {
         unpatch-models) dispatch_unpatch_models "${CMD_ARGS[@]}" ;;
         subagents|patch-subagents|sa) dispatch_subagents "${CMD_ARGS[@]}" ;;
         unpatch-subagents) dispatch_unpatch_subagents "${CMD_ARGS[@]}" ;;
+        patch-updater) FORCE_INSTALL=true dispatch_patch_updater "${CMD_ARGS[@]}" ;;
+        unpatch-updater) dispatch_unpatch_updater "${CMD_ARGS[@]}" ;;
         patch-all|apply-all|patch-everything) FORCE_INSTALL=true dispatch_patch_all "${CMD_ARGS[@]}" ;;
         unpatch|restore|revert-patch|unpatch-all) auto_detect_installations; unpatch_antigravity ;;
         traffic|trace|monitor) dispatch_traffic ;;

@@ -16,8 +16,8 @@ patch_selector_app() {
         return 1
     fi
 
-    if [ "$FORCE_INSTALL" != true ] && grep -qa "ANTIGRAVITY_SUITE_SELECTOR_PATCH_V1" "$asar"; then
-        log_info "Account selector already applied to app.asar (${APP_INSTALL_DIR})."
+    if [ "$FORCE_INSTALL" != true ] && is_target_patch_current "app" "${APP_INSTALL_DIR}" "selector"; then
+        log_info "Account selector (latest version) already applied to app.asar (${APP_INSTALL_DIR})."
         return 0
     fi
     log_info "Applying account selector to Antigravity App at ${APP_INSTALL_DIR}..."

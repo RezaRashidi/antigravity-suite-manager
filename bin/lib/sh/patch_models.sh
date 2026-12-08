@@ -43,6 +43,7 @@ patch_models_app() {
     fi
     reapply_post_model_patches "$had_rtl" "$had_sel" "$had_exp" false "$had_win_bounds" "$had_exp"
     if grep -qa "antigravity-model-patch" "$asar" 2>/dev/null; then
+        record_target_patch_manifest "app" "${APP_INSTALL_DIR}" "models" 2>/dev/null || true
         log_success "Custom Models UI injected into Antigravity Settings successfully!"
     else
         log_err "Verification failed: antigravity-model-patch marker missing."
@@ -88,6 +89,7 @@ unpatch_models_app() {
         fi
     fi
     reapply_post_model_patches "$had_rtl" "$had_sel" "$had_fork" "$had_open_ide" "$had_win_bounds"
+    remove_target_patch_manifest "app" "${APP_INSTALL_DIR}" "models" 2>/dev/null || true
     log_success "In-app Custom Models patch reverted successfully."
 }
 

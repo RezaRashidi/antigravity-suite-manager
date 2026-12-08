@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { recordPatchApplied, removePatchRecorded, getPatchVersion } = require('../patch_manifest');
 
 const RTL_START = '/* ANTIGRAVITY_SUITE_RTL_START */';
 const RTL_END = '/* ANTIGRAVITY_SUITE_RTL_END */';
@@ -70,7 +71,8 @@ function patchApp(unpackedDir) {
 
     code = code.replace(anchorRe, `${hookSnippet}\n$1`);
     fs.writeFileSync(utilsPath, code, 'utf8');
-    fs.writeFileSync(path.join(distDir, 'antigravity_rtl_patch.marker'), 'ANTIGRAVITY_SUITE_RTL_PATCH_V1\n', 'utf8');
+    fs.writeFileSync(path.join(distDir, 'antigravity_rtl_patch.marker'), `ANTIGRAVITY_SUITE_RTL_PATCH_V1|VER=${getPatchVersion('rtl')}\n`, 'utf8');
+    recordPatchApplied('app', distDir, 'rtl');
 }
 
 function unpatchApp(unpackedDir) {
@@ -83,6 +85,7 @@ function unpatchApp(unpackedDir) {
     fs.rmSync(path.join(distDir, 'rtl'), { recursive: true, force: true });
     fs.rmSync(path.join(distDir, 'Vazirmatn-Variable.woff2'), { force: true });
     fs.rmSync(path.join(distDir, 'antigravity_rtl_patch.marker'), { force: true });
+    removePatchRecorded('app', distDir, 'rtl');
 }
 
 function resolveIdeAppDir(inputPath) {
@@ -155,7 +158,8 @@ function patchIde(targetPath) {
         }
     }
 
-    fs.writeFileSync(path.join(p.outDir, 'antigravity_rtl_patch.marker'), 'ANTIGRAVITY_SUITE_RTL_PATCH_V1\n', 'utf8');
+    fs.writeFileSync(path.join(p.outDir, 'antigravity_rtl_patch.marker'), `ANTIGRAVITY_SUITE_RTL_PATCH_V1|VER=${getPatchVersion('rtl')}\n`, 'utf8');
+    recordPatchApplied('ide', p.outDir, 'rtl');
 }
 
 function unpatchIde(targetPath) {
@@ -189,6 +193,7 @@ function unpatchIde(targetPath) {
     ]) {
         fs.rmSync(f, { force: true });
     }
+    removePatchRecorded('ide', p.outDir, 'rtl');
 }
 
 if (require.main === module) {

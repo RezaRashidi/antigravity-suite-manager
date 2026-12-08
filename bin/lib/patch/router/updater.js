@@ -1,0 +1,411 @@
+'use strict';
+
+/**
+ * In-App / In-IDE Auto-Updater Backend Engine.
+ * Discovers latest official Antigravity releases & suite patch updates,
+ * verifies cache/downloads, and spawns detached non-blocking updater worker.
+ */
+
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const os = require('os');
+const path = require('path');
+const { spawn } = require('child_process');
+const { getProxyAgent } = require('./proxy_agent.js');
+
+const APP_RELEASES_URL = 'https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases';
+const IDE_DOWNLOAD_URL = 'https://antigravity.google/download';
+const CACHE_TTL_MS = 30 * 60 * 1000;
+
+let _discoveryCache = {
+    app: { at: 0, data: null },
+    ide: { at: 0, data: null },
+};
+
+function getRealHome() {
+    return process.env.REAL_HOME || os.homedir();
+}
+
+function getSuiteDir() {
+    const rh = getRealHome();
+    const cands = [
+        process.env.ANTIGRAVITY_SUITE_DIR,
+        path.join(rh, '.antigravity-suite-manager'),
+        path.join(rh, 'PhpstormProjects', 'antigravity-suite-manager'),
+        path.resolve(__dirname, '..', '..', '..', '..'),
+    ].filter(Boolean);
+    for (const c of cands) {
+        if (fs.existsSync(path.join(c, 'bin', 'manage-antigravity.sh'))) return c;
+    }
+    return path.join(rh, '.antigravity-suite-manager');
+}
+
+function parsePathsConf(realHome = getRealHome()) {
+    const conf = path.join(realHome, '.config', 'antigravity', 'paths.conf');
+    const out = { appDir: '', ideDir: '' };
+    try {
+        if (!fs.existsSync(conf)) return out;
+        for (const raw of fs.readFileSync(conf, 'utf8').split(/\r?\n/)) {
+            const line = raw.trim();
+            if (!line || line.startsWith('#') || !line.includes('=')) continue;
+            const idx = line.indexOf('=');
+            const k = line.slice(0, idx).trim();
+            const v = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
+            if (k === 'APP_INSTALL_DIR' && v) out.appDir = v;
+            if (k === 'IDE_INSTALL_DIR' && v) out.ideDir = v;
+        }
+    } catch (_) {}
+    return out;
+}
+
+function resolveInstallDir(target, overrideDir = '') {
+    if (overrideDir && fs.existsSync(overrideDir)) return overrideDir;
+    const rh = getRealHome();
+    const conf = parsePathsConf(rh);
+    if (target === 'ide') {
+        const cands = [
+            process.env.ANTIGRAVITY_IDE_DIR,
+            conf.ideDir,
+            '/opt/antigravity-ide',
+            '/usr/share/antigravity',
+            '/opt/antigravity',
+            path.join(rh, '.local', 'share', 'antigravity-ide'),
+        ].filter(Boolean);
+        for (const c of cands) {
+            if (fs.existsSync(path.join(c, 'resources', 'app', 'product.json'))) return c;
+        }
+        return conf.ideDir || '/opt/antigravity-ide';
+    }
+    const cands = [
+        process.env.ANTIGRAVITY_APP_DIR,
+        conf.appDir,
+        '/opt/Antigravity-x64',
+        '/opt/antigravity2',
+        '/opt/antigravity',
+        path.join(rh, '.local', 'share', 'antigravity'),
+    ].filter(Boolean);
+    for (const c of cands) {
+        if (fs.existsSync(path.join(c, 'resources', 'app.asar'))) return c;
+    }
+    return conf.appDir || '/opt/Antigravity-x64';
+}
+
+function readAsarPackageVersion(asarPath) {
+    if (!asarPath || !fs.existsSync(asarPath)) return null;
+    try {
+        const fd = fs.openSync(asarPath, 'r');
+        try {
+            const prefix = Buffer.alloc(16);
+            if (fs.readSync(fd, prefix, 0, 16, 0) !== 16) return null;
+            const headerSize = prefix.readUInt32LE(4);
+            const jsonLen = prefix.readUInt32LE(12);
+            if (jsonLen <= 0 || jsonLen > 32 * 1024 * 1024) return null;
+            const hdrBuf = Buffer.alloc(jsonLen);
+            if (fs.readSync(fd, hdrBuf, 0, jsonLen, 16) !== jsonLen) return null;
+            const hdr = JSON.parse(hdrBuf.toString('utf8'));
+            const entry = hdr?.files?.['package.json'];
+            if (!entry || entry.offset === undefined || entry.size === undefined) return null;
+            const buf = Buffer.alloc(Number(entry.size));
+            fs.readSync(fd, buf, 0, buf.length, 8 + headerSize + Number(entry.offset));
+            const raw = buf.toString('utf8');
+            try {
+                const pkg = JSON.parse(raw);
+                if (pkg?.version) return String(pkg.version);
+            } catch (_) {
+                const m = raw.match(/"version"\s*:\s*"([^"]+)"/);
+                if (m) return m[1];
+            }
+        } finally {
+            fs.closeSync(fd);
+        }
+    } catch (_) {}
+    return null;
+}
+
+function readInstalledVersion(target, installDir) {
+    if (!installDir || !fs.existsSync(installDir)) return null;
+    if (target === 'ide') {
+        try {
+            const prodPath = path.join(installDir, 'resources', 'app', 'product.json');
+            if (fs.existsSync(prodPath)) {
+                const prod = JSON.parse(fs.readFileSync(prodPath, 'utf8'));
+                if (prod.ideVersion || prod.version) return String(prod.ideVersion || prod.version);
+            }
+            const pkgPath = path.join(installDir, 'resources', 'app', 'package.json');
+            if (fs.existsSync(pkgPath)) {
+                const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+                if (pkg.version) return String(pkg.version);
+            }
+        } catch (_) {}
+        return null;
+    }
+    return readAsarPackageVersion(path.join(installDir, 'resources', 'app.asar'));
+}
+
+function compareVersions(a, b) {
+    const clean = (v) => String(v || '').split('-')[0].split('.').map((n) => parseInt(n, 10) || 0);
+    const pa = clean(a);
+    const pb = clean(b);
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i++) {
+        const av = pa[i] || 0;
+        const bv = pb[i] || 0;
+        if (av > bv) return 1;
+        if (av < bv) return -1;
+    }
+    return 0;
+}
+
+function defaultFetchText(urlStr) {
+    return new Promise((resolve, reject) => {
+        const u = new URL(urlStr);
+        const mod = u.protocol === 'https:' ? https : http;
+        let agent;
+        try { agent = getProxyAgent(urlStr); } catch (_) {}
+        const req = mod.request(urlStr, {
+            method: 'GET',
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+            agent,
+            timeout: 8000,
+        }, (res) => {
+            if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                res.resume();
+                defaultFetchText(new URL(res.headers.location, urlStr).toString()).then(resolve, reject);
+                return;
+            }
+            const chunks = [];
+            res.on('data', (c) => chunks.push(c));
+            res.on('end', () => {
+                if (res.statusCode < 200 || res.statusCode >= 300) {
+                    reject(new Error(`HTTP ${res.statusCode}`));
+                    return;
+                }
+                resolve(Buffer.concat(chunks).toString('utf8'));
+            });
+        });
+        req.on('timeout', () => { try { req.destroy(new Error('timeout')); } catch (_) {} });
+        req.on('error', reject);
+        req.end();
+    });
+}
+
+async function discoverLatestRelease(target, options = {}) {
+    const t = target === 'ide' ? 'ide' : 'app';
+    const now = Date.now();
+    if (!options.force && _discoveryCache[t].data && (now - _discoveryCache[t].at) < CACHE_TTL_MS) {
+        return _discoveryCache[t].data;
+    }
+    const fetchText = options.fetchTextFn || ((process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT)
+        ? async () => ''
+        : defaultFetchText);
+
+    let out = { version: null, url: null, error: null };
+    try {
+        if (t === 'app') {
+            const raw = await fetchText(APP_RELEASES_URL);
+            if (raw) {
+                const data = JSON.parse(raw);
+                if (Array.isArray(data) && data.length > 0 && data[0].version) {
+                    const ver = String(data[0].version);
+                    const eid = String(data[0].execution_id || '');
+                    const dl = eid
+                        ? `https://storage.googleapis.com/antigravity-public/antigravity-hub/${ver}-${eid}/linux-x64/Antigravity.tar.gz`
+                        : '';
+                    out = { version: ver, url: dl, error: null };
+                }
+            }
+        } else {
+            const html = await fetchText(IDE_DOWNLOAD_URL);
+            if (html) {
+                const m = html.match(/(https:\/\/edgedl\.me\.gvt1\.com\/edgedl\/release2\/[^"'\s]+\/stable\/([0-9]+\.[0-9]+\.[0-9]+[^/]*)\/linux-x64\/Antigravity%20IDE\.tar\.gz)/);
+                if (m) {
+                    out = { version: m[2].split('-')[0], url: m[1], error: null };
+                }
+            }
+        }
+    } catch (err) {
+        out = { version: null, url: null, error: err && err.message ? err.message : 'Discovery failed' };
+    }
+    if (out.version) {
+        _discoveryCache[t] = { at: now, data: out };
+    }
+    return out;
+}
+
+function loadRegistryAndPatches(target, installDir) {
+    const suiteDir = getSuiteDir();
+    const regCands = [
+        path.join(__dirname, '..', 'patch_versions.json'),
+        path.join(suiteDir, 'bin', 'lib', 'patch', 'patch_versions.json'),
+    ];
+    let reg = {};
+    for (const rc of regCands) {
+        try {
+            if (fs.existsSync(rc)) {
+                reg = JSON.parse(fs.readFileSync(rc, 'utf8')).patches || {};
+                break;
+            }
+        } catch (_) {}
+    }
+
+    let manifestPatches = {};
+    if (target === 'ide') {
+        const mp = path.join(installDir || '', 'resources', 'app', 'out', 'suite_patches.json');
+        try {
+            if (fs.existsSync(mp)) manifestPatches = JSON.parse(fs.readFileSync(mp, 'utf8')).patches || {};
+        } catch (_) {}
+    } else {
+        const asar = path.join(installDir || '', 'resources', 'app.asar');
+        try {
+            const fd = fs.openSync(asar, 'r');
+            try {
+                const pfx = Buffer.alloc(16);
+                if (fs.readSync(fd, pfx, 0, 16, 0) === 16) {
+                    const hs = pfx.readUInt32LE(4);
+                    const jl = pfx.readUInt32LE(12);
+                    const hb = Buffer.alloc(jl);
+                    fs.readSync(fd, hb, 0, jl, 16);
+                    const node = JSON.parse(hb.toString('utf8'))?.files?.dist?.files?.['suite_patches.json'];
+                    if (node && node.offset !== undefined && node.size !== undefined) {
+                        const buf = Buffer.alloc(Number(node.size));
+                        fs.readSync(fd, buf, 0, buf.length, 8 + hs + Number(node.offset));
+                        manifestPatches = JSON.parse(buf.toString('utf8')).patches || {};
+                    }
+                }
+            } finally {
+                fs.closeSync(fd);
+            }
+        } catch (_) {}
+        try {
+            const extMp = path.join(installDir || '', 'resources', 'suite_patches.json');
+            if (fs.existsSync(extMp)) {
+                const ext = JSON.parse(fs.readFileSync(extMp, 'utf8')).patches || {};
+                manifestPatches = { ...ext, ...manifestPatches };
+            }
+        } catch (_) {}
+    }
+
+    const outdatedPatches = [];
+    for (const [id, info] of Object.entries(reg)) {
+        if (!Array.isArray(info.targets) || !info.targets.includes(target)) continue;
+        const rec = manifestPatches[id];
+        if (rec && rec.version && rec.version !== info.version) {
+            outdatedPatches.push({
+                id,
+                label: info.label || id,
+                installedVersion: rec.version,
+                latestVersion: info.version,
+            });
+        }
+    }
+    return { registry: reg, manifestPatches, outdatedPatches };
+}
+
+function getStatusFilePath(target) {
+    const rh = getRealHome();
+    const cacheDir = process.env.ANTIGRAVITY_CACHE_DIR || path.join(rh, '.cache', 'antigravity-suite');
+    return path.join(cacheDir, `updater_status_${target === 'ide' ? 'ide' : 'app'}.json`);
+}
+
+function readUpdaterStatus(target = 'app') {
+    const fp = getStatusFilePath(target);
+    const def = { updating: false, stage: 'idle', message: '', progress: 0, error: '', updatedAt: null };
+    try {
+        if (!fs.existsSync(fp)) return def;
+        const data = JSON.parse(fs.readFileSync(fp, 'utf8'));
+        return { ...def, ...data };
+    } catch (_) {
+        return def;
+    }
+}
+
+async function checkForUpdates(options = {}) {
+    const target = options.target === 'ide' ? 'ide' : 'app';
+    const installDir = resolveInstallDir(target, options.installDir);
+    const currentVersion = readInstalledVersion(target, installDir);
+    const release = await discoverLatestRelease(target, options);
+    const latestVersion = release.version || currentVersion;
+    const updateAvailable = Boolean(currentVersion && release.version && compareVersions(release.version, currentVersion) > 0);
+    const { outdatedPatches } = loadRegistryAndPatches(target, installDir);
+    const status = readUpdaterStatus(target);
+    return {
+        ok: true,
+        target,
+        installDir,
+        currentVersion: currentVersion || 'Unknown',
+        latestVersion: latestVersion || 'Unknown',
+        downloadUrl: release.url || '',
+        updateAvailable,
+        patchUpdateAvailable: outdatedPatches.length > 0,
+        outdatedPatches,
+        discoveryError: release.error || null,
+        status,
+    };
+}
+
+function triggerDetachedUpdate(options = {}) {
+    const target = options.target === 'ide' ? 'ide' : 'app';
+    const mode = options.mode === 'patches' ? 'patches' : 'full';
+    const curStatus = readUpdaterStatus(target);
+    if (curStatus.updating && curStatus.updatedAt && (Date.now() - Date.parse(curStatus.updatedAt)) < 15 * 60 * 1000) {
+        return { ok: false, error: 'Update already in progress', status: curStatus };
+    }
+    const installDir = resolveInstallDir(target, options.installDir);
+    const suiteDir = getSuiteDir();
+    const scriptCands = [
+        path.join(suiteDir, 'bin', 'run_detached_update.sh'),
+        path.join(getRealHome(), '.local', 'bin', 'run_detached_update.sh'),
+    ];
+    const workerScript = scriptCands.find((p) => fs.existsSync(p));
+    if (!workerScript) {
+        return { ok: false, error: 'Detached updater script not found' };
+    }
+
+    const statusFile = getStatusFilePath(target);
+    try {
+        fs.mkdirSync(path.dirname(statusFile), { recursive: true });
+        fs.writeFileSync(statusFile, JSON.stringify({
+            updating: true,
+            stage: 'starting',
+            message: `Starting ${mode === 'patches' ? 'patch update' : 'update'} for ${target.toUpperCase()}...`,
+            progress: 5,
+            error: '',
+            updatedAt: new Date().toISOString(),
+        }, null, 2), 'utf8');
+    } catch (_) {}
+
+    const runSpawn = options.spawnFn || spawn;
+    if ((process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) && typeof options.spawnFn !== 'function') {
+        return { ok: true, target, mode, installDir, workerScript, dryTest: true };
+    }
+    const env = {
+        ...process.env,
+        REAL_HOME: getRealHome(),
+        ANTIGRAVITY_SUITE_DIR: suiteDir,
+        ANTIGRAVITY_CACHE_DIR: path.dirname(statusFile),
+        [target === 'ide' ? 'ANTIGRAVITY_IDE_DIR' : 'ANTIGRAVITY_APP_DIR']: installDir,
+    };
+    const child = runSpawn('bash', [workerScript, target, mode, installDir], {
+        detached: true,
+        stdio: 'ignore',
+        env,
+    });
+    child?.unref?.();
+    return { ok: true, target, mode, installDir, status: readUpdaterStatus(target) };
+}
+
+function clearUpdaterCacheForTest() {
+    _discoveryCache = { app: { at: 0, data: null }, ide: { at: 0, data: null } };
+}
+
+module.exports = {
+    compareVersions,
+    resolveInstallDir,
+    readInstalledVersion,
+    discoverLatestRelease,
+    checkForUpdates,
+    readUpdaterStatus,
+    triggerDetachedUpdate,
+    clearUpdaterCacheForTest,
+};

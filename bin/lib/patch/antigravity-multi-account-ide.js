@@ -315,7 +315,7 @@ function getInjectionScripts() {
             setPrimary: (e) => fetch(__rb + '/api/multi-account/set-primary', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
             reorder: (o) => fetch(__rb + '/api/multi-account/reorder', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order:o})}).then(r => r.json()),
             removeAccount: (e) => fetch(__rb + '/api/multi-account/remove', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
-            startLogin: (opts) => fetch(__rb + '/api/multi-account/login', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({remote:Boolean(opts&&opts.remote)})}).then(r => r.json())
+            startLogin: (opts) => fetch(__rb + '/api/multi-account/login', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({remote:Boolean(opts&&opts.remote),copyUrl:Boolean(opts&&opts.copyUrl)})}).then(r => r.json())
         };
     };`;
     const scripts = [];

@@ -27,6 +27,7 @@ parse_cli_args() {
             set-accounts|toggle-accounts) COMMAND="set-accounts"; shift; CMD_ARGS=("$@"); break ;;
             remove-instance|remove) COMMAND="remove-instance"; shift; CMD_ARGS=("$@"); break ;;
             detect|scan|find) COMMAND="detect"; shift ;;
+            relocate|relocate-path|move-install) COMMAND="relocate"; shift; CMD_ARGS=("$@"); break ;;
             install) COMMAND="install"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
             install-all) COMMAND="install"; SUB_COMMAND="all"; shift ;;
             install-app) COMMAND="install"; SUB_COMMAND="app"; shift ;;
@@ -50,6 +51,8 @@ parse_cli_args() {
             unpatch-models) COMMAND="unpatch-models"; shift; CMD_ARGS=("$@"); break ;;
             subagents|patch-subagents|sa) COMMAND="subagents"; shift; CMD_ARGS=("$@"); break ;;
             unpatch-subagents) COMMAND="unpatch-subagents"; shift; CMD_ARGS=("$@"); break ;;
+            patch-updater|updater|auto-updater|patch-auto-updater) COMMAND="patch-updater"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            unpatch-updater|unpatch-auto-updater) COMMAND="unpatch-updater"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             patch-all|apply-all|patch-everything) COMMAND="patch-all"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             clean-data|delete-data|purge-data) COMMAND="clean-data"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             uninstall) COMMAND="uninstall"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;

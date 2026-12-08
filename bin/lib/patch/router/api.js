@@ -33,7 +33,7 @@ function applyCorsHeaders(req, res) {
 
 function handleApiRequest(req, res, bodyStr) {
     const url = req.url || '';
-    if (!url.startsWith('/api/multi-account') && !url.startsWith('/api/experiments') && !url.startsWith('/api/usage') && !url.startsWith('/api/share') && url !== '/ui_bundle.js') return false;
+    if (!url.startsWith('/api/multi-account') && !url.startsWith('/api/experiments') && !url.startsWith('/api/usage') && !url.startsWith('/api/share') && !url.startsWith('/api/updater') && url !== '/ui_bundle.js') return false;
     if (isOriginRequestBlocked(req)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Forbidden origin' }));
@@ -41,6 +41,52 @@ function handleApiRequest(req, res, bodyStr) {
     }
     applyCorsHeaders(req, res);
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }
+
+    if (url.startsWith('/api/updater')) {
+        try {
+            const ra = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+            const isLoop = !ra || ra === '127.0.0.1' || ra === '::1';
+            if (!isLoop || req.headers?.['x-agy-remote-client'] === '1') {
+                res.writeHead(403, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: 'Loopback access required' }));
+                return true;
+            }
+            const updater = require('./updater.js');
+            const u = new URL(url, 'http://127.0.0.1');
+            const qTarget = u.searchParams.get('target') === 'ide' ? 'ide' : 'app';
+            if (u.pathname === '/api/updater/check' && req.method === 'GET') {
+                const force = u.searchParams.get('force') === '1' || u.searchParams.get('force') === 'true';
+                updater.checkForUpdates({ target: qTarget, force }).then((out) => {
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify(out));
+                }).catch((err) => {
+                    res.writeHead(500, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'check failed' }));
+                });
+                return true;
+            }
+            if (u.pathname === '/api/updater/status' && req.method === 'GET') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(updater.readUpdaterStatus(qTarget)));
+                return true;
+            }
+            if (u.pathname === '/api/updater/apply' && req.method === 'POST') {
+                const payload = bodyStr ? JSON.parse(bodyStr) : {};
+                const out = updater.triggerDetachedUpdate({
+                    target: payload?.target === 'ide' ? 'ide' : 'app',
+                    mode: payload?.mode === 'patches' ? 'patches' : 'full',
+                    installDir: payload?.installDir || '',
+                });
+                res.writeHead(out.ok ? 200 : 409, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+                return true;
+            }
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'updater api error' }));
+            return true;
+        }
+    }
 
     if (url.startsWith('/api/share')) {
         try {
@@ -546,14 +592,19 @@ function handleApiRequest(req, res, bodyStr) {
         let payload = {};
         try { payload = bodyStr ? JSON.parse(bodyStr) : {}; } catch (_) {}
         const wantsRemote = payload?.remote === true || (payload?.remote !== false && req.headers?.['x-agy-remote-client'] === '1');
-        if (wantsRemote) {
+        const wantsUrl = wantsRemote || payload?.copyUrl === true || payload?.returnUrl === true;
+        if (wantsUrl) {
             const oauth = require('./oauth.js');
-            oauth.startRemoteOAuthSession().then((out) => {
+            oauth.startRemoteOAuthSession({
+                remote: wantsRemote,
+                openBrowser: !wantsRemote,
+                copyToClipboard: true,
+            }).then((out) => {
                 res.writeHead(out.ok ? 200 : 500, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(out));
             }).catch((err) => {
                 res.writeHead(500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'remote login init failed' }));
+                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'login init failed' }));
             });
             return true;
         }

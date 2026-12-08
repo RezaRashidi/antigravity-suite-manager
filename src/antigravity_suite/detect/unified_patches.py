@@ -46,6 +46,9 @@ def handle_unified_patches_and_reinstall(choice: str, u_item: Dict[str, Any], en
     elif up in ["SA", "SUBAGENTS", "SUBAGENT", "SWARM"]:
         print(f"\n{CYAN}Configuring Subagent Dynamic Multi-Account & Swarm for {eng_p}...{NC}")
         subprocess.run(["bash", manage_sh, "subagents"], check=False)
+    elif up in ["AU", "UPDATER", "AUTO-UPDATER"]:
+        print(f"\n{CYAN}Applying Auto-Updater patch to {u_item['type']} at {eng_p}...{NC}")
+        subprocess.run(["bash", manage_sh, "patch-updater", c_type, flag, eng_p, "--force"], check=False)
     elif up in ["AP", "ALL", "PATCH-ALL"]:
         print(f"\n{CYAN}Applying all available patches to {u_item['type']} at {eng_p}...{NC}")
         subprocess.run(["bash", manage_sh, "patch-all", c_type, flag, eng_p, "--force"], check=False)

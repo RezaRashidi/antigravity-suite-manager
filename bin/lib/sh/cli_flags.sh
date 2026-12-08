@@ -48,6 +48,7 @@ parse_config_flag() {
         --force|-f) FORCE_INSTALL=true; return 1 ;;
         --no-cache) USE_CACHE=false; return 1 ;;
         --skip-rtl) SKIP_RTL=true; return 1 ;;
+        --no-auto-update) ANTIGRAVITY_NO_AUTO_UPDATE=1; return 1 ;;
         *) return 0 ;;
     esac
 }

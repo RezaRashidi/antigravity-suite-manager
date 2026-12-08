@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const MARKER = 'antigravity_window_bounds_patch.marker';
+const { recordPatchApplied, removePatchRecorded, getPatchVersion } = require('./patch_manifest');
 const PATCH_ID = 'ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH_V1';
 const PATCH_START = '/* WINDOW_BOUNDS_PATCH_START */';
 const PATCH_END = '/* WINDOW_BOUNDS_PATCH_END */';
@@ -114,7 +115,8 @@ function patchAppWindowBounds(targetDir) {
     }
 
     fs.writeFileSync(utilsPath, code, 'utf8');
-    fs.writeFileSync(path.join(dist, MARKER), `${PATCH_ID}\n`, 'utf8');
+    fs.writeFileSync(path.join(dist, MARKER), `${PATCH_ID}|VER=${getPatchVersion('window_bounds')}\n`, 'utf8');
+    recordPatchApplied('app', dist, 'window_bounds');
     return true;
 }
 
@@ -130,6 +132,7 @@ function unpatchAppWindowBounds(targetDir) {
     }
     const markerPath = path.join(dist, MARKER);
     if (fs.existsSync(markerPath)) fs.unlinkSync(markerPath);
+    removePatchRecorded('app', dist, 'window_bounds');
     return true;
 }
 

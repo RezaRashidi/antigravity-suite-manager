@@ -30,6 +30,7 @@ detect_active_app_patches() {
     HAD_APP_WINDOW_BOUNDS=false
     HAD_APP_MODELS=false
     HAD_APP_EXPERIMENTS=false
+    HAD_APP_AUTO_UPDATER=false
 
     [ ! -f "$asar" ] && return 0
 
@@ -48,6 +49,9 @@ detect_active_app_patches() {
     if grep -qa "antigravity-model-patch" "$asar" 2>/dev/null; then
         HAD_APP_MODELS=true
     fi
+    if grep -qa "ANTIGRAVITY_SUITE_AUTO_UPDATER_PATCH_V1" "$asar" 2>/dev/null; then
+        HAD_APP_AUTO_UPDATER=true
+    fi
 }
 
 detect_active_ide_patches() {
@@ -60,6 +64,7 @@ detect_active_ide_patches() {
     HAD_IDE_SELECTOR=false
     HAD_IDE_RTL=false
     HAD_IDE_EXPERIMENTS=false
+    HAD_IDE_AUTO_UPDATER=false
 
     [ ! -d "$IDE_INSTALL_DIR" ] && return 0
 
@@ -73,5 +78,8 @@ detect_active_ide_patches() {
     fi
     if [ -f "$exp_marker" ] || [ -f "$fork_marker" ] || ([ -f "$main_js" ] && grep -qa "antigravity-experiments-main.js" "$main_js" 2>/dev/null) || ([ -f "$wb_js" ] && grep -qa "conversationForking:{enabled:!0" "$wb_js" 2>/dev/null); then
         HAD_IDE_EXPERIMENTS=true
+    fi
+    if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_auto_updater_patch.marker" ] || ([ -f "$main_js" ] && grep -qa "antigravity-auto-updater-main.js" "$main_js" 2>/dev/null); then
+        HAD_IDE_AUTO_UPDATER=true
     fi
 }

@@ -23,8 +23,8 @@ patch_experiments_app() {
         return 1
     fi
 
-    if [ "$FORCE_INSTALL" != true ] && grep -qa "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH_V1" "$asar"; then
-        log_info "Unified Experiments/Fork/Open-IDE patch already applied to app.asar (${APP_INSTALL_DIR})."
+    if [ "$FORCE_INSTALL" != true ] && is_target_patch_current "app" "${APP_INSTALL_DIR}" "experiments"; then
+        log_info "Unified Experiments/Fork/Open-IDE patch (latest version) already applied to app.asar (${APP_INSTALL_DIR})."
         return 0
     fi
     log_info "Applying Unified Experiments, Forking, Cost & Open-IDE patch to App at ${APP_INSTALL_DIR}..."

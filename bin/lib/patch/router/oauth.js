@@ -5,6 +5,7 @@ const http = require('http');
 const https = require('https');
 const os = require('os');
 const path = require('path');
+const { spawn, spawnSync } = require('child_process');
 const { ACCOUNTS_DIR, requireParentCompat } = require('./bindings.js');
 const { getProxyAgent } = require('./proxy_agent.js');
 
@@ -587,8 +588,59 @@ async function finishRemoteOAuthExchange(sess, parsedInput, options = {}) {
     }
 }
 
+function copyTextToSystemClipboard(text, options = {}) {
+    if (!text) return false;
+    if (options.disableClipboard) return false;
+    const isTestEnv = (process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT)) && typeof options.spawnSyncFn !== 'function';
+    if (isTestEnv) return false;
+    const runSync = options.spawnSyncFn || spawnSync;
+    const candidates = process.platform === 'darwin'
+        ? [['pbcopy', []]]
+        : process.platform === 'win32'
+            ? [['clip', []]]
+            : [
+                ['wl-copy', []],
+                ['xclip', ['-selection', 'clipboard']],
+                ['xsel', ['--clipboard', '--input']],
+            ];
+    for (const [cmd, args] of candidates) {
+        try {
+            const res = runSync(cmd, args, { input: String(text), encoding: 'utf8', timeout: 1500, stdio: ['pipe', 'ignore', 'ignore'] });
+            if (res && res.status === 0) return true;
+        } catch (_) {}
+    }
+    return false;
+}
+
+function openUrlInSystemBrowser(url, options = {}) {
+    if (!url) return false;
+    const isTestEnv = (process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT)) && typeof options.spawnFn !== 'function';
+    if (isTestEnv) return false;
+    const runSpawn = options.spawnFn || spawn;
+    try {
+        if (process.platform === 'darwin') {
+            const child = runSpawn('open', [url], { detached: true, stdio: 'ignore' });
+            child?.unref?.();
+            return true;
+        }
+        if (process.platform === 'win32') {
+            const child = runSpawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });
+            child?.unref?.();
+            return true;
+        }
+        const child = runSpawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+        child?.unref?.();
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 function startRemoteOAuthSession(options = {}) {
     pruneRemoteOAuthSessions();
+    const isRemote = options.remote !== false;
+    const shouldOpenBrowser = Boolean(options.openBrowser);
+    const shouldCopyClipboard = Boolean(options.copyToClipboard);
     const sessionId = crypto.randomBytes(16).toString('hex');
     const expectedState = crypto.randomBytes(24).toString('base64url');
     const expiresAt = Date.now() + Number(options.ttlMs || REMOTE_OAUTH_TTL_MS);
@@ -670,14 +722,17 @@ function startRemoteOAuthSession(options = {}) {
             }, Math.max(5000, expiresAt - Date.now()));
             if (typeof sess.timer.unref === 'function') sess.timer.unref();
             _remoteOAuthSessions.set(sessionId, sess);
+            const clipboardCopied = shouldCopyClipboard ? copyTextToSystemClipboard(sess.authUrl, options) : false;
+            if (shouldOpenBrowser) openUrlInSystemBrowser(sess.authUrl, options);
             resolve({
                 ok: true,
-                remote: true,
+                remote: isRemote,
                 sessionId,
                 authUrl: sess.authUrl,
                 redirectUri: sess.redirectUri,
                 redirectPort: port,
                 expiresAt,
+                clipboardCopied,
             });
         });
     });
@@ -724,4 +779,6 @@ module.exports = {
     completeRemoteOAuthSession,
     getRemoteOAuthStatus,
     clearRemoteOAuthSessionsForTest,
+    copyTextToSystemClipboard,
+    openUrlInSystemBrowser,
 };

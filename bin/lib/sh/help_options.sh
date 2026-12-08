@@ -25,6 +25,7 @@ Options:
   --acc2-recolor <true|false> Toggle color recoloring for Antigravity 2 (true=Violet, false=original)
   --ide-icon <white|black>    Set Antigravity IDE icon theme (white or black)
   --skip-rtl                  Skip RTL patching step
+  --no-auto-update            Skip automatic git repository pull on startup
 
 Setup Steps (1-8):
   1) Check System & Dependencies (aliases: prereqs, dep)

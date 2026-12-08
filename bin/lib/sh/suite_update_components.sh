@@ -6,7 +6,7 @@ update_app() {
     resolve_dynamic_urls
     log_info "Updating Antigravity App at ${APP_INSTALL_DIR}..."
     detect_active_app_patches
-    log_info "Pre-update active App patches: Selector=${HAD_APP_SELECTOR}, RTL=${HAD_APP_RTL}, Experiments/Fork/OpenIDE=${HAD_APP_EXPERIMENTS}, WinBounds=${HAD_APP_WINDOW_BOUNDS}, Models=${HAD_APP_MODELS}"
+    log_info "Pre-update active App patches: Selector=${HAD_APP_SELECTOR}, RTL=${HAD_APP_RTL}, Experiments/Fork/OpenIDE=${HAD_APP_EXPERIMENTS}, WinBounds=${HAD_APP_WINDOW_BOUNDS}, Models=${HAD_APP_MODELS}, AutoUpdater=${HAD_APP_AUTO_UPDATER}"
 
     terminate_running_app
     install_binary "Antigravity-App" "$APP_URL" "$TARGET_APP_VER" "$APP_INSTALL_DIR"
@@ -22,6 +22,7 @@ update_app() {
     [ "$HAD_APP_SELECTOR" = true ] && { FORCE_INSTALL=true patch_selector_app; }
     [ "$HAD_APP_EXPERIMENTS" = true ] && { FORCE_INSTALL=true patch_experiments_app; }
     [ "$HAD_APP_WINDOW_BOUNDS" = true ] && { FORCE_INSTALL=true patch_window_bounds_app; }
+    [ "$HAD_APP_AUTO_UPDATER" = true ] && { FORCE_INSTALL=true patch_auto_updater_app; }
 
     log_success "Antigravity App update routine complete."
 }
@@ -31,7 +32,7 @@ update_ide() {
     resolve_dynamic_urls
     log_info "Updating Antigravity IDE at ${IDE_INSTALL_DIR}..."
     detect_active_ide_patches
-    log_info "Pre-update active IDE patches: Selector=${HAD_IDE_SELECTOR}, RTL=${HAD_IDE_RTL}, Experiments/Fork=${HAD_IDE_EXPERIMENTS}"
+    log_info "Pre-update active IDE patches: Selector=${HAD_IDE_SELECTOR}, RTL=${HAD_IDE_RTL}, Experiments/Fork=${HAD_IDE_EXPERIMENTS}, AutoUpdater=${HAD_IDE_AUTO_UPDATER}"
 
     terminate_running_ide
     install_binary "Antigravity-IDE" "$IDE_URL" "$TARGET_IDE_VER" "$IDE_INSTALL_DIR"
@@ -41,8 +42,9 @@ update_ide() {
     [ "$HAD_IDE_SELECTOR" = true ] && { FORCE_INSTALL=true patch_selector_ide; }
     [ "$HAD_IDE_RTL" = true ] && [ "$SKIP_RTL" != true ] && { FORCE_INSTALL=true patch_rtl_ide --force; }
     [ "$HAD_IDE_EXPERIMENTS" = true ] && { FORCE_INSTALL=true patch_experiments_ide; }
+    [ "$HAD_IDE_AUTO_UPDATER" = true ] && { FORCE_INSTALL=true patch_auto_updater_ide; }
 
-    if [ "$HAD_IDE_SELECTOR" = true ] || [ "$HAD_IDE_RTL" = true ] || [ "$HAD_IDE_EXPERIMENTS" = true ]; then
+    if [ "$HAD_IDE_SELECTOR" = true ] || [ "$HAD_IDE_RTL" = true ] || [ "$HAD_IDE_EXPERIMENTS" = true ] || [ "$HAD_IDE_AUTO_UPDATER" = true ]; then
         fix_ide_checksums "${IDE_INSTALL_DIR}"
     fi
     log_success "Antigravity IDE update routine complete."

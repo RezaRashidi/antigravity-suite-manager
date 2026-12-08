@@ -23,6 +23,17 @@ from status_env_inspect import (
 )
 from status_inspect import B, BOLD, C, G, NC, R, Y, check_app_rtl, check_ide_rtl, get_app_version, get_ide_version
 
+_SUITE_SRC = os.path.abspath(os.path.join(_DIR, "..", "..", "..", "src"))
+if os.path.isdir(_SUITE_SRC) and _SUITE_SRC not in sys.path:
+    sys.path.insert(0, _SUITE_SRC)
+try:
+    from antigravity_suite.detect.path_hygiene import evaluate_install_path
+    from antigravity_suite.patch.manifest import format_patch_summary, render_target_patches_lines
+except Exception:
+    evaluate_install_path = None
+    format_patch_summary = None
+    render_target_patches_lines = None
+
 
 def main() -> None:
     app_dir = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -56,12 +67,28 @@ def main() -> None:
     print(f"{app_tgt:<23}{app_ver or 'N/A':<12} {targ_app_ver:<17} {app_st:<24} {app_rtl}")
     print(f"{'Antigravity IDE':<23}{ide_ver or 'N/A':<12} {targ_ide_ver:<17} {ide_st:<24} {ide_rtl}")
     print(f"----------------------------------------------------------------------------------------")
+    if render_target_patches_lines:
+        print(f"{BOLD}Active Patches & Versions:{NC}")
+        if os.path.isdir(app_dir):
+            print(f"  {B}Antigravity App ({app_dir}){NC} — {format_patch_summary('app', app_dir, real_home)}")
+            for line in render_target_patches_lines("app", app_dir, real_home):
+                print(line)
+        if os.path.isdir(ide_dir):
+            print(f"  {B}Antigravity IDE ({ide_dir}){NC} — {format_patch_summary('ide', ide_dir, real_home)}")
+            for line in render_target_patches_lines("ide", ide_dir, real_home):
+                print(line)
+        print(f"----------------------------------------------------------------------------------------")
     print(f"{BOLD}Detected System Installations:{NC}")
     installs = scan_all_installations()
     if installs:
         for itype, iver, ipath in installs:
             tag = f" {G}[Primary App]{NC}" if (app_dir and os.path.realpath(ipath) == os.path.realpath(app_dir)) else (f" {G}[Primary IDE]{NC}" if (ide_dir and os.path.realpath(ipath) == os.path.realpath(ide_dir)) else "")
-            print(f"  • {itype:<20} v{iver:<10} in {ipath}{tag}")
+            warn_tag = ""
+            if evaluate_install_path:
+                hyg = evaluate_install_path(itype, ipath, real_home)
+                if hyg["is_non_standard"]:
+                    warn_tag = f" {Y}[Non-Standard: {hyg['reason']} -> Run 'manage-antigravity.sh relocate']{NC}"
+            print(f"  • {itype:<20} v{iver:<10} in {ipath}{tag}{warn_tag}")
     else:
         print(f"  {Y}None detected outside default locations.{NC}")
     print(f"----------------------------------------------------------------------------------------")

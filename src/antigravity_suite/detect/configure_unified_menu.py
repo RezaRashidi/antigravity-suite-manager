@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from antigravity_suite.detect.constants import BLUE, BOLD, CYAN, GREEN, NC, YELLOW
+from antigravity_suite.patch.manifest import render_target_patches_lines
 
 
 def render_unified_header(u_item: Dict[str, Any], c: Dict[str, Any] | None, p_dir: str, launcher_f: str, is_shared: bool, h_mode: str, is_normal_keyring: bool, k_mode: str, running: bool, eng_p: str, eng_v: str, role_label: str, linked_bin: str, eng: Dict[str, Any] | None) -> None:
@@ -25,6 +26,11 @@ def render_unified_header(u_item: Dict[str, Any], c: Dict[str, Any] | None, p_di
     shared_warn = f" {YELLOW}(Shared binary across {shared_cnt} instances — patches affect all of them){NC}" if shared_cnt > 1 else ""
     print(f"  • Engine:   {eng_p} (v{eng_v}) {role_label}{shared_warn}")
     print(f"  • Binary:   {linked_bin or (eng.get('executable') if eng else 'Default')}")
+    patch_lines = render_target_patches_lines(u_item.get("type", ""), eng_p)
+    if patch_lines:
+        print(f"  • Patches:")
+        for pl in patch_lines:
+            print(pl)
     print(f"----------------------------------------------------------------------------------------")
     if c:
         print(f"{BOLD}Profile & Isolation Settings:{NC}")
@@ -38,8 +44,9 @@ def render_unified_header(u_item: Dict[str, Any], c: Dict[str, Any] | None, p_di
         print(f"\n{BOLD}Patches & Customizations for this Engine:{NC}")
         print("  [T] Multi-Account Selector        [EX] Flags, Fork, Cost & IDE")
         print("  [CM] Custom Models UI Patch       [R] Apply RTL Typography Patch")
-        print("  [SA] Subagents Swarm Patch        [AP] Apply All Patches")
-        print("  [WB] X11 Window Bounds Fix        [0] Done (Return)")
+        print("  [SA] Subagents Swarm Patch        [AU] Auto-Updater Patch")
+        print("  [WB] X11 Window Bounds Fix        [AP] Apply All Patches")
+        print("  [0] Done (Return)")
     else:
         print(f"{BOLD}Engine & Installation Settings:{NC}")
         print("  [1] Relocate Directory            [2] Set Primary Target")
@@ -48,6 +55,7 @@ def render_unified_header(u_item: Dict[str, Any], c: Dict[str, Any] | None, p_di
         print(f"\n{BOLD}Patches & Customizations for this Engine:{NC}")
         print("  [T] Multi-Account Selector        [EX] Flags, Fork, Cost & IDE")
         print("  [CM] Custom Models UI Patch       [R] Apply RTL Typography Patch")
-        print("  [SA] Subagents Swarm Patch        [AP] Apply All Patches")
-        print("  [WB] X11 Window Bounds Fix        [0] Done (Return)")
+        print("  [SA] Subagents Swarm Patch        [AU] Auto-Updater Patch")
+        print("  [WB] X11 Window Bounds Fix        [AP] Apply All Patches")
+        print("  [0] Done (Return)")
     print(f"{CYAN}----------------------------------------------------------------------------------------{NC}")

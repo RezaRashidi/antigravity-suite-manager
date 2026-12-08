@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import http.server
+import os
 import secrets
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -21,10 +25,34 @@ release_login_lock = release_pid_lock
 
 __all__ = [
     "acquire_login_lock",
+    "copy_to_clipboard",
     "exchange_auth_code",
     "release_login_lock",
     "start_login_flow",
 ]
+
+
+def copy_to_clipboard(text: str) -> bool:
+    """Copies text to the system clipboard using platform utilities."""
+    if not text or os.environ.get("ANTIGRAVITY_TEST") == "1":
+        return False
+    if sys.platform == "darwin":
+        candidates = [["pbcopy"]]
+    elif sys.platform.startswith("win"):
+        candidates = [["clip"]]
+    else:
+        candidates = [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+    for cmd in candidates:
+        exe = shutil.which(cmd[0])
+        if not exe:
+            continue
+        try:
+            proc = subprocess.run([exe, *cmd[1:]], input=text, text=True, timeout=2, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if proc.returncode == 0:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 class _OAuthLoopbackServer(http.server.ThreadingHTTPServer):
@@ -60,6 +88,10 @@ def start_login_flow(open_browser: bool = True, timeout: int = 600) -> Optional[
             "state": state,
         }
         url = f"https://accounts.google.com/o/oauth2/v2/auth?{urllib.parse.urlencode(params)}"
+        copied = copy_to_clipboard(url)
+        print(f"Sign-in URL: {url}")
+        if copied:
+            print("Login link copied to clipboard.")
         if open_browser:
             threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
         deadline = time.monotonic() + max(1, int(timeout))

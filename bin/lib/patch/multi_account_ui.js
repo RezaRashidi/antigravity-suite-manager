@@ -678,12 +678,35 @@
                 }, 2000);
             }
 
+            async function copyTextToClipboard(text) {
+                if (!text) return false;
+                try {
+                    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                        await navigator.clipboard.writeText(String(text));
+                        return true;
+                    }
+                } catch (_) {}
+                try {
+                    const ta = document.createElement('textarea');
+                    ta.value = String(text);
+                    ta.setAttribute('readonly', '');
+                    ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    const ok = typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
+                    ta.remove();
+                    return ok;
+                } catch (_) {
+                    return false;
+                }
+            }
+
             let _loginClickLockUntil = 0;
             document.getElementById("agy-acc-add")?.addEventListener("click", async (e) => {
                 e.stopPropagation();
                 if (Date.now() < _loginClickLockUntil) return;
                 _loginClickLockUntil = Date.now() + 2000;
-                toast("Opening browser sign-in...");
+                toast("Preparing sign-in link...");
                 let launched = false;
                 let loginRes = null;
                 const gwCfg = typeof window !== 'undefined' ? window.__AGY_SHARE_GATEWAY_CONFIG__ : null;
@@ -691,22 +714,23 @@
                 const hostName = (typeof location !== 'undefined' && location.hostname) ? String(location.hostname).toLowerCase() : '';
                 const isLoopbackHost = !hostName || hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '::1' || hostName === '[::1]';
                 const isRemote = Boolean(gwCfg) && (Boolean(gwCfg.isRemoteClient) || (isHttpProto && !isLoopbackHost));
-                if (window.antigravityMultiAccount?.startLogin) {
+                try {
+                    const res = await fetch(apiH() + "/api/multi-account/login", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ remote: isRemote, copyUrl: true }),
+                    });
+                    if (res.ok) {
+                        launched = true;
+                        try { loginRes = await res.json(); } catch (_) {}
+                    }
+                } catch (_) {}
+                if ((!launched || !loginRes?.authUrl) && window.antigravityMultiAccount?.startLogin) {
                     try {
-                        loginRes = await window.antigravityMultiAccount.startLogin({ remote: isRemote });
-                        if (loginRes) launched = true;
-                    } catch (_) {}
-                }
-                if (!launched) {
-                    try {
-                        const res = await fetch(apiH() + "/api/multi-account/login", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ remote: isRemote }),
-                        });
-                        if (res.ok) {
+                        const ipcRes = await window.antigravityMultiAccount.startLogin({ remote: isRemote, copyUrl: true });
+                        if (ipcRes) {
                             launched = true;
-                            try { loginRes = await res.json(); } catch (_) {}
+                            if (typeof ipcRes === 'object') loginRes = ipcRes;
                         }
                     } catch (_) {}
                 }
@@ -714,16 +738,39 @@
                     alert("Could not start login automatically. Please run:\nmanage-antigravity.sh multi-account login");
                     return;
                 }
-                const prevCount = (state.accounts || []).length;
-                if (isRemote && loginRes && loginRes.remote && loginRes.authUrl && loginRes.sessionId) {
+                const authUrl = loginRes && loginRes.authUrl ? String(loginRes.authUrl) : '';
+                let copied = Boolean(loginRes && loginRes.clipboardCopied);
+                if (authUrl) {
+                    const browserCopied = await copyTextToClipboard(authUrl);
+                    copied = browserCopied || copied;
+                }
+                if (isRemote && loginRes && loginRes.remote && authUrl && loginRes.sessionId) {
+                    toast(copied ? "✓ Login link copied to clipboard — paste redirect URL after sign-in" : "Sign-in link ready — paste redirect URL after sign-in");
+                    const prevCount = (state.accounts || []).length;
                     openRemoteOAuthRelayModal(loginRes, prevCount);
                     return;
                 }
+                toast(copied ? "✓ Login link copied to clipboard (opening browser...)" : "Opening browser sign-in...");
+                const prevCount = (state.accounts || []).length;
                 let attempts = 0;
                 const pollId = setInterval(async () => {
                     attempts++;
+                    if (loginRes && loginRes.sessionId && !isRemote) {
+                        try {
+                            const sr = await fetch(apiH() + `/api/multi-account/login-status?sessionId=${encodeURIComponent(loginRes.sessionId)}`);
+                            if (sr.ok) {
+                                const sj = await sr.json();
+                                if (sj && sj.status === 'success') {
+                                    clearInterval(pollId);
+                                    await fetchState(true, true);
+                                    toast(`✓ Account added: ${sj.email || ''}`.trim());
+                                    return;
+                                }
+                            }
+                        } catch (_) {}
+                    }
                     await fetchState(true);
-                    if ((state.accounts || []).length > prevCount || attempts >= 30) {
+                    if ((state.accounts || []).length > prevCount || attempts >= 45) {
                         clearInterval(pollId);
                         if ((state.accounts || []).length > prevCount) toast("✓ Account added!");
                     }
