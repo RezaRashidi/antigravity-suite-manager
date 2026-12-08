@@ -175,6 +175,66 @@ class TestSuiteNewFeatures(unittest.TestCase):
         self.assertEqual((client / "version.txt").read_text(encoding="utf-8").strip(), "local_edit")
         self.assertIn("skipped", out_dirty.stderr)
 
+    def test_delete_antigravity_installation_and_configure_unified_delete_flow(self) -> None:
+        from antigravity_suite.detect.configure_unified import configure_unified_instance
+        from antigravity_suite.detect.unified_actions import delete_antigravity_installation
+
+        fake_home = self.tmp / "home_del"
+        local_bin = fake_home / ".local" / "bin"
+        local_apps = fake_home / ".local" / "share" / "applications"
+        conf_dir = fake_home / ".config" / "antigravity"
+        accounts_dir = conf_dir / "accounts"
+        extra_app = fake_home / "Downloads" / "Antigravity-old"
+        other_app = fake_home / ".local" / "share" / "antigravity"
+
+        for d in (local_bin, local_apps, accounts_dir, extra_app / "resources", other_app / "resources"):
+            d.mkdir(parents=True, exist_ok=True)
+        (extra_app / "resources" / "app.asar").write_bytes(b"asar")
+        (extra_app / "antigravity").write_text("#!/bin/sh\n", encoding="utf-8")
+        (other_app / "resources" / "app.asar").write_bytes(b"asar2")
+        (accounts_dir / "user1@example.com.json").write_text("{}", encoding="utf-8")
+
+        old_bin = local_bin / "antigravity-old"
+        old_bin.write_text(f'#!/bin/sh\nexec "{extra_app}/antigravity" "$@"\n', encoding="utf-8")
+        old_desktop = local_apps / "antigravity-old.desktop"
+        old_desktop.write_text(f"[Desktop Entry]\nExec={extra_app}/antigravity %U\n", encoding="utf-8")
+        keep_desktop = local_apps / "antigravity.desktop"
+        keep_desktop.write_text(f"[Desktop Entry]\nExec={other_app}/antigravity %U\n", encoding="utf-8")
+
+        # Protected directory must be refused
+        bad = delete_antigravity_installation("Antigravity App", str(fake_home), real_home=str(fake_home))
+        self.assertFalse(bad["ok"])
+
+        u_item = {
+            "kind": "engine",
+            "clone": None,
+            "engine": {"path": str(extra_app), "version": "2.38.0", "executable": str(extra_app / "antigravity")},
+            "name": "Antigravity App (Standalone Engine)",
+            "type": "Antigravity App",
+            "version": "2.38.0",
+            "engine_path": str(extra_app),
+            "shared_engine_count": 1,
+        }
+        custom_paths = [str(extra_app)]
+        answers = iter(["d", "y", "y", "n"])
+        with (
+            mock.patch("antigravity_suite.detect.unified_actions.REAL_HOME", str(fake_home)),
+            mock.patch("antigravity_suite.detect.configure_unified.REAL_HOME", str(fake_home)),
+            mock.patch("antigravity_suite.detect.paths_config.CONF_DIR", str(conf_dir)),
+            mock.patch("antigravity_suite.detect.paths_config.PATHS_CONF", str(conf_dir / "paths.conf")),
+            mock.patch("builtins.input", side_effect=lambda _p="": next(answers)),
+        ):
+            new_app, new_ide = configure_unified_instance(u_item, str(extra_app), "", custom_paths)
+
+        self.assertEqual(new_app, "")
+        self.assertEqual(new_ide, "")
+        self.assertEqual(custom_paths, [])
+        self.assertFalse(extra_app.exists())
+        self.assertFalse(old_bin.exists())
+        self.assertFalse(old_desktop.exists())
+        self.assertTrue(keep_desktop.exists())
+        self.assertTrue((accounts_dir / "user1@example.com.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
