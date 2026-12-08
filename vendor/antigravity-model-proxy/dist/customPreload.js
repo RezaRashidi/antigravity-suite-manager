@@ -639,7 +639,7 @@ window.addEventListener('DOMContentLoaded', () => {
                             let client = null;
                             let store = null;
                             let visited = 0;
-                            while (queue.length > 0 && visited < 1000) {
+                            while (queue.length > 0 && visited < 8000) {
                                 const node = queue.shift();
                                 visited++;
                                 if (!node) continue;

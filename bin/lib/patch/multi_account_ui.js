@@ -306,6 +306,12 @@
                         fetch(apiH() + "/api/multi-account/set-active", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: em, model: mod }) })
                             .then(() => {
                                 if (accountChanged) notifyAccountSwitch(em, newCid, 'chat-switch');
+                                else {
+                                    const cfgs = window.__antigravityAvailableConfigs || [];
+                                    if (!cfgs.length || cfgs.length < 15 || cfgs.some(c => c?.disabled)) {
+                                        try { window.__antigravityRefreshModels?.(); } catch (_) {}
+                                    }
+                                }
                                 void handleChatModelRestoration(newCid);
                             })
                             .catch(() => {
@@ -355,6 +361,10 @@
                     uiEl('div', { className: 'agy-acc-list' }, buildAccItemNodes(state.accounts, active.email)),
                     uiEl('div', { className: 'agy-acc-footer' }, [
                         uiEl('button', { id: 'agy-acc-add', className: 'agy-acc-btn-action', text: '+ Add Account', attrs: { type: 'button' } }),
+                        uiEl('button', { id: 'agy-acc-proxy', className: 'agy-acc-btn-action', attrs: { type: 'button', title: 'Proxy / SOCKS5 Settings' } }, [
+                            uiEl('span', { id: 'agy-proxy-pill-dot', style: 'display:inline-block;width:6px;height:6px;border-radius:50%;background:#10b981;margin-right:4px;vertical-align:middle;' }),
+                            'Proxy',
+                        ]),
                         uiEl('button', { id: 'agy-acc-ref', className: 'agy-acc-btn-action', text: 'Refresh', attrs: { type: 'button' } }),
                     ]),
                     uiEl('div', { id: 'agy-flyout', className: 'agy-usage-flyout' }),
@@ -718,6 +728,12 @@
                         if ((state.accounts || []).length > prevCount) toast("✓ Account added!");
                     }
                 }, 2000);
+            });
+            document.getElementById("agy-acc-proxy")?.addEventListener("click", (e) => {
+                e.stopPropagation();
+                dd?.classList.remove("open");
+                fly?.classList.remove("visible");
+                try { window.__antigravityOpenProxySettings?.(); } catch (_) {}
             });
             document.getElementById("agy-acc-ref")?.addEventListener("click", async (e) => { e.stopPropagation(); lastAccRefresh = {}; await fetchState(true, true); toast("Refreshed limits"); });
         } catch (_) {}

@@ -87,7 +87,7 @@ function patchUiInjection(distDir) {
         const fsMod = require('fs');
         const __agyRouterPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
         const parts = ['window.__AGY_ROUTER_HOST__ = "http://127.0.0.1:' + __agyRouterPort + '";'];
-        for (const s of ['ui/flyout.js', 'ui/mount.js', 'multi_account_ui.js']) {
+        for (const s of ['ui/flyout.js', 'ui/mount.js', 'ui/vpn_banner.js', 'multi_account_ui.js']) {
             const sp = pMod.join(__dirname, s);
             if (fsMod.existsSync(sp)) parts.push(fsMod.readFileSync(sp, 'utf8'));
         }

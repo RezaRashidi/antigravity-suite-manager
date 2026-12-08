@@ -247,12 +247,159 @@ function handleApiRequest(req, res, bodyStr) {
         }
         return true;
     }
+    if (url.startsWith('/api/multi-account/proxy-status') && req.method === 'GET') {
+        try {
+            const pd = require('./proxy_discovery.js');
+            const st = pd.getProxyStatus();
+            if (st.vpnStatus === 'unknown' && !st.scanning && process.env.ANTIGRAVITY_TEST !== '1' && !process.env.NODE_TEST_CONTEXT) {
+                void pd.scanAndSelectWorkingProxy({ allowDirect: true });
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(st));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'proxy status error' }));
+        }
+        return true;
+    }
+    if (url === '/api/multi-account/proxy-scan' && req.method === 'POST') {
+        const pd = require('./proxy_discovery.js');
+        let opts = {};
+        try { opts = bodyStr ? JSON.parse(bodyStr) : {}; } catch (_) {}
+        pd.scanAndSelectWorkingProxy({
+            allowDirect: opts.allowDirect !== false,
+            includeSystem: true,
+            switchToAuto: opts.switchToAuto !== false,
+            endpointUrl: opts.endpointUrl,
+            extraCandidates: Array.isArray(opts.extraCandidates) ? opts.extraCandidates : undefined,
+        }).then((out) => {
+            if (out.ok) {
+                try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ...out, status: pd.getProxyStatus() }));
+        }).catch((err) => {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'proxy scan failed' }));
+        });
+        return true;
+    }
+    if (url === '/api/multi-account/proxy-test' && req.method === 'POST') {
+        try {
+            const payload = bodyStr ? JSON.parse(bodyStr) : {};
+            const pa = require('./proxy_agent.js');
+            const pd = require('./proxy_discovery.js');
+            const mode = String(payload.mode || 'socks5').toLowerCase();
+            let testUrl = null;
+            if (mode !== 'direct') {
+                testUrl = payload.url
+                    ? pa.normalizeProxyUrl(payload.url, mode === 'socks5' ? 'socks5' : 'http')
+                    : pa.buildUrlFromConfig({
+                        mode: mode === 'http' || mode === 'https' ? 'http' : 'socks5',
+                        protocol: payload.protocol || (mode === 'https' ? 'https' : mode),
+                        host: payload.host || '127.0.0.1',
+                        port: Number(payload.port || 0),
+                        username: payload.username || '',
+                        password: payload.password || '',
+                    });
+                if (!testUrl) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: 'Invalid proxy host, port, or URL' }));
+                    return true;
+                }
+            }
+            pd.probeAntigravityEndpoint(testUrl, {
+                endpointUrl: payload.endpointUrl,
+                timeoutMs: Number(payload.timeoutMs || 4000) || 4000,
+            }).then((out) => {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+            }).catch((err) => {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err?.message || 'probe failed' }));
+            });
+        } catch (_) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'bad json' }));
+        }
+        return true;
+    }
+    if (url === '/api/multi-account/proxy-config' && req.method === 'POST') {
+        try {
+            const payload = bodyStr ? JSON.parse(bodyStr) : {};
+            const pa = require('./proxy_agent.js');
+            const pd = require('./proxy_discovery.js');
+            const mode = String(payload.mode || 'auto').toLowerCase();
+            if (!['auto', 'http', 'socks5', 'direct'].includes(mode)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: 'Unsupported proxy mode' }));
+                return true;
+            }
+            const curCfg = pa.readProxyConfig();
+            const nextPatch = {
+                mode,
+                protocol: String(payload.protocol || (mode === 'socks5' ? 'socks5' : 'http')).toLowerCase(),
+                host: String(payload.host !== undefined ? payload.host : (curCfg.host || '127.0.0.1')).trim(),
+                port: Number(payload.port !== undefined ? payload.port : (curCfg.port || 1080)) || 1080,
+                username: payload.username !== undefined ? String(payload.username) : (curCfg.username || ''),
+                password: payload.password !== undefined ? String(payload.password) : (curCfg.password || ''),
+                url: payload.url !== undefined ? String(payload.url).trim() : '',
+            };
+            if (mode === 'http' || mode === 'socks5') {
+                const checkUrl = pa.buildUrlFromConfig(nextPatch);
+                if (!checkUrl) {
+                    res.writeHead(400, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ ok: false, error: 'Invalid host/port or URL for selected proxy mode' }));
+                    return true;
+                }
+            }
+            if (mode === 'auto') pa.setAutoDiscoveredProxyUrl(null);
+            pa.writeProxyConfig(nextPatch);
+            const scanPromise = mode === 'auto'
+                ? pd.scanAndSelectWorkingProxy({ allowDirect: true, includeSystem: true, endpointUrl: payload.endpointUrl })
+                : pd.probeAntigravityEndpoint(pa.buildUrlFromConfig(nextPatch), { endpointUrl: payload.endpointUrl }).then((r) => {
+                    pd.recordUpstreamOutcome({ statusCode: r.statusCode, errorMsg: r.error, bodyStr: r.blocked403 ? 'location forbidden' : '' });
+                    return r;
+                });
+            scanPromise.then((probeRes) => {
+                if (probeRes?.ok) {
+                    try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
+                }
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, probeResult: probeRes, status: pd.getProxyStatus() }));
+            }).catch((err) => {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: true, probeResult: { ok: false, error: err?.message }, status: pd.getProxyStatus() }));
+            });
+        } catch (_) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: 'bad json' }));
+        }
+        return true;
+    }
+    if (url.startsWith('/api/multi-account/errors') && req.method === 'GET') {
+        try {
+            const q = new URL(url, 'http://localhost').searchParams;
+            const el = require('./error_logger.js');
+            const out = el.readRecentErrors({
+                model: q.get('model') || '',
+                category: q.get('category') || '',
+                limit: Number(q.get('limit') || 100) || 100,
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify(out));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'error log read failed' }));
+        }
+        return true;
+    }
     if (req.url === '/ui_bundle.js' || req.url === '/api/multi-account/bundle.js') {
         try {
             const fs = require('fs'), path = require('path'), b = path.join(__dirname, '..');
             const css = fs.readFileSync(path.join(b, 'ui', 'styles.css'), 'utf8'), fly = fs.readFileSync(path.join(b, 'ui', 'flyout.js'), 'utf8');
-            const mnt = fs.readFileSync(path.join(b, 'ui', 'mount.js'), 'utf8'), ui = fs.readFileSync(path.join(b, 'multi_account_ui.js'), 'utf8');
-            const out = `(()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(css)};document.head.appendChild(s);})();\n${fly}\n${mnt}\n${ui}`;
+            const mnt = fs.readFileSync(path.join(b, 'ui', 'mount.js'), 'utf8'), vpn = fs.existsSync(path.join(b, 'ui', 'vpn_banner.js')) ? fs.readFileSync(path.join(b, 'ui', 'vpn_banner.js'), 'utf8') : '', ui = fs.readFileSync(path.join(b, 'multi_account_ui.js'), 'utf8');
+            const out = `(()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(css)};document.head.appendChild(s);})();\n${fly}\n${mnt}\n${vpn}\n${ui}`;
             res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
             res.end(out);
         } catch (e) { res.writeHead(500); res.end('// Bundle error'); }

@@ -155,7 +155,7 @@ async function fetchAccountModels(token) {
                     if (res.statusCode === 200) {
                         const parsed = JSON.parse(data);
                         const models = parsed.models || {};
-                        try { require('./server.js').updateModelCatalogCache?.(models); } catch (_) {}
+                        try { require('./server.js').updateModelCatalogCache?.(models, parsed); } catch (_) {}
                         return resolve(classifyAccountTier(models));
                     }
                 } catch (_) {}

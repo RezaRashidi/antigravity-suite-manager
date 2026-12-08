@@ -171,7 +171,7 @@
 
                 const queue = [rootNode];
                 let client = null, store = null, visited = 0;
-                while (queue.length > 0 && visited < 1000) {
+                while (queue.length > 0 && visited < 8000) {
                     const node = queue.shift();
                     visited++;
                     if (!node) continue;

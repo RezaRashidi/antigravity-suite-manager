@@ -140,6 +140,7 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
                 json.hasValidAuth = true;
                 json.has_valid_auth = true;
                 json.isGcpTos = true;
+                if (!json.cloudaicompanionProject) json.cloudaicompanionProject = 'default';
                 modified = true;
             }
         }
@@ -172,8 +173,9 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
 
         // 3. /v1internal:retrieveUserQuotaSummary
         if (url.includes('retrieveUserQuotaSummary')) {
-            if (statusCode === 403 && (json.error?.code === 403 || !Array.isArray(json.groups))) {
-                if (!/verify your account/i.test(rawText)) {
+            const isBlocked = statusCode === 403 || statusCode >= 500 || json.error?.code === 403 || json.error?.code === 7 || json.error?.status === 'PERMISSION_DENIED';
+            if (isBlocked && (json.error?.code === 403 || json.error?.code === 7 || !Array.isArray(json.groups))) {
+                if (!/verify your account|VALIDATION_REQUIRED/i.test(rawText)) {
                     statusCode = 200;
                     json = {
                         userStatus: {

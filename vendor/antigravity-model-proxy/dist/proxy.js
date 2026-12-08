@@ -45,6 +45,11 @@ exports.startProxy = startProxy;
 exports.stopProxy = stopProxy;
 exports.getProxyPort = getProxyPort;
 exports.loadCustomModels = loadCustomModels;
+exports.isHealthyPaidCatalog = isHealthyPaidCatalog;
+exports.sanitizeCatalogDisabledEntries = sanitizeCatalogDisabledEntries;
+exports.loadCachedCatalog = loadCachedCatalog;
+exports.saveCachedCatalog = saveCachedCatalog;
+exports._resetCachedCatalogForTest = () => { _cachedUpstreamCatalog = null; };
 const http = __importStar(require("http"));
 const https = __importStar(require("https"));
 const fs = __importStar(require("fs"));
@@ -59,6 +64,32 @@ const electron_log_1 = __importDefault(require("electron-log"));
 const DEBUG_PROXY_LOGS = process.env.AGY_PROXY_DEBUG === '1';
 function logProxyDebug(...args) {
     if (DEBUG_PROXY_LOGS) electron_log_1.default.info(...args);
+}
+let _sharedErrLogger = undefined;
+function tryLogProxyError(entry) {
+    try {
+        if (_sharedErrLogger === undefined) {
+            _sharedErrLogger = null;
+            for (const rel of ['../router/error_logger.js', '../../../bin/lib/patch/router/error_logger.js']) {
+                try {
+                    _sharedErrLogger = require(path.join(__dirname, rel));
+                    break;
+                } catch (_) {}
+            }
+        }
+        if (_sharedErrLogger && typeof _sharedErrLogger.logModelError === 'function') {
+            _sharedErrLogger.logModelError({ source: 'model_proxy', ...entry });
+        }
+    } catch (_) {}
+}
+function extractProxyReqModel(reqBody) {
+    try {
+        if (!reqBody) return 'unknown';
+        const s = Buffer.isBuffer(reqBody) ? reqBody.toString('utf8', 0, Math.min(reqBody.length, 4096)) : String(reqBody).slice(0, 4096);
+        return s.match(/"(?:model|modelName|model_name)":\s*"([^"]+)"/)?.[1] || 'unknown';
+    } catch (_) {
+        return 'unknown';
+    }
 }
 // ─── Imports ──────────────────────────────────────────────────────────────
 let server = null;
@@ -105,6 +136,66 @@ function getModelsCatalogCachePath() {
     return path.join(geminiDir, 'cached_available_models.json');
 }
 let _cachedUpstreamCatalog = null;
+function isHealthyPaidCatalog(catalog) {
+    if (!catalog || typeof catalog !== 'object' || catalog.error) return false;
+    const models = catalog.models || catalog.availableModels || catalog.available_models;
+    if (!models || typeof models !== 'object' || Array.isArray(models)) return false;
+    const entries = Object.entries(models);
+    const hasEnabledPaid = entries.some(([k, v]) => {
+        if (!v || typeof v !== 'object' || v.disabled === true || k.toLowerCase().endsWith('-disabled')) return false;
+        const low = k.toLowerCase();
+        return low.includes('5-5') || low.includes('gemini-4-neon') || low.includes('gemini-4-carbon');
+    });
+    const hasDisabledSort = Array.isArray(catalog.agentModelSorts) && catalog.agentModelSorts.some((s) =>
+        Array.isArray(s?.groups) && s.groups.some((g) =>
+            Array.isArray(g?.modelIds) && g.modelIds.some((id) => String(id).toLowerCase().endsWith('-disabled'))
+        )
+    );
+    return hasEnabledPaid && !hasDisabledSort;
+}
+function sanitizeCatalogDisabledEntries(catalog) {
+    if (!catalog || typeof catalog !== 'object') return catalog;
+    const models = catalog.models || catalog.availableModels || catalog.available_models;
+    if (models && typeof models === 'object' && !Array.isArray(models)) {
+        const hasEnabledPaid = Object.entries(models).some(([k, v]) => {
+            if (!v || typeof v !== 'object' || v.disabled === true || k.toLowerCase().endsWith('-disabled')) return false;
+            const low = k.toLowerCase();
+            return low.includes('5-5') || low.includes('gemini-4-neon') || low.includes('gemini-4-carbon');
+        });
+        if (hasEnabledPaid) {
+            for (const [k, v] of Object.entries(models)) {
+                if (k.toLowerCase().endsWith('-disabled') || v?.disabled === true) {
+                    delete models[k];
+                }
+            }
+            if (Array.isArray(catalog.agentModelSorts)) {
+                catalog.agentModelSorts = catalog.agentModelSorts.map((s) => {
+                    if (!s || !Array.isArray(s.groups)) return s;
+                    return {
+                        ...s,
+                        groups: s.groups.map((g) => {
+                            if (!g || !Array.isArray(g.modelIds)) return g;
+                            const clean = g.modelIds.filter((id) => !String(id).toLowerCase().endsWith('-disabled'));
+                            if (String(s.displayName || '').toLowerCase() === 'recommended') {
+                                for (const pref of [
+                                    'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-4-neon-low',
+                                    'gemini-4-carbon-medium', 'gemini-4-carbon-high', 'gemini-4-carbon-low',
+                                    'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
+                                    'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high',
+                                    'claude-sonnet-5-5-low', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-high',
+                                ]) {
+                                    if (models[pref] && !clean.includes(pref)) clean.push(pref);
+                                }
+                            }
+                            return { ...g, modelIds: clean };
+                        }).filter((g) => !Array.isArray(g.modelIds) || g.modelIds.length > 0),
+                    };
+                }).filter((s) => !Array.isArray(s.groups) || s.groups.length > 0);
+            }
+        }
+    }
+    return catalog;
+}
 function loadCachedCatalog() {
     if (_cachedUpstreamCatalog) return _cachedUpstreamCatalog;
     try {
@@ -113,7 +204,7 @@ function loadCachedCatalog() {
             const raw = fs.readFileSync(cacheFile, 'utf8');
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === 'object' && !parsed.error && (parsed.models || parsed.availableModels || parsed.available_models)) {
-                _cachedUpstreamCatalog = parsed;
+                _cachedUpstreamCatalog = sanitizeCatalogDisabledEntries(parsed);
                 return _cachedUpstreamCatalog;
             }
         }
@@ -125,11 +216,16 @@ function loadCachedCatalog() {
 function saveCachedCatalog(catalog) {
     if (!catalog || typeof catalog !== 'object' || catalog.error) return;
     if (!catalog.models && !catalog.availableModels && !catalog.available_models) return;
-    _cachedUpstreamCatalog = catalog;
+    const prev = loadCachedCatalog();
+    if (prev && isHealthyPaidCatalog(prev) && !isHealthyPaidCatalog(catalog)) {
+        return;
+    }
+    const clean = sanitizeCatalogDisabledEntries(JSON.parse(JSON.stringify(catalog)));
+    _cachedUpstreamCatalog = clean;
     try {
         const cacheFile = getModelsCatalogCachePath();
         fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-        fs.writeFileSync(cacheFile, JSON.stringify(catalog), 'utf8');
+        fs.writeFileSync(cacheFile, JSON.stringify(clean), 'utf8');
     } catch (e) {
         electron_log_1.default.warn('[Proxy] Failed to persist models catalog cache:', e);
     }
@@ -533,6 +629,7 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
         agent: useMultiAccount ? undefined : (0, proxyAgent_1.getProxyAgent)(),
     };
     const proxyReq = transport.request(parsedUrl, options, (proxyRes) => {
+        const reqModel = extractProxyReqModel(reqBody);
         if (shouldBufferAndModify) {
             const responseChunks = [];
             proxyRes.on('data', (chunk) => responseChunks.push(chunk));
@@ -553,6 +650,9 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
                 else {
                     text = fullResBody.toString('utf-8');
                 }
+                if (!useMultiAccount && (proxyRes.statusCode || 200) >= 400) {
+                    tryLogProxyError({ category: 'http_error', statusCode: proxyRes.statusCode, model: reqModel, path: req.url, error: `Upstream HTTP ${proxyRes.statusCode}`, bodySnippet: text });
+                }
                 logProxyDebug(`[Proxy] Response for ${req.url} (status: ${proxyRes.statusCode}, encoding: ${encoding}, length: ${text.length})`);
                 // P0-3: Response body content is NOT logged to disk. Only metadata.
                 const proxyHost = req.headers.host || 'localhost';
@@ -568,6 +668,7 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
             });
             proxyRes.on('error', (err) => {
                 electron_log_1.default.error('[Proxy] Upstream response error:', err.message);
+                tryLogProxyError({ category: 'network_error', statusCode: proxyRes.statusCode || 0, model: reqModel, path: req.url, error: err.message });
                 if (!res.headersSent) {
                     res.writeHead(502, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ error: { message: 'Upstream stream error: ' + err.message } }));
@@ -577,9 +678,20 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
             });
         }
         else {
+            const isErr = (proxyRes.statusCode || 200) >= 400 && !useMultiAccount;
+            const errChunks = isErr ? [] : null;
+            let errLen = 0;
+            if (isErr) {
+                proxyRes.on('data', (ch) => { if (errLen < 8192) { errChunks.push(ch); errLen += ch.length; } });
+                proxyRes.on('end', () => {
+                    const txt = Buffer.concat(errChunks).toString('utf8');
+                    tryLogProxyError({ category: 'http_error', statusCode: proxyRes.statusCode, model: reqModel, path: req.url, error: `Upstream HTTP ${proxyRes.statusCode}`, bodySnippet: txt });
+                });
+            }
             res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
             proxyRes.on('error', (err) => {
                 electron_log_1.default.error('[Proxy] Upstream stream error:', err.message);
+                tryLogProxyError({ category: 'network_error', statusCode: proxyRes.statusCode || 0, model: reqModel, path: req.url, error: err.message });
                 if (!res.destroyed && !res.writableEnded) {
                     res.destroy(err);
                 }
@@ -590,6 +702,7 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
     // P0-5: Register upstream inactivity timeout upfront and close downstream socket on half-open hangs.
     proxyReq.setTimeout(120000, () => {
         electron_log_1.default.error('[Proxy] Google proxy request timed out after 120s');
+        tryLogProxyError({ category: 'stream_timeout', statusCode: 504, model: extractProxyReqModel(reqBody), path: req.url, error: 'Google proxy request timed out after 120s' });
         proxyReq.destroy();
         if (!res.headersSent) {
             res.writeHead(504, { 'Content-Type': 'application/json' });
@@ -608,6 +721,7 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
             return proxyToGoogle(req, res, reqBody, false);
         }
         electron_log_1.default.error('[Proxy] Google Forwarding Error:', err);
+        tryLogProxyError({ category: 'network_error', statusCode: 500, model: extractProxyReqModel(reqBody), path: req.url, error: err && err.message ? err.message : String(err) });
         if (!res.headersSent) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: { message: 'Proxy forwarding failed: ' + err.message } }));

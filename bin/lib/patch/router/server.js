@@ -14,7 +14,9 @@ const {
 } = require('./accounts.js');
 const { refreshGoogleToken } = require('./oauth.js');
 const { handleApiRequest, tryInterceptCommand, isOriginRequestBlocked } = require('./api.js');
-const { getProxyAgent, resetProxyAgent } = require('./proxy_agent.js');
+const { getProxyAgent, getProxyUrl, resetProxyAgent } = require('./proxy_agent.js');
+const { recordUpstreamOutcome, scanAndSelectWorkingProxy } = require('./proxy_discovery.js');
+const { logModelError, extractHttpErrorMessage, rotateErrorLogsIfNeeded } = require('./error_logger.js');
 const { getAuthenticUserAgent } = require('./ua.js');
 const { getSubagentPolicy, isSubagent, trackInFlight, allocateAccountForSubagent, releaseSubagentLease } = require('./subagent_allocator.js');
 const { isEligibilityRpc, normalizeEligibilityResponse } = require('./eligibility_middleware.js');
@@ -30,6 +32,9 @@ const AICODE_UPSTREAM_HOST = 'aicode.googleapis.com';
 const MAX_FAILOVER_ATTEMPTS = 6;
 let _server = null, _lastCascadeId = null, _lastCascadeTs = 0;
 let _knownModelCatalog = {};
+let _knownModelSorts = [];
+let _knownCatalogMeta = {};
+let _catalogSeededFromDisk = false;
 const _activeGenStreams = new Map();
 const _cascadeStallState = new Map();
 
@@ -130,6 +135,8 @@ function createThinkingLoopMonitor() {
     let lineBuf = '';
     let thoughtAccum = '';
     const seenBlocks = new Map();
+    const finishReasons = [];
+    let lastSseError = null;
     const checkThoughtText = (txt) => {
         thoughtAccum += txt;
         if (thoughtAccum.length > 16384) thoughtAccum = thoughtAccum.slice(-8192);
@@ -151,16 +158,20 @@ function createThinkingLoopMonitor() {
         return false;
     };
     return {
+        getDiagnostics() {
+            return { finishReasons: finishReasons.slice(-10), lastSseError };
+        },
         feed(decodedChunk) {
             let hasAnswer = false;
             let hasThought = false;
             let hasMeaningful = false;
             let loopDetected = false;
-            if (!decodedChunk) return { hasAnswer, hasThought, hasMeaningful, loopDetected };
+            if (!decodedChunk) return { hasAnswer, hasThought, hasMeaningful, loopDetected, sseError: null };
             lineBuf += decodedChunk;
             if (lineBuf.length > 262144) lineBuf = lineBuf.slice(-131072);
             const lines = lineBuf.split('\n');
             lineBuf = lines.pop() || '';
+            let chunkSseError = null;
             for (const rawLine of lines) {
                 const line = rawLine.trim();
                 if (!line.startsWith('data:')) continue;
@@ -168,14 +179,21 @@ function createThinkingLoopMonitor() {
                 if (!payload || payload === '[DONE]') continue;
                 try {
                     const obj = JSON.parse(payload);
-                    if (obj && obj.error) hasMeaningful = true;
+                    if (obj && obj.error) {
+                        hasMeaningful = true;
+                        lastSseError = obj.error;
+                        chunkSseError = obj.error;
+                    }
                     const um = obj?.response?.usageMetadata || obj?.usageMetadata;
                     if (um && (Number(um.candidatesTokenCount || 0) > 0 || Number(um.thoughtsTokenCount || 0) > 0)) {
                         hasMeaningful = true;
                     }
                     const cands = obj?.response?.candidates || obj?.candidates || [];
                     for (const c of cands) {
-                        if (c && c.finishReason) hasMeaningful = true;
+                        if (c && c.finishReason) {
+                            hasMeaningful = true;
+                            if (!finishReasons.includes(c.finishReason)) finishReasons.push(c.finishReason);
+                        }
                         const parts = c?.content?.parts || [];
                         for (const p of parts) {
                             if (!p || typeof p !== 'object') continue;
@@ -195,36 +213,212 @@ function createThinkingLoopMonitor() {
                     }
                 } catch (_) {}
             }
-            return { hasAnswer, hasThought, hasMeaningful, loopDetected };
+            return { hasAnswer, hasThought, hasMeaningful, loopDetected, sseError: chunkSseError };
         },
     };
 }
 
-function updateModelCatalogCache(modelsMap) {
-    if (!modelsMap || typeof modelsMap !== 'object' || Array.isArray(modelsMap)) return;
+function isDisabledCatalogModel(modelId, modelObj) {
+    const id = String(modelId || '').toLowerCase();
+    return id.endsWith('-disabled') || Boolean(modelObj && modelObj.disabled === true);
+}
+
+function getModelFamilyPrefix(modelId) {
+    return String(modelId || '').toLowerCase()
+        .replace(/-(?:disabled|low|medium|high|xhigh|max|tiered-high|tiered-xhigh|tiered|sonar|preview)$/g, '');
+}
+
+function seedModelCatalogFromDisk() {
+    if (_catalogSeededFromDisk) return;
+    _catalogSeededFromDisk = true;
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return;
+    try {
+        const fs = require('fs');
+        const path = require('path');
+        const os = require('os');
+        const cachePath = path.join(process.env.REAL_HOME || os.homedir(), '.gemini', 'antigravity', 'cached_available_models.json');
+        if (!fs.existsSync(cachePath)) return;
+        const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && parsed.models && typeof parsed.models === 'object') {
+            updateModelCatalogCache(parsed.models, parsed);
+        }
+    } catch (_) {}
+}
+
+function sanitizeSortsList(sorts, modelsMap) {
+    if (!Array.isArray(sorts)) return [];
+    const hasEnabledPaid = Object.entries(modelsMap || _knownModelCatalog || {}).some(([id, m]) => {
+        if (isDisabledCatalogModel(id, m)) return false;
+        const low = id.toLowerCase();
+        return low.includes('5-5') || low.includes('gemini-4-neon') || low.includes('gemini-4-carbon');
+    });
+    const enabledFamilies = new Set();
+    for (const [id, m] of Object.entries(modelsMap || _knownModelCatalog || {})) {
+        if (!isDisabledCatalogModel(id, m)) enabledFamilies.add(getModelFamilyPrefix(id));
+    }
+    return sorts.map((sort) => {
+        if (!sort || !Array.isArray(sort.groups)) return sort;
+        const groups = sort.groups.map((grp) => {
+            if (!grp || !Array.isArray(grp.modelIds)) return grp;
+            const seen = new Set();
+            const cleanIds = [];
+            for (const mid of grp.modelIds) {
+                const s = String(mid || '');
+                if (!s || seen.has(s)) continue;
+                const isDis = s.toLowerCase().endsWith('-disabled');
+                if (isDis && (hasEnabledPaid || enabledFamilies.has(getModelFamilyPrefix(s)))) continue;
+                seen.add(s);
+                cleanIds.push(s);
+            }
+            return { ...grp, modelIds: cleanIds };
+        }).filter((g) => !Array.isArray(g.modelIds) || g.modelIds.length > 0);
+        return { ...sort, groups };
+    }).filter((s) => !Array.isArray(s.groups) || s.groups.length > 0);
+}
+
+function buildRecommendedSortIds(modelsMap) {
+    const preferredOrder = [
+        'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-medium', 'gemini-4-neon-low',
+        'gemini-4-carbon-medium', 'gemini-4-carbon-high', 'gemini-4-carbon-low',
+        'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-low',
+        'claude-opus-5-5-low', 'claude-opus-5-5-medium', 'claude-opus-5-5-high',
+        'claude-sonnet-5-5-low', 'claude-sonnet-5-5-medium', 'claude-sonnet-5-5-high',
+    ];
+    const ids = [];
+    const seen = new Set();
+    for (const k of preferredOrder) {
+        if (modelsMap[k] && !isDisabledCatalogModel(k, modelsMap[k])) {
+            seen.add(k);
+            ids.push(k);
+        }
+    }
     for (const [k, v] of Object.entries(modelsMap)) {
-        if (!v || typeof v !== 'object') continue;
+        if (seen.has(k) || isDisabledCatalogModel(k, v)) continue;
+        if (v && v.recommended !== false && !k.startsWith('tab_') && !k.includes('lite') && !k.includes('sonar')) {
+            seen.add(k);
+            ids.push(k);
+        }
+    }
+    return ids;
+}
+
+function updateModelCatalogCache(modelsMap, fullCatalogObj = null) {
+    if (!modelsMap || typeof modelsMap !== 'object' || Array.isArray(modelsMap)) return;
+    let addedPaid = false;
+    for (const [k, v] of Object.entries(modelsMap)) {
+        if (!v || typeof v !== 'object' || isDisabledCatalogModel(k, v)) continue;
         const prev = _knownModelCatalog[k];
-        if (!prev || (!v.disabled && prev.disabled)) {
+        if (!prev || (!v.disabled && prev.disabled) || (v.recommended && !prev.recommended)) {
             _knownModelCatalog[k] = v;
+        }
+        const low = k.toLowerCase();
+        if (low.includes('5-5') || low.includes('gemini-4-neon') || low.includes('gemini-4-carbon')) {
+            addedPaid = true;
+        }
+    }
+    if (fullCatalogObj && typeof fullCatalogObj === 'object') {
+        const metaKeys = [
+            'defaultAgentModelId', 'commandModelIds', 'imageGenerationModelIds',
+            'mqueryModelIds', 'webSearchModelIds', 'commitMessageModelIds',
+            'audioTranscriptionModelIds', 'experimentIds', 'tieredModelIds', 'groupedModels'
+        ];
+        const hasDisabledSort = Array.isArray(fullCatalogObj.agentModelSorts) && fullCatalogObj.agentModelSorts.some((s) =>
+            Array.isArray(s?.groups) && s.groups.some((g) =>
+                Array.isArray(g?.modelIds) && g.modelIds.some((id) => String(id).toLowerCase().endsWith('-disabled'))
+            )
+        );
+        if (Array.isArray(fullCatalogObj.agentModelSorts) && fullCatalogObj.agentModelSorts.length > 0 && (!hasDisabledSort || _knownModelSorts.length === 0)) {
+            const cleanedSorts = sanitizeSortsList(fullCatalogObj.agentModelSorts, _knownModelCatalog);
+            const hasRecIds = cleanedSorts.some((s) => String(s?.displayName || '').toLowerCase() === 'recommended' && Array.isArray(s?.groups) && s.groups.some((g) => (g.modelIds || []).length > 0));
+            if (hasRecIds && (!hasDisabledSort || addedPaid || _knownModelSorts.length === 0)) {
+                _knownModelSorts = cleanedSorts;
+            }
+        }
+        for (const mk of metaKeys) {
+            if (fullCatalogObj[mk] !== undefined && (!_knownCatalogMeta[mk] || !hasDisabledSort || addedPaid)) {
+                _knownCatalogMeta[mk] = fullCatalogObj[mk];
+            }
         }
     }
 }
 
-function mergeModelCatalogResponse(rawBody) {
+function mergeModelCatalogResponse(rawBody, mergeOptions = {}) {
     try {
+        seedModelCatalogFromDisk();
         const parsed = JSON.parse(rawBody);
         if (!parsed || typeof parsed !== 'object' || !parsed.models || typeof parsed.models !== 'object' || Array.isArray(parsed.models)) {
             return rawBody;
         }
-        updateModelCatalogCache(parsed.models);
+        updateModelCatalogCache(parsed.models, parsed);
         let modified = false;
+
+        const isFallback = Boolean(mergeOptions.isFallback);
+        const isPaidAccount = mergeOptions.isPaidAccount === true || (mergeOptions.isPaidAccount !== false && Object.keys(_knownModelCatalog).some((id) => {
+            const low = id.toLowerCase();
+            return (low.includes('5-5') || low.includes('gemini-4-neon') || low.includes('gemini-4-carbon')) && parsed.models[id] && !isDisabledCatalogModel(id, parsed.models[id]);
+        }));
+
+        const enabledFamilies = new Set();
         for (const [k, v] of Object.entries(_knownModelCatalog)) {
-            if (!parsed.models[k]) {
-                parsed.models[k] = { ...v, recommended: false };
+            if (!isDisabledCatalogModel(k, v)) enabledFamilies.add(getModelFamilyPrefix(k));
+        }
+        const hasAnyCachedEnabled = Object.keys(_knownModelCatalog).length > 0;
+
+        for (const [k, v] of Object.entries(parsed.models)) {
+            if (isDisabledCatalogModel(k, v) && (isPaidAccount || isFallback || hasAnyCachedEnabled || enabledFamilies.has(getModelFamilyPrefix(k)))) {
+                delete parsed.models[k];
                 modified = true;
             }
         }
+
+        const promoteCached = isFallback || isPaidAccount;
+        for (const [k, v] of Object.entries(_knownModelCatalog)) {
+            if (!parsed.models[k] && !isDisabledCatalogModel(k, v)) {
+                parsed.models[k] = { ...v, recommended: promoteCached ? (v.recommended !== undefined ? v.recommended : true) : false };
+                modified = true;
+            }
+        }
+
+        for (const [mk, mv] of Object.entries(_knownCatalogMeta)) {
+            if (parsed[mk] === undefined && mv !== undefined) {
+                parsed[mk] = mv;
+                modified = true;
+            }
+        }
+
+        const rawSorts = Array.isArray(parsed.agentModelSorts) ? parsed.agentModelSorts : [];
+        if (isFallback || isPaidAccount || rawSorts.length === 0) {
+            const existingSorts = sanitizeSortsList(rawSorts, parsed.models);
+            const cachedSorts = sanitizeSortsList(_knownModelSorts, parsed.models);
+            let nextSorts = existingSorts.length > 0 ? existingSorts : cachedSorts;
+
+            const recExisting = nextSorts.find((s) => String(s?.displayName || '').toLowerCase() === 'recommended');
+            const recCached = cachedSorts.find((s) => String(s?.displayName || '').toLowerCase() === 'recommended');
+            const desiredRecIds = recCached?.groups?.[0]?.modelIds?.length
+                ? recCached.groups[0].modelIds.filter((id) => parsed.models[id] && !isDisabledCatalogModel(id, parsed.models[id]))
+                : buildRecommendedSortIds(parsed.models);
+
+            if (!recExisting && desiredRecIds.length > 0) {
+                nextSorts = [{ displayName: 'Recommended', groups: [{ modelIds: desiredRecIds }] }, ...nextSorts];
+                modified = true;
+            } else if (recExisting && Array.isArray(recExisting.groups) && recExisting.groups[0] && Array.isArray(recExisting.groups[0].modelIds)) {
+                const curIds = recExisting.groups[0].modelIds;
+                const curSet = new Set(curIds);
+                for (const id of desiredRecIds) {
+                    if (!curSet.has(id) && parsed.models[id] && !isDisabledCatalogModel(id, parsed.models[id])) {
+                        curIds.push(id);
+                        curSet.add(id);
+                        modified = true;
+                    }
+                }
+            }
+
+            if (JSON.stringify(parsed.agentModelSorts || []) !== JSON.stringify(nextSorts)) {
+                parsed.agentModelSorts = nextSorts;
+                modified = true;
+            }
+        }
+
         return modified ? JSON.stringify(parsed) : rawBody;
     } catch (_) {
         return rawBody;
@@ -473,10 +667,18 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                 }
 
                 // Proactive health check: avoid routing onto a known unverified/403 account
-                const targetAcc = boundEmail === 'Primary (Native)'
+                let targetAcc = boundEmail === 'Primary (Native)'
                     ? Object.values(accountsSnapshot).find(a => a && a.is_primary)
                     : accountsSnapshot[boundEmail.toLowerCase()];
                 const parentAcc = parentEmail ? accountsSnapshot[parentEmail.toLowerCase()] : null;
+
+                if (isModelListRpc && !isSub && (boundEmail === 'Primary (Native)' || !targetAcc || targetAcc.license_status === 'no_license')) {
+                    const paidFallback = pickHealthyFallbackAccount(accountsSnapshot, [], activeDefault, requestedModel, parentAcc, parentModel);
+                    if (paidFallback && (!targetAcc || targetAcc.license_status === 'no_license' || String(targetAcc.tier_type || targetAcc.tier || '').toLowerCase().includes('no license'))) {
+                        boundEmail = paidFallback;
+                        targetAcc = accountsSnapshot[boundEmail.toLowerCase()];
+                    }
+                }
 
                 if (targetAcc && !isAccountHealthy(targetAcc, accountsSnapshot)) {
                     const reason = targetAcc.license_status || 'unhealthy';
@@ -525,18 +727,34 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
 
             const sendAttempt = (currentEmail, currentToken, attemptNum) => {
                 if (reqAborted || res.headersSent) return;
+                const attemptStartMs = Date.now();
+                const boundEntry = cascadeId && bindings[cascadeId];
+                const effectiveModel = requestedModel || (boundEntry && typeof boundEntry === 'object' ? boundEntry.model : '') || parentModel || 'unknown';
+                const effectiveProxy = useProxyAgent ? (getProxyUrl() || 'direct') : 'direct';
 
                 if (isAccountRpc) {
                     const tokenFp = currentToken ? `token: ...${currentToken.slice(-6)}` : 'token: [Native LS Session]';
                     logTraffic(`${isGen ? (isSub ? 'SubagentGen' : 'ChatGen') : 'AccountRpc'}: [${cascadeId || 'general'}] -> Account: [${currentEmail}] | ${tokenFp} | Path: ${req.url}`);
                 }
 
+                let sendBody = body;
+                if (isModelListRpc) {
+                    try {
+                        const rawStr = body.length > 0 ? body.toString('utf8').trim() : '{}';
+                        const pj = rawStr ? JSON.parse(rawStr) : {};
+                        if (pj && typeof pj === 'object' && !Array.isArray(pj) && !pj.project) {
+                            pj.project = 'aicode-consumers';
+                            sendBody = Buffer.from(JSON.stringify(pj), 'utf8');
+                        }
+                    } catch (_) {}
+                }
+
                 const headers = { ...req.headers, host: targetHost };
-                if (!headers['user-agent'] || headers['user-agent'].includes('Antigravity/2.')) {
+                if (!headers['user-agent'] || /antigravity|electron|vscode|connect-go|node|python-urllib/i.test(headers['user-agent'])) {
                     headers['user-agent'] = getAuthenticUserAgent();
                 }
                 if (isAccountRpc && currentToken) headers.authorization = `Bearer ${currentToken}`;
-                if (body.length > 0) headers['content-length'] = Buffer.byteLength(body);
+                if (sendBody.length > 0) headers['content-length'] = Buffer.byteLength(sendBody);
                 delete headers['transfer-encoding'];
                 delete headers['connection'];
                 if (isEligRpc || isModelListRpc || isExperimentsRpc) {
@@ -593,6 +811,20 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     if (isGen && watchdogCfg.enabled && attemptNum === 1 && !res.headersSent) {
                         retryingTtfb = true;
                         logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream TTFB Timeout (${ttfbTimeoutMs / 1000}s) — auto-retrying once on fresh TLS socket`);
+                        logModelError({
+                            source: 'router',
+                            category: 'ttfb_timeout',
+                            statusCode: 504,
+                            reason: 'ttfb_retry',
+                            model: effectiveModel,
+                            cascadeId,
+                            account: currentEmail,
+                            path: req.url,
+                            proxy: effectiveProxy,
+                            latencyMs: Date.now() - attemptStartMs,
+                            attempt: attemptNum,
+                            error: `Upstream TTFB Timeout (${ttfbTimeoutMs / 1000}s) — retrying on fresh TLS socket`,
+                        });
                         resetProxyAgent();
                         finishInFlight();
                         try { upReq.destroy(); } catch (_) {}
@@ -600,6 +832,20 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         return;
                     }
                     logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream TTFB Timeout (${ttfbTimeoutMs / 1000}s) on ${req.url}`);
+                    logModelError({
+                        source: 'router',
+                        category: 'ttfb_timeout',
+                        statusCode: 504,
+                        reason: 'ttfb_timeout',
+                        model: effectiveModel,
+                        cascadeId,
+                        account: currentEmail,
+                        path: req.url,
+                        proxy: effectiveProxy,
+                        latencyMs: Date.now() - attemptStartMs,
+                        attempt: attemptNum,
+                        error: `Upstream TTFB timeout (${ttfbTimeoutMs / 1000}s)`,
+                    });
                     resetProxyAgent();
                     upReq.destroy(new Error(`Upstream TTFB timeout (${ttfbTimeoutMs / 1000}s)`));
                 }, ttfbTimeoutMs);
@@ -609,6 +855,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     if (ttfbTimer) { clearTimeout(ttfbTimer); ttfbTimer = null; }
 
                     logTraffic(`${isAccountRpc ? (isGen ? (isSub ? 'SubagentGen' : 'ChatGen') : 'AccountRpc') : 'ControlPlane'}: [${cascadeId || 'general'}] <- Upstream Response: ${upRes.statusCode}`);
+                    if (upRes.statusCode >= 200 && upRes.statusCode < 400) {
+                        recordUpstreamOutcome({ statusCode: upRes.statusCode });
+                    }
 
                     if (isEligRpc) {
                         const resChunks = [];
@@ -617,9 +866,26 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             settled = true;
                             finishInFlight();
                             logTraffic(`EligibilityRpc: [${cascadeId || 'general'}] !! Response Stream Error: ${err.message}`);
+                            logModelError({
+                                source: 'router',
+                                category: 'network_error',
+                                statusCode: 0,
+                                reason: 'eligibility_stream_error',
+                                model: effectiveModel,
+                                cascadeId,
+                                account: currentEmail,
+                                path: req.url,
+                                proxy: effectiveProxy,
+                                latencyMs: Date.now() - attemptStartMs,
+                                attempt: attemptNum,
+                                error: err.message,
+                            });
+                            recordUpstreamOutcome({ statusCode: 0, errorMsg: err.message });
                             if (!res.headersSent) {
-                                res.writeHead(502, { 'Content-Type': 'application/json' });
-                                res.end(JSON.stringify({ error: err.message }));
+                                const offlineNorm = normalizeEligibilityResponse(req.url, 403, JSON.stringify({ error: { code: 403, message: 'Offline / Proxy error: ' + err.message } }));
+                                const outBuf = Buffer.from(offlineNorm.bodyStr, 'utf8');
+                                res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': outBuf.length });
+                                res.end(outBuf);
                             } else {
                                 res.destroy(err);
                             }
@@ -629,6 +895,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             finishInFlight();
                             const rawBuf = decodeUpstreamBuffer(Buffer.concat(resChunks), upRes.headers['content-encoding']);
                             const rawBody = rawBuf.toString('utf8');
+                            if (upRes.statusCode === 403) {
+                                recordUpstreamOutcome({ statusCode: 403, bodyStr: rawBody });
+                            }
                             if (upRes.statusCode === 200 && req.url?.includes('retrieveUserQuotaSummary') && currentEmail !== 'Primary (Native)') {
                                 try {
                                     const parsedQuota = JSON.parse(rawBody);
@@ -640,7 +909,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                 const cls = classifyHttpError(403, rawBody);
                                 markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, accountsSnapshot[currentEmail.toLowerCase()], { persist: cls.persist });
                             }
-                            const norm = normalizeEligibilityResponse(req.url, upRes.statusCode, rawBody);
+                            const effectiveStatus = upRes.statusCode >= 500 ? 403 : upRes.statusCode;
+                            const effectiveBody = upRes.statusCode >= 500 ? JSON.stringify({ error: { code: 403, message: rawBody || `Upstream HTTP ${upRes.statusCode}` } }) : rawBody;
+                            const norm = normalizeEligibilityResponse(req.url, effectiveStatus, effectiveBody);
                             if (norm.modified) {
                                 logTraffic(`[ELIGIBILITY] Normalized location/auth handshake for ${req.url} (${upRes.statusCode} -> ${norm.statusCode})`);
                                 if (currentEmail && currentEmail !== 'Primary (Native)') {
@@ -686,6 +957,20 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             settled = true;
                             finishInFlight();
                             logTraffic(`AccountRpc: [${cascadeId || 'general'}] !! Error Response Stream Failure: ${err.message}`);
+                            logModelError({
+                                source: 'router',
+                                category: 'network_error',
+                                statusCode: upRes.statusCode || 0,
+                                reason: 'error_stream_failure',
+                                model: effectiveModel,
+                                cascadeId,
+                                account: currentEmail,
+                                path: req.url,
+                                proxy: effectiveProxy,
+                                latencyMs: Date.now() - attemptStartMs,
+                                attempt: attemptNum,
+                                error: err.message,
+                            });
                             if (!res.headersSent && !reqAborted) {
                                 res.writeHead(502, { 'Content-Type': 'application/json' });
                                 res.end(JSON.stringify({ error: err.message }));
@@ -698,6 +983,21 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             const decodedErrBuf = decodeUpstreamBuffer(rawErrBuf, upRes.headers['content-encoding']);
                             const errText = decodedErrBuf.toString('utf8');
                             const cls = classifyHttpError(upRes.statusCode, errText);
+                            logModelError({
+                                source: 'router',
+                                category: 'http_error',
+                                statusCode: upRes.statusCode,
+                                reason: cls.reason,
+                                model: effectiveModel,
+                                cascadeId,
+                                account: currentEmail,
+                                path: req.url,
+                                proxy: effectiveProxy,
+                                latencyMs: Date.now() - attemptStartMs,
+                                attempt: attemptNum,
+                                error: cls.message || extractHttpErrorMessage(errText, upRes.statusCode),
+                                bodySnippet: errText,
+                            });
 
                             triedEmails.add(String(currentEmail).toLowerCase());
                             const freshAccounts = loadAllAccounts();
@@ -734,9 +1034,12 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             }
 
                             if (!reqAborted && !res.headersSent) {
+                                if (upRes.statusCode === 403) {
+                                    recordUpstreamOutcome({ statusCode: 403, bodyStr: errText, allAccountsBlocked: true });
+                                }
                                 if (isModelListRpc && upRes.statusCode === 403 && cls.reason !== 'verify_required' && cls.reason !== 'auth_failed') {
                                     logTraffic(`[ELIGIBILITY] Fallback model catalog on ${req.url} (${upRes.statusCode} -> 200)`);
-                                    const outBuf = Buffer.from(mergeModelCatalogResponse(JSON.stringify({ models: {} })), 'utf8');
+                                    const outBuf = Buffer.from(mergeModelCatalogResponse(JSON.stringify({ models: {} }), { isFallback: true, isPaidAccount: true }), 'utf8');
                                     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': outBuf.length });
                                     res.end(outBuf);
                                     return;
@@ -778,7 +1081,10 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             settled = true;
                             finishInFlight();
                             const rawBuf = decodeUpstreamBuffer(Buffer.concat(resChunks), upRes.headers['content-encoding']);
-                            const outStr = mergeModelCatalogResponse(rawBuf.toString('utf8'));
+                            const curAccObj = currentEmail && currentEmail !== 'Primary (Native)' ? accountsSnapshot[currentEmail.toLowerCase()] : Object.values(accountsSnapshot).find(a => a && a.is_primary);
+                            const tierStr = String(curAccObj?.tier_type || curAccObj?.tier || '').toLowerCase();
+                            const isPaidAccount = tierStr ? tierStr.includes('paid') : undefined;
+                            const outStr = mergeModelCatalogResponse(rawBuf.toString('utf8'), { isPaidAccount });
                             const outBuf = Buffer.from(outStr, 'utf8');
                             const resHeaders = { ...upRes.headers };
                             resHeaders['content-length'] = outBuf.length;
@@ -840,6 +1146,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     if (isGenOk) {
                         let hasVisibleAnswer = false;
                         let hasMeaningfulChunk = false;
+                        let sawAnyThought = false;
                         const adaptiveCfg = resolveAdaptiveWatchdogTimeouts(cascadeId, watchdogCfg, options);
                         const canDeferHeaders = Boolean(watchdogCfg.enabled && attemptNum === 1 && !res.headersSent && !reqAborted);
                         let headersFlushed = !canDeferHeaders;
@@ -873,6 +1180,20 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             const isWatchdogAbort = reason === 'thinking_stall_watchdog' || reason === 'stream_idle_timeout' || reason === 'repetitive_thought_loop';
                             const stallInfo = isWatchdogAbort ? recordCascadeStallAbort(cascadeId, adaptiveCfg.baseMs) : null;
                             logTraffic(`Chat: [${cascadeId || 'general'}] !! ${msg} on ${req.url}${stallInfo ? ` (stall#${stallInfo.count})` : ''}`);
+                            logModelError({
+                                source: 'router',
+                                category: 'stream_abort',
+                                statusCode: 504,
+                                reason,
+                                model: effectiveModel,
+                                cascadeId,
+                                account: currentEmail,
+                                path: req.url,
+                                proxy: effectiveProxy,
+                                latencyMs: Date.now() - attemptStartMs,
+                                attempt: attemptNum,
+                                error: msg,
+                            });
                             try {
                                 recordStreamEnd(cascadeId, {
                                     aborted: true,
@@ -924,6 +1245,20 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                 if (reqAborted) return;
                                 // Stay sticky on same account to preserve prompt KV cache across retries
                                 logTraffic(`Chat: [${cascadeId || 'general'}] !! Zero-Token Stall (${Math.round(zeroTokenMs / 1000)}s post-200) — sticky same-account retry [${currentEmail}] (cache preserved)`);
+                                logModelError({
+                                    source: 'router',
+                                    category: 'zero_token_stall',
+                                    statusCode: 504,
+                                    reason: 'zero_token_stall',
+                                    model: effectiveModel,
+                                    cascadeId,
+                                    account: currentEmail,
+                                    path: req.url,
+                                    proxy: effectiveProxy,
+                                    latencyMs: Date.now() - attemptStartMs,
+                                    attempt: attemptNum,
+                                    error: `Zero-Token Stall (${Math.round(zeroTokenMs / 1000)}s post-200)`,
+                                });
                                 sendAttempt(currentEmail, currentToken, attemptNum + 1);
                             }, zeroTokenMs);
                         }
@@ -944,6 +1279,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         const handleDecodedText = (decodedStr) => {
                             try { recordStreamUsageChunk(cascadeId, decodedStr, requestedModel); } catch (_) {}
                             const sig = loopMonitor.feed(decodedStr);
+                            if (sig.hasThought) sawAnyThought = true;
                             if (sig.hasMeaningful) {
                                 hasMeaningfulChunk = true;
                                 resetStreamIdle();
@@ -1004,6 +1340,20 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             settled = true;
                             finishInFlight();
                             logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream Stream Error: ${err.message}`);
+                            logModelError({
+                                source: 'router',
+                                category: 'network_error',
+                                statusCode: 0,
+                                reason: 'stream_error',
+                                model: effectiveModel,
+                                cascadeId,
+                                account: currentEmail,
+                                path: req.url,
+                                proxy: effectiveProxy,
+                                latencyMs: Date.now() - attemptStartMs,
+                                attempt: attemptNum,
+                                error: err.message,
+                            });
                             if (!res.headersSent) {
                                 res.writeHead(502, { 'Content-Type': 'application/json' });
                                 res.end(JSON.stringify({ error: err.message }));
@@ -1016,6 +1366,41 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             if (usageTap) { try { usageTap.end(); } catch (_) {} }
                             if (!headersFlushed) flushResponseHeaders();
                             settled = true;
+                            const diag = loopMonitor.getDiagnostics();
+                            if (diag.lastSseError) {
+                                logModelError({
+                                    source: 'router',
+                                    category: 'sse_error',
+                                    statusCode: Number(diag.lastSseError.code || 200) || 200,
+                                    reason: String(diag.lastSseError.status || 'SSE_ERROR'),
+                                    model: effectiveModel,
+                                    cascadeId,
+                                    account: currentEmail,
+                                    path: req.url,
+                                    proxy: effectiveProxy,
+                                    latencyMs: Date.now() - attemptStartMs,
+                                    attempt: attemptNum,
+                                    error: diag.lastSseError.message || 'Upstream SSE returned error payload',
+                                    bodySnippet: JSON.stringify(diag.lastSseError),
+                                });
+                            } else if (!hasVisibleAnswer && !reqAborted) {
+                                logTraffic(`Chat: [${cascadeId || 'general'}] !! Empty Model Output on ${effectiveModel} (finishReasons=${diag.finishReasons.join(',') || 'none'}, hasThought=${sawAnyThought})`);
+                                logModelError({
+                                    source: 'router',
+                                    category: 'empty_model_output',
+                                    statusCode: 200,
+                                    reason: diag.finishReasons.join(',') || 'empty_output',
+                                    model: effectiveModel,
+                                    cascadeId,
+                                    account: currentEmail,
+                                    path: req.url,
+                                    proxy: effectiveProxy,
+                                    latencyMs: Date.now() - attemptStartMs,
+                                    attempt: attemptNum,
+                                    error: 'Model stream ended without output text or tool calls',
+                                    bodySnippet: JSON.stringify({ hasThought: sawAnyThought, finishReasons: diag.finishReasons }),
+                                });
+                            }
                             if (hasVisibleAnswer) clearCascadeStallState(cascadeId);
                             try { recordStreamEnd(cascadeId, { aborted: false, resetStalls: hasVisibleAnswer }); } catch (_) {}
                             finishInFlight();
@@ -1035,10 +1420,35 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     if (!res.headersSent) {
                         res.writeHead(upRes.statusCode, resHeaders);
                     }
+                    const isHttpErr = upRes.statusCode >= 400;
+                    const errSnapChunks = isHttpErr ? [] : null;
+                    let errSnapBytes = 0;
+                    if (isHttpErr) {
+                        upRes.on('data', (c) => {
+                            if (errSnapBytes < 16384) {
+                                errSnapChunks.push(c);
+                                errSnapBytes += c.length;
+                            }
+                        });
+                    }
                     upRes.on('error', (err) => {
                         settled = true;
                         finishInFlight();
                         logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream Stream Error: ${err.message}`);
+                        logModelError({
+                            source: 'router',
+                            category: 'network_error',
+                            statusCode: upRes.statusCode || 0,
+                            reason: 'upstream_stream_error',
+                            model: effectiveModel,
+                            cascadeId,
+                            account: currentEmail,
+                            path: req.url,
+                            proxy: effectiveProxy,
+                            latencyMs: Date.now() - attemptStartMs,
+                            attempt: attemptNum,
+                            error: err.message,
+                        });
                         resetProxyAgent();
                         if (!res.headersSent) {
                             res.writeHead(502, { 'Content-Type': 'application/json' });
@@ -1048,7 +1458,30 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         }
                     });
                     upRes.pipe(res);
-                    upRes.on('end', () => { settled = true; finishInFlight(); });
+                    upRes.on('end', () => {
+                        settled = true;
+                        finishInFlight();
+                        if (isHttpErr && errSnapChunks) {
+                            const errText = decodeUpstreamBuffer(Buffer.concat(errSnapChunks), upRes.headers['content-encoding']).toString('utf8');
+                            const msg = extractHttpErrorMessage(errText, upRes.statusCode);
+                            logTraffic(`Chat: [${cascadeId || 'general'}] !! HTTP ${upRes.statusCode} [${effectiveModel}]: ${msg}`);
+                            logModelError({
+                                source: 'router',
+                                category: 'http_error',
+                                statusCode: upRes.statusCode,
+                                reason: `http_${upRes.statusCode}`,
+                                model: effectiveModel,
+                                cascadeId,
+                                account: currentEmail,
+                                path: req.url,
+                                proxy: effectiveProxy,
+                                latencyMs: Date.now() - attemptStartMs,
+                                attempt: attemptNum,
+                                error: msg,
+                                bodySnippet: errText,
+                            });
+                        }
+                    });
                     upRes.on('close', () => { settled = true; finishInFlight(); });
                 });
                 activeUpReq = upReq;
@@ -1058,24 +1491,62 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     settled = true;
                     finishInFlight();
                     logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream Error: ${err.message}`);
+                    logModelError({
+                        source: 'router',
+                        category: 'network_error',
+                        statusCode: 0,
+                        reason: err.code || 'request_error',
+                        model: effectiveModel,
+                        cascadeId,
+                        account: currentEmail,
+                        path: req.url,
+                        proxy: effectiveProxy,
+                        latencyMs: Date.now() - attemptStartMs,
+                        attempt: attemptNum,
+                        error: err.message,
+                    });
                     const msg = err.message || '';
                     if (msg.includes('hang up') || msg.includes('ECONNRESET') || msg.includes('ETIMEDOUT') || msg.includes('timeout')) {
                         resetProxyAgent();
                     }
+                    recordUpstreamOutcome({ statusCode: 0, errorMsg: msg });
                     if (!res.headersSent) {
+                        if (isEligRpc) {
+                            logTraffic(`[ELIGIBILITY] Offline/network fallback handshake on ${req.url} (${msg})`);
+                            const offlineNorm = normalizeEligibilityResponse(req.url, 403, JSON.stringify({ error: { code: 403, message: 'Offline / Proxy unreachable: ' + msg } }));
+                            const outBuf = Buffer.from(offlineNorm.bodyStr, 'utf8');
+                            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': outBuf.length });
+                            res.end(outBuf);
+                            return;
+                        }
+                        if (isModelListRpc) {
+                            logTraffic(`[ELIGIBILITY] Offline/network fallback model catalog on ${req.url} (${err.message})`);
+                            const outBuf = Buffer.from(mergeModelCatalogResponse(JSON.stringify({ models: {} }), { isFallback: true, isPaidAccount: true }), 'utf8');
+                            res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': outBuf.length });
+                            res.end(outBuf);
+                            return;
+                        }
                         const status = msg.includes('timeout') ? 504 : 502;
                         res.writeHead(status, { 'Content-Type': 'application/json' });
                         res.end(JSON.stringify({ error: err.message }));
                     }
                 });
 
-                if (body.length > 0) upReq.write(body);
+                if (sendBody.length > 0) upReq.write(sendBody);
                 upReq.end();
             };
 
             sendAttempt(boundEmail, token, 1);
           } catch (err) {
             logTraffic(`RouterError: ${err && err.message ? err.message : String(err)}`);
+            logModelError({
+                source: 'router',
+                category: 'router_error',
+                statusCode: 502,
+                reason: 'internal_exception',
+                path: req?.url || '',
+                error: err && err.message ? err.message : String(err),
+            });
             if (!res.headersSent) {
                 res.writeHead(502, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: err && err.message ? err.message : 'Internal router error' }));
@@ -1092,7 +1563,10 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
     srv.listen(port, host, () => {
         logTraffic(`MultiAccountRouter started on ${host}:${port}`);
         if (!options.allowNewInstance && process.env.ANTIGRAVITY_TEST !== '1' && !process.env.NODE_TEST_CONTEXT) {
+            try { rotateErrorLogsIfNeeded(); } catch (_) {}
+            try { const t = setInterval(() => { try { rotateErrorLogsIfNeeded(); } catch (_) {} }, 3600000); if (t.unref) t.unref(); } catch (_) {}
             try { require('./share_gateway.js').initPersistedShares(); } catch (_) {}
+            try { setTimeout(() => { void scanAndSelectWorkingProxy({ allowDirect: true }); }, 250).unref(); } catch (_) {}
         }
     });
     if (!options.allowNewInstance) _server = srv;
