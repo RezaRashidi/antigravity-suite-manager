@@ -6,7 +6,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
-const { ACCOUNTS_DIR, requireParentCompat } = require('./bindings.js');
+const { ACCOUNTS_DIR, ensureAccountsDir, logTraffic, requireParentCompat } = require('./bindings.js');
 const { getProxyAgent } = require('./proxy_agent.js');
 
 // Consumer Antigravity Client ID & Secret
@@ -319,11 +319,11 @@ function parseOAuthCallbackInput(rawInput) {
             return { code: '', state: '', error: 'invalid_url', hasStateParam: false };
         }
     }
-    if (raw.startsWith('?') || raw.includes('code=')) {
+    if (raw.startsWith('?') || raw.includes('code=') || raw.includes('error=') || raw.includes('state=')) {
         try {
             const qStr = raw.startsWith('?') ? raw.slice(1) : raw;
             const qs = new URLSearchParams(qStr);
-            if (qs.has('code') || qs.has('error')) {
+            if (qs.has('code') || qs.has('error') || qs.has('state')) {
                 return {
                     code: (qs.get('code') || '').trim(),
                     state: (qs.get('state') || '').trim(),
@@ -412,15 +412,15 @@ function exchangeOAuthCode(code, redirectUri, options = {}) {
 function saveAccountRecordFromTokens(tokenData, clientId, options = {}) {
     const claims = parseJwtClaims(tokenData.id_token || '');
     const email = String(claims.email || tokenData.email || '').trim();
-    const { isValidEmailIdentifier, ensureAccountsDir, writeJsonAtomic, ACCOUNTS_DIR: accDirFromMod } = require('./accounts.js');
+    const { isValidEmailIdentifier } = require('./accounts.js');
     if (!isValidEmailIdentifier(email)) {
         return { ok: false, error: 'OAuth id_token did not contain a valid email address' };
     }
     const expSec = Math.max(60, Number(tokenData.expires_in || 3600));
     const expiryIso = new Date(Date.now() + expSec * 1000).toISOString();
-    const accountsDir = options.accountsDir || accDirFromMod || ACCOUNTS_DIR;
+    const accountsDir = options.accountsDir || ACCOUNTS_DIR;
     fs.mkdirSync(accountsDir, { recursive: true, mode: 0o700 });
-    if (!options.accountsDir) ensureAccountsDir();
+    if (!options.accountsDir && typeof ensureAccountsDir === 'function') ensureAccountsDir();
 
     const targetPath = path.resolve(accountsDir, `${email}.json`);
     if (!targetPath.startsWith(path.resolve(accountsDir) + path.sep)) {
@@ -566,13 +566,25 @@ async function finishRemoteOAuthExchange(sess, parsedInput, options = {}) {
 
     sess.exchanging = true;
     try {
-        const ex = await exchangeOAuthCode(parsedInput.code, sess.redirectUri, options);
+        const exchangeOpts = (sess.clientId && !options.preferredClientId)
+            ? { ...options, preferredClientId: sess.clientId }
+            : options;
+        const ex = await exchangeOAuthCode(parsedInput.code, sess.redirectUri, exchangeOpts);
         if (!ex.ok) {
             sess.status = 'error';
             sess.error = ex.error || 'OAuth code exchange failed';
             return { ok: false, error: sess.error };
         }
-        const saved = saveAccountRecordFromTokens(ex.data, ex.clientId, options);
+        let saved;
+        try {
+            saved = saveAccountRecordFromTokens(ex.data, ex.clientId, options);
+        } catch (saveErr) {
+            const msg = saveErr && saveErr.message ? saveErr.message : 'Failed to persist account credentials';
+            try { logTraffic(`[OAUTH_SAVE_ERROR] ${msg}`); } catch (_) {}
+            sess.status = 'error';
+            sess.error = msg;
+            return { ok: false, error: msg };
+        }
         if (!saved.ok) {
             sess.status = 'error';
             sess.error = saved.error || 'Failed to persist account credentials';
@@ -660,6 +672,7 @@ function startRemoteOAuthSession(options = {}) {
         const sess = {
             sessionId,
             expectedState,
+            clientId: cred.clientId || '',
             redirectUri: '',
             redirectPort: 0,
             authUrl: '',
@@ -689,9 +702,11 @@ function startRemoteOAuthSession(options = {}) {
                     res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
                     res.end(`<!doctype html><html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;background:#1e293b;padding:28px;border-radius:12px;border:1px solid #7f1d1d;"><h2>Authentication Failed</h2><p>${escapeOAuthHtml(result.error)}</p></div></body></html>`);
                 }
-            } catch (_) {
-                res.writeHead(400, { 'Content-Type': 'text/plain' });
-                res.end('Bad Request');
+            } catch (err) {
+                const errMsg = err && err.message ? err.message : 'Invalid callback request';
+                try { logTraffic(`[OAUTH_CALLBACK_ERROR] ${errMsg}`); } catch (_) {}
+                res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' });
+                res.end(`<!doctype html><html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;background:#1e293b;padding:28px;border-radius:12px;border:1px solid #7f1d1d;"><h2>Authentication Failed</h2><p>${escapeOAuthHtml(errMsg)}</p></div></body></html>`);
             }
         });
 

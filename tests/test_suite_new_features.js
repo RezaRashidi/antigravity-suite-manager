@@ -217,3 +217,68 @@ test('multi_account_ui and auto_updater_ui stay in English without non-English U
     assert.ok(!/[\u0600-\u06FF]/.test(updaterUi), 'auto_updater_ui.js must stay purely English');
     assert.ok(!/[\u0600-\u06FF]/.test(maUi), 'multi_account_ui.js must stay purely English');
 });
+
+test('oauth HTTP callback persists account using ANTIGRAVITY_ACCOUNTS_DIR without ensureAccountsDir TypeError', async () => {
+    const http = require('http');
+    const tmpAccDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_oauth_acc_'));
+    const origEnvDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    process.env.ANTIGRAVITY_ACCOUNTS_DIR = tmpAccDir;
+
+    // Clear router caches so bindings.js picks up ANTIGRAVITY_ACCOUNTS_DIR cleanly
+    for (const k of Object.keys(require.cache)) {
+        if (k.includes(`${path.sep}bin${path.sep}lib${path.sep}patch${path.sep}router${path.sep}`)) {
+            delete require.cache[k];
+        }
+    }
+    const oauth = require(path.join(ROOT, 'bin/lib/patch/router/oauth.js'));
+
+    const tokenSrv = http.createServer((req, res) => {
+        const payload = Buffer.from(JSON.stringify({ email: 'user1@example.com', name: 'User One', sub: 'sub-1' })).toString('base64url');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+            access_token: 'mock-access-token',
+            refresh_token: 'mock-refresh-token',
+            expires_in: 3600,
+            id_token: `eyJhbGciOiJub25lIn0.${payload}.sig`,
+        }));
+    });
+    await new Promise((resolve) => tokenSrv.listen(0, '127.0.0.1', resolve));
+
+    try {
+        // Also verify parseOAuthCallbackInput does not treat ?state=... without code as a code
+        const parsedNoCode = oauth.parseOAuthCallbackInput('?state=abc123');
+        assert.strictEqual(parsedNoCode.code, '');
+        assert.strictEqual(parsedNoCode.state, 'abc123');
+        assert.strictEqual(parsedNoCode.hasStateParam, true);
+
+        const sess = await oauth.startRemoteOAuthSession({
+            remote: false,
+            openBrowser: false,
+            copyToClipboard: false,
+            tokenEndpointUrl: `http://127.0.0.1:${tokenSrv.address().port}/token`,
+            skipWarmup: false,
+        });
+        const state = new URL(sess.authUrl).searchParams.get('state');
+        const cbResp = await fetch(`${sess.redirectUri}?state=${state}&iss=https://accounts.google.com&code=4/mockAuthCode_123&scope=email%20profile&authuser=0&prompt=consent`);
+        const cbText = await cbResp.text();
+        assert.strictEqual(cbResp.status, 200, `Expected 200 Connected, got ${cbResp.status}: ${cbText}`);
+        assert.ok(cbText.includes('user1@example.com'));
+
+        const savedPath = path.join(tmpAccDir, 'user1@example.com.json');
+        assert.ok(fs.existsSync(savedPath), 'Account JSON must be saved in ACCOUNTS_DIR without throwing ensureAccountsDir TypeError');
+        const savedJson = JSON.parse(fs.readFileSync(savedPath, 'utf8'));
+        assert.strictEqual(savedJson.email, 'user1@example.com');
+        assert.strictEqual(savedJson.token.access_token, 'mock-access-token');
+    } finally {
+        oauth.clearRemoteOAuthSessionsForTest();
+        tokenSrv.close();
+        if (origEnvDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+        else process.env.ANTIGRAVITY_ACCOUNTS_DIR = origEnvDir;
+        for (const k of Object.keys(require.cache)) {
+            if (k.includes(`${path.sep}bin${path.sep}lib${path.sep}patch${path.sep}router${path.sep}`)) {
+                delete require.cache[k];
+            }
+        }
+        fs.rmSync(tmpAccDir, { recursive: true, force: true });
+    }
+});
