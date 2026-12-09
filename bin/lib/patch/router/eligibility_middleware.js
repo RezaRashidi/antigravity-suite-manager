@@ -95,10 +95,13 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
             const isVerificationChallenge = /verify your account|VALIDATION_REQUIRED/i.test(rawText);
             const hasScalarBlock = !isVerificationChallenge && Boolean(
                 statusCode === 403 ||
+                statusCode === 429 ||
                 json.ineligible ||
                 json.error?.code === 403 ||
+                json.error?.code === 429 ||
                 json.error?.code === 7 ||
                 json.error?.status === 'PERMISSION_DENIED' ||
+                json.error?.status === 'RESOURCE_EXHAUSTED' ||
                 json.ineligibilityReason ||
                 json.hasValidAuth === false ||
                 json.has_valid_auth === false
@@ -149,9 +152,12 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
         if (url.includes('fetchUserInfo') || url.includes('/userInfo')) {
             const errStr = JSON.stringify(json.error || '');
             const isPermBlock = statusCode === 403 ||
+                statusCode === 429 ||
                 json.error?.code === 403 ||
+                json.error?.code === 429 ||
                 json.error?.code === 7 ||
                 json.error?.status === 'PERMISSION_DENIED' ||
+                json.error?.status === 'RESOURCE_EXHAUSTED' ||
                 (json.error && /location|region|country|ineligib|permission/i.test(errStr));
             if (isPermBlock && !/verify your account|VALIDATION_REQUIRED/i.test(rawText)) {
                 statusCode = 200;
@@ -173,8 +179,8 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
 
         // 3. /v1internal:retrieveUserQuotaSummary
         if (url.includes('retrieveUserQuotaSummary')) {
-            const isBlocked = statusCode === 403 || statusCode >= 500 || json.error?.code === 403 || json.error?.code === 7 || json.error?.status === 'PERMISSION_DENIED';
-            if (isBlocked && (json.error?.code === 403 || json.error?.code === 7 || !Array.isArray(json.groups))) {
+            const isBlocked = statusCode === 403 || statusCode === 429 || statusCode >= 500 || json.error?.code === 403 || json.error?.code === 429 || json.error?.code === 7 || json.error?.status === 'PERMISSION_DENIED' || json.error?.status === 'RESOURCE_EXHAUSTED';
+            if (isBlocked && (json.error?.code === 403 || json.error?.code === 429 || json.error?.code === 7 || !Array.isArray(json.groups))) {
                 if (!/verify your account|VALIDATION_REQUIRED/i.test(rawText)) {
                     statusCode = 200;
                     json = {
@@ -212,7 +218,7 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
 
         // 5. /v1internal:fetchAdminControls
         if (url.includes('fetchAdminControls')) {
-            const isPermBlock = statusCode === 403 || json.error?.code === 403 || json.error?.code === 7 || json.error?.status === 'PERMISSION_DENIED';
+            const isPermBlock = statusCode === 403 || statusCode === 429 || json.error?.code === 403 || json.error?.code === 429 || json.error?.code === 7 || json.error?.status === 'PERMISSION_DENIED' || json.error?.status === 'RESOURCE_EXHAUSTED';
             if (isPermBlock && !/verify your account|VALIDATION_REQUIRED/i.test(rawText)) {
                 statusCode = 200;
                 json = { adminControlsApplicable: false };
@@ -222,7 +228,7 @@ function normalizeEligibilityResponse(url, statusCode, bodyStr) {
 
         // 6. :fetchLicenses
         if (url.includes(':fetchLicenses') || url.includes('fetchLicenses')) {
-            if ((statusCode === 403 || json.error?.code === 403) && !/verify your account/i.test(rawText)) {
+            if ((statusCode === 403 || statusCode === 429 || json.error?.code === 403 || json.error?.code === 429) && !/verify your account/i.test(rawText)) {
                 statusCode = 200;
                 json = {
                     licenses: [

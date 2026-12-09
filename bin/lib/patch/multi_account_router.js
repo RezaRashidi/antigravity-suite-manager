@@ -1,6 +1,6 @@
 // Multi-Account Router: Gateway and Facade Module
 const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail } = require('./router/bindings.js');
-const { loadAllAccounts, setPrimaryAccount, isAccountHealthy, markAccountUnhealthy, clearAccountUnhealthy, writeJsonAtomic, getAccountOrder, setAccountOrder: persistAccountOrder, sortAccountsList, isValidEmailIdentifier, sanitizeAccountForClient } = require('./router/accounts.js');
+const { loadAllAccounts, setPrimaryAccount, ensureHealthyPrimaryTokenFile, isAccountHealthy, markAccountUnhealthy, clearAccountUnhealthy, writeJsonAtomic, getAccountOrder, setAccountOrder: persistAccountOrder, sortAccountsList, isValidEmailIdentifier, sanitizeAccountForClient, getAccountRateLimit, clearAccountRateLimit } = require('./router/accounts.js');
 const { fetchLanguageServerTelemetry, fetchDirectAccountQuotas, _quotaCache } = require('./router/telemetry.js');
 const { startMultiAccountRouter, setLastCascadeId } = require('./router/server.js');
 
@@ -72,10 +72,15 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     const directFailed = direct && (direct.status === 'verify_required' || direct.status === 'no_license' || direct.status === 'auth_failed' || direct.status === 'forbidden_transient');
                     const hasFreshModels = Boolean(direct && ((direct.available_models && direct.available_models.length > 0) || direct.model_count > 0));
                     if (direct?.tier_type && !directFailed && hasFreshModels) {
+                        const prevHadPaidGemini = Array.isArray(acc.available_model_ids) && acc.available_model_ids.some(id => /gemini-4-(?:neon|carbon)/i.test(String(id)));
+                        const newHasPaidGemini = Array.isArray(direct.available_model_ids) && direct.available_model_ids.some(id => /gemini-4-(?:neon|carbon)/i.test(String(id)));
+                        const isPartialPaidDrop = direct.tier_type === 'Paid Pro' && prevHadPaidGemini && !newHasPaidGemini;
                         acc.tier_type = direct.tier_type;
-                        acc.available_models = direct.available_models || [];
-                        acc.available_model_ids = direct.available_model_ids || [];
-                        acc.model_count = direct.model_count || acc.available_models.length;
+                        if (!isPartialPaidDrop) {
+                            acc.available_models = direct.available_models || [];
+                            acc.available_model_ids = direct.available_model_ids || [];
+                            acc.model_count = direct.model_count || acc.available_models.length;
+                        }
                         if (direct.tier_type === 'Paid Pro') {
                             acc.plan = 'Google AI Paid Pro';
                             acc.tier = 'Paid Pro';
@@ -101,10 +106,22 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                             delete acc.plan_notice_url;
                         }
                     }
-                if (direct && direct.status === 'ok' && direct.buckets?.length > 0) {
-                    acc.quotas = direct.buckets; acc.license_status = 'ok';
-                    delete acc.refresh_error; delete acc.verify_url; delete acc.license_message;
+                if (direct && (direct.status === 'ok' || direct.status === 'exhausted') && direct.buckets?.length > 0) {
+                    acc.quotas = direct.buckets;
+                    acc.license_status = direct.status === 'exhausted' ? 'exhausted' : 'ok';
+                    delete acc.refresh_error; delete acc.verify_url;
                     delete acc.unhealthy_at; delete acc.unhealthy_until; delete acc.unhealthy_token_fp;
+                    if (direct.status === 'exhausted') {
+                        acc.license_message = direct.message || 'Resource Exhausted (HTTP 429)';
+                        acc.tier = 'Resource Exhausted';
+                    } else {
+                        delete acc.license_message;
+                    }
+                    if (direct.rate_limit_error) {
+                        acc.rate_limit_error = direct.rate_limit_error;
+                    } else if (force && direct.status === 'ok') {
+                        delete acc.rate_limit_error;
+                    }
                     if (!acc.tier || acc.tier === 'UNKNOWN_TIER' || acc.tier === 'No License') {
                         const isPro = (acc.plan && acc.plan.toLowerCase().includes('pro')) ||
                                       (direct.buckets.length >= 4) ||
@@ -114,7 +131,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                         if (!acc.tier_type) acc.tier_type = isPro ? 'Paid Pro' : 'Free';
                     }
                 }
-                if (direct && !directFailed && (direct.tier_type || (direct.status === 'ok' && direct.buckets?.length > 0))) {
+                if (direct && !directFailed && (direct.tier_type || ((direct.status === 'ok' || direct.status === 'exhausted') && direct.buckets?.length > 0))) {
                     try {
                         const fp = require('path').join(require('./router/bindings.js').ACCOUNTS_DIR, `${acc.email}.json`);
                         if (require('fs').existsSync(fp)) {
@@ -135,6 +152,11 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                                 delete cur.unhealthy_until;
                                 delete cur.unhealthy_token_fp;
                             }
+                            if (direct.rate_limit_error) {
+                                cur.rate_limit_error = direct.rate_limit_error;
+                            } else if (force && direct.status === 'ok') {
+                                delete cur.rate_limit_error;
+                            }
                             if (acc.quotas?.length) cur.quotas = acc.quotas;
                             if (acc.is_bypassed !== undefined) cur.is_bypassed = acc.is_bypassed;
                             if (typeof direct.plan_notice === 'string') {
@@ -150,7 +172,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                             writeJsonAtomic(fp, cur);
                         }
                     } catch (_) {}
-                    if (direct.status === 'ok' && direct.buckets?.length > 0) return;
+                    if ((direct.status === 'ok' || direct.status === 'exhausted') && direct.buckets?.length > 0) return;
                 }
                 if (directFailed) {
                     if (direct.tier_type) {
@@ -167,6 +189,14 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     acc.tier = direct.status === 'verify_required' ? 'Verify Required'
                         : (direct.status === 'auth_failed' ? 'Auth Required'
                             : (direct.status === 'no_license' ? 'No License' : (acc.tier_type || 'PRO')));
+                    return;
+                }
+                if (direct?.status === 'exhausted') {
+                    acc.license_status = 'exhausted';
+                    acc.license_message = direct.message || 'Resource Exhausted (HTTP 429)';
+                    acc.tier = 'Resource Exhausted';
+                    acc.quotas = direct.buckets || [];
+                    if (direct.rate_limit_error) acc.rate_limit_error = direct.rate_limit_error;
                     return;
                 }
                 const errMsg = direct === null
@@ -250,6 +280,9 @@ function loadAllAccountsWithQuotasSync() {
                 cachedByEmail.set(em, acc);
             } else {
                 if (acc.is_bypassed !== undefined) cachedAcc.is_bypassed = acc.is_bypassed;
+                const liveRl = getAccountRateLimit(acc.email) || acc.rate_limit_error || null;
+                if (liveRl) cachedAcc.rate_limit_error = liveRl;
+                else delete cachedAcc.rate_limit_error;
                 const diskUnhealthy = UNHEALTHY_SET.has(acc.license_status);
                 const cacheUnhealthy = UNHEALTHY_SET.has(cachedAcc.license_status);
                 if (diskUnhealthy) {
@@ -349,12 +382,14 @@ module.exports = {
     isAccountHealthy,
     markAccountUnhealthy,
     clearAccountUnhealthy,
+    clearAccountRateLimit,
     isEligibilityRpc: require('./router/eligibility_middleware.js').isEligibilityRpc,
     normalizeEligibilityResponse: require('./router/eligibility_middleware.js').normalizeEligibilityResponse,
     getBindings,
     setBinding,
     setActiveAccount,
     setPrimaryAccount,
+    ensureHealthyPrimaryTokenFile,
     getAccountOrder,
     setAccountOrder,
     sortAccountsList,

@@ -11,7 +11,7 @@
     },
     "selector": {
       "label": "Multi-Account & Router",
-      "version": "3.2.0",
+      "version": "3.3.0",
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_SELECTOR_PATCH_V1",
       "ideMarkerFile": "antigravity_ide_selector_patch.marker",
@@ -19,7 +19,7 @@
     },
     "experiments": {
       "label": "Experiments, Fork & Cost",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH_V1",
       "legacyAppMarker": "ANTIGRAVITY_SUITE_FORK_PATCH",
@@ -28,7 +28,7 @@
     },
     "models": {
       "label": "Custom Models UI/Bridge",
-      "version": "1.3.0",
+      "version": "1.4.0",
       "targets": ["app", "ide"],
       "appMarker": "antigravity-model-patch"
     },

@@ -10,6 +10,8 @@ const DEFAULT_UNHEALTHY_COOLDOWN_MS = 30 * 60 * 1000;
 const TRANSIENT_COOLDOWN_MS = 60 * 1000;
 const _unhealthyAccounts = new Map();
 const _unsupportedModels = new Map();
+const RATE_LIMIT_TTL_MS = 30 * 60 * 1000;
+const _rateLimitedAccounts = new Map();
 const _MODEL_FAMILY_TOKENS = ['carbon', 'hydrogen', 'argon', 'opus', 'sonnet', 'flash'];
 
 function normalizeModelKey(name) {
@@ -272,6 +274,100 @@ function clearAccountUnhealthy(email) {
             const cur = JSON.parse(fs.readFileSync(fpJson, 'utf8'));
             if (UNHEALTHY_STATUSES.has(cur.license_status) || cur.license_message || cur.unhealthy_at || cur.unhealthy_until || cur.unhealthy_token_fp) {
                 scrubAccountHealthFields(cur);
+                writeJsonAtomic(fpJson, cur);
+                return true;
+            }
+        }
+    } catch (_) {}
+    return hadMem;
+}
+
+function isRateLimitEntryFresh(entry, now = Date.now()) {
+    if (!entry || typeof entry !== 'object') return false;
+    const ts = typeof entry.atMs === 'number' ? entry.atMs : Date.parse(entry.at || '');
+    if (!Number.isFinite(ts) || ts <= 0) return false;
+    if ((now - ts) > RATE_LIMIT_TTL_MS) return false;
+    if (entry.resetTime) {
+        const resetMs = Date.parse(entry.resetTime);
+        if (Number.isFinite(resetMs) && now >= (resetMs + 5000)) return false;
+    }
+    return true;
+}
+
+function resolveConcreteEmail(email, accountsMap = null) {
+    if (!email) return '';
+    if (email !== 'Primary (Native)') return String(email);
+    try {
+        const map = accountsMap || loadAllAccounts();
+        const prim = Object.values(map).find(a => a && a.is_primary && a.email);
+        return prim?.email || '';
+    } catch (_) {}
+    return '';
+}
+
+function getAccountRateLimit(email) {
+    const resolved = resolveConcreteEmail(email);
+    if (!resolved) return null;
+    const key = resolved.toLowerCase();
+    const mem = _rateLimitedAccounts.get(key);
+    if (mem && isRateLimitEntryFresh(mem)) return { ...mem };
+    if (mem) _rateLimitedAccounts.delete(key);
+    return null;
+}
+
+function recordAccountRateLimit(email, info = {}) {
+    const resolved = resolveConcreteEmail(email);
+    if (!resolved) return false;
+    const key = resolved.toLowerCase();
+    const now = Date.now();
+    const entry = {
+        statusCode: 429,
+        model: String(info.model || '').slice(0, 120),
+        message: String(info.message || 'Resource Exhausted (HTTP 429)').slice(0, 260),
+        resetTime: String(info.resetTime || '').slice(0, 64),
+        source: String(info.source || 'chat').slice(0, 32),
+        at: new Date(now).toISOString(),
+        atMs: now,
+    };
+    _rateLimitedAccounts.set(key, entry);
+    try {
+        const fpJson = findAccountJsonPath(resolved);
+        if (fpJson) {
+            const cur = JSON.parse(fs.readFileSync(fpJson, 'utf8'));
+            cur.rate_limit_error = entry;
+            writeJsonAtomic(fpJson, cur);
+        }
+    } catch (_) {}
+    try { logTraffic(`[RATE_LIMIT] [${resolved}] HTTP 429 (${entry.model || entry.source}): ${entry.message}`); } catch (_) {}
+    return true;
+}
+
+function clearAccountRateLimit(email, modelFilter = '') {
+    const resolved = resolveConcreteEmail(email);
+    if (!resolved) return false;
+    const key = resolved.toLowerCase();
+    const existing = _rateLimitedAccounts.get(key);
+    if (modelFilter && existing?.model) {
+        const curFam = normalizeModelKey(existing.model);
+        const targetFam = normalizeModelKey(modelFilter);
+        if (curFam && targetFam && curFam !== targetFam) {
+            const sameFamily = _MODEL_FAMILY_TOKENS.some(tok => curFam.includes(tok) && targetFam.includes(tok));
+            if (!sameFamily) return false;
+        }
+    }
+    const hadMem = _rateLimitedAccounts.delete(key);
+    try {
+        const fpJson = findAccountJsonPath(resolved);
+        if (fpJson) {
+            const cur = JSON.parse(fs.readFileSync(fpJson, 'utf8'));
+            if (cur.rate_limit_error) {
+                if (modelFilter && cur.rate_limit_error.model) {
+                    const curFam = normalizeModelKey(cur.rate_limit_error.model);
+                    const targetFam = normalizeModelKey(modelFilter);
+                    const sameFamily = curFam === targetFam || _MODEL_FAMILY_TOKENS.some(tok => curFam.includes(tok) && targetFam.includes(tok));
+                    if (!sameFamily) return hadMem;
+                }
+                delete cur.rate_limit_error;
                 writeJsonAtomic(fpJson, cur);
                 return true;
             }
@@ -563,6 +659,20 @@ function loadAllAccounts() {
             } catch (_) {}
         }
     }
+    const now = Date.now();
+    for (const [k, acc] of Object.entries(accounts)) {
+        const memRl = _rateLimitedAccounts.get(k);
+        if (memRl) {
+            if (isRateLimitEntryFresh(memRl, now)) acc.rate_limit_error = { ...memRl };
+            else _rateLimitedAccounts.delete(k);
+        } else if (acc.rate_limit_error) {
+            if (isRateLimitEntryFresh(acc.rate_limit_error, now)) {
+                _rateLimitedAccounts.set(k, acc.rate_limit_error);
+            } else {
+                delete acc.rate_limit_error;
+            }
+        }
+    }
     const sorted = sortAccountsList(Object.values(accounts));
     const ordered = {};
     for (const acc of sorted) {
@@ -571,12 +681,8 @@ function loadAllAccounts() {
     return ordered;
 }
 
-function setPrimaryAccount(email) {
-    if (!email) return false;
-    const accounts = loadAllAccounts();
-    const target = accounts[email.toLowerCase()];
-    if (!target) return false;
-
+function markPrimaryFlagOnDisk(email) {
+    if (!email) return;
     try {
         for (const f of fs.readdirSync(ACCOUNTS_DIR)) {
             if (isAccountJsonFile(f)) {
@@ -591,7 +697,10 @@ function setPrimaryAccount(email) {
             }
         }
     } catch (_) {}
+}
 
+function syncPrimaryTokenFiles(target) {
+    if (!target || !target.email) return false;
     const tokenData = {
         token: target.token || {},
         id_token: target.id_token || '',
@@ -599,21 +708,28 @@ function setPrimaryAccount(email) {
         name: target.name || target.email.split('@')[0],
         auth_method: target.auth_method || 'consumer'
     };
+    const writeTargetFile = (pDir) => {
+        try {
+            const tf = path.join(pDir, 'jetski-standalone-oauth-token');
+            fs.writeFileSync(tf, JSON.stringify(tokenData, null, 2), { encoding: 'utf8', mode: 0o600 });
+            try { fs.chmodSync(tf, 0o600); } catch (_) {}
+        } catch (_) {}
+    };
     if (process.env.ANTIGRAVITY_TEST) {
         const testHome = process.env.REAL_HOME || os.homedir();
         for (const dName of ['.gemini', '.gemide']) {
             const pDir = path.join(testHome, dName);
             try {
                 fs.mkdirSync(pDir, { recursive: true, mode: 0o700 });
-                const tf = path.join(pDir, 'jetski-standalone-oauth-token');
-                fs.writeFileSync(tf, JSON.stringify(tokenData, null, 2), { encoding: 'utf8', mode: 0o600 });
-                try { fs.chmodSync(tf, 0o600); } catch (_) {}
+                writeTargetFile(pDir);
             } catch (_) {}
         }
     } else {
         const rh = process.env.REAL_HOME || os.homedir();
+        const defaultGemDir = path.join(rh, '.gemini');
+        try { fs.mkdirSync(defaultGemDir, { recursive: true, mode: 0o700 }); } catch (_) {}
         const pDirs = [
-            path.join(rh, '.gemini'),
+            defaultGemDir,
             path.join(rh, '.gemide'),
             path.join(rh, '.gemini', 'antigravity-ide'),
             path.join(rh, '.config', 'antigravity'),
@@ -625,14 +741,21 @@ function setPrimaryAccount(email) {
         }
         for (const pDir of pDirs) {
             if (fs.existsSync(pDir)) {
-                try {
-                    const tf = path.join(pDir, 'jetski-standalone-oauth-token');
-                    fs.writeFileSync(tf, JSON.stringify(tokenData, null, 2), { encoding: 'utf8', mode: 0o600 });
-                    try { fs.chmodSync(tf, 0o600); } catch (_) {}
-                } catch (_) {}
+                writeTargetFile(pDir);
             }
         }
     }
+    return true;
+}
+
+function setPrimaryAccount(email) {
+    if (!email) return false;
+    const accounts = loadAllAccounts();
+    const target = accounts[email.toLowerCase()];
+    if (!target) return false;
+
+    markPrimaryFlagOnDisk(email);
+    syncPrimaryTokenFiles(target);
 
     try {
         const { setActiveAccount, setBinding } = require('./bindings.js');
@@ -645,6 +768,52 @@ function setPrimaryAccount(email) {
     } catch (_) {}
 
     return true;
+}
+
+function ensureHealthyPrimaryTokenFile() {
+    const accounts = loadAllAccounts();
+    const accList = Object.values(accounts).filter(Boolean);
+    if (!accList.length) return { ok: false, reason: 'no_accounts' };
+
+    let hasValidToken = false;
+    let tokenEmail = '';
+    for (const tf of findPrimaryTokenFiles()) {
+        try {
+            const raw = JSON.parse(fs.readFileSync(tf, 'utf8'));
+            const tokObj = raw?.token || raw;
+            if (tokObj && (tokObj.access_token || tokObj.refresh_token)) {
+                hasValidToken = true;
+                tokenEmail = raw?.email || extractEmailFromIdToken(raw?.id_token) || '';
+                break;
+            }
+        } catch (_) {}
+    }
+
+    const curAcc = accList.find(a => a.is_primary)
+        || (tokenEmail && accounts[tokenEmail.toLowerCase()])
+        || null;
+    const curHealthy = Boolean(curAcc && isAccountHealthy(curAcc, accounts) && !getAccountRateLimit(curAcc.email));
+
+    if (hasValidToken && curHealthy) {
+        return { ok: true, email: curAcc.email, repaired: false };
+    }
+
+    const exclude = curAcc?.email ? [curAcc.email] : [];
+    const fallbackEmail = pickHealthyFallbackAccount(accounts, exclude);
+    let chosen = fallbackEmail ? accounts[fallbackEmail.toLowerCase()] : null;
+    if (!chosen && !hasValidToken) {
+        chosen = curAcc || accList.find(a => (a.token?.refresh_token || a.refresh_token || a.token?.access_token || a.access_token)) || accList[0];
+    }
+    if (!chosen) return { ok: false, reason: 'no_healthy_fallback' };
+
+    markPrimaryFlagOnDisk(chosen.email);
+    syncPrimaryTokenFiles(chosen);
+    try {
+        const { setActiveAccount, setBinding } = require('./bindings.js');
+        setActiveAccount(chosen.email);
+        setBinding('__default__', chosen.email);
+    } catch (_) {}
+    return { ok: true, email: chosen.email, repaired: true };
 }
 
 function markAccountBypassed(email, isBypassed = true) {
@@ -669,6 +838,7 @@ module.exports = {
     findPrimaryTokenFiles,
     loadAllAccounts,
     setPrimaryAccount,
+    ensureHealthyPrimaryTokenFile,
     markAccountBypassed,
     getAccountOrder,
     setAccountOrder,
@@ -683,6 +853,10 @@ module.exports = {
     accountSupportsModel,
     markModelUnsupported,
     clearUnsupportedModels,
+    recordAccountRateLimit,
+    clearAccountRateLimit,
+    getAccountRateLimit,
     _unhealthyAccounts,
     _unsupportedModels,
+    _rateLimitedAccounts,
 };

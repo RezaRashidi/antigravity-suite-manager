@@ -79,7 +79,7 @@
                     if (emKey) params.push('email=' + encodeURIComponent(targetEmail));
                     const qs = params.length ? '?' + params.join('&') : '';
                     const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
-                    const tid = ac ? setTimeout(() => ac.abort(), 6000) : null;
+                    const tid = ac ? setTimeout(() => ac.abort(), waitRefresh ? 8500 : 6000) : null;
                     const r = await fetch(apiH() + "/api/multi-account/state" + qs, ac ? { signal: ac.signal } : undefined);
                     if (tid) clearTimeout(tid);
                     res = await r.json();
@@ -179,6 +179,10 @@
         if (a.license_status === 'auth_failed') return uiEl('span', { style: 'font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'LOGGED OUT', attrs: { title: tip || 'Logged Out / Session Expired' } });
         if (a.license_status === 'no_license') return uiEl('span', { style: 'font-size:9px;color:#f59e0b;border:1px solid rgba(245,158,11,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'NO LIC', attrs: { title: tip || 'No License' } });
         if (a.license_status === 'exhausted') return uiEl('span', { style: 'font-size:9px;color:#f59e0b;border:1px solid rgba(245,158,11,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'LIMIT', attrs: { title: tip || 'Resource Exhausted' } });
+        if (a.rate_limit_error) {
+            const rlTip = `${a.rate_limit_error.model ? a.rate_limit_error.model + ': ' : ''}${a.rate_limit_error.message || 'HTTP 429 Rate Limited'}`;
+            return uiEl('span', { style: 'font-size:9px;color:#f97316;border:1px solid rgba(249,115,22,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: '429', attrs: { title: rlTip } });
+        }
         if (a.license_status === 'refresh_failed' || a.license_status === 'network_error' || a.license_status === 'forbidden_transient' || a.refresh_error) {
             return uiEl('span', { style: 'font-size:9px;color:#f97316;border:1px solid rgba(249,115,22,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'ERR', attrs: { title: tip || 'Refresh Failed' } });
         }
@@ -377,9 +381,9 @@
                 (insertAfter?.nextSibling && insertAfter.parentElement === target) ? target.insertBefore(pill, insertAfter.nextSibling) : target.appendChild(pill);
             }
             pill.className = "agy-acc-pill-container" + (floating ? " floating" : "");
-            const handle = active.email ? active.email.split("@")[0] : "Account", ddOld = pill.querySelector("#agy-acc-dd");
+            const handle = (active.email && active.email !== "Account") ? active.email.split("@")[0] : (state.accounts?.length ? "Account" : "Add Account"), ddOld = pill.querySelector("#agy-acc-dd");
             if (ddOld?.classList.contains("open") && pill.dataset.email === active.email && pill.dataset.cid === cascadeId) return;
-            const accountsSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}`).join('|');
+            const accountsSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}:${a.rate_limit_error?.at || ''}`).join('|');
             const renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${accountsSig}`;
             if (pill.dataset.renderSig === renderSig && (pill.childElementCount > 0 || pill.dataset.rendered === '1')) return;
             pill.dataset.email = active.email; pill.dataset.cid = cascadeId; pill.dataset.renderSig = renderSig; pill.dataset.rendered = '1';
@@ -478,7 +482,7 @@
             };
             const applyOrderUpdate = (nextAccounts) => {
                 state.accounts = nextAccounts;
-                const nextSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}`).join('|');
+                const nextSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}:${a.rate_limit_error?.at || ''}`).join('|');
                 pill.dataset.renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${nextSig}`;
                 const listEl = dd?.querySelector(".agy-acc-list");
                 if (listEl && typeof listEl.replaceChildren === 'function') {

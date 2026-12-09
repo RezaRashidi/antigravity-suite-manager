@@ -36,6 +36,30 @@
         return fallback;
     }
 
+    function formatRateLimitNotice(acc) {
+        const rl = acc && acc.rate_limit_error;
+        if (!rl || typeof rl !== 'object') return null;
+        const parts = [];
+        if (rl.model) parts.push(`Model: ${rl.model}`);
+        if (rl.resetTime) {
+            const rst = formatReset({ reset_time: rl.resetTime });
+            parts.push(rst || `Reset: ${rl.resetTime}`);
+        }
+        if (rl.at) {
+            const msAgo = Date.now() - Date.parse(rl.at);
+            if (Number.isFinite(msAgo) && msAgo >= 0) {
+                const mins = Math.floor(msAgo / 60000);
+                parts.push(mins < 1 ? 'just now' : `${mins}m ago`);
+            }
+        }
+        const meta = parts.length ? ` (${parts.join(' • ')})` : '';
+        const msg = String(rl.message || 'Upstream rate limit / quota exhausted (HTTP 429).');
+        return {
+            title: `HTTP 429 Rate Limited${meta}`,
+            detail: `${msg} Switch VPN/TUN node if needed and click Refresh.`,
+        };
+    }
+
     function computeFlyoutModel(acc) {
         const rawEmail = String(acc.email || 'Account');
         const rawPlanName = String(acc.plan || (acc.userTier?.name) || (acc.tier === 'FREE' || acc.tier_type === 'Free' ? 'Free' : (acc.tier === 'PRO' ? 'Google AI Pro' : (acc.tier || 'Free'))));
@@ -92,6 +116,10 @@
         const planName = escHtml(rawPlanName);
         const errEsc = escHtml(errDetail);
         const urlEsc = escHtml(safeUrl);
+        const rlNotice = formatRateLimitNotice(acc);
+        const rlAlertHtml = rlNotice
+            ? `<div class="agy-usage-alert alert-warning" style="margin-bottom:6px;"><div style="font-weight:600;margin-bottom:2px;">${escHtml(rlNotice.title)}</div><div>${escHtml(rlNotice.detail)}</div></div>`
+            : '';
         let body = '';
 
         if (acc.license_status === 'verify_required' || acc.tier === 'Verify Required') {
@@ -115,6 +143,7 @@
                 gh += `<div class="agy-usage-alert alert-warning" style="margin-bottom:6px;"><div style="font-weight:600;margin-bottom:2px;">Google AI Plan Ineligible</div><div>${escHtml(acc.plan_notice)}</div>${noticeLink}</div>`;
             }
             if (acc.refresh_error) gh += `<div class="agy-usage-alert alert-warning" style="margin-bottom:6px;"><div style="font-weight:600;margin-bottom:1px;">Not Refreshed (Cached)</div><div>${escHtml(acc.refresh_error)}</div></div>`;
+            if (rlAlertHtml) gh += rlAlertHtml;
             if (gemini.length) gh += `<div class="agy-usage-group"><div class="agy-group-title">Gemini Models</div>${gemini.map(renderBucketHtml).join('')}</div>`;
             if (argon.length) gh += `<div class="agy-usage-group" style="margin-top:6px;"><div class="agy-group-title">Gemini 4 Argon</div>${argon.map(renderBucketHtml).join('')}</div>`;
             if (claude.length) gh += `<div class="agy-usage-group" style="margin-top:6px;"><div class="agy-group-title">Claude and GPT models</div>${claude.map(renderBucketHtml).join('')}</div>`;
@@ -122,9 +151,11 @@
             if (other.length) gh += `<div class="agy-usage-group" style="margin-top:6px;"><div class="agy-group-title">Other Models</div>${other.map(renderBucketHtml).join('')}</div>`;
             body = gh;
         } else if (acc.license_status === 'exhausted' || acc.tier === 'Resource Exhausted') {
-            body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:2px;">Resource Exhausted</div><div>${errEsc || '5-Hour or weekly quota limit reached.'}</div></div>`;
+            body = `${rlAlertHtml}<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:2px;">Resource Exhausted</div><div>${errEsc || '5-Hour or weekly quota limit reached.'}</div></div>`;
         } else if (acc.license_status === 'refresh_failed' || acc.license_status === 'network_error' || acc.license_status === 'forbidden_transient' || acc.refresh_error) {
-            body = `<div class="agy-usage-alert alert-warning"><div style="font-weight:600;margin-bottom:2px;">Refresh Failed</div><div>${errEsc || 'Could not fetch live quota/models from Google. Check proxy/network and click Refresh.'}</div></div>`;
+            body = `${rlAlertHtml}<div class="agy-usage-alert alert-warning"><div style="font-weight:600;margin-bottom:2px;">Refresh Failed</div><div>${errEsc || 'Could not fetch live quota/models from Google. Check proxy/network and click Refresh.'}</div></div>`;
+        } else if (rlAlertHtml) {
+            body = `${rlAlertHtml}<div style="font-size:11px;color:var(--agy-dropdown-subtext);padding:4px 0;">Loading usage telemetry...</div>`;
         } else {
             body = `<div style="font-size:11px;color:var(--agy-dropdown-subtext);padding:8px 0;">Loading usage telemetry...</div>`;
         }
@@ -287,6 +318,14 @@
             ]));
         }
 
+        const rlNotice = formatRateLimitNotice(acc);
+        const appendRlAlert = () => {
+            if (!rlNotice) return;
+            const rlEl = buildAlertEl('alert-warning', rlNotice.title, rlNotice.detail);
+            rlEl.style.marginBottom = '6px';
+            nodes.push(rlEl);
+        };
+
         if (acc.license_status === 'verify_required' || acc.tier === 'Verify Required') {
             nodes.push(buildAlertEl(
                 'alert-error',
@@ -339,6 +378,7 @@
                 warn.style.marginBottom = '6px';
                 nodes.push(warn);
             }
+            appendRlAlert();
             if (gemini.length) nodes.push(buildGroupEl('Gemini Models', gemini, false));
             if (argon.length) nodes.push(buildGroupEl('Gemini 4 Argon', argon, true));
             if (claude.length) nodes.push(buildGroupEl('Claude and GPT models', claude, true));
@@ -350,9 +390,14 @@
             }
             if (other.length) nodes.push(buildGroupEl('Other Models', other, true));
         } else if (acc.license_status === 'exhausted' || acc.tier === 'Resource Exhausted') {
+            appendRlAlert();
             nodes.push(buildAlertEl('alert-error', 'Resource Exhausted', errDetail || '5-Hour or weekly quota limit reached.'));
         } else if (acc.license_status === 'refresh_failed' || acc.license_status === 'network_error' || acc.license_status === 'forbidden_transient' || acc.refresh_error) {
+            appendRlAlert();
             nodes.push(buildAlertEl('alert-warning', 'Refresh Failed', errDetail || 'Could not fetch live quota/models from Google. Check proxy/network and click Refresh.'));
+        } else if (rlNotice) {
+            appendRlAlert();
+            nodes.push(domEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);padding:4px 0;', text: 'Loading usage telemetry...' }));
         } else {
             nodes.push(domEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);padding:8px 0;', text: 'Loading usage telemetry...' }));
         }

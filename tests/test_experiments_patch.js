@@ -639,3 +639,102 @@ test('patchDefaultNoProject defaults new conversations to outside-of-project whe
     // Persistent default falls back to noProject
     assert.strictEqual(Ppc(), 'noProject');
 });
+
+test('patchDefaultNoProject supports 2.39.0 App (openNewConversation, p4b, x$c) and IDE (K$r)', () => {
+    const sample239 = [
+        'var cQe={openNewConversation:({goToNewConversation:a,turnOnMagicWorkspace:b,projectId:c,newConversationDefault:d})=>{d==="noProject"?a("outside-of-project"):d==="lastWorkspace"&&c&&c!=="outside-of-project"?a(c):(a(c),b())}};',
+        'function o4b(){return null;}',
+        'function p4b(a,b,{enableStandaloneConversations:c,strictWorkspaceRouting:d,isWorkspaceEmpty:f,conversationLocations:g},h){return b?b:d&&f?"outside-of-project":(a=o4b(a,g,h))?a:c?"outside-of-project":void 0}',
+        'var K$r=(e,t,r,n,i,a)=>{if(r)return r;if(i&&a)return Bi(ac);if(t){let o=e.find(s=>s.kind!=="standalone"&&s.conversationIds.includes(t));if(o)return Bi(o.id)}return n?Bi(ac):void 0};',
+        'function x$c(b,c,d,f,a,g){if(b&&!g.current)if(g.current=!0,c)c==="outside-of-project"?a(ht(!1)):a(kt(c));else switch(f){case "newWorkspace":a(ht(!0));break;case "noProject":a(ht(!1));d("outside-of-project");break;case "lastWorkspace":a(ht(!1))}}',
+        'function initStorage(k,h){k.get("new-convo-magic-workspace-selected")==="true"?h(ht(!0)):(k=k.get("new-convo-last-selected-project"))&&h(kt(k));}',
+    ].join('\n');
+
+    const res = mainPatcher.patchDefaultNoProject(sample239);
+    assert.strictEqual(res.count, 5, 'All 5 2.39.0 App+IDE No-Project anchors must match');
+
+    const opened = [];
+    let magicState = null;
+    let selectedProj = null;
+    const Bi = (x) => `BI:${x}`;
+    const ac = 'outside-of-project';
+    const ht = (v) => ({ type: 'magic', v });
+    const kt = (v) => ({ type: 'proj', v });
+    const fn = new Function('Bi', 'ac', 'ht', 'kt', `${res.source}; return { cQe, p4b, K$r, x$c, initStorage };`);
+    const mod = fn(Bi, ac, ht, kt);
+
+    mod.cQe.openNewConversation({
+        goToNewConversation: (p) => opened.push(p),
+        turnOnMagicWorkspace: () => { magicState = true; },
+        projectId: 'proj-old',
+        newConversationDefault: 'newWorkspace',
+    });
+    assert.deepStrictEqual(opened, ['outside-of-project']);
+    assert.strictEqual(magicState, null);
+
+    assert.strictEqual(
+        mod.p4b(null, undefined, { enableStandaloneConversations: true, strictWorkspaceRouting: false, isWorkspaceEmpty: true, conversationLocations: {} }, null),
+        'outside-of-project'
+    );
+    assert.strictEqual(
+        mod.K$r([{ kind: 'project', id: 'p1', conversationIds: ['c1'] }], 'c1', undefined, true, false, true),
+        'BI:outside-of-project'
+    );
+
+    const actions = [];
+    const routes = [];
+    mod.x$c(true, '', (r) => routes.push(r), 'newWorkspace', (act) => actions.push(act), { current: false });
+    assert.deepStrictEqual(actions, [{ type: 'magic', v: false }]);
+    assert.deepStrictEqual(routes, ['outside-of-project']);
+
+    const storageActs = [];
+    mod.initStorage(new Map([['new-convo-magic-workspace-selected', 'true']]), (act) => storageActs.push(act));
+    assert.deepStrictEqual(storageActs, [{ type: 'magic', v: false }]);
+});
+
+test('patchNoGoogleSignIn bypasses SIGN_OUT and SET_INELIGIBLE in 2.39.0 auth bootstrap', () => {
+    const sampleAuth = [
+        'function Xub(b){return {};}',
+        'function jvb(a,b){a._authActor.send({type:"AUTH_SUCCESS",tokenInfo:{accessToken:""},scopes:[],isGcpTos:b.isGcpTos??!1,project:b.projectId??"",location:b.location??"",...Xub(b),isUnified:!!b.unified})}',
+        'function pH(a,b,c){a._authActor.send({type:"SIGN_OUT"});}',
+        'function qH(a,b){a._authActor.send(b);}',
+        'function rH(a,c,k,r,t,hasTok){let q=a._authState.state;q==="uninitialized"&&(a.startupAuth.hasToken=c.hasToken?"yes":"no");try{if(hasTok){if(!k)throw new Error("429");}else q!=="signedOut"&&q!=="validatingLogin"&&q!=="loginError"&&pH(a,{trigger:"validate_no_token"},!1)}catch(e){r&&t?jvb(a,t):(a.startupAuth.fallback=r?"transient_fallback":"error_fallback",a._authActor.send({type:"SIGN_OUT"}))}}',
+        'async function kvb(a,b,c,d){var h=a._authState.state;if(h!=="validatingLogin"&&h!=="signedOut"){var k=b?.failureDetails?.case;(h=h==="uninitialized")&&k!=="licenseRequired"&&k!=="projectRequired"?a._authActor.send({type:"SIGN_OUT"}):g(await f(lvb(a,{trigger:"validate_invalid",failureCase:k},b,h?{callOptions:d,projectId:c.projectId,location:c.location}:void 0)))}}',
+        'async function lvb(a,b,c,d){let m=c?.failureDetails;var h=c?.uiMessage||"Authentication failed";if(m?.case==="projectRequired")qH(a,{type:"SET_ERROR",message:h});else m?.case==="ineligible"||m?.case==="verificationRequired"?qH(a,{type:"SET_INELIGIBLE",message:h,verificationUrl:m.value.verificationUrl||void 0},b):m?.case==="tosViolation"?\nqH(a,{type:"SET_INELIGIBLE",appealUrl:m.value.appealUrl||void 0,appealLinkText:m.value.appealLinkText||"Submit Appeal",message:h},b):m?.case==="generalError"?qH(a,{type:"SET_ERROR",message:h},b):pH(a,b,!1)}',
+    ].join('\n');
+
+    const res = mainPatcher.patchNoGoogleSignIn(sampleAuth);
+    assert.strictEqual(res.count, 4, 'All 4 auth sign-out anchors must match');
+
+    const events = [];
+    const f = (x) => x;
+    const g = (x) => x;
+    const makeActorHost = () => ({
+        _authState: { state: 'uninitialized' },
+        startupAuth: {},
+        _authActor: { send: (ev) => events.push(ev) },
+    });
+    const mod = new Function('f', 'g', `${res.source}; return { rH, kvb, lvb };`)(f, g);
+
+    // 1. validate_no_token -> AUTH_SUCCESS
+    events.length = 0;
+    mod.rH(makeActorHost(), { hasToken: false, projectId: '' }, false, false, null, false);
+    assert.strictEqual(events.length, 1);
+    assert.strictEqual(events[0].type, 'AUTH_SUCCESS');
+
+    // 2. rH catch (429 / startup error fallback) -> AUTH_SUCCESS
+    events.length = 0;
+    mod.rH(makeActorHost(), { hasToken: true, projectId: '' }, false, false, null, true);
+    assert.strictEqual(events.length, 1);
+    assert.strictEqual(events[0].type, 'AUTH_SUCCESS');
+
+    // 3. kvb uninitialized failure -> AUTH_SUCCESS
+    events.length = 0;
+    return Promise.all([
+        mod.kvb(makeActorHost(), { failureDetails: { case: 'generalError' } }, { projectId: 'p1', location: 'us' }, {}),
+        mod.lvb(makeActorHost(), { trigger: 'validate_invalid' }, { failureDetails: { case: 'verificationRequired', value: { verificationUrl: 'https://example.org' } } }, {}),
+    ]).then(() => {
+        assert.strictEqual(events.length, 2);
+        assert.ok(events.every(ev => ev.type === 'AUTH_SUCCESS'), `Expected only AUTH_SUCCESS, got ${JSON.stringify(events)}`);
+    });
+});

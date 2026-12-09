@@ -47,7 +47,7 @@ function normalizeProxyUrl(raw, defaultProto = 'http') {
 function buildUrlFromConfig(cfg) {
     if (!cfg || typeof cfg !== 'object') return null;
     const mode = String(cfg.mode || 'auto').toLowerCase();
-    if (mode === 'direct') return null;
+    if (mode === 'direct' || mode === 'tun') return null;
     if (cfg.url && (mode === 'http' || mode === 'socks5')) {
         const normalized = normalizeProxyUrl(cfg.url, mode === 'socks5' ? 'socks5' : 'http');
         if (normalized) return normalized;
@@ -80,7 +80,7 @@ function readProxyConfig() {
         }
         const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
         const clean = {
-            mode: ['auto', 'http', 'socks5', 'direct'].includes(String(parsed?.mode || '').toLowerCase())
+            mode: ['auto', 'http', 'socks5', 'direct', 'tun'].includes(String(parsed?.mode || '').toLowerCase())
                 ? String(parsed.mode).toLowerCase()
                 : 'auto',
             protocol: String(parsed?.protocol || 'socks5').toLowerCase(),
@@ -202,7 +202,7 @@ function getProxyUrl() {
     const hasCustomCfg = Boolean(process.env.ANTIGRAVITY_PROXY_CONFIG);
     if (!isTest || hasCustomCfg) {
         const cfg = readProxyConfig();
-        if (cfg.mode === 'direct') return null;
+        if (cfg.mode === 'direct' || cfg.mode === 'tun') return null;
         if (cfg.mode === 'http' || cfg.mode === 'socks5') {
             return buildUrlFromConfig(cfg);
         }

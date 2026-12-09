@@ -170,8 +170,9 @@ function patchIdeExperiments(ideDir) {
             enableSidebarLimit: true,
             enableContextTarget: true,
             enableDefaultNoProject: true,
+            enableNoGoogleSignIn: true,
         });
-        if (patched.report.costs.ok || patched.report.costIcon.count > 0 || patched.report.contextTarget.count > 0 || patched.report.defaultNoProject?.count > 0) {
+        if (patched.report.costs.ok || patched.report.costIcon.count > 0 || patched.report.contextTarget.count > 0 || patched.report.defaultNoProject?.count > 0 || patched.report.noGoogleSignIn?.count > 0) {
             fs.writeFileSync(jetskiMain, patched.source, 'utf8');
         }
     }

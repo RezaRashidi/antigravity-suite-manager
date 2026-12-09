@@ -774,4 +774,95 @@ describe('UI VPN Banner Security & DOM Behavior', () => {
         assert.strictEqual(modal.attrs.dir, 'ltr', 'Proxy settings modal must use LTR English layout');
         assert.strictEqual(/[\u0600-\u06FF]/.test(bannerCode), false, 'vpn_banner.js must be strictly English without Persian strings');
     });
+
+    it('detects active TUN interfaces, prioritizes TUN in auto scan, and supports mode=tun in API & UI', async () => {
+        // 1. detectTunInterface matches kernel tun_flags and common VPN/TUN names while skipping loopback/docker
+        const tunDet = proxyDiscoveryMod.detectTunInterface({
+            networkInterfaces: {
+                lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+                docker0: [{ address: '172.17.0.1', family: 'IPv4', internal: false }],
+                'throne-tun': [{ address: '172.19.0.1', family: 'IPv4', internal: false }],
+                wlp0s20f3: [{ address: '192.168.1.10', family: 'IPv4', internal: false }],
+            },
+            routeText: 'Iface\tDestination\tGateway\n' +
+                'throne-tun\t00000000\t00000000\n' +
+                'wlp0s20f3\t00000000\t0101A8C0\n',
+        });
+        assert.strictEqual(tunDet.active, true);
+        assert.deepStrictEqual(tunDet.interfaces, ['throne-tun']);
+        assert.strictEqual(tunDet.primaryInterface, 'throne-tun');
+        assert.strictEqual(tunDet.defaultRoute, true);
+
+        const noTun = proxyDiscoveryMod.detectTunInterface({
+            networkInterfaces: {
+                lo: [{ address: '127.0.0.1', family: 'IPv4', internal: true }],
+                eth0: [{ address: '192.168.1.50', family: 'IPv4', internal: false }],
+            },
+        });
+        assert.strictEqual(noTun.active, false);
+        assert.strictEqual(noTun.primaryInterface, null);
+
+        // 2. Auto scan probes TUN-direct ahead of fallback listening ports and clears stale lastGoodUrl
+        const epSrv = http.createServer((req, res) => {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ models: {} }));
+        });
+        await new Promise((r) => epSrv.listen(0, '127.0.0.1', r));
+        cleanups.push(() => closeServerSafe(epSrv));
+        const epUrl = `http://127.0.0.1:${epSrv.address().port}/v1internal:fetchAvailableModels`;
+
+        proxyAgentMod.setAutoDiscoveredProxyUrl(null);
+        proxyAgentMod.writeProxyConfig({ mode: 'auto', lastGoodUrl: 'http://127.0.0.1:65500' });
+        const tunScan = await proxyDiscoveryMod.scanAndSelectWorkingProxy({
+            endpointUrl: epUrl,
+            allowDirect: true,
+            includeSystem: false,
+            switchToAuto: true,
+            listeningPorts: [65500],
+            networkInterfaces: {
+                singbox_tun: [{ address: '10.0.0.2', family: 'IPv4', internal: false }],
+            },
+        });
+        assert.strictEqual(tunScan.ok, true);
+        assert.strictEqual(tunScan.viaTun, true);
+        assert.strictEqual(tunScan.activeProxy, 'direct');
+        assert.strictEqual(tunScan.tun.primaryInterface, 'singbox_tun');
+        assert.strictEqual(tunScan.results[0].source, 'tun:singbox_tun', 'TUN direct probe must run before fallback listening ports');
+        assert.strictEqual(proxyAgentMod.readProxyConfig().mode, 'tun');
+        assert.strictEqual(proxyAgentMod.readProxyConfig().lastGoodUrl, '');
+        assert.strictEqual(proxyAgentMod.getProxyUrl(), null);
+
+        // 3. API rejects invalid mode but accepts mode=tun for proxy-config & proxy-test
+        const accountsDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+        fs.writeFileSync(path.join(accountsDir, 'tunuser@example.com.json'), JSON.stringify({
+            email: 'tunuser@example.com',
+            token: { access_token: 'tok-1' },
+            tier_type: 'Paid Pro',
+        }), 'utf8');
+        const routerSrv = startMultiAccountRouter(0, {
+            allowNewInstance: true,
+            upstreamHost: '127.0.0.1',
+            upstreamPort: epSrv.address().port,
+            upstreamProtocol: 'http:',
+        });
+        await new Promise((r) => (routerSrv.listening ? r() : routerSrv.once('listening', r)));
+        cleanups.push(() => closeServerSafe(routerSrv));
+        const base = `http://127.0.0.1:${routerSrv.address().port}`;
+
+        const testTun = await httpRequestJson(`${base}/api/multi-account/proxy-test`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: { mode: 'tun', endpointUrl: epUrl },
+        });
+        assert.strictEqual(testTun.status, 200);
+        assert.strictEqual(testTun.json.ok, true);
+
+        const saveTun = await httpRequestJson(`${base}/api/multi-account/proxy-config`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: { mode: 'tun', endpointUrl: epUrl },
+        });
+        assert.strictEqual(saveTun.status, 200);
+        assert.strictEqual(saveTun.json.status.config.mode, 'tun');
+    });
 });

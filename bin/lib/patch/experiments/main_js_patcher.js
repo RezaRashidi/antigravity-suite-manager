@@ -426,6 +426,7 @@ function patchContextTarget(source) {
 function patchDefaultNoProject(source) {
     let out = source;
     let count = 0;
+    const WS = '\\s*';
 
     // 1. BAe/Yye non-Google cohort new-conversation handler: default standalone App / empty IDE to "outside-of-project"
     const yyeRe = new RegExp(
@@ -435,6 +436,15 @@ function patchDefaultNoProject(source) {
     const r1 = replaceWindowSlice(out, 'selectPseudoProject:', yyeRe, (_m, head, goFn) => `${head}:${goFn}("outside-of-project")}`, 120, 260);
     out = r1.source;
     count += r1.count;
+
+    // 1b. 2.39.0+ cQe.openNewConversation: always open standalone New Chat on "outside-of-project" regardless of persisted setting
+    const openNewConvoRe = new RegExp(
+        `(openNewConversation:\\(\\{goToNewConversation:(${IDENT}),turnOnMagicWorkspace:${IDENT},projectId:${IDENT},newConversationDefault:${IDENT}\\}\\)=>\\{)[^}]+\\}`,
+        'g'
+    );
+    const r1b = replaceWindowSlice(out, 'turnOnMagicWorkspace:', openNewConvoRe, (_m, head, goFn) => `${head}${goFn}("outside-of-project")}`, 120, 260);
+    out = r1b.source;
+    count += r1b.count;
 
     // 2. Draft/New-chat project resolver N_b: prefer "outside-of-project" when no ?project= param and workspace is empty
     const nbRe = new RegExp(
@@ -447,8 +457,29 @@ function patchDefaultNoProject(source) {
     out = r2.source;
     count += r2.count;
 
+    // 2b. 2.39.0+ App p4b: when workspace is empty & standalone conversations enabled, default to "outside-of-project"
+    const p4bRe = new RegExp(
+        `(\\(${IDENT},(${IDENT}),\\{enableStandaloneConversations:(${IDENT}),strictWorkspaceRouting:(${IDENT}),isWorkspaceEmpty:(${IDENT}),conversationLocations:${IDENT}\\},${IDENT}\\)\\{return \\2\\?\\2:)\\4&&\\5\\?"outside-of-project":`,
+        'g'
+    );
+    const r2b = replaceWindowSlice(out, 'strictWorkspaceRouting:', p4bRe, (_m, head, _b, c, d, f) => (
+        `${head}(${d}&&${f})||(${c}&&${f})?"outside-of-project":`
+    ), 140, 220);
+    out = r2b.source;
+    count += r2b.count;
+
+    // 2c. 2.39.0+ IDE K$r: empty workspace with standalone enabled defaults to standalone (outside-of-project)
+    const kdrRe = new RegExp(
+        `(\\((${IDENT}),(${IDENT}),(${IDENT}),(${IDENT}),(${IDENT}),(${IDENT})\\)=>\\{if\\(\\4\\)return \\4;if\\()\\6&&\\7(\\)return ${IDENT}\\(${IDENT}\\);if\\(\\3\\)\\{let ${IDENT}=\\2\\.find\\()`,
+        'g'
+    );
+    const r2c = replaceWindowSlice(out, 'conversationIds.includes(', kdrRe, (_m, head, _e, _t, _r, n, i, a, tail) => (
+        `${head}(${i}&&${a})||(${n}&&${a})${tail}`
+    ), 200, 120);
+    out = r2c.source;
+    count += r2c.count;
+
     // 3. Fallback default for persistent "newConversationDefault" setting ("newWorkspace" -> "noProject")
-    const WS = '\\s*';
     const ppcRe = new RegExp(
         `(function (${IDENT})\\(${IDENT}\\)\\{return ${IDENT}\\.includes\\(${IDENT}\\)\\?${IDENT}:)"newWorkspace"(\\}` + WS + `function ${IDENT}\\(${IDENT}\\)\\{return ${IDENT}\\}` + WS + `function ${IDENT}\\(\\)\\{return ${IDENT}\\("newConversationDefault",${IDENT},\\2,)"newWorkspace"(\\)\\})`,
         'g'
@@ -457,10 +488,114 @@ function patchDefaultNoProject(source) {
     out = r3.source;
     count += r3.count;
 
+    // 3b. 2.39.0+ x$c switch + persisted magic workspace bootstrap -> force No Project ("outside-of-project")
+    const xdcRe = new RegExp(
+        `(else\\s+switch\\(${IDENT}\\)\\{case${WS}"newWorkspace":)(${IDENT})\\((${IDENT})\\(!0\\)\\);break;(case${WS}"noProject":\\2\\(\\3\\(!1\\)\\);(${IDENT})\\("outside-of-project"\\);break;)case${WS}"lastWorkspace":\\2\\(\\3\\(!1\\)\\)`,
+        'g'
+    );
+    const r3b = replaceWindowSlice(out, 'case "noProject":', xdcRe, (_m, head, aFn, htFn, noProjCase, dFn) => (
+        `${head}${aFn}(${htFn}(!1));${dFn}("outside-of-project");break;${noProjCase}case "lastWorkspace":${aFn}(${htFn}(!1));${dFn}("outside-of-project")`
+    ), 160, 160);
+    out = r3b.source;
+    count += r3b.count;
+
+    const magicSelRe = new RegExp(
+        `(${IDENT}\\.get\\("new-convo-magic-workspace-selected"\\)==="true"\\?${IDENT}\\(${IDENT}\\()!0(\\)\\))`,
+        'g'
+    );
+    const r3c = replaceWindowSlice(out, 'new-convo-magic-workspace-selected', magicSelRe, (_m, head, tail) => `${head}!1${tail}`, 80, 140);
+    out = r3c.source;
+    count += r3c.count;
+
     return { source: out, count };
 }
 
-function patchMainJs(source, { enableIndicator = false, priceTable = null, replaceCostIcon = true, enableSidebarLimit = false, enableContextTarget = false, enableDefaultNoProject = true } = {}) {
+function patchNoGoogleSignIn(source) {
+    let out = source;
+    let count = 0;
+
+    // Locate AUTH_SUCCESS transition helper (e.g. jvb(a, b))
+    const jvbRe = new RegExp(`function (${IDENT})\\(${IDENT},${IDENT}\\)\\{${IDENT}\\._authActor\\.send\\(\\{type:"AUTH_SUCCESS"`);
+    let jvbName = null;
+    let pos = out.indexOf('._authActor.send({type:"AUTH_SUCCESS"');
+    while (pos !== -1) {
+        const win = out.slice(Math.max(0, pos - 120), pos + 80);
+        const m = win.match(jvbRe);
+        if (m) {
+            jvbName = m[1];
+            break;
+        }
+        pos = out.indexOf('._authActor.send({type:"AUTH_SUCCESS"', pos + 36);
+    }
+    if (!jvbName) return { source: out, count: 0 };
+
+    const jvbEsc = jvbName.replace(/\$/g, '\\$');
+
+    // Inspect rH startup window around validate_no_token to extract the token candidate var `c`
+    const valIdx = out.indexOf('validate_no_token');
+    let rHCandidateVar = 'c';
+    if (valIdx !== -1) {
+        const ctxWin = out.slice(Math.max(0, valIdx - 900), valIdx);
+        const cm = ctxWin.match(new RegExp(`(${IDENT})\\.hasToken\\?"yes":"no"`));
+        if (cm) rHCandidateVar = cm[1];
+    }
+
+    // 1. rH validate_no_token branch: transition into signedIn via jvb instead of SIGN_OUT
+    const noTokenRe = new RegExp(
+        `(${IDENT})!=="signedOut"&&\\1!=="validatingLogin"&&\\1!=="loginError"&&${IDENT}\\((${IDENT}),\\{trigger:"validate_no_token"\\},!1\\)`,
+        'g'
+    );
+    const rA = replaceWindowSlice(out, 'validate_no_token', noTokenRe, (_m, qVar, aVar) => (
+        `${qVar}!=="validatingLogin"&&${qVar}!=="loginError"&&${jvbName}(${aVar},${rHCandidateVar}||{isGcpTos:!1,projectId:"",location:""})`
+    ), 140, 80);
+    out = rA.source;
+    count += rA.count;
+
+    // 2. rH startup error / transient fallback catch: enter signedIn via jvb instead of SIGN_OUT
+    const catchSignOutRe = new RegExp(
+        `((${IDENT})&&(${IDENT})\\?${jvbEsc}\\((${IDENT}),\\3\\):\\(\\4\\.startupAuth\\.fallback=\\2\\?"transient_fallback":"error_fallback",)\\4\\._authActor\\.send\\(\\{type:"SIGN_OUT"\\}\\)(\\))`,
+        'g'
+    );
+    const rB = replaceWindowSlice(out, 'transient_fallback', catchSignOutRe, (_m, head, _rVar, tVar, aVar, tail) => (
+        `${head}${jvbName}(${aVar},${tVar}||${rHCandidateVar}||{isGcpTos:!1,projectId:"",location:""})${tail}`
+    ), 160, 120);
+    out = rB.source;
+    count += rB.count;
+
+    // 3. kvb uninitialized invalid validation: enter signedIn via jvb instead of SIGN_OUT
+    const kvbRe = new RegExp(
+        `(\\((${IDENT})=\\2==="uninitialized"\\)&&(${IDENT})!=="licenseRequired"&&\\3!=="projectRequired"\\?)(${IDENT})\\._authActor\\.send\\(\\{type:"SIGN_OUT"\\}\\)(:${IDENT}\\(await ${IDENT}\\(${IDENT}\\(\\4,\\{trigger:"validate_invalid",failureCase:\\3\\},${IDENT},\\2\\?\\{callOptions:${IDENT},projectId:(${IDENT})\\.projectId,location:${IDENT}\\.location\\}:void 0\\)\\)\\))`,
+        'g'
+    );
+    const rC = replaceWindowSlice(out, '"licenseRequired"', kvbRe, (_m, head, _hVar, _kVar, aVar, tail, cVar) => (
+        `${head}${jvbName}(${aVar},${cVar}||{isGcpTos:!1,projectId:"",location:""})${tail}`
+    ), 160, 280);
+    out = rC.source;
+    count += rC.count;
+
+    // 4. lvb ineligible / verificationRequired / tosViolation / generalError / fallback SIGN_OUT -> keep inside app via jvb
+    const verIdx = out.indexOf('case==="verificationRequired"');
+    if (verIdx !== -1) {
+        const lvbHeaderWin = out.slice(Math.max(0, verIdx - 1200), verIdx);
+        const lm = lvbHeaderWin.match(new RegExp(`async function ${IDENT}\\((${IDENT}),(${IDENT}),(${IDENT}),(${IDENT})\\)`));
+        const aParam = lm ? lm[1] : 'a';
+        const cParam = lm ? lm[3] : 'c';
+        const dParam = lm ? lm[4] : 'd';
+        const lvbTailRe = new RegExp(
+            `${IDENT}\\?\\.case==="ineligible"\\|\\|${IDENT}\\?\\.case==="verificationRequired"\\?${IDENT}\\((${IDENT}),\\{type:"SET_INELIGIBLE"[^}]+\\},${IDENT}\\):${IDENT}\\?\\.case==="tosViolation"\\?[\\s\\S]{0,200}?type:"SET_INELIGIBLE"[^}]+\\},${IDENT}\\):${IDENT}\\?\\.case==="generalError"\\?${IDENT}\\(\\1,\\{type:"SET_ERROR",message:${IDENT}\\},${IDENT}\\):${IDENT}\\(\\1,${IDENT},!1\\)`,
+            'g'
+        );
+        const rD = replaceWindowSlice(out, 'case==="verificationRequired"', lvbTailRe, () => (
+            `${jvbName}(${aParam},{isGcpTos:!1,projectId:${cParam}?.projectId||${dParam}?.projectId||"",location:${cParam}?.location||${dParam}?.location||""})`
+        ), 80, 480);
+        out = rD.source;
+        count += rD.count;
+    }
+
+    return { source: out, count };
+}
+
+function patchMainJs(source, { enableIndicator = false, priceTable = null, replaceCostIcon = true, enableSidebarLimit = false, enableContextTarget = false, enableDefaultNoProject = true, enableNoGoogleSignIn = true } = {}) {
     let out = source;
     const report = {
         indicator: { ok: false, skipped: true },
@@ -469,6 +604,7 @@ function patchMainJs(source, { enableIndicator = false, priceTable = null, repla
         sidebarLimit: { count: 0 },
         contextTarget: { count: 0 },
         defaultNoProject: { count: 0 },
+        noGoogleSignIn: { count: 0 },
     };
 
     if (enableIndicator) {
@@ -522,6 +658,12 @@ function patchMainJs(source, { enableIndicator = false, priceTable = null, repla
         report.defaultNoProject = { count: npRes.count };
     }
 
+    if (enableNoGoogleSignIn) {
+        const ngRes = patchNoGoogleSignIn(out);
+        out = ngRes.source;
+        report.noGoogleSignIn = { count: ngRes.count };
+    }
+
     return { source: out, report };
 }
 
@@ -567,6 +709,7 @@ module.exports = {
     patchSidebarChatLimit,
     patchContextTarget,
     patchDefaultNoProject,
+    patchNoGoogleSignIn,
     patchMainJs,
     indicatorFactory,
     costRepricerFactory,

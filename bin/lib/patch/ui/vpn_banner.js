@@ -82,9 +82,11 @@
     }
 
     function formatProxySummary(st) {
-        const via = (st?.activeProxy && st.activeProxy !== 'direct')
+        const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
+        const tunName = st?.tun?.primaryInterface || 'TUN';
+        const via = hasProxy
             ? st.activeProxy
-            : 'Direct (no proxy)';
+            : (st?.viaTun || st?.tun?.active ? `TUN (${tunName})` : 'Direct (no proxy)');
         const reason = st?.lastStatusCode === 403
             ? 'HTTP 403'
             : (st?.lastError ? String(st.lastError).slice(0, 48) : 'Unreachable');
@@ -100,11 +102,19 @@
                 : (st?.vpnStatus === 'ok' ? '#10b981' : '#f59e0b');
         }
         if (proxyBtn && typeof proxyBtn.setAttribute === 'function') {
-            const via = st?.activeProxy || 'auto';
+            const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
+            const tunName = st?.tun?.primaryInterface;
+            const via = hasProxy ? st.activeProxy : (tunName ? `TUN (${tunName})` : (st?.activeProxy || 'auto'));
             const stateLabel = st?.vpnStatus === 'vpn_disconnected'
                 ? `Proxy offline (${st?.lastError || 'HTTP 403'})`
                 : (st?.vpnStatus === 'ok' ? `Proxy connected (${via})` : `Proxy (${via})`);
             proxyBtn.setAttribute('title', stateLabel);
+            for (const node of proxyBtn.childNodes || []) {
+                if (node && node.nodeType === 3) {
+                    node.textContent = (!hasProxy && st?.tun?.active) ? 'Proxy (TUN)' : 'Proxy';
+                    break;
+                }
+            }
         }
     }
 
@@ -188,28 +198,42 @@
 
         const hdrTitle = domEl('div', { className: 'agy-proxy-title-wrap' }, [
             domEl('div', { className: 'agy-proxy-title', text: 'Proxy & Connection Settings' }),
-            domEl('div', { className: 'agy-proxy-subtitle', text: 'Route Google upstream traffic via VPN, SOCKS5, or HTTP proxy' }),
+            domEl('div', { className: 'agy-proxy-subtitle', text: 'Route Google upstream traffic via TUN VPN, SOCKS5, or HTTP proxy' }),
         ]);
         const hdrClose = domEl('button', { type: 'button', className: 'agy-vpn-close', text: '×', attrs: { title: 'Close' } });
         hdrClose.addEventListener('click', close);
         const hdr = domEl('div', { className: 'agy-proxy-hdr' }, [hdrTitle, hdrClose]);
 
         const statusBadge = domEl('div', { className: 'agy-proxy-status-box' });
+        const tunNote = domEl('div', { className: 'agy-proxy-subtitle', attrs: { dir: 'ltr' } });
         const updateStatusBox = (st) => {
             const ok = st?.vpnStatus === 'ok';
             const bad = st?.vpnStatus === 'vpn_disconnected';
+            const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
+            const viaLabel = hasProxy
+                ? st.activeProxy
+                : (st?.viaTun || st?.tun?.active ? `TUN (${st.tun.primaryInterface || 'tun'})` : (st?.activeProxy || 'auto'));
             const badgeText = ok
-                ? `Connected (${st.activeProxy || 'direct'}, HTTP ${st.lastStatusCode || 200})`
+                ? `Connected (${viaLabel}, HTTP ${st.lastStatusCode || 200})`
                 : bad
-                    ? `Disconnected (${st.lastError || 'HTTP 403'})`
-                    : `Unknown status (${st?.activeProxy || 'auto'})`;
+                    ? `Disconnected (${viaLabel}: ${st.lastError || 'HTTP 403'})`
+                    : `Unknown status (${viaLabel})`;
             statusBadge.className = `agy-proxy-status-box ${ok ? 'is-ok' : bad ? 'is-err' : ''}`;
             statusBadge.textContent = badgeText;
+            if (st?.tun?.active) {
+                const ifaces = (st.tun.interfaces || [st.tun.primaryInterface]).filter(Boolean).join(', ');
+                tunNote.textContent = `Active TUN detected: ${ifaces}${st.tun.defaultRoute ? ' (default route)' : ''}`;
+                tunNote.style.display = 'block';
+            } else {
+                tunNote.textContent = '';
+                tunNote.style.display = 'none';
+            }
         };
         updateStatusBox(lastStatus);
 
         const modeSel = domEl('select', { className: 'agy-proxy-input' }, [
-            domEl('option', { value: 'auto', text: 'Auto-Detect (Scan local ports & system env)' }),
+            domEl('option', { value: 'auto', text: 'Auto-Detect (Scan TUN, local ports & system env)' }),
+            domEl('option', { value: 'tun', text: 'TUN Mode (System VPN interface, no proxy port)' }),
             domEl('option', { value: 'socks5', text: 'SOCKS5 Proxy (socks5:// with remote DNS)' }),
             domEl('option', { value: 'http', text: 'HTTP / HTTPS Proxy (http://)' }),
             domEl('option', { value: 'direct', text: 'Direct (No proxy)' }),
@@ -247,9 +271,12 @@
                 return;
             }
             logBox.replaceChildren(...list.slice(0, 8).map((r) => {
+                const targetLabel = (r.source && String(r.source).startsWith('tun:') && (!r.url || r.url === 'direct'))
+                    ? `TUN (${String(r.source).slice(4)})`
+                    : `${r.url} (${r.source})`;
                 const line = r.ok
-                    ? `✓ ${r.url} (${r.source}) -> HTTP ${r.statusCode} (${r.latencyMs}ms)`
-                    : `✗ ${r.url} (${r.source}) -> ${r.blocked403 ? 'HTTP 403' : (r.error || 'failed')}`;
+                    ? `✓ ${targetLabel} -> HTTP ${r.statusCode} (${r.latencyMs}ms)`
+                    : `✗ ${targetLabel} -> ${r.blocked403 ? 'HTTP 403' : (r.error || 'failed')}`;
                 return domEl('div', { className: r.ok ? 'agy-res-ok' : 'agy-res-err', text: line, attrs: { dir: 'ltr' } });
             }));
         };
@@ -315,7 +342,7 @@
                     updateStatusBox(lastStatus);
                 }
                 renderScanResults(out?.results || []);
-                if (out?.ok) modeSel.value = 'auto';
+                if (out?.ok) modeSel.value = out?.status?.config?.mode || (out.viaTun ? 'tun' : 'auto');
                 syncVisibility();
             } finally {
                 setBusy(false);
@@ -365,6 +392,7 @@
         card.replaceChildren(
             hdr,
             statusBadge,
+            tunNote,
             domEl('label', { className: 'agy-proxy-label' }, [domEl('span', { text: 'Proxy Mode' }), modeSel]),
             manualFields,
             logBox,

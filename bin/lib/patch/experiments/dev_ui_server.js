@@ -116,6 +116,7 @@ function getPatchedMain(bundle) {
             enableSidebarLimit: true,
             enableContextTarget: true,
             enableDefaultNoProject: true,
+            enableNoGoogleSignIn: true,
         });
         const buf = Buffer.from(buildBootFlagPreamble(prefs) + res.source, 'utf8');
         _mainCache = { key: cacheKey, data: buf };

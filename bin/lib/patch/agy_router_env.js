@@ -103,7 +103,7 @@ function readConfiguredProxyUrl(env, fsModule = fs) {
         const cfg = JSON.parse(fsModule.readFileSync(proxyFile, 'utf8'));
         if (!cfg || cfg.enabled !== true) return null;
         const mode = String(cfg.mode || '').trim().toLowerCase();
-        if (mode === 'off' || mode === 'direct' || mode === 'none') return null;
+        if (mode === 'off' || mode === 'direct' || mode === 'tun' || mode === 'none') return null;
         const rawUrl = typeof cfg.url === 'string' ? cfg.url.trim() : '';
         if (!rawUrl) return null;
         return normalizeGoProxyScheme(rawUrl);

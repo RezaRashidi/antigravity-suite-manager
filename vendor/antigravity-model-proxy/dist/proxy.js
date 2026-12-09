@@ -213,11 +213,27 @@ function loadCachedCatalog() {
     }
     return null;
 }
+function hasFullPaidFamilies(catalog) {
+    if (!isHealthyPaidCatalog(catalog)) return false;
+    const models = catalog.models || catalog.availableModels || catalog.available_models;
+    let hasClaudePaid = false;
+    let hasGeminiPaid = false;
+    for (const [k, v] of Object.entries(models || {})) {
+        if (!v || typeof v !== 'object' || v.disabled === true || k.toLowerCase().endsWith('-disabled')) continue;
+        const low = k.toLowerCase();
+        if (low.includes('5-5')) hasClaudePaid = true;
+        if (low.includes('gemini-4-neon') || low.includes('gemini-4-carbon')) hasGeminiPaid = true;
+    }
+    return hasClaudePaid && hasGeminiPaid;
+}
 function saveCachedCatalog(catalog) {
     if (!catalog || typeof catalog !== 'object' || catalog.error) return;
     if (!catalog.models && !catalog.availableModels && !catalog.available_models) return;
     const prev = loadCachedCatalog();
     if (prev && isHealthyPaidCatalog(prev) && !isHealthyPaidCatalog(catalog)) {
+        return;
+    }
+    if (prev && hasFullPaidFamilies(prev) && !hasFullPaidFamilies(catalog)) {
         return;
     }
     const clean = sanitizeCatalogDisabledEntries(JSON.parse(JSON.stringify(catalog)));
@@ -536,7 +552,7 @@ let _multiAccountAvailable = null;
 let _lastMultiAccountCheck = 0;
 
 function isMultiAccountAvailable() {
-    const ttl = _multiAccountAvailable === true ? 15000 : 1500;
+    const ttl = _multiAccountAvailable === true ? 15000 : 300;
     if (_multiAccountAvailable !== null && Date.now() - _lastMultiAccountCheck < ttl) {
         return _multiAccountAvailable;
     }
@@ -714,11 +730,25 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
     res.on('close', () => {
         if (!res.writableEnded && !proxyReq.destroyed) proxyReq.destroy();
     });
-    proxyReq.on('error', (err) => {
-        if (useMultiAccount && (err.code === 'ECONNREFUSED' || err.code === 'ECONNRESET') && !res.headersSent) {
+    proxyReq.on('error', async (err) => {
+        if (useMultiAccount && allowMultiAccount && (err.code === 'ECONNREFUSED' || err.code === 'ECONNRESET') && !res.headersSent) {
+            _multiAccountAvailable = null;
+            _lastMultiAccountCheck = 0;
+            let recovered = await checkMultiAccountNow();
+            if (!recovered) {
+                await new Promise(r => setTimeout(r, 150));
+                _multiAccountAvailable = null;
+                _lastMultiAccountCheck = 0;
+                recovered = await checkMultiAccountNow();
+            }
+            if (res.destroyed || res.writableEnded || res.headersSent) return;
+            if (recovered) {
+                electron_log_1.default.warn('[Proxy] MultiAccountRouter transient error recovered; retrying via router:', err.message);
+                return _proxyToGoogleWithMode(req, res, reqBody, false, true);
+            }
             _multiAccountAvailable = false;
             electron_log_1.default.warn('[Proxy] MultiAccountRouter unreachable, falling back directly to Google:', err.message);
-            return proxyToGoogle(req, res, reqBody, false);
+            return _proxyToGoogleWithMode(req, res, reqBody, false, false);
         }
         electron_log_1.default.error('[Proxy] Google Forwarding Error:', err);
         tryLogProxyError({ category: 'network_error', statusCode: 500, model: extractProxyReqModel(reqBody), path: req.url, error: err && err.message ? err.message : String(err) });

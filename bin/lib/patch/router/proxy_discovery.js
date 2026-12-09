@@ -27,6 +27,8 @@ const KNOWN_PROXY_PORTS = [
     2080, 2081, 1080, 1081, 1075, 1076, 1077, 14122,
     38324, 8080, 8118, 8888, 9050, 9999, 10801, 10802,
 ];
+const IGNORED_IFACE_RE = /^(?:lo|docker\d*|veth|br-|virbr)/i;
+const TUN_IFACE_RE = /(?:^|[-_])(?:tun|tap)\d*$|^utun\d*$|^(?:tun|tap|ppp|wg|tailscale|zt|nordlynx|warp|singbox|mihomo|clash|v2ray|nekobox|nekoray|throne|xray|hiddify|amnezia|outline|meta|vpn)/i;
 
 let _gnomeProxyCache = { ts: 0, urls: [] };
 let _activeScanPromise = null;
@@ -40,6 +42,70 @@ const _vpnState = {
     checkedCandidates: [],
     scanning: false,
 };
+
+function detectTunInterface(opts = {}) {
+    const isTest = process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT;
+    const hasMockInputs = Boolean(opts.networkInterfaces || opts.routeText !== undefined || opts.tunFlagsCheck);
+    if (isTest && !opts.includeSystem && !hasMockInputs) {
+        return { active: false, interfaces: [], primaryInterface: null, defaultRoute: false };
+    }
+    let ifacesMap = {};
+    try {
+        ifacesMap = opts.networkInterfaces || os.networkInterfaces() || {};
+    } catch (_) {
+        ifacesMap = {};
+    }
+    const matched = [];
+    for (const [name, addrs] of Object.entries(ifacesMap)) {
+        if (!name || IGNORED_IFACE_RE.test(name) || !Array.isArray(addrs)) continue;
+        const hasActiveIp = addrs.some((a) => {
+            if (!a || a.internal || !a.address) return false;
+            if (a.family === 'IPv6' || a.family === 6) {
+                return !/^fe80:/i.test(a.address) && a.address !== '::1';
+            }
+            return !/^127\./.test(a.address);
+        });
+        if (!hasActiveIp) continue;
+        let isKernelTun = false;
+        if (typeof opts.tunFlagsCheck === 'function') {
+            try { isKernelTun = Boolean(opts.tunFlagsCheck(name)); } catch (_) {}
+        } else if (process.platform === 'linux' && !opts.networkInterfaces) {
+            try { isKernelTun = fs.existsSync(`/sys/class/net/${name}/tun_flags`); } catch (_) {}
+        }
+        if (isKernelTun || TUN_IFACE_RE.test(name)) {
+            matched.push(name);
+        }
+    }
+
+    let defaultRouteIface = null;
+    if (matched.length > 0) {
+        let routeRaw = '';
+        if (typeof opts.routeText === 'string') {
+            routeRaw = opts.routeText;
+        } else if (process.platform === 'linux' && !opts.networkInterfaces) {
+            try {
+                if (fs.existsSync('/proc/net/route')) routeRaw = fs.readFileSync('/proc/net/route', 'utf8');
+            } catch (_) {}
+        }
+        if (routeRaw) {
+            const lines = routeRaw.split('\n');
+            for (let i = 1; i < lines.length; i++) {
+                const cols = lines[i].trim().split(/\s+/);
+                if (cols.length >= 2 && cols[1] === '00000000' && matched.includes(cols[0])) {
+                    defaultRouteIface = cols[0];
+                    break;
+                }
+            }
+        }
+    }
+    const primaryInterface = defaultRouteIface || matched[0] || null;
+    return {
+        active: matched.length > 0,
+        interfaces: matched,
+        primaryInterface,
+        defaultRoute: Boolean(defaultRouteIface),
+    };
+}
 
 function parseHexPortList(procText, expectedStates) {
     const out = new Set();
@@ -354,16 +420,29 @@ async function scanAndSelectWorkingProxy(opts = {}) {
         if (_vpnState.vpnStatus === 'unknown') _vpnState.vpnStatus = 'checking';
 
         const cfg = readProxyConfig();
+        const tun = detectTunInterface(opts);
         const token = await resolveProbeToken(opts);
         const candidates = discoverProxyCandidates(opts);
         const toProbe = [];
+        const directCand = {
+            url: null,
+            redactedUrl: 'direct',
+            source: tun.active ? `tun:${tun.primaryInterface}` : 'direct',
+        };
 
-        if (cfg.mode === 'direct' && !opts.probeAll) {
-            toProbe.push({ url: null, redactedUrl: 'direct', source: 'direct' });
+        if ((cfg.mode === 'direct' || cfg.mode === 'tun') && !opts.probeAll) {
+            toProbe.push(directCand);
+        } else if (tun.active && opts.allowDirect !== false) {
+            const explicitSources = new Set(['custom', 'configured']);
+            const prioritized = candidates.filter((c) => explicitSources.has(c.source));
+            const fallbackCands = candidates.filter((c) => !explicitSources.has(c.source));
+            for (const c of prioritized) toProbe.push(c);
+            toProbe.push(directCand);
+            for (const c of fallbackCands) toProbe.push(c);
         } else {
             for (const c of candidates) toProbe.push(c);
             if (opts.allowDirect !== false) {
-                toProbe.push({ url: null, redactedUrl: 'direct', source: 'direct' });
+                toProbe.push(directCand);
             }
         }
 
@@ -404,8 +483,12 @@ async function scanAndSelectWorkingProxy(opts = {}) {
                     if (opts.switchToAuto) patch.mode = 'auto';
                     writeProxyConfig(patch);
                 } catch (_) {}
-            } else if (canPersist && winner.url === null && opts.switchToAuto) {
-                try { writeProxyConfig({ mode: 'auto', lastGoodUrl: '' }); } catch (_) {}
+            } else if (canPersist && winner.url === null) {
+                try {
+                    const patch = { lastGoodUrl: '' };
+                    if (opts.switchToAuto) patch.mode = tun.active ? 'tun' : 'auto';
+                    writeProxyConfig(patch);
+                } catch (_) {}
             }
             _vpnState.vpnStatus = 'ok';
             _vpnState.activeProxy = winner.url ? redactProxyCredentials(winner.url) : 'direct';
@@ -415,6 +498,8 @@ async function scanAndSelectWorkingProxy(opts = {}) {
                 ok: true,
                 vpnStatus: 'ok',
                 activeProxy: _vpnState.activeProxy,
+                viaTun: Boolean(!winner.url && tun.active),
+                tun,
                 statusCode: winner.result.statusCode,
                 results,
             };
@@ -428,6 +513,8 @@ async function scanAndSelectWorkingProxy(opts = {}) {
             ok: false,
             vpnStatus: 'vpn_disconnected',
             activeProxy: null,
+            viaTun: false,
+            tun,
             statusCode: _vpnState.lastStatusCode,
             error: _vpnState.lastError,
             results,
@@ -472,9 +559,11 @@ function recordUpstreamOutcome({ statusCode = 0, errorMsg = '', bodyStr = '', al
     }
 }
 
-function getProxyStatus() {
+function getProxyStatus(opts = {}) {
     const cfg = readProxyConfig();
     const activeRaw = getProxyUrl();
+    const tun = detectTunInterface(opts);
+    const viaTun = Boolean(!activeRaw && tun.active);
     return {
         ok: _vpnState.vpnStatus !== 'vpn_disconnected',
         vpnStatus: _vpnState.vpnStatus,
@@ -482,6 +571,8 @@ function getProxyStatus() {
         lastStatusCode: _vpnState.lastStatusCode,
         lastError: _vpnState.lastError,
         activeProxy: activeRaw ? redactProxyCredentials(activeRaw) : 'direct',
+        viaTun,
+        tun,
         lastCheckedAt: _vpnState.lastCheckedAt,
         checkedCandidates: _vpnState.checkedCandidates,
         config: sanitizeProxyConfigForClient(cfg),
@@ -493,6 +584,7 @@ module.exports = {
     parseHexPortList,
     readListeningProxyPorts,
     readGnomeProxyCandidates,
+    detectTunInterface,
     discoverProxyCandidates,
     probeAntigravityEndpoint,
     scanAndSelectWorkingProxy,

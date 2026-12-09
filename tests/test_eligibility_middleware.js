@@ -372,4 +372,129 @@ const verifyHtml = sandbox.window.__antigravityBuildFlyout({
 assert.ok(verifyHtml.includes('VERIFY'), 'Flyout should display VERIFY badge for unverified account');
 assert.ok(verifyHtml.includes('Verification Required'), 'Flyout should display Verification Required warning');
 
-console.log('✓ All eligibility middleware and flyout integration tests passed successfully');
+// Test 7: 429 / RESOURCE_EXHAUSTED normalization keeps eligibility valid instead of signing out
+for (const ep of ['/v1internal:loadCodeAssist', '/v1internal:fetchUserInfo', '/v1internal:retrieveUserQuotaSummary', '/v1internal:fetchAdminControls', '/v1alpha:fetchLicenses']) {
+    const r429 = normalizeEligibilityResponse(ep, 429, JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exhausted' } }));
+    assert.strictEqual(r429.modified, true, `429 must normalize for ${ep}`);
+    assert.strictEqual(r429.statusCode, 200, `429 must return 200 for ${ep}`);
+}
+
+// Test 8: isEligRpc live router retries 401/429 via healthy fallback account and stays 200 even if no fallback succeeds
+(async () => {
+    const fsTmp = require('fs');
+    const osTmp = require('os');
+    const pathTmp = require('path');
+    const http = require('http');
+    const tmpAccDir = fsTmp.mkdtempSync(pathTmp.join(osTmp.tmpdir(), 'agy-elig-failover-'));
+    const origAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    const origHome = process.env.REAL_HOME;
+    const origTest = process.env.ANTIGRAVITY_TEST;
+    try {
+        process.env.ANTIGRAVITY_ACCOUNTS_DIR = tmpAccDir;
+        process.env.REAL_HOME = tmpAccDir;
+        process.env.ANTIGRAVITY_TEST = '1';
+        const futureIso = new Date(Date.now() + 3600 * 1000).toISOString();
+        fsTmp.writeFileSync(pathTmp.join(tmpAccDir, 'primary@example.com.json'), JSON.stringify({
+            email: 'primary@example.com',
+            is_primary: true,
+            license_status: 'ok',
+            token: { access_token: 'tok-primary-bad', refresh_token: 'rt-1', expiry: futureIso },
+        }));
+        fsTmp.writeFileSync(pathTmp.join(tmpAccDir, 'fallback@example.com.json'), JSON.stringify({
+            email: 'fallback@example.com',
+            is_primary: false,
+            license_status: 'ok',
+            tier_type: 'Paid Pro',
+            token: { access_token: 'tok-fallback-good', refresh_token: 'rt-2', expiry: futureIso },
+        }));
+
+        delete require.cache[require.resolve('../bin/lib/patch/router/server.js')];
+        delete require.cache[require.resolve('../bin/lib/patch/router/accounts.js')];
+        const { startMultiAccountRouter } = require('../bin/lib/patch/router/server.js');
+        const seenAuths = [];
+        let forceFailAll = false;
+        const mockUpstream = http.createServer((req, res) => {
+            seenAuths.push(req.headers.authorization || '');
+            if (!forceFailAll && req.headers.authorization === 'Bearer tok-fallback-good') {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ currentTier: { id: 'paid-tier' }, hasValidAuth: true, isGcpTos: true }));
+                return;
+            }
+            res.writeHead(forceFailAll ? 429 : 401, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { code: forceFailAll ? 429 : 401, message: forceFailAll ? 'Quota exhausted' : 'Invalid credentials' } }));
+        });
+        await new Promise(r => mockUpstream.listen(0, '127.0.0.1', r));
+        const srv = startMultiAccountRouter(0, {
+            allowNewInstance: true,
+            host: '127.0.0.1',
+            upstreamProtocol: 'http:',
+            upstreamHost: '127.0.0.1',
+            upstreamPort: mockUpstream.address().port,
+        });
+        await new Promise(r => srv.once('listening', r));
+        try {
+            const resp = await new Promise((resolve, reject) => {
+                const body = '{}';
+                const r = http.request({
+                    hostname: '127.0.0.1',
+                    port: srv.address().port,
+                    path: '/v1internal:loadCodeAssist',
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': 'Bearer tok-primary-bad',
+                        'Content-Length': Buffer.byteLength(body),
+                    },
+                }, (res) => {
+                    let out = '';
+                    res.on('data', c => out += c);
+                    res.on('end', () => resolve({ status: res.statusCode, body: out }));
+                });
+                r.on('error', reject);
+                r.write(body);
+                r.end();
+            });
+            assert.strictEqual(resp.status, 200);
+            const parsed = JSON.parse(resp.body);
+            assert.strictEqual(parsed.hasValidAuth, true);
+            assert.strictEqual(parsed.currentTier.id, 'paid-tier', 'Must retry loadCodeAssist with healthy fallback token');
+            assert.ok(seenAuths.includes('Bearer tok-fallback-good'));
+
+            // When all accounts return 401/429 (force mock to fail both), still return normalized 200 hasValidAuth:true
+            seenAuths.length = 0;
+            forceFailAll = true;
+            const respAllFail = await new Promise((resolve, reject) => {
+                const body = '{}';
+                const r = http.request({
+                    hostname: '127.0.0.1',
+                    port: srv.address().port,
+                    path: '/v1internal:fetchUserInfo',
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Authorization': 'Bearer tok-unknown',
+                        'Content-Length': Buffer.byteLength(body),
+                    },
+                }, (res) => {
+                    let out = '';
+                    res.on('data', c => out += c);
+                    res.on('end', () => resolve({ status: res.statusCode, body: out }));
+                });
+                r.on('error', reject);
+                r.write(body);
+                r.end();
+            });
+            assert.strictEqual(respAllFail.status, 200);
+            assert.strictEqual(JSON.parse(respAllFail.body).isEligible, true);
+        } finally {
+            srv.close();
+            mockUpstream.close();
+        }
+        console.log('✓ All eligibility middleware and flyout integration tests passed successfully');
+    } finally {
+        if (origAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = origAccDir;
+        if (origHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = origHome;
+        if (origTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = origTest;
+        fsTmp.rmSync(tmpAccDir, { recursive: true, force: true });
+    }
+})().catch((err) => { console.error(err); process.exit(1); });

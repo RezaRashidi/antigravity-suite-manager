@@ -213,6 +213,7 @@ async function ensureIdeRouterAlive() {
 try {
     const router = getRouter();
     const bootTasks = [refreshModelProxyStatus()];
+    try { router?.ensureHealthyPrimaryTokenFile?.(); } catch (_) {}
     if (router?.startMultiAccountRouter) {
         const srv = router.startMultiAccountRouter(ROUTER_PORT);
         _ideRouterSrv = srv || null;

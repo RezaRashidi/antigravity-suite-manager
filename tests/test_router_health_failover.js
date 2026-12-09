@@ -337,6 +337,21 @@ async function runTests() {
             monitorMock.close();
         }
 
+        // ensureHealthyPrimaryTokenFile promotes healthy account when primary token is unhealthy or missing
+        {
+            const { ensureHealthyPrimaryTokenFile, markAccountUnhealthy: markBad } = require('../bin/lib/patch/router/accounts.js');
+            markBad('bad-verify@gmail.com', 'verify_required', 'Needs verification', undefined, loadAllAccounts()['bad-verify@gmail.com'], { persist: true });
+            const gemTokenFile = path.join(tmpDir, '.gemini', 'jetski-standalone-oauth-token');
+            assert.strictEqual(fs.existsSync(gemTokenFile), false);
+            const syncRes = ensureHealthyPrimaryTokenFile();
+            assert.strictEqual(syncRes.ok, true);
+            assert.strictEqual(syncRes.repaired, true);
+            assert.ok(['good-one@gmail.com', 'good-two@gmail.com'].includes(syncRes.email), `Expected healthy promotion, got ${syncRes.email}`);
+            const written = JSON.parse(fs.readFileSync(gemTokenFile, 'utf8'));
+            assert.strictEqual(written.email, syncRes.email);
+            assert.ok(written.token && written.token.access_token);
+        }
+
         console.log('✓ All router health, quarantine, cascade extraction, and 403 auto-failover tests passed');
     } finally {
         routerSrv.close();

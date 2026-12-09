@@ -4,7 +4,7 @@ const { refreshGoogleToken } = require('./oauth.js');
 const { getProxyAgent } = require('./proxy_agent.js');
 const { getAuthenticUserAgent } = require('./ua.js');
 const { logTraffic } = require('./bindings.js');
-const { classifyHttpError, markAccountUnhealthy, clearAccountUnhealthy, markAccountBypassed } = require('./accounts.js');
+const { classifyHttpError, markAccountUnhealthy, clearAccountUnhealthy, markAccountBypassed, recordAccountRateLimit, clearAccountRateLimit } = require('./accounts.js');
 const { isGeoOrRegionBlockedTier } = require('./eligibility_middleware.js');
 let _quotaCache = { timestamp: 0, accounts: [] }, _cachedLs = null, _dirCache = {};
 
@@ -57,7 +57,14 @@ function parseGroupsToBuckets(groups) {
         const dn = g.displayName || '';
         const fam = dn.includes('Argon') ? 'argon' : (dn.includes('Gemini') ? 'gemini' : ((dn.includes('Claude') || dn.includes('GPT')) ? 'claude' : 'other'));
         for (const b of g.buckets || []) {
-            const win = (b.window || '').toLowerCase().includes('5h') ? '5h' : 'weekly', frac = typeof b.remainingFraction === 'number' ? b.remainingFraction : 1.0;
+            const win = (b.window || '').toLowerCase().includes('5h') ? '5h' : 'weekly';
+            // Proto3 omits numeric 0 fields; treat omitted remainingFraction with resetTime or exhaustion description as 0%.
+            const hasNumFrac = typeof b.remainingFraction === 'number' && Number.isFinite(b.remainingFraction);
+            const hasReset = typeof b.resetTime === 'string' && b.resetTime.trim().length > 0;
+            const descLow = String(b.description || '').toLowerCase();
+            const isExhaustedDesc = /limit reached|exhausted|refresh in|quota.*0%/i.test(descLow);
+            const rawFrac = hasNumFrac ? b.remainingFraction : ((hasReset || isExhaustedDesc) ? 0 : 1.0);
+            const frac = Math.max(0, Math.min(1, rawFrac));
             const k = `${fam}:${win}`;
             if (seen.has(k)) continue;
             seen.add(k);
@@ -116,14 +123,19 @@ function parseModelsToQuotaBuckets(models = {}) {
         if (!rawId || !m || typeof m !== 'object') continue;
         if (rawId.endsWith('-disabled') || m.disabled) continue;
         const qi = m.quotaInfo;
-        if (!qi || typeof qi.remainingFraction !== 'number') continue;
+        if (!qi || typeof qi !== 'object') continue;
+        // Proto3 omits remainingFraction: 0; treat missing remainingFraction with resetTime as exhausted (0%).
+        const hasNumFrac = typeof qi.remainingFraction === 'number' && Number.isFinite(qi.remainingFraction);
+        const hasReset = typeof qi.resetTime === 'string' && qi.resetTime.trim().length > 0;
+        if (!hasNumFrac && !hasReset) continue;
+        const rawFrac = hasNumFrac ? qi.remainingFraction : 0;
         const idLow = rawId.toLowerCase();
         const fam = idLow.includes('argon')
             ? 'argon'
             : ((idLow.includes('claude') || idLow.includes('gpt') || idLow.includes('oss')) ? 'claude' : 'gemini');
         if (!groups.has(fam)) groups.set(fam, { primary: [], fallback: [] });
         const bucketEntry = {
-            frac: Math.max(0, Math.min(1, qi.remainingFraction)),
+            frac: Math.max(0, Math.min(1, rawFrac)),
             resetTime: String(qi.resetTime || ''),
         };
         const isBackgroundPreview = idLow.startsWith('tab_') || idLow.startsWith('chat_');
@@ -412,6 +424,7 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
                 try {
                     if (res.statusCode === 200) {
                         clearAccountUnhealthy(em);
+                        if (force) clearAccountRateLimit(em);
                         data = { status: 'ok', buckets: parseGroupsToBuckets(JSON.parse(body).groups || []) };
                         quotaSummaryOk = data.buckets.length > 0;
                         logTraffic(`[QUOTA] [${em}] HTTP 200 | Buckets: ${data.buckets.length}`);
@@ -496,9 +509,32 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
                             logTraffic(`[QUOTA] [${em}] HTTP 401 transient (${account._oauthError || 'no fresh token'})`);
                         }
                     } else if (res.statusCode === 429) {
-                        const prevBuckets = _dirCache[em]?.data?.buckets || [];
-                        data = { status: prevBuckets.length ? 'ok' : 'exhausted', message: 'Resource Exhausted (HTTP 429)', buckets: prevBuckets };
-                        logTraffic(`[QUOTA] [${em}] HTTP 429 (Rate Limited) | Preserving ${prevBuckets.length} cached buckets`);
+                        let rlReset = '';
+                        let rlMsg = 'Resource Exhausted (HTTP 429)';
+                        try {
+                            const parsed429 = JSON.parse(body);
+                            rlMsg = parsed429?.error?.message || rlMsg;
+                            const dets = parsed429?.error?.details || parsed429?.details || [];
+                            for (const d of dets) {
+                                const ts = d?.metadata?.quotaResetTimeStamp || d?.metadata?.resetTime;
+                                if (ts) { rlReset = String(ts); break; }
+                            }
+                        } catch (_) {}
+                        recordAccountRateLimit(em, { statusCode: 429, message: rlMsg, resetTime: rlReset, source: 'quota_refresh' });
+                        data = {
+                            status: 'rate_limited_429',
+                            message: rlMsg,
+                            rate_limit_error: {
+                                statusCode: 429,
+                                model: '',
+                                message: rlMsg,
+                                resetTime: rlReset,
+                                source: 'quota_refresh',
+                                at: new Date().toISOString(),
+                            },
+                            buckets: [],
+                        };
+                        logTraffic(`[QUOTA] [${em}] HTTP 429 (Rate Limited): ${rlMsg}`);
                     } else {
                         data = { status: 'refresh_failed', message: `Refresh failed (HTTP ${res.statusCode})`, buckets: [] };
                         logTraffic(`[QUOTA] [${em}] HTTP ${res.statusCode} | Body: ${body.slice(0, 150)}`);
@@ -506,14 +542,33 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
                 } catch (_) {}
                 try {
                     const minfo = await modelInfoPromise;
-                    if ((!data.buckets || !data.buckets.length) && data.status === 'ok' && minfo?.buckets?.length) {
+                    if (data.status === 'rate_limited_429') {
+                        const freshBuckets = (minfo?.buckets?.length) ? minfo.buckets : (_dirCache[em]?.data?.buckets || []);
+                        data.buckets = freshBuckets;
+                        const hasRemaining = freshBuckets.length > 0 && freshBuckets.some(b => (b.fraction ?? 0) > 0);
+                        data.status = hasRemaining ? 'ok' : 'exhausted';
+                    } else if ((!data.buckets || !data.buckets.length) && data.status === 'ok' && minfo?.buckets?.length) {
                         data.buckets = minfo.buckets;
+                    } else if (data.status === 'ok' && minfo?.buckets?.length) {
+                        const presentFamilies = new Set((data.buckets || []).map(b => b.family));
+                        for (const mb of minfo.buckets) {
+                            if (mb && (mb.fraction ?? 1) === 0 && !presentFamilies.has(mb.family)) {
+                                data.buckets.push(mb);
+                                presentFamilies.add(mb.family);
+                            }
+                        }
                     }
                     data.tier_type = minfo.tierType;
                     data.available_models = minfo.models;
                     data.available_model_ids = minfo.modelIds || [];
                     data.model_count = minfo.modelCount;
-                } catch (_) {}
+                } catch (_) {
+                    if (data.status === 'rate_limited_429') {
+                        const prevBuckets = _dirCache[em]?.data?.buckets || [];
+                        data.buckets = prevBuckets;
+                        data.status = (prevBuckets.length && prevBuckets.some(b => (b.fraction ?? 0) > 0)) ? 'ok' : 'exhausted';
+                    }
+                }
                 if (account.is_bypassed) {
                     data.is_bypassed = true;
                 }

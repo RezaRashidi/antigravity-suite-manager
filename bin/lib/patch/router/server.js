@@ -11,6 +11,8 @@ const {
     isAccountHealthy,
     pickHealthyFallbackAccount,
     markModelUnsupported,
+    recordAccountRateLimit,
+    clearAccountRateLimit,
 } = require('./accounts.js');
 const { refreshGoogleToken } = require('./oauth.js');
 const { handleApiRequest, tryInterceptCommand, isOriginRequestBlocked } = require('./api.js');
@@ -499,6 +501,19 @@ function isInternalBackgroundModel(modelName) {
         m.startsWith('tab_');
 }
 
+function extractRateLimitResetTime(rawText = '') {
+    try {
+        const parsed = JSON.parse(String(rawText || ''));
+        const details = parsed?.error?.details || parsed?.details || [];
+        for (const d of details) {
+            const ts = d?.metadata?.quotaResetTimeStamp || d?.metadata?.resetTime;
+            if (ts) return String(ts);
+        }
+    } catch (_) {}
+    const m = String(rawText || '').match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/);
+    return m ? m[0] : '';
+}
+
 function decodeUpstreamBuffer(rawBuf, contentEncoding = '') {
     const enc = String(contentEncoding || '').toLowerCase();
     if (enc === 'gzip') {
@@ -807,7 +822,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                 if (!headers['user-agent'] || /antigravity|electron|vscode|connect-go|node|python-urllib/i.test(headers['user-agent'])) {
                     headers['user-agent'] = getAuthenticUserAgent();
                 }
-                if (isAccountRpc && currentToken) headers.authorization = `Bearer ${currentToken}`;
+                if (currentToken && (isAccountRpc || isEligRpc)) headers.authorization = `Bearer ${currentToken}`;
                 if (sendBody.length > 0) headers['content-length'] = Buffer.byteLength(sendBody);
                 delete headers['transfer-encoding'];
                 delete headers['connection'];
@@ -938,27 +953,56 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                 res.destroy(err);
                             }
                         });
-                        upRes.on('end', () => {
+                        upRes.on('end', async () => {
                             settled = true;
                             finishInFlight();
                             const rawBuf = decodeUpstreamBuffer(Buffer.concat(resChunks), upRes.headers['content-encoding']);
                             const rawBody = rawBuf.toString('utf8');
+                            const eligAccounts = loadAllAccounts();
+                            const effectiveEligEmail = (currentEmail && currentEmail !== 'Primary (Native)')
+                                ? currentEmail
+                                : (Object.values(eligAccounts).find(a => a && a.is_primary)?.email || '');
                             if (upRes.statusCode === 403) {
                                 recordUpstreamOutcome({ statusCode: 403, bodyStr: rawBody });
+                            } else if (upRes.statusCode === 429 && effectiveEligEmail) {
+                                recordAccountRateLimit(effectiveEligEmail, {
+                                    statusCode: 429,
+                                    model: effectiveModel,
+                                    message: extractHttpErrorMessage(rawBody, 429),
+                                    resetTime: extractRateLimitResetTime(rawBody),
+                                    source: 'rpc',
+                                });
                             }
-                            if (upRes.statusCode === 200 && req.url?.includes('retrieveUserQuotaSummary') && currentEmail !== 'Primary (Native)') {
+                            if (upRes.statusCode === 200 && req.url?.includes('retrieveUserQuotaSummary') && effectiveEligEmail) {
                                 try {
                                     const parsedQuota = JSON.parse(rawBody);
                                     if (Array.isArray(parsedQuota.groups) && parsedQuota.groups.length > 0) {
-                                        clearAccountUnhealthy(currentEmail);
+                                        clearAccountUnhealthy(effectiveEligEmail);
                                     }
                                 } catch (_) {}
-                            } else if (upRes.statusCode === 403 && /verify your account|VALIDATION_REQUIRED/i.test(rawBody) && currentEmail !== 'Primary (Native)') {
+                            } else if (upRes.statusCode === 403 && /verify your account|VALIDATION_REQUIRED/i.test(rawBody) && effectiveEligEmail) {
                                 const cls = classifyHttpError(403, rawBody);
-                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, accountsSnapshot[currentEmail.toLowerCase()], { persist: cls.persist, verifyUrl: cls.verifyUrl });
+                                markAccountUnhealthy(effectiveEligEmail, cls.reason, cls.message, undefined, eligAccounts[effectiveEligEmail.toLowerCase()], { persist: cls.persist, verifyUrl: cls.verifyUrl });
                             }
-                            const effectiveStatus = upRes.statusCode >= 500 ? 403 : upRes.statusCode;
-                            const effectiveBody = upRes.statusCode >= 500 ? JSON.stringify({ error: { code: 403, message: rawBody || `Upstream HTTP ${upRes.statusCode}` } }) : rawBody;
+                            const isEligFailStatus = upRes.statusCode === 401 || upRes.statusCode === 403 || upRes.statusCode === 429;
+                            if (isEligFailStatus && !reqAborted && !res.headersSent && !attemptOpts.eligFallbackRetried) {
+                                if (effectiveEligEmail) triedEmails.add(effectiveEligEmail.toLowerCase());
+                                let fbEmail = pickHealthyFallbackAccount(eligAccounts, Array.from(triedEmails));
+                                while (fbEmail && !reqAborted) {
+                                    triedEmails.add(fbEmail.toLowerCase());
+                                    const fbToken = await resolveTokenForAccount(fbEmail);
+                                    if (reqAborted || res.headersSent) return;
+                                    if (fbToken) {
+                                        logTraffic(`[ELIGIBILITY_FAILOVER] [${req.url}] [${effectiveEligEmail || currentEmail}] returned HTTP ${upRes.statusCode}; retrying with [${fbEmail}]`);
+                                        sendAttempt(fbEmail, fbToken, attemptNum + 1, { eligFallbackRetried: true });
+                                        return;
+                                    }
+                                    fbEmail = pickHealthyFallbackAccount(eligAccounts, Array.from(triedEmails));
+                                }
+                            }
+                            const shouldBypassToValid = upRes.statusCode >= 500 || upRes.statusCode === 401 || upRes.statusCode === 429;
+                            const effectiveStatus = shouldBypassToValid ? 403 : upRes.statusCode;
+                            const effectiveBody = shouldBypassToValid ? JSON.stringify({ error: { code: 403, message: rawBody || `Upstream HTTP ${upRes.statusCode}` } }) : rawBody;
                             const norm = normalizeEligibilityResponse(req.url, effectiveStatus, effectiveBody);
                             if (norm.modified) {
                                 logTraffic(`[ELIGIBILITY] Normalized location/auth handshake for ${req.url} (${upRes.statusCode} -> ${norm.statusCode})`);
@@ -1437,6 +1481,15 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             settled = true;
                             const diag = loopMonitor.getDiagnostics();
                             if (diag.lastSseError) {
+                                if ((Number(diag.lastSseError.code) === 429 || String(diag.lastSseError.status || '').toUpperCase() === 'RESOURCE_EXHAUSTED') && currentEmail) {
+                                    recordAccountRateLimit(currentEmail, {
+                                        statusCode: 429,
+                                        model: effectiveModel,
+                                        message: diag.lastSseError.message || 'Resource Exhausted (HTTP 429)',
+                                        resetTime: extractRateLimitResetTime(JSON.stringify(diag.lastSseError)),
+                                        source: 'sse',
+                                    });
+                                }
                                 logModelError({
                                     source: 'router',
                                     category: 'sse_error',
@@ -1471,6 +1524,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                 });
                             }
                             if (hasVisibleAnswer) clearCascadeStallState(cascadeId);
+                            if (hasVisibleAnswer && !diag.lastSseError && currentEmail) {
+                                clearAccountRateLimit(currentEmail, effectiveModel);
+                            }
                             try { recordStreamEnd(cascadeId, { aborted: false, resetStalls: hasVisibleAnswer }); } catch (_) {}
                             finishInFlight();
                             if (!res.destroyed && !res.writableEnded) res.end();
@@ -1533,6 +1589,15 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         if (isHttpErr && errSnapChunks) {
                             const errText = decodeUpstreamBuffer(Buffer.concat(errSnapChunks), upRes.headers['content-encoding']).toString('utf8');
                             const msg = extractHttpErrorMessage(errText, upRes.statusCode);
+                            if (upRes.statusCode === 429 && currentEmail) {
+                                recordAccountRateLimit(currentEmail, {
+                                    statusCode: 429,
+                                    model: effectiveModel,
+                                    message: msg,
+                                    resetTime: extractRateLimitResetTime(errText),
+                                    source: 'chat',
+                                });
+                            }
                             logTraffic(`Chat: [${cascadeId || 'general'}] !! HTTP ${upRes.statusCode} [${effectiveModel}]: ${msg}`);
                             logModelError({
                                 source: 'router',

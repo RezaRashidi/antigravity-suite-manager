@@ -334,7 +334,7 @@ function handleApiRequest(req, res, bodyStr) {
             const pd = require('./proxy_discovery.js');
             const mode = String(payload.mode || 'socks5').toLowerCase();
             let testUrl = null;
-            if (mode !== 'direct') {
+            if (mode !== 'direct' && mode !== 'tun') {
                 testUrl = payload.url
                     ? pa.normalizeProxyUrl(payload.url, mode === 'socks5' ? 'socks5' : 'http')
                     : pa.buildUrlFromConfig({
@@ -373,7 +373,7 @@ function handleApiRequest(req, res, bodyStr) {
             const pa = require('./proxy_agent.js');
             const pd = require('./proxy_discovery.js');
             const mode = String(payload.mode || 'auto').toLowerCase();
-            if (!['auto', 'http', 'socks5', 'direct'].includes(mode)) {
+            if (!['auto', 'http', 'socks5', 'direct', 'tun'].includes(mode)) {
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: false, error: 'Unsupported proxy mode' }));
                 return true;
