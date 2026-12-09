@@ -30,7 +30,6 @@ const KNOWN_PROXY_PORTS = [
 
 let _gnomeProxyCache = { ts: 0, urls: [] };
 let _activeScanPromise = null;
-let _lastAutoScanAt = 0;
 
 const _vpnState = {
     vpnStatus: 'unknown', // 'ok' | 'vpn_disconnected' | 'checking' | 'unknown'
@@ -465,18 +464,11 @@ function recordUpstreamOutcome({ statusCode = 0, errorMsg = '', bodyStr = '', al
         !body
     );
 
-    if (isGeo403 || statusCode === 0) {
+    if (isGeo403) {
         _vpnState.vpnStatus = 'vpn_disconnected';
-        _vpnState.lastStatusCode = statusCode || 0;
-        _vpnState.lastError = errorMsg || (statusCode === 403 ? 'Upstream HTTP 403 Forbidden (VPN/Proxy disconnected or blocked)' : 'Network/Proxy connection failed');
+        _vpnState.lastStatusCode = 403;
+        _vpnState.lastError = errorMsg || 'Upstream HTTP 403 Forbidden (VPN/Proxy disconnected or blocked)';
         _vpnState.lastCheckedAt = nowIso;
-
-        const isTest = process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT;
-        if (!isTest && Date.now() - _lastAutoScanAt > 15000 && !_activeScanPromise) {
-            _lastAutoScanAt = Date.now();
-            resetProxyAgent();
-            void scanAndSelectWorkingProxy({ allowDirect: true });
-        }
     }
 }
 

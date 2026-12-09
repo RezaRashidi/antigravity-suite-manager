@@ -315,24 +315,62 @@ test('Free starter accounts with 403 #3501 on retrieveUserQuotaSummary recover v
     const origHttpsRequest = https.request;
     let mockMode = 'free_ok';
     let httpsHitCount = 0;
+    let oauthAttempt = 0;
     https.request = (opts, cb) => {
         httpsHitCount += 1;
         const req = new EventEmitter();
-        req.write = () => {};
+        let reqBody = '';
+        req.write = (ch) => { reqBody += String(ch || ''); };
         req.end = () => {
             const res = new EventEmitter();
             res.setEncoding = () => {};
             let code = 200;
             let bodyObj = {};
+            const reqHost = String(opts.hostname || opts.host || '');
             const reqPath = String(opts.path || '');
-            if (reqPath.includes('retrieveUserQuotaSummary')) {
-                code = 403;
-                bodyObj = mockMode === 'verify'
-                    ? { error: { code: 403, message: 'Verify your account to continue.', details: [{ metadata: { validation_url: 'https://accounts.google.com/verify' } }] } }
-                    : { error: { code: 403, message: 'You do not have a valid license of this product. (#3501)', status: 'PERMISSION_DENIED' } };
+            if (reqHost.includes('oauth2.googleapis.com')) {
+                oauthAttempt += 1;
+                if (mockMode === 'oauth_transient_then_401') {
+                    if (reqBody.includes('1071006060591')) {
+                        process.nextTick(() => {
+                            req.emit('error', new Error('socket hang up'));
+                        });
+                        return;
+                    }
+                    code = 401;
+                    bodyObj = { error: 'unauthorized_client', error_description: 'Unauthorized' };
+                } else {
+                    code = 200;
+                    bodyObj = { access_token: `tok-refreshed-${oauthAttempt}`, expires_in: 3600 };
+                }
+            } else if (reqPath.includes('retrieveUserQuotaSummary')) {
+                if (mockMode === 'quota_401_then_200') {
+                    const authHdr = String(opts.headers?.Authorization || '');
+                    if (authHdr.includes('tok-refreshed-')) {
+                        code = 200;
+                        bodyObj = { groups: [{ displayName: 'Gemini Pro', buckets: [{ window: '5h', remainingFraction: 0.92 }] }] };
+                    } else {
+                        code = 401;
+                        bodyObj = { error: { code: 401, status: 'UNAUTHENTICATED' } };
+                    }
+                } else if (mockMode === 'quota_200_with_lca_verify') {
+                    code = 200;
+                    bodyObj = { groups: [{ displayName: 'Gemini Pro', buckets: [{ window: '5h', remainingFraction: 0.85 }] }] };
+                } else {
+                    code = 403;
+                    bodyObj = mockMode === 'verify'
+                        ? { error: { code: 403, message: 'Verify your account to continue.', details: [{ metadata: { validation_url: 'https://accounts.google.com/verify' } }] } }
+                        : { error: { code: 403, message: 'You do not have a valid license of this product. (#3501)', status: 'PERMISSION_DENIED' } };
+                }
             } else if (reqPath.includes('loadCodeAssist')) {
+                if (mockMode === 'lca_network_error') {
+                    process.nextTick(() => {
+                        req.emit('error', new Error('network timeout'));
+                    });
+                    return;
+                }
                 code = 200;
-                if (mockMode === 'lca_verify') {
+                if (mockMode === 'lca_verify' || mockMode === 'quota_200_with_lca_verify') {
                     bodyObj = {
                         ineligibleTiers: [{
                             reasonCode: 'VALIDATION_REQUIRED',
@@ -510,6 +548,85 @@ test('Free starter accounts with 403 #3501 on retrieveUserQuotaSummary recover v
         assert.strictEqual(httpsHitCount, hitsBeforeThrottle, 'Non-forced hover refresh within 30s must be throttled');
         await router.refreshQuotasAsync(true, 'lca-verify@example.com');
         assert.ok(httpsHitCount > hitsBeforeThrottle, 'Forced refresh (button click) must hit upstream immediately');
+
+        // 7b. OAuth 401 unauthorized_client on fallback client after network glitch must NOT trigger false invalid_grant/auth_failed
+        const oauthMod = require(path.join(ROOT, 'bin/lib/patch/router/oauth.js'));
+        mockMode = 'oauth_transient_then_401';
+        const raceAcc = {
+            email: 'oauth-race@example.com',
+            client_id: '1071006060591-tm.apps.googleusercontent.com',
+            license_status: 'ok',
+            token: { access_token: 'tok-stale', refresh_token: 'rt-race-123', expiry: new Date(Date.now() - 60000).toISOString() },
+        };
+        const oauthRes = await oauthMod.refreshGoogleToken(raceAcc, true);
+        assert.strictEqual(oauthRes, 'tok-stale', 'Transient preferred failure + fallback 401 unauthorized_client must keep token instead of returning null');
+        assert.notStrictEqual(raceAcc._oauthError, 'invalid_grant', 'Must NEVER misclassify unauthorized_client as invalid_grant');
+
+        // 7c. HTTP 401 on retrieveUserQuotaSummary retries after forced OAuth refresh instead of immediately marking auth_failed
+        mockMode = 'quota_401_then_200';
+        const staleQuotaAcc = {
+            email: 'stale-401@example.com',
+            client_id: '1071006060591-tm.apps.googleusercontent.com',
+            license_status: 'ok',
+            token: { access_token: 'tok-expired-early', refresh_token: 'rt-401-ok', expiry: futureIso },
+        };
+        const q401Res = await telemetry.fetchDirectAccountQuotas(staleQuotaAcc, true);
+        assert.strictEqual(q401Res.status, 'ok', 'HTTP 401 with working refresh_token must recover via forced OAuth refresh');
+        assert.strictEqual(q401Res.buckets[0].percent, 92);
+
+        // 7d. HTTP 200 OK from retrieveUserQuotaSummary must NOT be overwritten to verify_required by loadCodeAssist ineligibleTiers
+        mockMode = 'quota_200_with_lca_verify';
+        const okVsLca = await telemetry.fetchDirectAccountQuotas({
+            email: 'ok-200@example.com',
+            license_status: 'ok',
+            token: { access_token: 'tok-ok-200', refresh_token: 'rt-ok-200', expiry: futureIso },
+        }, true);
+        assert.strictEqual(okVsLca.status, 'ok', 'Working 200 retrieveUserQuotaSummary account must NOT be wiped to verify_required');
+        assert.strictEqual(okVsLca.buckets[0].percent, 85);
+
+        // 7e. loadCodeAssist network timeout/null must NOT flip verify_required account to ok/FREE even if fetchAvailableModels returns models
+        mockMode = 'lca_network_error';
+        const lcaNullKeep = await telemetry.fetchDirectAccountQuotas({
+            email: 'lca-verify@example.com',
+            license_status: 'verify_required',
+            license_message: 'Verify your account to continue.',
+            verify_url: 'https://accounts.google.com/v3/signin/continue?plt=mock123',
+            token: { access_token: 'tok-lca-v', refresh_token: 'rt-lca-v', expiry: futureIso },
+        }, true);
+        assert.strictEqual(lcaNullKeep.status, 'verify_required', 'loadCodeAssist timeout/null must preserve verify_required status');
+        assert.strictEqual(loadAllAccounts()['lca-verify@example.com'].license_status, 'verify_required', 'verify_required must remain persisted on disk when loadCodeAssist fails');
+
+        // 7f. Default verify_required / auth_failed must NOT set unhealthy_until or auto-clear blindly in isAccountHealthy()
+        const accountsMod = require(path.join(ROOT, 'bin/lib/patch/router/accounts.js'));
+        accountsMod.markAccountUnhealthy('lca-verify@example.com', 'verify_required', 'Verify required');
+        const verifyDiskAfterDefaultMark = JSON.parse(fs.readFileSync(verLcaFile, 'utf8'));
+        assert.strictEqual(verifyDiskAfterDefaultMark.unhealthy_until, undefined, 'Persistent verify_required must not set auto-expiry timestamp');
+        assert.strictEqual(isAccountHealthy(verifyDiskAfterDefaultMark), false);
+
+        // 7g. VALIDATION_REQUIRED without validationUrl must NEVER be treated as geo-block by eligibility middleware
+        const eligMod = require(path.join(ROOT, 'bin/lib/patch/router/eligibility_middleware.js'));
+        assert.strictEqual(
+            eligMod.isGeoOrRegionBlockedTier({ reasonCode: 'VALIDATION_REQUIRED', reasonMessage: 'Account is not eligible until verified', validationUrl: '' }),
+            false,
+            'VALIDATION_REQUIRED without validationUrl must never mask as Region Bypass'
+        );
+
+        // 7h. loadAllAccountsWithQuotasSync reflects disk verify_required updates onto _quotaCache AND single-account refresh does not clobber sibling cache entry
+        mockMode = 'free_ok';
+        await router.refreshQuotasAsync(true, 'free-user@example.com');
+        const otherCacheEntry = telemetry._quotaCache.accounts.find((a) => a.email === 'free-user@example.com');
+        assert.ok(otherCacheEntry);
+        otherCacheEntry.plan = 'Marker Sibling Plan';
+        await router.refreshQuotasAsync(true, 'geo-user@example.com');
+        const siblingAfterSingleRefresh = telemetry._quotaCache.accounts.find((a) => a.email === 'free-user@example.com');
+        assert.strictEqual(siblingAfterSingleRefresh?.plan, 'Marker Sibling Plan', 'Single-account refresh must merge only target into _quotaCache without clobbering sibling');
+        // Mutate free-user on disk to verify_required and ensure loadAllAccountsWithQuotasSync propagates it into _quotaCache
+        accountsMod.markAccountUnhealthy('free-user@example.com', 'verify_required', 'Needs verification', undefined, loadAllAccounts()['free-user@example.com'], { persist: true, verifyUrl: 'https://accounts.google.com/v3/signin/disk-sync' });
+        const syncedList = router.loadAllAccountsWithQuotasSync();
+        const syncedFree = syncedList.find((a) => a.email === 'free-user@example.com');
+        assert.strictEqual(syncedFree?.license_status, 'verify_required', 'loadAllAccountsWithQuotasSync must reflect disk verify_required immediately');
+        assert.strictEqual(syncedFree?.verify_url, 'https://accounts.google.com/v3/signin/disk-sync');
+        assert.strictEqual(syncedFree?.quotas?.length, 0);
 
         // 8. Model catalog cache must NOT leak exhausted quotaInfo (remainingFraction: 0) across accounts
         const serverMod = require(path.join(ROOT, 'bin/lib/patch/router/server.js'));

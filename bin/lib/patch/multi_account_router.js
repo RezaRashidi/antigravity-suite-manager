@@ -48,7 +48,9 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     if (prev.is_bypassed !== undefined) acc.is_bypassed = prev.is_bypassed;
                 }
             }
-            _quotaCache.accounts = accountsList;
+            if (!targetEmail || _quotaCache.accounts.length === 0) {
+                _quotaCache.accounts = accountsList;
+            }
 
             const targets = targetEmail
                 ? accountsList.filter(a => a.email && a.email.toLowerCase() === scopeKey)
@@ -204,7 +206,25 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
             }
         }
         _quotaCache.timestamp = Date.now();
-        _quotaCache.accounts = accountsList;
+        if (targetEmail && Array.isArray(_quotaCache.accounts) && _quotaCache.accounts.length > 0) {
+            const updatedByEmail = new Map(targets.filter(a => a && a.email).map(a => [a.email.toLowerCase(), a]));
+            const seen = new Set();
+            _quotaCache.accounts = _quotaCache.accounts.map(existing => {
+                const em = (existing?.email || '').toLowerCase();
+                if (em && updatedByEmail.has(em)) {
+                    seen.add(em);
+                    return updatedByEmail.get(em);
+                }
+                return existing;
+            });
+            for (const [em, upd] of updatedByEmail.entries()) {
+                if (!seen.has(em)) _quotaCache.accounts.push(upd);
+            }
+        } else {
+            if (!targetEmail || _quotaCache.accounts.length === 0) {
+                _quotaCache.accounts = accountsList;
+            }
+        }
         } catch (_) {}
     })();
     _refreshPromises.set(scopeKey, { ts: Date.now(), promise: run });
@@ -216,19 +236,41 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
 function loadAllAccountsWithQuotasSync() {
     const rawMap = loadAllAccounts();
     const rawList = Object.values(rawMap);
+    const UNHEALTHY_SET = new Set(['verify_required', 'no_license', 'auth_failed']);
     if (!_quotaCache.accounts || _quotaCache.accounts.length === 0) {
         _quotaCache.accounts = rawList;
     } else {
-        const cachedEmails = new Set(_quotaCache.accounts.map(a => (a.email || '').toLowerCase()));
+        const cachedByEmail = new Map(_quotaCache.accounts.filter(a => a?.email).map(a => [a.email.toLowerCase(), a]));
         for (const acc of rawList) {
             const em = (acc.email || '').toLowerCase();
-            if (em && !cachedEmails.has(em)) {
+            if (!em) continue;
+            const cachedAcc = cachedByEmail.get(em);
+            if (!cachedAcc) {
                 _quotaCache.accounts.push(acc);
-                cachedEmails.add(em);
+                cachedByEmail.set(em, acc);
             } else {
-                const cachedAcc = _quotaCache.accounts.find(a => (a.email || '').toLowerCase() === em);
-                if (cachedAcc && acc.is_bypassed !== undefined) {
-                    cachedAcc.is_bypassed = acc.is_bypassed;
+                if (acc.is_bypassed !== undefined) cachedAcc.is_bypassed = acc.is_bypassed;
+                const diskUnhealthy = UNHEALTHY_SET.has(acc.license_status);
+                const cacheUnhealthy = UNHEALTHY_SET.has(cachedAcc.license_status);
+                if (diskUnhealthy) {
+                    cachedAcc.license_status = acc.license_status;
+                    cachedAcc.tier = acc.tier || cachedAcc.tier;
+                    if (acc.license_message) cachedAcc.license_message = acc.license_message;
+                    if (acc.verify_url) cachedAcc.verify_url = acc.verify_url;
+                    if (acc.unhealthy_at) cachedAcc.unhealthy_at = acc.unhealthy_at;
+                    if (acc.unhealthy_until) cachedAcc.unhealthy_until = acc.unhealthy_until;
+                    else delete cachedAcc.unhealthy_until;
+                    cachedAcc.quotas = [];
+                } else if (cacheUnhealthy && acc.license_status === 'ok') {
+                    cachedAcc.license_status = 'ok';
+                    delete cachedAcc.license_message;
+                    delete cachedAcc.verify_url;
+                    delete cachedAcc.refresh_error;
+                    delete cachedAcc.unhealthy_at;
+                    delete cachedAcc.unhealthy_until;
+                    if (cachedAcc.tier === 'Verify Required' || cachedAcc.tier === 'No License' || cachedAcc.tier === 'Auth Required') {
+                        cachedAcc.tier = acc.tier_type || acc.tier || 'PRO';
+                    }
                 }
             }
         }

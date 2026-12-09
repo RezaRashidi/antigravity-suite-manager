@@ -172,11 +172,14 @@ async function requestTokenRefresh(clientId, clientSecret, refreshToken) {
                 }
             });
         });
-        req.on('error', err => resolve({ ok: false, error: err.message }));
+        req.on('timeout', () => req.destroy(new Error('OAuth request timeout')));
+        req.on('error', err => resolve({ ok: false, error: err.message, status: 0 }));
         req.write(postData);
         req.end();
     });
 }
+
+const _inFlightTokenRefreshes = new Map();
 
 async function refreshGoogleToken(account, forceRefresh = false) {
     const refreshToken = account?.token?.refresh_token || account?.refresh_token;
@@ -194,83 +197,113 @@ async function refreshGoogleToken(account, forceRefresh = false) {
         return currentAccess;
     }
 
-    const preferred = account.client_id || (account.token && account.token.client_id) || null;
-    const candidates = getAllOAuthCredentials(preferred);
-    let sawInvalidGrant = false;
-    let lastError = '';
+    const dedupeKey = `${String(account?.email || '').toLowerCase()}:${String(refreshToken).slice(-16)}`;
+    if (_inFlightTokenRefreshes.has(dedupeKey)) {
+        return _inFlightTokenRefreshes.get(dedupeKey);
+    }
 
-    for (const cred of candidates) {
-        const result = await requestTokenRefresh(cred.clientId, cred.clientSecret, refreshToken);
-        if (result.ok && result.data?.access_token) {
-            const d = result.data;
-            account.client_id = cred.clientId;
-            if (typeof account.token === 'object' && account.token !== null) {
-                account.token.access_token = d.access_token;
-                account.token.client_id = cred.clientId;
-                if (d.expires_in) account.token.expiry = new Date(Date.now() + d.expires_in * 1000).toISOString();
-            } else {
-                account.token = d.access_token;
-                if (d.expires_in) account.expires_at = new Date(Date.now() + d.expires_in * 1000).toISOString();
+    const run = (async () => {
+        const preferred = account.client_id || (account.token && account.token.client_id) || null;
+        const candidates = getAllOAuthCredentials(preferred);
+        let sawPreferredInvalidGrant = false;
+        let sawAnyInvalidGrant = false;
+        let sawTransientFailure = false;
+        let lastError = '';
+
+        for (let i = 0; i < candidates.length; i++) {
+            const cred = candidates[i];
+            const isPreferredCred = Boolean(preferred && cred.clientId === preferred) || (!preferred && i === 0);
+            let result = await requestTokenRefresh(cred.clientId, cred.clientSecret, refreshToken);
+            const isTransientResult = (r) => !r || !r.status || r.status >= 500 || /timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|socket hang up/i.test(String(r.error || ''));
+            if (!result.ok && isPreferredCred && isTransientResult(result)) {
+                result = await requestTokenRefresh(cred.clientId, cred.clientSecret, refreshToken);
             }
-            if (account.license_status === 'auth_failed' || account.tier === 'Auth Required') {
-                account.license_status = 'ok';
-                delete account.license_message;
-                delete account.unhealthy_at;
-                delete account.unhealthy_until;
-                delete account.unhealthy_token_fp;
-                if (account.tier === 'Auth Required') account.tier = account.tier_type || 'PRO';
-                try { require('./accounts.js')._unhealthyAccounts?.delete(String(account.email || '').toLowerCase()); } catch (_) {}
-            }
-            if (account.email) {
-                try {
-                    const { isValidEmailIdentifier } = require('./accounts.js');
-                    if (isValidEmailIdentifier(account.email)) {
-                        const baseDir = path.resolve(ACCOUNTS_DIR);
-                        const fp = path.resolve(ACCOUNTS_DIR, `${account.email}.json`);
-                        if (fp.startsWith(baseDir + path.sep)) {
-                            const tmp = `${fp}.tmp.${process.pid}.${Date.now()}`;
-                            fs.writeFileSync(tmp, JSON.stringify(account, null, 2), { encoding: 'utf8', mode: 0o600 });
-                            try { fs.chmodSync(tmp, 0o600); } catch (_) {}
-                            fs.renameSync(tmp, fp);
-                        }
-                    }
-                } catch (_) {}
-            }
-            if (account.is_primary) {
-                try {
-                    for (const pFile of [
-                        path.join(os.homedir(), '.gemini', 'jetski-standalone-oauth-token'),
-                        path.join(os.homedir(), '.gemide', 'jetski-standalone-oauth-token'),
-                    ]) {
-                        if (fs.existsSync(pFile)) {
-                            const cur = JSON.parse(fs.readFileSync(pFile, 'utf8'));
-                            if (cur.token && typeof cur.token === 'object') {
-                                cur.token.access_token = d.access_token;
-                                if (d.expires_in) cur.token.expiry = new Date(Date.now() + d.expires_in * 1000).toISOString();
-                            } else {
-                                cur.token = d.access_token;
+            if (result.ok && result.data?.access_token) {
+                const d = result.data;
+                account.client_id = cred.clientId;
+                if (typeof account.token === 'object' && account.token !== null) {
+                    account.token.access_token = d.access_token;
+                    account.token.client_id = cred.clientId;
+                    if (d.expires_in) account.token.expiry = new Date(Date.now() + d.expires_in * 1000).toISOString();
+                } else {
+                    account.token = d.access_token;
+                    if (d.expires_in) account.expires_at = new Date(Date.now() + d.expires_in * 1000).toISOString();
+                }
+                if (account.license_status === 'auth_failed' || account.tier === 'Auth Required') {
+                    account.license_status = 'ok';
+                    delete account.license_message;
+                    delete account.unhealthy_at;
+                    delete account.unhealthy_until;
+                    delete account.unhealthy_token_fp;
+                    if (account.tier === 'Auth Required') account.tier = account.tier_type || 'PRO';
+                    try { require('./accounts.js')._unhealthyAccounts?.delete(String(account.email || '').toLowerCase()); } catch (_) {}
+                }
+                if (account.email) {
+                    try {
+                        const { isValidEmailIdentifier } = require('./accounts.js');
+                        if (isValidEmailIdentifier(account.email)) {
+                            const baseDir = path.resolve(ACCOUNTS_DIR);
+                            const fp = path.resolve(ACCOUNTS_DIR, `${account.email}.json`);
+                            if (fp.startsWith(baseDir + path.sep)) {
+                                const tmp = `${fp}.tmp.${process.pid}.${Date.now()}`;
+                                fs.writeFileSync(tmp, JSON.stringify(account, null, 2), { encoding: 'utf8', mode: 0o600 });
+                                try { fs.chmodSync(tmp, 0o600); } catch (_) {}
+                                fs.renameSync(tmp, fp);
                             }
-                            fs.writeFileSync(pFile, JSON.stringify(cur, null, 2), { encoding: 'utf8', mode: 0o600 });
-                            try { fs.chmodSync(pFile, 0o600); } catch (_) {}
                         }
-                    }
-                } catch (_) {}
+                    } catch (_) {}
+                }
+                if (account.is_primary) {
+                    try {
+                        for (const pFile of [
+                            path.join(os.homedir(), '.gemini', 'jetski-standalone-oauth-token'),
+                            path.join(os.homedir(), '.gemide', 'jetski-standalone-oauth-token'),
+                        ]) {
+                            if (fs.existsSync(pFile)) {
+                                const cur = JSON.parse(fs.readFileSync(pFile, 'utf8'));
+                                if (cur.token && typeof cur.token === 'object') {
+                                    cur.token.access_token = d.access_token;
+                                    if (d.expires_in) cur.token.expiry = new Date(Date.now() + d.expires_in * 1000).toISOString();
+                                } else {
+                                    cur.token = d.access_token;
+                                }
+                                fs.writeFileSync(pFile, JSON.stringify(cur, null, 2), { encoding: 'utf8', mode: 0o600 });
+                                try { fs.chmodSync(pFile, 0o600); } catch (_) {}
+                            }
+                        }
+                    } catch (_) {}
+                }
+                return d.access_token;
             }
-            return d.access_token;
+            if (result?.error) {
+                lastError = String(result.error);
+                if (lastError === 'invalid_grant') {
+                    sawAnyInvalidGrant = true;
+                    if (isPreferredCred) sawPreferredInvalidGrant = true;
+                } else if (isTransientResult(result)) {
+                    sawTransientFailure = true;
+                }
+            } else if (isTransientResult(result)) {
+                sawTransientFailure = true;
+            }
         }
-        if (result?.error) {
-            lastError = String(result.error);
-            if (lastError === 'invalid_grant' || result.status === 401) {
-                sawInvalidGrant = true;
-            }
+        // Only classify as revoked/invalid_grant when the refresh token itself is rejected (never when an unrelated client returns 401 unauthorized_client or a transient proxy/network failure hit the preferred client)
+        if (sawPreferredInvalidGrant || (sawAnyInvalidGrant && !sawTransientFailure)) {
+            if (account) account._oauthError = 'invalid_grant';
+            return null;
+        }
+        if (account && lastError) account._oauthError = lastError;
+        return currentAccess;
+    })();
+
+    _inFlightTokenRefreshes.set(dedupeKey, run);
+    try {
+        return await run;
+    } finally {
+        if (_inFlightTokenRefreshes.get(dedupeKey) === run) {
+            _inFlightTokenRefreshes.delete(dedupeKey);
         }
     }
-    if (sawInvalidGrant) {
-        if (account) account._oauthError = 'invalid_grant';
-        return null;
-    }
-    if (account && lastError) account._oauthError = lastError;
-    return currentAccess;
 }
 
 const REMOTE_OAUTH_TTL_MS = 300000;

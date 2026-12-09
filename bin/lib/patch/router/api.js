@@ -297,9 +297,6 @@ function handleApiRequest(req, res, bodyStr) {
         try {
             const pd = require('./proxy_discovery.js');
             const st = pd.getProxyStatus();
-            if (st.vpnStatus === 'unknown' && !st.scanning && process.env.ANTIGRAVITY_TEST !== '1' && !process.env.NODE_TEST_CONTEXT) {
-                void pd.scanAndSelectWorkingProxy({ allowDirect: true });
-            }
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify(st));
         } catch (err) {
@@ -466,7 +463,8 @@ function handleApiRequest(req, res, bodyStr) {
             wantsForce = req.url.includes('force=1');
         }
         if (wantsRefresh && wantsWait) {
-            Promise.race([mar.refreshQuotasAsync(wantsForce, targetEmail), new Promise(r => setTimeout(r, 4500))])
+            const waitTimeoutMs = targetEmail ? 7500 : 4500;
+            Promise.race([mar.refreshQuotasAsync(wantsForce, targetEmail), new Promise(r => setTimeout(r, waitTimeoutMs))])
                 .catch(() => {})
                 .finally(() => {
                     const rawAccs = mar.loadAllAccountsWithQuotasSync();

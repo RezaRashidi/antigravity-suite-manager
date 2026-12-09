@@ -581,7 +581,7 @@ function extractCascadeId(bodyStr, bindings = {}, lastCascadeId = null) {
     return { cascadeId: null, source: 'none' };
 }
 
-async function resolveTokenForAccount(email) {
+async function resolveTokenForAccount(email, forceRefresh = false) {
     if (!email) return null;
     const accounts = loadAllAccounts();
     let target = null;
@@ -592,7 +592,7 @@ async function resolveTokenForAccount(email) {
     }
     if (!target || !target.token) return null;
     const expiryMs = target.token.expiry ? new Date(target.token.expiry).getTime() : 0;
-    if (!expiryMs || expiryMs - Date.now() < 300000) return await refreshGoogleToken(target);
+    if (forceRefresh || !expiryMs || expiryMs - Date.now() < 300000) return await refreshGoogleToken(target, forceRefresh);
     return target.token.access_token || null;
 }
 
@@ -738,7 +738,17 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
 
                 token = await resolveTokenForAccount(boundEmail);
                 if (!token && boundEmail !== 'Primary (Native)') {
-                    markAccountUnhealthy(boundEmail, 'auth_failed', 'Token resolution failed', 10 * 60 * 1000, accountsSnapshot[boundEmail.toLowerCase()]);
+                    const failAcc = targetAcc || accountsSnapshot[boundEmail.toLowerCase()];
+                    const missingRt = !(failAcc?.token?.refresh_token || failAcc?.refresh_token);
+                    const isRevoked = failAcc?._oauthError === 'invalid_grant' || missingRt;
+                    markAccountUnhealthy(
+                        boundEmail,
+                        isRevoked ? 'auth_failed' : 'forbidden_transient',
+                        isRevoked ? 'Token resolution failed' : `Temporary OAuth refresh error (${failAcc?._oauthError || 'network'})`,
+                        isRevoked ? undefined : 60 * 1000,
+                        failAcc,
+                        { persist: isRevoked }
+                    );
                     triedEmails.add(boundEmail.toLowerCase());
                     const nextAcc = pickHealthyFallbackAccount(accountsSnapshot, Array.from(triedEmails), null, requestedModel, parentAcc, parentModel);
                     if (nextAcc) {
@@ -769,7 +779,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
 
             const maxAttempts = isAccountRpc && !isEligRpc ? MAX_FAILOVER_ATTEMPTS : 1;
 
-            const sendAttempt = (currentEmail, currentToken, attemptNum) => {
+            const sendAttempt = (currentEmail, currentToken, attemptNum, attemptOpts = {}) => {
                 if (reqAborted || res.headersSent) return;
                 const attemptStartMs = Date.now();
                 const boundEntry = cascadeId && bindings[cascadeId];
@@ -1037,6 +1047,19 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                 bodySnippet: errText,
                             });
 
+                            if (upRes.statusCode === 401 && currentEmail !== 'Primary (Native)' && !attemptOpts.retried401 && process.env.ANTIGRAVITY_TEST !== '1' && !process.env.NODE_TEST_CONTEXT) {
+                                const accObj = loadAllAccounts()[currentEmail.toLowerCase()];
+                                const hasRt = Boolean(accObj?.token?.refresh_token || accObj?.refresh_token);
+                                if (hasRt) {
+                                    const refreshedTok = await resolveTokenForAccount(currentEmail, true);
+                                    if (!reqAborted && !res.headersSent && refreshedTok && refreshedTok !== currentToken) {
+                                        logTraffic(`[AUTH_RETRY] [${cascadeId || 'general'}] Force-refreshed stale token for [${currentEmail}] after HTTP 401`);
+                                        sendAttempt(currentEmail, refreshedTok, attemptNum, { retried401: true });
+                                        return;
+                                    }
+                                }
+                            }
+
                             triedEmails.add(String(currentEmail).toLowerCase());
                             const freshAccounts = loadAllAccounts();
                             const fallbackModel = requestedModel || (cascadeId && bindings[cascadeId]?.model) || parentModel || null;
@@ -1065,7 +1088,16 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                         sendAttempt(nextEmail, nextToken, attemptNum + 1);
                                         return;
                                     }
-                                    markAccountUnhealthy(nextEmail, 'auth_failed', 'Token resolution failed', 10 * 60 * 1000, freshAccounts[nextEmail.toLowerCase()]);
+                                    const nextObj = freshAccounts[nextEmail.toLowerCase()];
+                                    const isNextRevoked = nextObj?._oauthError === 'invalid_grant' || !(nextObj?.token?.refresh_token || nextObj?.refresh_token);
+                                    markAccountUnhealthy(
+                                        nextEmail,
+                                        isNextRevoked ? 'auth_failed' : 'forbidden_transient',
+                                        isNextRevoked ? 'Token resolution failed' : `Temporary OAuth refresh error (${nextObj?._oauthError || 'network'})`,
+                                        isNextRevoked ? undefined : 60 * 1000,
+                                        nextObj,
+                                        { persist: isNextRevoked }
+                                    );
                                     nextEmail = pickHealthyFallbackAccount(freshAccounts, Array.from(triedEmails), preferredFallback, fallbackModel, parentAcc, parentModel);
                                 }
                             }
@@ -1603,7 +1635,6 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
             try { rotateErrorLogsIfNeeded(); } catch (_) {}
             try { const t = setInterval(() => { try { rotateErrorLogsIfNeeded(); } catch (_) {} }, 3600000); if (t.unref) t.unref(); } catch (_) {}
             try { require('./share_gateway.js').initPersistedShares(); } catch (_) {}
-            try { setTimeout(() => { void scanAndSelectWorkingProxy({ allowDirect: true }); }, 250).unref(); } catch (_) {}
         }
     });
     if (!options.allowNewInstance) _server = srv;

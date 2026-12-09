@@ -35,9 +35,9 @@ function isEligibilityRpc(url) {
 function isGeoOrRegionBlockedTier(tier) {
     if (!tier || typeof tier !== 'object') return false;
     const code = String(tier.reasonCode || tier.reason_code || '').toUpperCase();
-    const msg = String(tier.reasonMessage || tier.reason_message || '');
+    const msg = String(tier.reasonMessage || tier.reason_message || tier.validationErrorMessage || '');
     const validationUrl = String(tier.validationUrl || tier.validation_url || '').trim();
-    if (code === 'VALIDATION_REQUIRED' && validationUrl) return false;
+    if (code === 'VALIDATION_REQUIRED' || /verify your account|VALIDATION_REQUIRED/i.test(msg)) return false;
     if (GEO_BLOCK_REASON_CODES.has(code)) return true;
     return /location|region|country|not.*available|ineligible/i.test(msg) || !validationUrl;
 }

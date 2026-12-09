@@ -213,13 +213,17 @@ function scrubAccountHealthFields(acc) {
     return acc;
 }
 
-function markAccountUnhealthy(email, reason = 'verify_required', message = '', cooldownMs = DEFAULT_UNHEALTHY_COOLDOWN_MS, accountObj = null, options = {}) {
+function markAccountUnhealthy(email, reason = 'verify_required', message = '', cooldownMs = undefined, accountObj = null, options = {}) {
     if (!email || email === 'Primary (Native)') return false;
     const key = email.toLowerCase();
-    const effectiveCooldownMs = (reason === 'forbidden_transient' && cooldownMs === DEFAULT_UNHEALTHY_COOLDOWN_MS)
-        ? TRANSIENT_COOLDOWN_MS
-        : (cooldownMs > 0 ? cooldownMs : DEFAULT_UNHEALTHY_COOLDOWN_MS);
-    const shouldPersist = options.persist !== undefined ? !!options.persist : UNHEALTHY_STATUSES.has(reason);
+    const isPersistentReason = UNHEALTHY_STATUSES.has(reason);
+    const hasExplicitCooldown = typeof cooldownMs === 'number' && Number.isFinite(cooldownMs) && cooldownMs > 0;
+    const effectiveCooldownMs = hasExplicitCooldown
+        ? cooldownMs
+        : (reason === 'forbidden_transient'
+            ? TRANSIENT_COOLDOWN_MS
+            : (isPersistentReason ? Infinity : DEFAULT_UNHEALTHY_COOLDOWN_MS));
+    const shouldPersist = options.persist !== undefined ? !!options.persist : isPersistentReason;
     const fp = accountObj ? getRefreshTokenFingerprint(accountObj) : (_unhealthyAccounts.get(key)?.tokenFp || '');
     const now = Date.now();
     _unhealthyAccounts.set(key, {
@@ -227,7 +231,7 @@ function markAccountUnhealthy(email, reason = 'verify_required', message = '', c
         message: message || reason,
         markedAt: now,
         cooldownMs: effectiveCooldownMs,
-        untilMs: now + effectiveCooldownMs,
+        untilMs: Number.isFinite(effectiveCooldownMs) ? (now + effectiveCooldownMs) : Infinity,
         tokenFp: fp,
     });
     if (shouldPersist) {
@@ -241,7 +245,11 @@ function markAccountUnhealthy(email, reason = 'verify_required', message = '', c
                 cur.license_message = message || reason;
                 if (options.verifyUrl) cur.verify_url = options.verifyUrl;
                 cur.unhealthy_at = new Date(now).toISOString();
-                cur.unhealthy_until = new Date(now + effectiveCooldownMs).toISOString();
+                if (Number.isFinite(effectiveCooldownMs)) {
+                    cur.unhealthy_until = new Date(now + effectiveCooldownMs).toISOString();
+                } else {
+                    delete cur.unhealthy_until;
+                }
                 if (refreshFp) cur.unhealthy_token_fp = refreshFp;
                 if (reason === 'verify_required') cur.tier = 'Verify Required';
                 else if (reason === 'no_license') cur.tier = 'No License';

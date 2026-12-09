@@ -568,7 +568,7 @@ describe('Router Upstream Eligibility Fallback, UA Rewrite & Proxy HTTP API', ()
         assert.ok(lastUp.headers['user-agent'].startsWith('antigravity/hub/'), `Expected antigravity/hub UA rewrite, got ${lastUp.headers['user-agent']}`);
         assert.strictEqual(JSON.parse(lastUp.body).project, 'aicode-consumers');
 
-        // 2. When upstream closes (network/VPN off -> ECONNREFUSED), eligibility RPCs MUST still return 200 OK so chats remain open
+        // 2. When upstream closes (network/VPN off -> statusCode 0), eligibility RPCs MUST still return 200 OK AND statusCode 0 must NOT trigger vpn_disconnected
         await closeServerSafe(mockUpstream);
         const eligOffline = await httpRequestJson(`${base}/v1internal:loadCodeAssist`, {
             method: 'POST',
@@ -577,7 +577,12 @@ describe('Router Upstream Eligibility Fallback, UA Rewrite & Proxy HTTP API', ()
         });
         assert.strictEqual(eligOffline.status, 200, 'Offline eligibility RPC must return 200 OK so chat history never drops to Login');
         assert.strictEqual(eligOffline.json.cloudaicompanionProject, 'default');
-        assert.strictEqual(proxyDiscoveryMod.getProxyStatus().vpnStatus, 'vpn_disconnected');
+        assert.notStrictEqual(proxyDiscoveryMod.getProxyStatus().vpnStatus, 'vpn_disconnected', 'statusCode 0 network failures must NOT trigger VPN disconnected popup');
+
+        // 2b. Only geo HTTP 403 sets vpn_disconnected, and it must NOT auto-switch the active proxy
+        proxyDiscoveryMod.recordUpstreamOutcome({ statusCode: 403, bodyStr: 'UNSUPPORTED_LOCATION', allAccountsBlocked: true });
+        assert.strictEqual(proxyDiscoveryMod.getProxyStatus().vpnStatus, 'vpn_disconnected', 'HTTP 403 location block must trigger vpn_disconnected');
+        assert.strictEqual(proxyDiscoveryMod.getProxyStatus().scanning, false, '403 must NOT auto-trigger background proxy switch');
 
         // 3. Proxy HTTP API routes (+ dedicated local 200 mock endpoint + HTTP CONNECT proxy)
         const apiMockEndpoint = http.createServer((req, res) => {
