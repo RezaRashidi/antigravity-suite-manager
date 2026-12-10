@@ -446,6 +446,9 @@
         const start = new Date(today.getTime() - (totalDays - 1) * 86400000);
         const startShift = start.getDay();
 
+        const wrap = el('div', 'display:flex;flex-direction:column;gap:5px;');
+        const infoBox = el('div', 'font-size:10.5px;opacity:0.78;min-height:14px;', 'Hover or click any square to inspect exact date & tokens.');
+        let pinnedCellTxt = '';
         for (let w = 0; w < cols; w++) {
             for (let d = 0; d < 7; d++) {
                 const offset = w * 7 + d - startShift;
@@ -465,13 +468,20 @@
                 rect.setAttribute('height', String(cell));
                 rect.setAttribute('rx', '2');
                 rect.setAttribute('fill', color);
+                rect.style.cursor = 'pointer';
+                const summaryTxt = `${key}: ${fmtTok(tok)} tokens · ${item?.turns || 0} turns · ${fmtUsd(item?.costUsd || 0)}`;
                 const tip = document.createElementNS(ns, 'title');
-                tip.textContent = `${key}: ${fmtTok(tok)} tok (${fmtUsd(item?.costUsd || 0)})`;
+                tip.textContent = summaryTxt;
                 rect.appendChild(tip);
+                rect.addEventListener('mouseenter', () => { infoBox.textContent = summaryTxt; });
+                rect.addEventListener('click', (ev) => { ev.stopPropagation(); pinnedCellTxt = `${summaryTxt} (Pinned)`; infoBox.textContent = pinnedCellTxt; });
                 svg.appendChild(rect);
             }
         }
-        return svg;
+        svg.addEventListener('mouseleave', () => { if (pinnedCellTxt) infoBox.textContent = pinnedCellTxt; });
+        wrap.appendChild(svg);
+        wrap.appendChild(infoBox);
+        return wrap;
     }
 
     function renderStackedDailySvg(dailySeries, mode) {
@@ -514,11 +524,65 @@
         const maxVal = Math.max(1e-9, ...dayTotals);
         const slotW = W / rows.length;
         const barW = Math.max(4, Math.min(26, slotW - 4));
+        const detailBox = el('div', 'padding:8px 10px;border-radius:6px;background:rgba(128,128,128,0.08);border:1px solid var(--border,rgba(128,128,128,0.18));font-size:11px;line-height:1.45;', null, { id: 'suite-chart-detail-box' });
+        let pinnedIdx = rows.length - 1;
+        const hiFrames = [];
+
+        function renderBarDetail(idx, isPinned) {
+            const r = rows[idx];
+            if (!r) return;
+            hiFrames.forEach((f, i) => {
+                f.setAttribute('stroke', i === idx ? '#3b82f6' : 'transparent');
+                f.setAttribute('fill', i === idx ? 'rgba(59,130,246,0.08)' : 'transparent');
+            });
+            const totTok = Number(r.inp || 0) + Number(r.cache || 0) + Number(r.out || 0);
+            const modEntries = Object.entries(r.modelsTokens || r.models || {}).sort((a, b) => Number(b[1] || 0) - Number(a[1] || 0));
+            const accEntries = Object.values(r.accounts || {}).sort((a, b) => Number(b.totalTokens || 0) - Number(a.totalTokens || 0));
+
+            const head = el('div', 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600;margin-bottom:4px;', [
+                el('span', '', `${r.day}${isPinned ? ' (Pinned — click bar to change)' : ' (Hovering)'}`),
+                el('span', 'font-variant-numeric:tabular-nums;color:#3b82f6;', `${fmtTok(totTok)} tok · ${r.turns || 0} turns · ${fmtUsd(r.costUsd || 0)}`),
+            ]);
+            const splitLine = el('div', 'font-size:10.5px;opacity:0.85;font-variant-numeric:tabular-nums;margin-bottom:4px;',
+                `Input: ${fmtTok(r.inp || 0)} · Cache Read: ${fmtTok(r.cache || 0)} · Output: ${fmtTok(r.out || 0)}`
+            );
+            const parts = [head, splitLine];
+            if (accEntries.length) {
+                const accLine = el('div', 'font-size:10.5px;opacity:0.9;display:flex;flex-wrap:wrap;gap:8px;margin-bottom:2px;');
+                accLine.appendChild(el('span', 'font-weight:600;opacity:0.75;', 'Accounts:'));
+                for (const a of accEntries) {
+                    accLine.appendChild(el('span', 'font-variant-numeric:tabular-nums;', `${a.email}: ${fmtTok(a.totalTokens)} (${fmtUsd(a.costUsd)})`));
+                }
+                parts.push(accLine);
+            }
+            if (modEntries.length) {
+                const modLine = el('div', 'font-size:10.5px;opacity:0.9;display:flex;flex-wrap:wrap;gap:8px;');
+                modLine.appendChild(el('span', 'font-weight:600;opacity:0.75;', 'Models:'));
+                for (const [m, v] of modEntries) {
+                    const txt = r.modelsTokens ? `${m}: ${fmtTok(v)}` : `${m}: ${fmtUsd(v)}`;
+                    modLine.appendChild(el('span', 'font-variant-numeric:tabular-nums;', txt));
+                }
+                parts.push(modLine);
+            }
+            detailBox.replaceChildren(...parts);
+        }
 
         rows.forEach((r, idx) => {
             const total = dayTotals[idx];
             const x = idx * slotW + (slotW - barW) / 2;
             let yCursor = padT + chartH;
+
+            const slotHighlight = document.createElementNS(ns, 'rect');
+            slotHighlight.setAttribute('x', (idx * slotW + 1).toFixed(1));
+            slotHighlight.setAttribute('y', String(padT - 2));
+            slotHighlight.setAttribute('width', Math.max(4, slotW - 2).toFixed(1));
+            slotHighlight.setAttribute('height', String(chartH + 4));
+            slotHighlight.setAttribute('rx', '3');
+            slotHighlight.setAttribute('fill', 'transparent');
+            slotHighlight.setAttribute('stroke', 'transparent');
+            slotHighlight.setAttribute('stroke-width', '1');
+            svg.appendChild(slotHighlight);
+            hiFrames.push(slotHighlight);
 
             let segments;
             if (mode === 'models') {
@@ -557,6 +621,21 @@
                 svg.appendChild(rect);
             }
 
+            const hitRect = document.createElementNS(ns, 'rect');
+            hitRect.setAttribute('x', (idx * slotW).toFixed(1));
+            hitRect.setAttribute('y', String(padT - 2));
+            hitRect.setAttribute('width', Math.max(4, slotW).toFixed(1));
+            hitRect.setAttribute('height', String(chartH + padB));
+            hitRect.setAttribute('fill', 'transparent');
+            hitRect.style.cursor = 'pointer';
+            hitRect.addEventListener('mouseenter', () => { renderBarDetail(idx, false); });
+            hitRect.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                pinnedIdx = idx;
+                renderBarDetail(idx, true);
+            });
+            svg.appendChild(hitRect);
+
             if (rows.length <= 14 || idx === 0 || idx === rows.length - 1 || idx % Math.ceil(rows.length / 6) === 0) {
                 const tx = document.createElementNS(ns, 'text');
                 tx.setAttribute('x', (x + barW / 2).toFixed(1));
@@ -569,6 +648,7 @@
                 svg.appendChild(tx);
             }
         });
+        svg.addEventListener('mouseleave', () => { renderBarDetail(pinnedIdx, true); });
 
         wrap.appendChild(svg);
         const legend = el('div', 'display:flex;flex-wrap:wrap;gap:10px;font-size:10px;opacity:0.8;');
@@ -580,14 +660,18 @@
             ]));
         }
         wrap.appendChild(legend);
+        if (rows.length > 0) {
+            renderBarDetail(pinnedIdx, true);
+            wrap.appendChild(detailBox);
+        }
         return wrap;
     }
 
-    function openUsageDashboardModal(initialAccount = 'all', initialTab = 'overview', initialCascadeId = '') {
+    function openUsageDashboardModal(initialAccount = 'all', initialTab = 'overview', initialCascadeId = '', initialRange = '7d') {
         const existing = document.getElementById('suite-usage-dashboard-overlay');
-        if (existing) { existing.remove(); return; }
+        if (existing) existing.remove();
 
-        let curRange = '7d';
+        let curRange = initialRange || '7d';
         let curAccount = initialAccount || 'all';
         let curTab = initialTab || 'overview';
         let chartMode = 'tokens';
@@ -598,7 +682,7 @@
         let auditReqSeq = 0;
         let statusNode = null;
 
-        const overlay = el('div', 'position:fixed;inset:0;z-index:9999990;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;', null, { id: 'suite-usage-dashboard-overlay' });
+        const overlay = el('div', 'position:fixed;inset:0;z-index:2147483500;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;', null, { id: 'suite-usage-dashboard-overlay' });
         const modal = el('div', 'width:min(860px,96vw);min-height:min(500px,78vh);max-height:88vh;overflow-y:auto;border-radius:12px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.22)));box-shadow:0 20px 50px rgba(0,0,0,0.55);padding:16px;font-family:ui-sans-serif,system-ui,sans-serif;font-size:12px;box-sizing:border-box;');
         overlay.appendChild(modal);
         document.body.appendChild(overlay);
@@ -730,29 +814,86 @@
             modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.8;', '53-Week Token & Spend Heatmap'));
             modal.appendChild(el('div', 'margin-bottom:14px;padding:8px;border-radius:8px;border:1px solid var(--border,rgba(128,128,128,0.18));', [renderHeatmapSvg(d.heatmap)]));
 
-            // Per-account breakdown
-            if ((d.accounts || []).length > 0) {
-                modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.8;', 'By Account'));
-                const accBox = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.18));border-radius:8px;overflow:hidden;margin-bottom:14px;');
-                for (const a of d.accounts) {
-                    const row = el('div', 'display:flex;justify-content:space-between;align-items:center;padding:6px 10px;border-bottom:1px solid var(--border,rgba(128,128,128,0.1));font-size:11.5px;cursor:pointer;', [
-                        el('span', 'font-weight:500;', a.email),
-                        el('span', 'opacity:0.75;font-variant-numeric:tabular-nums;', `${a.sessions} chats · ${fmtTok(a.totalTokens)} tok · ${a.cacheHitPct}% cache · ${fmtUsd(a.costUsd)}`),
+            // Combined All Accounts + Combined By Model section for selected range
+            const rangeNames = { today: 'Today', '7d': 'Weekly / 7d', '30d': '30 Days', all: 'All Time' };
+            const rLabel = rangeNames[curRange] || curRange;
+            const allTot = d.allAccountsTotals || tot;
+            const allTotTok = allTot.totalTokens || ((allTot.inputTokens || 0) + (allTot.cacheReadTokens || 0) + (allTot.outputTokens || 0));
+            const allModList = Array.isArray(d.allModels) && d.allModels.length ? d.allModels : (d.models || []);
+
+            modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.85;', `Combined Totals Across All Accounts (${rLabel})`));
+            const combinedCard = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.22));border-radius:8px;padding:10px;margin-bottom:14px;background:rgba(59,130,246,0.04);display:flex;flex-direction:column;gap:8px;');
+            combinedCard.appendChild(el('div', 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px;', [
+                el('span', 'font-weight:700;', `All Accounts Total: ${fmtTok(allTotTok)} tokens (${allTot.turns || 0} turns · ${allTot.sessions || 0} chats)`),
+                el('span', 'font-variant-numeric:tabular-nums;opacity:0.85;', `In: ${fmtTok(allTot.inputTokens || 0)} · Cache: ${fmtTok(allTot.cacheReadTokens || 0)} · Out: ${fmtTok(allTot.outputTokens || 0)} · ${fmtUsd(allTot.costUsd || 0)}`),
+            ]));
+            if (allModList.length > 0) {
+                const maxCombinedMod = Math.max(1, ...allModList.map((m) => Number(m.totalTokens || 0)));
+                const combDetail = el('div', 'font-size:10.5px;opacity:0.8;padding:4px 8px;border-radius:5px;background:rgba(128,128,128,0.08);', 'Hover or click any model bar below for exact combined tokens');
+                for (const m of allModList) {
+                    const pct = Math.max(3, Math.round((Number(m.totalTokens || 0) / maxCombinedMod) * 100));
+                    const barRow = el('div', 'display:flex;flex-direction:column;gap:2px;font-size:11px;cursor:pointer;padding:3px 4px;border-radius:4px;', [
+                        el('div', 'display:flex;justify-content:space-between;gap:8px;', [
+                            el('span', 'font-weight:500;', m.model),
+                            el('span', 'opacity:0.85;font-variant-numeric:tabular-nums;', `${fmtTok(m.totalTokens)} tok (In ${fmtTok(m.inputTokens)} · Out ${fmtTok(m.outputTokens)} · Cache ${fmtTok(m.cacheReadTokens)}) · ${fmtUsd(m.costUsd)}`),
+                        ]),
+                        el('div', 'height:5px;border-radius:999px;background:rgba(128,128,128,0.16);overflow:hidden;', [
+                            el('div', `height:100%;width:${pct}%;background:#3b82f6;`),
+                        ]),
                     ]);
-                    row.addEventListener('click', (ev) => { ev.stopPropagation(); curAccount = a.email; void loadAndRender(); });
-                    accBox.appendChild(row);
+                    const showModInfo = () => {
+                        combDetail.textContent = `${m.model} (All Accounts, ${rLabel}): ${fmtTok(m.totalTokens)} total · Input ${fmtTok(m.inputTokens)} · Output ${fmtTok(m.outputTokens)} · Cache Read ${fmtTok(m.cacheReadTokens)} · ${m.turns} turns · ${fmtUsd(m.costUsd)}`;
+                    };
+                    barRow.addEventListener('mouseenter', showModInfo);
+                    barRow.addEventListener('click', (ev) => { ev.stopPropagation(); showModInfo(); });
+                    combinedCard.appendChild(barRow);
+                }
+                combinedCard.appendChild(combDetail);
+            }
+            modal.appendChild(combinedCard);
+
+            // Per-account breakdown WITH per-model sub-breakdown inside each account
+            if ((d.accounts || []).length > 0) {
+                modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.85;', `By Account & Account Models (${rLabel})`));
+                const accBox = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.18));border-radius:8px;overflow:hidden;margin-bottom:14px;');
+                const maxAccTok = Math.max(1, ...(d.accounts || []).map((x) => Number(x.totalTokens || 0)));
+                for (const a of d.accounts) {
+                    const accPct = Math.max(3, Math.round((Number(a.totalTokens || 0) / maxAccTok) * 100));
+                    const isSelAcc = curAccount !== 'all' && curAccount === a.email;
+                    const rowWrap = el('div', `padding:8px 10px;border-bottom:1px solid var(--border,rgba(128,128,128,0.12));background:${isSelAcc ? 'rgba(59,130,246,0.08)' : 'transparent'};`);
+                    const hdr = el('div', 'display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;cursor:pointer;', [
+                        el('span', 'font-weight:600;', a.email),
+                        el('span', 'opacity:0.85;font-variant-numeric:tabular-nums;', `${fmtTok(a.totalTokens)} tok (In ${fmtTok(a.inputTokens)} · Out ${fmtTok(a.outputTokens)} · Cache ${fmtTok(a.cacheReadTokens)}) · ${a.sessions} chats · ${fmtUsd(a.costUsd)}`),
+                    ]);
+                    hdr.addEventListener('click', (ev) => { ev.stopPropagation(); curAccount = isSelAcc ? 'all' : a.email; void loadAndRender(); });
+                    rowWrap.appendChild(hdr);
+                    rowWrap.appendChild(el('div', 'height:4px;border-radius:999px;background:rgba(128,128,128,0.15);overflow:hidden;margin:4px 0 6px;', [
+                        el('div', `height:100%;width:${accPct}%;background:#22c55e;`),
+                    ]));
+
+                    if (Array.isArray(a.models) && a.models.length > 0) {
+                        const subList = el('div', 'padding-left:10px;border-left:2px solid rgba(128,128,128,0.22);display:flex;flex-direction:column;gap:3px;margin-top:4px;');
+                        for (const am of a.models) {
+                            subList.appendChild(el('div', 'display:flex;justify-content:space-between;gap:8px;font-size:10.5px;opacity:0.88;', [
+                                el('span', 'font-weight:500;', am.model),
+                                el('span', 'font-variant-numeric:tabular-nums;opacity:0.82;', `${fmtTok(am.totalTokens)} tok (In ${fmtTok(am.inputTokens)} · Out ${fmtTok(am.outputTokens)} · Cache ${fmtTok(am.cacheReadTokens)}) · ${am.turns}t · ${fmtUsd(am.costUsd)}`),
+                            ]));
+                        }
+                        rowWrap.appendChild(subList);
+                    }
+                    accBox.appendChild(rowWrap);
                 }
                 modal.appendChild(accBox);
             }
 
-            // Models breakdown
-            if ((d.models || []).length > 0) {
-                modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.8;', 'By Model'));
+            // Selected Filter Models breakdown (if filtering by a single account)
+            if (curAccount !== 'all' && (d.models || []).length > 0) {
+                modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.8;', `Selected Account Models (${curAccount})`));
                 const modBox = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.18));border-radius:8px;overflow:hidden;margin-bottom:14px;');
                 for (const m of d.models.slice(0, 12)) {
                     modBox.appendChild(el('div', 'display:flex;justify-content:space-between;padding:6px 10px;border-bottom:1px solid var(--border,rgba(128,128,128,0.1));font-size:11.5px;', [
                         el('span', 'font-weight:500;', m.model),
-                        el('span', 'opacity:0.75;font-variant-numeric:tabular-nums;', `${m.turns} turns · ${fmtTok(m.totalTokens)} tok · ${m.cacheHitPct}% cache · ${fmtUsd(m.costUsd)}`),
+                        el('span', 'opacity:0.75;font-variant-numeric:tabular-nums;', `${m.turns} turns · ${fmtTok(m.totalTokens)} tok (In ${fmtTok(m.inputTokens)} · Out ${fmtTok(m.outputTokens)} · Cache ${fmtTok(m.cacheReadTokens)}) · ${fmtUsd(m.costUsd)}`),
                     ]));
                 }
                 modal.appendChild(modBox);

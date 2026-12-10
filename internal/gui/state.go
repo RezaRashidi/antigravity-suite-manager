@@ -83,9 +83,10 @@ type ProxyConfig struct {
 }
 
 type patchClickSet struct {
-	target  string
-	patchID string
-	toggle  widget.Bool
+	target    string
+	patchID   string
+	toggle    widget.Bool
+	updateBtn widget.Clickable
 }
 
 type expFlagSet struct {
@@ -131,6 +132,79 @@ type candBtn struct {
 	btn  widget.Clickable
 }
 
+// UsageTotals mirrors totals/allAccountsTotals from /api/usage/dashboard.
+type UsageTotals struct {
+	Sessions        int     `json:"sessions"`
+	Turns           int     `json:"turns"`
+	InputTokens     int64   `json:"inputTokens"`
+	CacheReadTokens int64   `json:"cacheReadTokens"`
+	OutputTokens    int64   `json:"outputTokens"`
+	TotalTokens     int64   `json:"totalTokens"`
+	CostUsd         float64 `json:"costUsd"`
+	CacheHitPct     float64 `json:"cacheHitPct"`
+}
+
+// UsageModelItem describes per-model token consumption.
+type UsageModelItem struct {
+	Model           string  `json:"model"`
+	Turns           int     `json:"turns"`
+	InputTokens     int64   `json:"inputTokens"`
+	CacheReadTokens int64   `json:"cacheReadTokens"`
+	OutputTokens    int64   `json:"outputTokens"`
+	TotalTokens     int64   `json:"totalTokens"`
+	CostUsd         float64 `json:"costUsd"`
+}
+
+// UsageAccountItem describes per-account tokens and its nested per-model breakdown.
+type UsageAccountItem struct {
+	Email           string           `json:"email"`
+	Sessions        int              `json:"sessions"`
+	Turns           int              `json:"turns"`
+	InputTokens     int64            `json:"inputTokens"`
+	CacheReadTokens int64            `json:"cacheReadTokens"`
+	OutputTokens    int64            `json:"outputTokens"`
+	TotalTokens     int64            `json:"totalTokens"`
+	CostUsd         float64          `json:"costUsd"`
+	Models          []UsageModelItem `json:"models"`
+}
+
+// UsageDailyAccount describes per-account tokens within a single day bar.
+type UsageDailyAccount struct {
+	Email       string  `json:"email"`
+	Turns       int     `json:"turns"`
+	TotalTokens int64   `json:"totalTokens"`
+	CostUsd     float64 `json:"costUsd"`
+}
+
+// UsageDailyBar represents one interactive day column in the daily usage chart.
+type UsageDailyBar struct {
+	Day          string                       `json:"day"`
+	Inp          int64                        `json:"inp"`
+	Cache        int64                        `json:"cache"`
+	Out          int64                        `json:"out"`
+	TotalTokens  int64                        `json:"totalTokens"`
+	Turns        int                          `json:"turns"`
+	CostUsd      float64                      `json:"costUsd"`
+	ModelsTokens map[string]int64             `json:"modelsTokens"`
+	Accounts     map[string]UsageDailyAccount `json:"accounts"`
+}
+
+// UsageDashboardData mirrors /api/usage/dashboard JSON response.
+type UsageDashboardData struct {
+	Range             string             `json:"range"`
+	Totals            UsageTotals        `json:"totals"`
+	AllAccountsTotals UsageTotals        `json:"allAccountsTotals"`
+	Accounts          []UsageAccountItem `json:"accounts"`
+	Models            []UsageModelItem   `json:"models"`
+	AllModels         []UsageModelItem   `json:"allModels"`
+	DailySeries       []UsageDailyBar    `json:"dailySeries"`
+}
+
+type usageBarBtn struct {
+	bar UsageDailyBar
+	btn widget.Clickable
+}
+
 // AppState manages the 8-section Material Design 3 GUI state & background jobs matching In-App Turbo.
 type AppState struct {
 	mu      sync.Mutex
@@ -165,6 +239,10 @@ type AppState struct {
 	cliOutput      string
 	modelsOnline       map[int]bool
 	expFlags           map[string]bool
+	todayUsage         UsageDashboardData
+	rangeUsage         UsageDashboardData
+	usageRange         string
+	selectedUsageDay   int
 	jobRunning         bool
 	remoteCheckRunning bool
 	activeJobLabel     string
@@ -183,6 +261,7 @@ type AppState struct {
 	// Sidebar & header widgets
 	navBtns       [8]widget.Clickable
 	themeBtn      widget.Clickable
+	themeBool     widget.Bool
 	refreshBtn    widget.Clickable
 	toastCloseBtn widget.Clickable
 
@@ -190,6 +269,8 @@ type AppState struct {
 	guiUpdateBtn     widget.Clickable
 	checkAllUpdBtn   widget.Clickable
 	updAllPatchesBtn widget.Clickable
+	openUsageTabBtn  widget.Clickable
+	todayUsageRefBtn widget.Clickable
 	instBtns         []*instanceRowBtn
 	instLaunchBtn    widget.Clickable
 	instToggleHist   widget.Clickable
@@ -221,6 +302,7 @@ type AppState struct {
 	// Patches, Updates, Checksums, Experiments & Models widgets
 	targetAppBtn     widget.Clickable
 	targetIdeBtn     widget.Clickable
+	updTargetBtn     widget.Clickable
 	patchAllBtn      widget.Clickable
 	unpatchAllBtn    widget.Clickable
 	syncChecksumsBtn widget.Clickable
@@ -234,8 +316,10 @@ type AppState struct {
 	rtlSaveBtn    widget.Clickable
 
 	// Flags & Usage widgets
-	expToggles []*expFlagSet
-	saveExpBtn widget.Clickable
+	expToggles     []*expFlagSet
+	saveExpBtn     widget.Clickable
+	usageRangeBtns [4]widget.Clickable // today, 7d, 30d, all
+	usageDayBtns   []*usageBarBtn
 
 	// Updates & Repo widgets
 	selfUpdateBtn    widget.Clickable
@@ -316,12 +400,16 @@ var expDefaultsCatalog = []struct {
 }
 
 func NewAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
+	isDark := DetectSystemDarkTheme()
 	st := &AppState{
-		win:           w,
-		appOv:         appDirOv,
-		ideOv:         ideDirOv,
-		dark:          DetectSystemDarkTheme(),
-		activeTarget:  "app",
+		win:              w,
+		appOv:            appDirOv,
+		ideOv:            ideDirOv,
+		dark:             isDark,
+		themeBool:        widget.Bool{Value: isDark},
+		activeTarget:     "app",
+		usageRange:       "7d",
+		selectedUsageDay: -1,
 		instNewHist:   "shared",
 		instNewType:   "app",
 		iconAcc1Theme: "black",
@@ -616,7 +704,60 @@ func (s *AppState) RefreshSync() {
 		s.candBtns = append(s.candBtns, &candBtn{cand: c})
 	}
 	s.errCopyBtns = make([]widget.Clickable, len(errs))
+	ur := s.usageRange
+	if ur == "" {
+		ur = "7d"
+	}
 	s.mu.Unlock()
+	if os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		s.RefreshUsageAsync(ur)
+	}
+}
+
+func fetchUsageDashboardHTTP(rangeStr string) (UsageDashboardData, bool) {
+	var out UsageDashboardData
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
+		return out, false
+	}
+	cl := &http.Client{Timeout: 2500 * time.Millisecond}
+	resp, err := cl.Get(accounts.RouterBaseURL() + "/api/usage/dashboard?range=" + url.QueryEscape(rangeStr) + "&account=all")
+	if err != nil || resp == nil {
+		return out, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return out, false
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return out, false
+	}
+	return out, true
+}
+
+func (s *AppState) RefreshUsageAsync(rangeStr string) {
+	go func() {
+		td, okTd := fetchUsageDashboardHTTP("today")
+		rg, okRg := fetchUsageDashboardHTTP(rangeStr)
+		if !okTd && !okRg {
+			return
+		}
+		s.mu.Lock()
+		if okTd {
+			s.todayUsage = td
+		}
+		if okRg {
+			s.rangeUsage = rg
+			s.usageDayBtns = make([]*usageBarBtn, 0, len(rg.DailySeries))
+			for _, bar := range rg.DailySeries {
+				s.usageDayBtns = append(s.usageDayBtns, &usageBarBtn{bar: bar})
+			}
+			if s.selectedUsageDay < 0 || s.selectedUsageDay >= len(rg.DailySeries) {
+				s.selectedUsageDay = len(rg.DailySeries) - 1
+			}
+		}
+		s.mu.Unlock()
+		s.invalidate()
+	}()
 }
 
 func (s *AppState) FetchRemoteChecksAsync() {
@@ -1273,6 +1414,52 @@ func (s *AppState) ApplyPatchToggle(target, patchID string, enable bool) {
 		}
 		err := patcher.UnpatchIDEOnly(dir, []string{patchID})
 		return fmt.Sprintf("Unpatched %s on IDE", patchID), err
+	})
+}
+
+// UpdateSinglePatch updates one installed/selected patch (syncing repo/binary first if remote is newer) without affecting other patches.
+func (s *AppState) UpdateSinglePatch(target, patchID string) {
+	s.runAsync(fmt.Sprintf("Updating %s patch: %s", strings.ToUpper(target), patchID), func() (string, error) {
+		embeddedReg, _ := version.LoadPatchRegistry()
+		s.mu.Lock()
+		remoteMap := s.remotePatches
+		hasNewBinary := s.selfCheck.UpdateAvailable
+		s.mu.Unlock()
+
+		rm, hasRem := remoteMap[patchID]
+		em, hasEmb := embeddedReg[patchID]
+		remoteAhead := hasRem && (!hasEmb || patcher.CompareVersions(rm.Version, em.Version) > 0)
+
+		if remoteAhead || hasNewBinary {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			_, _ = updater.ApplySelf(ctx)
+			cancel()
+
+			if exe, err := os.Executable(); err == nil && exe != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+				if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+					exe = resolved
+				}
+				if out, pErr := exec.Command(exe, "patch", target, "--only", patchID).CombinedOutput(); pErr == nil {
+					return fmt.Sprintf("Updated %s on %s cleanly", patchID, strings.ToUpper(target)), nil
+				} else {
+					_ = out
+				}
+			}
+		}
+
+		if target == "ide" {
+			_, err := patcher.PatchIDE(s.ideInfo.Dir, []string{patchID}, false)
+			if err != nil {
+				return "", err
+			}
+			_, _, _ = checksums.Sync(s.ideInfo.Dir, false)
+			return fmt.Sprintf("Updated %s on IDE cleanly", patchID), nil
+		}
+		_, err := patcher.PatchApp(s.appInfo.Dir, []string{patchID}, false)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Updated %s on App cleanly", patchID), nil
 	})
 }
 

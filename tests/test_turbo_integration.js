@@ -739,3 +739,90 @@ test('bindings strips stale default entries and never persists default as chat b
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 });
+
+test('auto_updater_ui highlights outdated patches clearly and supports per-patch update action', () => {
+    const uiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
+    const apiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/router/turbo_api.js'), 'utf8');
+    assert.ok(uiSrc.includes('.tb-badge.warn'));
+    assert.ok(uiSrc.includes('OUTDATED v${p.installedVersion} -> v${p.latestVersion}'));
+    assert.ok(uiSrc.includes("action: 'update'"));
+    assert.ok(uiSrc.includes('Update Outdated (${outdatedVisible.length})'));
+    assert.ok(apiSrc.includes("rawAct === 'update'"));
+});
+
+test('usage_live computes per-account models, combined totals, daily bar accounts/models, and Turbo closes before opening Usage', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-usage-breakdown-'));
+    const fakeHome = path.join(tmp, 'home');
+    const brainDir = path.join(fakeHome, '.gemini', 'antigravity', 'brain');
+    const accDir = path.join(fakeHome, '.config', 'antigravity', 'accounts');
+    fs.mkdirSync(accDir, { recursive: true });
+    const prevHome = process.env.REAL_HOME;
+    const prevHomeEnv = process.env.HOME;
+    const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    const prevTest = process.env.ANTIGRAVITY_TEST;
+    process.env.REAL_HOME = fakeHome;
+    process.env.HOME = fakeHome;
+    process.env.ANTIGRAVITY_ACCOUNTS_DIR = accDir;
+    process.env.ANTIGRAVITY_TEST = '1';
+    try {
+        fs.writeFileSync(path.join(accDir, 'bindings.json'), JSON.stringify({
+            '1111aaaa-1111-1111-1111-111111111111': { email: 'user1@example.com' },
+            '2222bbbb-2222-2222-2222-222222222222': { email: 'user2@example.com' },
+        }));
+        const nowIso = new Date().toISOString();
+        const mkTx = (cid, model, inp, cache, out) => {
+            const p = path.join(brainDir, cid, '.system_generated', 'logs');
+            fs.mkdirSync(p, { recursive: true });
+            fs.writeFileSync(path.join(p, 'transcript.jsonl'), JSON.stringify({
+                type: 'planner_response',
+                model,
+                step_index: 1,
+                timestamp: nowIso,
+                input_tokens: inp,
+                cache_read_tokens: cache,
+                output_tokens: out,
+            }) + '\n');
+        };
+        mkTx('1111aaaa-1111-1111-1111-111111111111', 'models/gemini-4-hydrogen-high', 1000, 2000, 500);
+        mkTx('2222bbbb-2222-2222-2222-222222222222', 'models/gemini-4-hydrogen-high', 500, 1000, 200);
+
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/bindings.js'))];
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/usage_live.js'))];
+        const ul = require(path.join(ROOT, 'bin/lib/patch/router/usage_live.js'));
+        const dash = ul.getMultiAccountDashboard({ range: 'today', account: 'user1@example.com' });
+
+        // Combined across ALL accounts stays populated even when filtered to user1
+        assert.strictEqual(dash.allAccountsTotals.totalTokens, 5200);
+        assert.strictEqual(dash.allModels.length, 1);
+        assert.strictEqual(dash.allModels[0].totalTokens, 5200);
+
+        // Per-account models included on every account row
+        const acc1 = dash.accounts.find(a => a.email === 'user1@example.com');
+        const acc2 = dash.accounts.find(a => a.email === 'user2@example.com');
+        assert.strictEqual(acc1.totalTokens, 3500);
+        assert.strictEqual(acc1.models[0].totalTokens, 3500);
+        assert.strictEqual(acc2.totalTokens, 1700);
+        assert.strictEqual(acc2.models[0].totalTokens, 1700);
+
+        // Daily series bar carries per-account and per-model tokens for interactive tooltip/click
+        assert.ok(dash.dailySeries.length >= 1);
+        const dayBar = dash.dailySeries[dash.dailySeries.length - 1];
+        assert.ok(dayBar.accounts['user1@example.com'].totalTokens === 3500);
+        assert.ok(Object.values(dayBar.modelsTokens)[0] === 3500);
+
+        // UI checks: Turbo closes before Usage opens, Usage sits above Turbo z-index, chart exposes interactive detail box
+        const updUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
+        const featUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+        assert.ok(updUi.includes("Today's Usage & Tokens"));
+        assert.ok(updUi.includes('closeTurboAndOpenUsage'));
+        assert.ok(featUi.includes('z-index:2147483500'));
+        assert.ok(featUi.includes('suite-chart-detail-box'));
+        assert.ok(featUi.includes("hitRect.addEventListener('mouseenter'") && featUi.includes("hitRect.addEventListener('click'"));
+    } finally {
+        if (prevHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevHome;
+        if (prevHomeEnv === undefined) delete process.env.HOME; else process.env.HOME = prevHomeEnv;
+        if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
+        if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});

@@ -1631,6 +1631,7 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
     const accountSet = new Set();
     const byAccount = {};
     const byModel = {};
+    const allByModel = {};
     const dailyMap = {};
     const heatmap = {};
     const recentSessions = [];
@@ -1647,7 +1648,7 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
 
     const ensureAcc = (em) => {
         if (!byAccount[em]) {
-            byAccount[em] = { email: em, sessions: 0, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0, cacheSavingsUsd: 0, anomalies: 0 };
+            byAccount[em] = { email: em, sessions: 0, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0, cacheSavingsUsd: 0, anomalies: 0, modelsMap: {} };
         }
         return byAccount[em];
     };
@@ -1657,12 +1658,17 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         costUsd: 0, cacheSavingsUsd: 0, cacheHitPct: 0, anomalies: 0,
         decodeTokPerSec: 0, e2eTokPerSec: 0, ttftMedianMs: 0,
     };
+    const allTotals = {
+        sessions: 0, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0,
+        costUsd: 0, cacheSavingsUsd: 0, anomalies: 0,
+    };
     const pricing = readCachedPrices();
     const heatmapCutoff = Date.now() - 371 * 86400000;
 
     for (const s of sessions) {
         accountSet.add(s.accountEmail);
         const matchAcc = (account === 'all' || s.accountEmail === account);
+        const accObj = ensureAcc(s.accountEmail);
         let sTurns = 0, sInp = 0, sCache = 0, sOut = 0, sCost = 0, sSave = 0, sAnomCount = 0;
 
         for (const b of s.buckets) {
@@ -1685,6 +1691,28 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
             sSave += b.save;
             sAnomCount += b.anom;
 
+            let am = accObj.modelsMap[modDisplay];
+            if (!am) {
+                am = { model: modDisplay, rawModel: b.model, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0 };
+                accObj.modelsMap[modDisplay] = am;
+            }
+            am.turns += b.turns;
+            am.inputTokens += b.inp;
+            am.cacheReadTokens += b.cache;
+            am.outputTokens += b.out;
+            am.costUsd += b.cost;
+
+            let gm = allByModel[modDisplay];
+            if (!gm) {
+                gm = { model: modDisplay, rawModel: b.model, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, costUsd: 0 };
+                allByModel[modDisplay] = gm;
+            }
+            gm.turns += b.turns;
+            gm.inputTokens += b.inp;
+            gm.cacheReadTokens += b.cache;
+            gm.outputTokens += b.out;
+            gm.costUsd += b.cost;
+
             if (matchAcc) {
                 let m = byModel[modDisplay];
                 if (!m) {
@@ -1700,7 +1728,7 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
                 if (b.day) {
                     let ds = dailyMap[b.day];
                     if (!ds) {
-                        ds = { day: b.day, inp: 0, cache: 0, out: 0, costUsd: 0, turns: 0, models: {} };
+                        ds = { day: b.day, inp: 0, cache: 0, out: 0, costUsd: 0, turns: 0, models: {}, modelsTokens: {}, accounts: {} };
                         dailyMap[b.day] = ds;
                     }
                     ds.inp += b.inp;
@@ -1709,21 +1737,41 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
                     ds.costUsd += b.cost;
                     ds.turns += b.turns;
                     ds.models[modDisplay] = (ds.models[modDisplay] || 0) + b.cost;
+                    ds.modelsTokens[modDisplay] = (ds.modelsTokens[modDisplay] || 0) + b.inp + b.cache + b.out;
+                    let da = ds.accounts[s.accountEmail];
+                    if (!da) {
+                        da = { email: s.accountEmail, turns: 0, inp: 0, cache: 0, out: 0, totalTokens: 0, costUsd: 0 };
+                        ds.accounts[s.accountEmail] = da;
+                    }
+                    da.turns += b.turns;
+                    da.inp += b.inp;
+                    da.cache += b.cache;
+                    da.out += b.out;
+                    da.totalTokens += b.inp + b.cache + b.out;
+                    da.costUsd += b.cost;
                 }
             }
         }
 
         if (!sTurns) continue;
 
-        const acc = ensureAcc(s.accountEmail);
-        acc.sessions += 1;
-        acc.turns += sTurns;
-        acc.inputTokens += sInp;
-        acc.cacheReadTokens += sCache;
-        acc.outputTokens += sOut;
-        acc.costUsd += sCost;
-        acc.cacheSavingsUsd += sSave;
-        acc.anomalies += sAnomCount;
+        accObj.sessions += 1;
+        accObj.turns += sTurns;
+        accObj.inputTokens += sInp;
+        accObj.cacheReadTokens += sCache;
+        accObj.outputTokens += sOut;
+        accObj.costUsd += sCost;
+        accObj.cacheSavingsUsd += sSave;
+        accObj.anomalies += sAnomCount;
+
+        allTotals.sessions += 1;
+        allTotals.turns += sTurns;
+        allTotals.inputTokens += sInp;
+        allTotals.cacheReadTokens += sCache;
+        allTotals.outputTokens += sOut;
+        allTotals.costUsd += sCost;
+        allTotals.cacheSavingsUsd += sSave;
+        allTotals.anomalies += sAnomCount;
 
         if (!matchAcc) continue;
 
@@ -1779,12 +1827,32 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
     }
 
     const totalPrompt = totals.inputTokens + totals.cacheReadTokens;
+    totals.totalTokens = totalPrompt + totals.outputTokens;
     totals.cacheHitPct = totalPrompt > 0 ? Math.round((totals.cacheReadTokens / totalPrompt) * 1000) / 10 : 0;
     totals.costUsd = Math.round(totals.costUsd * 1e6) / 1e6;
     totals.cacheSavingsUsd = Math.round(totals.cacheSavingsUsd * 1e6) / 1e6;
     totals.decodeTokPerSec = (aggTimedOut > 0 && aggDecodeMs >= 200) ? Math.round((aggTimedOut / (aggDecodeMs / 1000)) * 10) / 10 : 0;
     totals.e2eTokPerSec = (aggTimedOut > 0 && aggE2eMs >= 200) ? Math.round((aggTimedOut / (aggE2eMs / 1000)) * 10) / 10 : totals.decodeTokPerSec;
     totals.ttftMedianMs = aggTtfts.length ? Math.round(computeMedian(aggTtfts)) : 0;
+
+    const allPrompt = allTotals.inputTokens + allTotals.cacheReadTokens;
+    const allAccountsTotals = {
+        ...allTotals,
+        totalTokens: allPrompt + allTotals.outputTokens,
+        cacheHitPct: allPrompt > 0 ? Math.round((allTotals.cacheReadTokens / allPrompt) * 1000) / 10 : 0,
+        costUsd: Math.round(allTotals.costUsd * 1e6) / 1e6,
+        cacheSavingsUsd: Math.round(allTotals.cacheSavingsUsd * 1e6) / 1e6,
+    };
+
+    const mapModelsList = (mMap) => Object.values(mMap || {}).map((m) => {
+        const pt = m.inputTokens + m.cacheReadTokens;
+        return {
+            ...m,
+            totalTokens: pt + m.outputTokens,
+            cacheHitPct: pt > 0 ? Math.round((m.cacheReadTokens / pt) * 1000) / 10 : 0,
+            costUsd: Math.round(m.costUsd * 1e6) / 1e6,
+        };
+    }).sort((a, b) => b.totalTokens - a.totalTokens || b.costUsd - a.costUsd);
 
     const finalizeSplit = (sp) => {
         const pt = sp.inputTokens + sp.cacheReadTokens;
@@ -1801,30 +1869,26 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
 
     const accountsList = Object.values(byAccount).map((a) => {
         const pt = a.inputTokens + a.cacheReadTokens;
+        const { modelsMap, ...rest } = a;
         return {
-            ...a,
+            ...rest,
             totalTokens: pt + a.outputTokens,
             cacheHitPct: pt > 0 ? Math.round((a.cacheReadTokens / pt) * 1000) / 10 : 0,
             costUsd: Math.round(a.costUsd * 1e6) / 1e6,
             cacheSavingsUsd: Math.round(a.cacheSavingsUsd * 1e6) / 1e6,
+            models: mapModelsList(modelsMap),
         };
-    }).sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
+    }).sort((a, b) => b.totalTokens - a.totalTokens || b.costUsd - a.costUsd);
 
-    const modelsList = Object.values(byModel).map((m) => {
-        const pt = m.inputTokens + m.cacheReadTokens;
-        return {
-            ...m,
-            totalTokens: pt + m.outputTokens,
-            cacheHitPct: pt > 0 ? Math.round((m.cacheReadTokens / pt) * 1000) / 10 : 0,
-            costUsd: Math.round(m.costUsd * 1e6) / 1e6,
-        };
-    }).sort((a, b) => b.costUsd - a.costUsd || b.totalTokens - a.totalTokens);
+    const modelsList = mapModelsList(byModel);
+    const allModelsList = mapModelsList(allByModel);
 
     const dailySeries = Object.values(dailyMap)
         .sort((a, b) => a.day.localeCompare(b.day))
         .slice(-30)
         .map((d) => ({
             ...d,
+            totalTokens: d.inp + d.cache + d.out,
             costUsd: Math.round(d.costUsd * 1e6) / 1e6,
         }));
 
@@ -1834,8 +1898,10 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         accountFilter: account,
         availableAccounts: Array.from(accountSet).sort(),
         totals,
+        allAccountsTotals,
         accounts: accountsList,
         models: modelsList,
+        allModels: allModelsList,
         dailySeries,
         orchestratorVsSwarm: { main: finalizeSplit(splitStats.main), swarm: finalizeSplit(splitStats.swarm) },
         topTools: topSorted(toolsAgg, 15),

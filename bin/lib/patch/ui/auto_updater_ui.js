@@ -176,6 +176,7 @@
             '.tb-switch[aria-checked="true"] .tb-switch-knob{transform:translateX(18px);}',
             '.tb-badge{font-size:12px;padding:3px 10px;border-radius:999px;font-weight:600;background:var(--tb-track);color:var(--tb-muted);white-space:nowrap;}',
             '.tb-badge.sel{background:var(--tb-primary-btn);color:#FFFFFF;}',
+            '.tb-badge.warn{background:rgba(245,158,11,0.16);color:var(--tb-amber);}',
             '.tb-pre{margin:0;padding:11px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.5;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;}',
             '@media (max-width:740px){.tb-split{flex-direction:column;}.tb-sidebar{width:100%;flex-direction:row;flex-wrap:wrap;border-right:none;border-bottom:1px solid var(--tb-border);max-height:124px;padding:8px 10px;}.tb-nav-btn{padding:7px 12px;font-size:13.5px;}.tb-kpi-grid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));}.tb-grid2{grid-template-columns:1fr;}.tb-row,.tb-div-row,.tb-hdr{flex-wrap:wrap;}}',
             '@media (max-width:520px){.tb-kpi-grid{grid-template-columns:1fr;}.tb-body{padding:12px;}}',
@@ -519,6 +520,28 @@
         return btn;
     }
 
+    function fmtTokCompact(n) {
+        const v = Number(n || 0);
+        if (v >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+        if (v >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+        if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+        return String(Math.round(v));
+    }
+
+    function closeTurboAndOpenUsage(range = 'today') {
+        if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
+        document.getElementById('suite-turbo-modal-backdrop')?.remove();
+        const fCtrl = window.__antigravityFlagsController;
+        const feat = window.__antigravitySuiteFeatures;
+        if (fCtrl?.openUsage) {
+            fCtrl.openUsage('all', range || 'today');
+        } else if (feat?.openUsageDashboardModal) {
+            feat.openUsageDashboardModal('all', 'overview', '', range || 'today');
+        } else {
+            showToast('Usage Dashboard patch is not active yet — apply Experiments patch', 'warn');
+        }
+    }
+
     function renderControlCenterTab(info, turboState, nodes) {
         const appU = turboState?.updaters?.app || {};
         const ideU = turboState?.updaters?.ide || {};
@@ -631,6 +654,41 @@
                     domEl('div', { text: shareMeta, style: 'font-size:13px;color:var(--tb-muted);margin-top:3px;' }),
                 ]),
                 shareCardBtn,
+            ]),
+        ]));
+
+        // Today's Usage Card in Control Center (click Open Usage closes Turbo and opens Usage Dashboard cleanly!)
+        const tdU = turboState?.todayUsage || null;
+        const tdTot = tdU?.allAccountsTotals || tdU?.totals || {};
+        const tdTok = Number(tdTot.totalTokens || ((tdTot.inputTokens || 0) + (tdTot.cacheReadTokens || 0) + (tdTot.outputTokens || 0)));
+        const tdAccs = Array.isArray(tdU?.accounts) ? tdU.accounts : [];
+        const tdMods = Array.isArray(tdU?.allModels) && tdU.allModels.length ? tdU.allModels : (Array.isArray(tdU?.models) ? tdU.models : []);
+        const openTodayBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage' });
+        openTodayBtn.addEventListener('click', () => closeTurboAndOpenUsage('today'));
+        const refTodayBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh' });
+        refTodayBtn.addEventListener('click', async () => {
+            refTodayBtn.disabled = true;
+            await fetchCheck(true);
+            refTodayBtn.disabled = false;
+        });
+        const tdSub = tdTok > 0
+            ? `${fmtTokCompact(tdTok)} tokens (In ${fmtTokCompact(tdTot.inputTokens)} • Out ${fmtTokCompact(tdTot.outputTokens)} • Cache ${fmtTokCompact(tdTot.cacheReadTokens)}) • ${tdTot.turns || 0} turns • $${Number(tdTot.costUsd || 0).toFixed(4)}`
+            : 'No tokens recorded today yet';
+        const tdAccSummary = tdAccs.slice(0, 3).map((a) => `${a.email.split('@')[0]}: ${fmtTokCompact(a.totalTokens)}`).join(' • ');
+        const tdModSummary = tdMods.slice(0, 3).map((m) => `${m.model}: ${fmtTokCompact(m.totalTokens)}`).join(' • ');
+        nodes.push(domEl('div', { className: 'tb-card' }, [
+            domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
+                domEl('div', { style: 'min-width:0;flex:1;' }, [
+                    domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+                        domEl('span', { text: "Today's Usage & Tokens", style: 'font-weight:700;font-size:15px;' }),
+                        domEl('span', { className: 'tb-badge sel', text: `${fmtTokCompact(tdTok)} tok` }),
+                    ]),
+                    domEl('div', { text: tdSub, style: 'font-size:13px;color:var(--tb-accent);font-weight:600;margin-top:3px;' }),
+                    (tdAccSummary || tdModSummary)
+                        ? domEl('div', { text: [tdAccSummary ? `Accounts: ${tdAccSummary}` : '', tdModSummary ? `Models: ${tdModSummary}` : ''].filter(Boolean).join('   |   '), style: 'font-size:12px;color:var(--tb-muted);margin-top:3px;' })
+                        : null,
+                ]),
+                domEl('div', { style: 'display:flex;gap:6px;flex-shrink:0;' }, [refTodayBtn, openTodayBtn]),
             ]),
         ]));
 
@@ -992,9 +1050,25 @@
 
         const patchList = (turboState?.patches && turboState.patches[target]) || [];
         const curOsName = (turboState?.turbo?.os || '').toLowerCase();
-        const visiblePatches = patchList.filter((p) => p.supportedOnCurrentOS !== false && (!curOsName || !Array.isArray(p.platforms) || p.platforms.includes(curOsName)));
+        const rawVisible = patchList.filter((p) => p.supportedOnCurrentOS !== false && (!curOsName || !Array.isArray(p.platforms) || p.platforms.includes(curOsName)));
+        const outdatedVisible = rawVisible.filter((p) => p.installed && p.outdated);
+        const visiblePatches = [...outdatedVisible, ...rawVisible.filter((p) => !(p.installed && p.outdated))];
 
-        const actionBarChildren = [domEl('button', { className: 'tb-btn', type: 'button', text: 'Apply All Patches' })];
+        if (outdatedVisible.length > 0) {
+            const updOutBtn = domEl('button', { className: 'tb-btn warn', type: 'button', text: `Update Outdated (${outdatedVisible.length})` });
+            updOutBtn.addEventListener('click', () => triggerApply('patches'));
+            nodes.push(domEl('div', { className: 'tb-card', style: 'border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);' }, [
+                domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
+                    domEl('div', { style: 'min-width:0;flex:1;' }, [
+                        domEl('div', { text: `${outdatedVisible.length} Outdated ${target.toUpperCase()} Patch(es) Available`, style: 'font-weight:700;color:var(--tb-amber);' }),
+                        domEl('div', { text: outdatedVisible.map((p) => `${p.label || p.id} (v${p.installedVersion} -> v${p.latestVersion})`).join('  •  '), style: 'font-size:12.5px;color:var(--tb-fg);margin-top:2px;' }),
+                    ]),
+                    updOutBtn,
+                ]),
+            ]));
+        }
+
+        const actionBarChildren = [domEl('button', { className: outdatedVisible.length > 0 ? 'tb-btn sec' : 'tb-btn', type: 'button', text: 'Apply All Patches' })];
         let csBtn = null;
         if (target === 'ide') {
             csBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Sync IDE Checksums' });
@@ -1018,8 +1092,28 @@
             const busy = Boolean(busyPatchMap[key]);
             const osLabel = fmtOs(p.platforms);
             const tv = p.testedVersions && p.testedVersions[target] ? `Antigravity ${target.toUpperCase()} v${p.testedVersions[target]}` : '';
-            const verBase = p.installed ? (p.outdated ? `v${p.installedVersion} -> v${p.latestVersion}` : `v${p.installedVersion}`) : `Latest v${p.latestVersion}`;
+            const verBase = p.installed ? (p.outdated ? `OUTDATED v${p.installedVersion} -> v${p.latestVersion}` : `v${p.installedVersion}`) : `Latest v${p.latestVersion}`;
             const badgeTxt = [verBase, osLabel, tv].filter(Boolean).join(' • ');
+
+            let updBtn = null;
+            if (p.installed && p.outdated) {
+                updBtn = domEl('button', {
+                    className: 'tb-btn warn',
+                    type: 'button',
+                    disabled: busy,
+                    style: 'padding:5px 11px;font-size:12.5px;',
+                    text: busy ? 'Updating...' : `Update -> v${p.latestVersion}`,
+                });
+                updBtn.addEventListener('click', async () => {
+                    busyPatchMap[key] = true;
+                    renderModalBody();
+                    const res = await postTurbo('patch-single', { target, patchId: p.id, action: 'update', remoteNewer: Boolean(p.remoteNewer) });
+                    delete busyPatchMap[key];
+                    if (res?.ok && res.patches && lastTurboState) lastTurboState.patches = res.patches;
+                    showToast(res?.ok ? `✓ Updated ${p.label} to v${p.latestVersion}` : (res?.error || 'Update failed'), res?.ok ? 'ok' : 'err');
+                    await fetchCheck(true);
+                });
+            }
 
             const sw = domEl('button', {
                 className: 'tb-switch',
@@ -1040,11 +1134,11 @@
                 domEl('div', { style: 'min-width:0;flex:1;' }, [
                     domEl('div', { style: 'display:flex;gap:7px;align-items:center;flex-wrap:wrap;' }, [
                         domEl('span', { text: p.label || p.id, style: 'font-weight:600;' }),
-                        domEl('span', { className: 'tb-badge', text: badgeTxt }),
+                        domEl('span', { className: `tb-badge${(p.installed && p.outdated) ? ' warn' : ''}`, text: badgeTxt }),
                     ]),
                     p.description ? domEl('div', { text: p.description, style: 'font-size:13px;color:var(--tb-muted);margin-top:2px;' }) : null,
                 ]),
-                sw,
+                domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-shrink:0;' }, [updBtn, sw]),
             ]));
         }
         nodes.push(card);
@@ -1160,8 +1254,10 @@
         const shareTrigger = resolveShareOpener();
         const shareQuickBtn = shareTrigger ? domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Share Active Chat' }) : null;
         if (shareQuickBtn) shareQuickBtn.addEventListener('click', () => { shareTrigger(); });
-        const openHeatBtn = fCtrl?.openUsage ? domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage & Heatmap' }) : null;
-        if (openHeatBtn) openHeatBtn.addEventListener('click', () => { fCtrl.openUsage('all'); });
+        const openHeatBtn = (fCtrl?.openUsage || window.__antigravitySuiteFeatures?.openUsageDashboardModal)
+            ? domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage & Heatmap' })
+            : null;
+        if (openHeatBtn) openHeatBtn.addEventListener('click', () => { closeTurboAndOpenUsage('all'); });
         const refUseBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh Usage' });
         refUseBtn.addEventListener('click', async () => {
             const r = await postTurbo('cli-action', { action: 'usage', args: { range: '7d' } });
@@ -1466,7 +1562,16 @@
         sheet.classList.toggle('tb-light', !isDark);
 
         const navRow = document.getElementById('suite-turbo-nav');
-        if (navRow) navRow.querySelectorAll('.tb-nav-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tab') === activeTab));
+        if (navRow) {
+            const appOutCnt = (lastTurboState?.patches?.app || []).filter((p) => p.installed && p.outdated).length;
+            const ideOutCnt = (lastTurboState?.patches?.ide || []).filter((p) => p.installed && p.outdated).length;
+            const totOutCnt = appOutCnt + ideOutCnt;
+            navRow.querySelectorAll('.tb-nav-btn').forEach((b) => {
+                const tid = b.getAttribute('data-tab');
+                b.classList.toggle('active', tid === activeTab);
+                if (tid === 'patches') b.textContent = totOutCnt > 0 ? `Patches & Updates (${totOutCnt})` : 'Patches & Updates';
+            });
+        }
         const segRow = document.getElementById('suite-turbo-target-seg');
         if (segRow) segRow.querySelectorAll('.tb-seg-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tgt') === getViewTarget()));
 

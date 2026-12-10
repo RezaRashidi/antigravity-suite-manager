@@ -556,7 +556,7 @@
                     return { flags: { ...state.flags }, pendingRestart: hasPendingRestart() };
                 },
                 relaunch: () => triggerRestart(),
-                openUsage: (scope) => { if (feat && typeof feat.openUsageDashboardModal === 'function') feat.openUsageDashboardModal(scope || 'all'); },
+                openUsage: (scope, range) => { if (feat && typeof feat.openUsageDashboardModal === 'function') feat.openUsageDashboardModal(scope || 'all', 'overview', '', range || '7d'); },
                 openShare: () => {
                     if (root.__antigravityShareController && typeof root.__antigravityShareController.openShare === 'function') {
                         root.__antigravityShareController.openShare();

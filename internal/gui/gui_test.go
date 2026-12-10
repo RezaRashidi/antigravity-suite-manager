@@ -215,4 +215,17 @@ func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
 	if !scPatch.UpdateAvailable || scPatch.Reason == "" {
 		t.Fatalf("expected CheckSelf to flag outdated GUI when remote patch_versions is ahead, got %+v", scPatch)
 	}
+
+	// Verify outdated patch nav badge and per-patch Update button clickSet initialization
+	stCheck := NewAppState(nil, "", "")
+	stCheck.idePatches = nil
+	stCheck.appPatches = []patcher.TargetPatchStatus{
+		{ID: "selector", Label: "Multi-Account & Router", Installed: true, InstalledVersion: "3.5.0", LatestVersion: "3.5.16", Outdated: true},
+	}
+	if lbl := stCheck.navLabelWithBadge(2); lbl != "Patches & Updates (1)" {
+		t.Fatalf("expected nav badge count (1), got %q", lbl)
+	}
+	if formatCompactTokensGo(1500) != "1.5K" || formatCompactTokensGo(2500000) != "2.50M" {
+		t.Fatalf("unexpected token compact format")
+	}
 }

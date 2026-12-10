@@ -245,7 +245,12 @@ function handleTurboApiRequest(req, res, bodyStr) {
             const proxyCfg = proxyAgent.readProxyConfig ? proxyAgent.readProxyConfig() : { mode: 'auto', url: '' };
             const netCandidates = proxyDiscovery.discoverProxyCandidates ? proxyDiscovery.discoverProxyCandidates() : [];
             let usageSummary = null;
-            try { usageSummary = require('./usage_live.js').getMultiAccountDashboard({ range: '7d', account: 'all' }); } catch (_) {}
+            let todayUsage = null;
+            try {
+                const ul = require('./usage_live.js');
+                usageSummary = ul.getMultiAccountDashboard({ range: '7d', account: 'all' });
+                todayUsage = ul.getMultiAccountDashboard({ range: 'today', account: 'all' });
+            } catch (_) {}
             sendJson(res, 200, {
                 ok: true,
                 target,
@@ -263,6 +268,7 @@ function handleTurboApiRequest(req, res, bodyStr) {
                 failoverPolicy: accountsMod.getRouterFailoverPolicy ? accountsMod.getRouterFailoverPolicy() : 'smart',
                 rtlConfig: readRtlConfigLocal(),
                 usageSummary,
+                todayUsage,
                 backupManifest: getBackupCategoryManifest(),
             });
         }).catch((err) => {
@@ -441,7 +447,8 @@ function handleTurboApiRequest(req, res, bodyStr) {
     if (pathname === '/api/turbo/patch-single' && req.method === 'POST') {
         const tgt = payload?.target === 'ide' ? 'ide' : 'app';
         const patchId = String(payload?.patchId || '').trim();
-        const action = payload?.action === 'unpatch' ? 'unpatch' : 'patch';
+        const rawAct = String(payload?.action || '').trim();
+        const action = rawAct === 'unpatch' ? 'unpatch' : 'patch';
         if (!ALLOWED_PATCH_IDS.has(patchId)) {
             sendJson(res, 400, { ok: false, error: `Invalid patchId: ${patchId}` });
             return true;
@@ -450,11 +457,15 @@ function handleTurboApiRequest(req, res, bodyStr) {
             sendJson(res, 400, { ok: false, error: 'window_bounds only targets App' });
             return true;
         }
-        const args = [action, tgt, '--only', patchId];
-        execTurboJson(args, 45000).then(async () => {
+        (async () => {
+            if (rawAct === 'update' && payload?.remoteNewer) {
+                try { await execTurboJson(['self-update', '--json'], 90000); } catch (_) {}
+            }
+            const args = [action, tgt, '--only', patchId];
+            await execTurboJson(args, 45000);
             const status = await execTurboJson(['status', '--json'], 5000).catch(() => null);
-            sendJson(res, 200, { ok: true, target: tgt, patchId, action, patches: status?.patches || null });
-        }).catch((err) => {
+            sendJson(res, 200, { ok: true, target: tgt, patchId, action: rawAct || action, patches: status?.patches || null });
+        })().catch((err) => {
             sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'single patch action failed' });
         });
         return true;
