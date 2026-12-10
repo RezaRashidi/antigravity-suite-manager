@@ -879,7 +879,16 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     }
                 }
 
+                const persistFailoverBinding = (targetEmail) => {
+                    if (!isGen || !cascadeId || cascadeId === 'general' || shareAcctOverride || !targetEmail || targetEmail === 'Primary (Native)') return;
+                    if (isInternalBackgroundModel(requestedModel)) return;
+                    try { setBinding(cascadeId, targetEmail); } catch (_) {}
+                };
+
                 token = await resolveTokenForAccount(boundEmail);
+                if (token && boundEmail !== initialRequestedEmail) {
+                    persistFailoverBinding(boundEmail);
+                }
                 if (!token && boundEmail !== 'Primary (Native)') {
                     const failAcc = targetAcc || accountsSnapshot[boundEmail.toLowerCase()];
                     const missingRt = !(failAcc?.token?.refresh_token || failAcc?.refresh_token);
@@ -909,7 +918,16 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             });
                         }
                         boundEmail = nextAcc;
-                        token = await resolveTokenForAccount(boundEmail);
+                        const persistFailoverBinding = (targetEmail) => {
+                    if (!isGen || !cascadeId || cascadeId === 'general' || shareAcctOverride || !targetEmail || targetEmail === 'Primary (Native)') return;
+                    if (isInternalBackgroundModel(requestedModel)) return;
+                    try { setBinding(cascadeId, targetEmail); } catch (_) {}
+                };
+
+                token = await resolveTokenForAccount(boundEmail);
+                if (token && boundEmail !== initialRequestedEmail) {
+                    persistFailoverBinding(boundEmail);
+                }
                     }
                 }
             } else {
@@ -1300,6 +1318,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                     if (reqAborted) return;
                                     if (nextToken) {
                                         logTraffic(`[FAILOVER] [${cascadeId || 'general'}] Account [${currentEmail}] returned HTTP ${upRes.statusCode} (${cls.reason}); retrying with [${nextEmail}]${errId ? ` [${errId}]` : ''}`);
+                                        if (getRouterFailoverPolicy() === 'smart' && isGen && cascadeId && cascadeId !== 'general' && nextEmail !== 'Primary (Native)' && !isInternalBackgroundModel(effectiveModel)) {
+                                            try { setBinding(cascadeId, nextEmail); } catch (_) {}
+                                        }
                                         failoverChain.push({ from: currentEmail, to: nextEmail, statusCode: upRes.statusCode, reason: cls.reason, errorId: errId });
                                         recordRouterUiEvent({
                                             type: 'failover',

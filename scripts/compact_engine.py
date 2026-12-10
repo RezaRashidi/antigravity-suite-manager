@@ -35,7 +35,14 @@ def compact_sqlite_db(db_path: Path, base_step: int, last_step: int, dry_run: bo
             (new_idx, row[1], row[2], row[3], row[4], row[5], row[6], row[7], row[8], row[9], row[10]),
         )
     for tbl in ["gen_metadata", "executor_metadata", "parent_references"]:
-        cur.execute(f"DELETE FROM {tbl} WHERE idx > ?;", (new_count,))
+        exists = cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?;", (tbl,)).fetchone()
+        if not exists:
+            continue
+        cur.execute(f"DELETE FROM {tbl} WHERE idx < ? OR idx > ?;", (base_step, last_step))
+        if base_step > 0:
+            rows = cur.execute(f"SELECT idx FROM {tbl} ORDER BY idx ASC;").fetchall()
+            for (old_i,) in rows:
+                cur.execute(f"UPDATE {tbl} SET idx = ? WHERE idx = ?;", (old_i - base_step, old_i))
     con.commit()
     con.execute("VACUUM;")
     con.close()
@@ -71,6 +78,49 @@ def compact_transcript_file(file_path: Path, start_line: int, end_line: int, bas
         except Exception:
             compacted_lines.append(line)
         current_idx += 1
+
+    with open(file_path, "w", encoding="utf-8") as fp:
+        fp.writelines(compacted_lines)
+    print(f"[Transcript] Wrote {len(compacted_lines)} compacted lines to {file_path.name}")
+    return len(compacted_lines)
+
+
+def compact_transcript_by_step(file_path: Path, base_step: int, last_step: int, dry_run: bool = True) -> int:
+    if not file_path.exists():
+        return 0
+    with open(file_path, "r", encoding="utf-8", errors="ignore") as fp:
+        all_lines = fp.readlines()
+    selected = []
+    for idx, line in enumerate(all_lines):
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            data = json.loads(s)
+            step_idx = data.get("step_index")
+            if step_idx is None:
+                continue
+            if base_step <= int(step_idx) <= last_step:
+                selected.append((line, data))
+        except Exception:
+            continue
+    print(f"[Transcript] {file_path.name}: {len(all_lines)} lines -> keeping {len(selected)} lines (steps {base_step}..{last_step})")
+    if dry_run:
+        return len(selected)
+
+    archive_file = file_path.with_name(f"{file_path.stem}_full_archive{file_path.suffix}")
+    if not archive_file.exists():
+        shutil.copy2(file_path, archive_file)
+        print(f"[Transcript] Archived {file_path.name} to {archive_file.name}")
+
+    compacted_lines = []
+    for cur_idx, (raw_line, data) in enumerate(selected):
+        try:
+            old_idx = data.get("step_index")
+            data["step_index"] = (int(old_idx) - base_step) if (old_idx is not None and int(old_idx) >= base_step) else cur_idx
+            compacted_lines.append(json.dumps(data, ensure_ascii=False) + "\n")
+        except Exception:
+            compacted_lines.append(raw_line)
 
     with open(file_path, "w", encoding="utf-8") as fp:
         fp.writelines(compacted_lines)

@@ -245,8 +245,10 @@ function handleApiRequest(req, res, bodyStr) {
             const u = new URL(url, 'http://127.0.0.1');
             const range = u.searchParams.get('range') || '7d';
             const account = u.searchParams.get('account') || 'all';
+            const from = u.searchParams.get('from') || '';
+            const to = u.searchParams.get('to') || '';
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(getMultiAccountDashboard({ range, account })));
+            res.end(JSON.stringify(getMultiAccountDashboard({ range, account, from, to })));
         } catch (err) {
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: err && err.message ? err.message : 'dashboard error' }));

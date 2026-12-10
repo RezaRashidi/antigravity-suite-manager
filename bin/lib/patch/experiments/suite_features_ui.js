@@ -429,70 +429,16 @@
         registerUiAttachCallback(attachPicker);
     }
 
-    // 4. Multi-Account Usage Dashboard Modal
-    function renderHeatmapSvg(heatmapData) {
-        const ns = 'http://www.w3.org/2000/svg';
-        const cols = 53, rows = 7, cell = 9, gap = 2;
-        const svg = document.createElementNS(ns, 'svg');
-        svg.setAttribute('viewBox', `0 0 ${cols * (cell + gap)} ${rows * (cell + gap)}`);
-        svg.setAttribute('width', '100%');
-        svg.style.cssText = 'display:block;max-width:580px;height:auto;';
-
-        const entries = Object.values(heatmapData || {});
-        const maxTok = Math.max(1, ...entries.map((d) => Number(d.tokens || 0)));
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const totalDays = cols * 7;
-        const start = new Date(today.getTime() - (totalDays - 1) * 86400000);
-        const startShift = start.getDay();
-
-        const wrap = el('div', 'display:flex;flex-direction:column;gap:5px;');
-        const infoBox = el('div', 'font-size:10.5px;opacity:0.78;min-height:14px;', 'Hover or click any square to inspect exact date & tokens.');
-        let pinnedCellTxt = '';
-        for (let w = 0; w < cols; w++) {
-            for (let d = 0; d < 7; d++) {
-                const offset = w * 7 + d - startShift;
-                const dt = new Date(start.getTime() + offset * 86400000);
-                if (dt > today) continue;
-                const key = dt.toISOString().slice(0, 10);
-                const item = heatmapData?.[key];
-                const tok = Number(item?.tokens || 0);
-                const ratio = tok > 0 ? Math.min(1, Math.sqrt(tok / maxTok)) : 0;
-                const color = tok === 0
-                    ? 'rgba(128,128,128,0.16)'
-                    : ratio > 0.72 ? '#16a34a' : ratio > 0.45 ? '#22c55e' : ratio > 0.2 ? '#4ade80' : '#86efac';
-                const rect = document.createElementNS(ns, 'rect');
-                rect.setAttribute('x', String(w * (cell + gap)));
-                rect.setAttribute('y', String(d * (cell + gap)));
-                rect.setAttribute('width', String(cell));
-                rect.setAttribute('height', String(cell));
-                rect.setAttribute('rx', '2');
-                rect.setAttribute('fill', color);
-                rect.style.cursor = 'pointer';
-                const summaryTxt = `${key}: ${fmtTok(tok)} tokens · ${item?.turns || 0} turns · ${fmtUsd(item?.costUsd || 0)}`;
-                const tip = document.createElementNS(ns, 'title');
-                tip.textContent = summaryTxt;
-                rect.appendChild(tip);
-                rect.addEventListener('mouseenter', () => { infoBox.textContent = summaryTxt; });
-                rect.addEventListener('click', (ev) => { ev.stopPropagation(); pinnedCellTxt = `${summaryTxt} (Pinned)`; infoBox.textContent = pinnedCellTxt; });
-                svg.appendChild(rect);
-            }
-        }
-        svg.addEventListener('mouseleave', () => { if (pinnedCellTxt) infoBox.textContent = pinnedCellTxt; });
-        wrap.appendChild(svg);
-        wrap.appendChild(infoBox);
-        return wrap;
-    }
-
+    // 4. Multi-Account Usage Dashboard Modal (Adaptive Timeline, Models & Per-Account Analytics)
     function renderStackedDailySvg(dailySeries, mode) {
         const wrap = el('div', 'display:flex;flex-direction:column;gap:6px;');
         const rows = Array.isArray(dailySeries) ? dailySeries : [];
         if (!rows.length) {
-            wrap.appendChild(el('div', 'font-size:11px;opacity:0.6;padding:12px;text-align:center;', 'No daily usage data in selected range.'));
+            wrap.appendChild(el('div', 'font-size:11px;opacity:0.6;padding:12px;text-align:center;', 'No timeline usage data in selected range.'));
             return wrap;
         }
         const ns = 'http://www.w3.org/2000/svg';
-        const W = 560, H = 112, padB = 18, padT = 8;
+        const W = 560, H = 114, padB = 18, padT = 8;
         const chartH = H - padB - padT;
         const svg = document.createElementNS(ns, 'svg');
         svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
@@ -526,43 +472,60 @@
         const barW = Math.max(4, Math.min(26, slotW - 4));
         const detailBox = el('div', 'padding:8px 10px;border-radius:6px;background:rgba(128,128,128,0.08);border:1px solid var(--border,rgba(128,128,128,0.18));font-size:11px;line-height:1.45;', null, { id: 'suite-chart-detail-box' });
         let pinnedIdx = rows.length - 1;
+        for (let i = dayTotals.length - 1; i >= 0; i--) {
+            if (dayTotals[i] > 0) { pinnedIdx = i; break; }
+        }
         const hiFrames = [];
 
         function renderBarDetail(idx, isPinned) {
             const r = rows[idx];
             if (!r) return;
+            const totTok = Number(r.inp || 0) + Number(r.cache || 0) + Number(r.out || 0);
+            if (totTok <= 0 && Number(r.turns || 0) <= 0) return;
             hiFrames.forEach((f, i) => {
                 f.setAttribute('stroke', i === idx ? '#3b82f6' : 'transparent');
                 f.setAttribute('fill', i === idx ? 'rgba(59,130,246,0.08)' : 'transparent');
             });
-            const totTok = Number(r.inp || 0) + Number(r.cache || 0) + Number(r.out || 0);
+            const matrix = Array.isArray(r.modelAccountMatrix) ? r.modelAccountMatrix : [];
             const modEntries = Object.entries(r.modelsTokens || r.models || {}).sort((a, b) => Number(b[1] || 0) - Number(a[1] || 0));
             const accEntries = Object.values(r.accounts || {}).sort((a, b) => Number(b.totalTokens || 0) - Number(a.totalTokens || 0));
 
             const head = el('div', 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-weight:600;margin-bottom:4px;', [
-                el('span', '', `${r.day}${isPinned ? ' (Pinned — click bar to change)' : ' (Hovering)'}`),
+                el('span', '', `${r.day}${isPinned ? ' (Pinned — hover/click any bar)' : ' (Hovering)'}`),
                 el('span', 'font-variant-numeric:tabular-nums;color:#3b82f6;', `${fmtTok(totTok)} tok · ${r.turns || 0} turns · ${fmtUsd(r.costUsd || 0)}`),
             ]);
             const splitLine = el('div', 'font-size:10.5px;opacity:0.85;font-variant-numeric:tabular-nums;margin-bottom:4px;',
                 `Input: ${fmtTok(r.inp || 0)} · Cache Read: ${fmtTok(r.cache || 0)} · Output: ${fmtTok(r.out || 0)}`
             );
             const parts = [head, splitLine];
-            if (accEntries.length) {
-                const accLine = el('div', 'font-size:10.5px;opacity:0.9;display:flex;flex-wrap:wrap;gap:8px;margin-bottom:2px;');
-                accLine.appendChild(el('span', 'font-weight:600;opacity:0.75;', 'Accounts:'));
-                for (const a of accEntries) {
-                    accLine.appendChild(el('span', 'font-variant-numeric:tabular-nums;', `${a.email}: ${fmtTok(a.totalTokens)} (${fmtUsd(a.costUsd)})`));
+            if (matrix.length) {
+                const mList = el('div', 'display:flex;flex-direction:column;gap:2px;margin-top:3px;');
+                mList.appendChild(el('div', 'font-size:10px;font-weight:600;opacity:0.7;', 'Model × Account Usage:'));
+                for (const pair of matrix) {
+                    mList.appendChild(el('div', 'display:flex;justify-content:space-between;gap:8px;font-size:10.5px;font-variant-numeric:tabular-nums;', [
+                        el('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', `${pair.model} · ${pair.account}`),
+                        el('span', 'flex-shrink:0;opacity:0.9;', `${fmtTok(pair.totalTokens)} tok (In ${fmtTok(pair.inp)} · Out ${fmtTok(pair.out)} · Cache ${fmtTok(pair.cache)}) · ${fmtUsd(pair.costUsd)}`),
+                    ]));
                 }
-                parts.push(accLine);
-            }
-            if (modEntries.length) {
-                const modLine = el('div', 'font-size:10.5px;opacity:0.9;display:flex;flex-wrap:wrap;gap:8px;');
-                modLine.appendChild(el('span', 'font-weight:600;opacity:0.75;', 'Models:'));
-                for (const [m, v] of modEntries) {
-                    const txt = r.modelsTokens ? `${m}: ${fmtTok(v)}` : `${m}: ${fmtUsd(v)}`;
-                    modLine.appendChild(el('span', 'font-variant-numeric:tabular-nums;', txt));
+                parts.push(mList);
+            } else {
+                if (accEntries.length) {
+                    const accLine = el('div', 'font-size:10.5px;opacity:0.9;display:flex;flex-wrap:wrap;gap:8px;margin-bottom:2px;');
+                    accLine.appendChild(el('span', 'font-weight:600;opacity:0.75;', 'Accounts:'));
+                    for (const a of accEntries) {
+                        accLine.appendChild(el('span', 'font-variant-numeric:tabular-nums;', `${a.email}: ${fmtTok(a.totalTokens)} (${fmtUsd(a.costUsd)})`));
+                    }
+                    parts.push(accLine);
                 }
-                parts.push(modLine);
+                if (modEntries.length) {
+                    const modLine = el('div', 'font-size:10.5px;opacity:0.9;display:flex;flex-wrap:wrap;gap:8px;');
+                    modLine.appendChild(el('span', 'font-weight:600;opacity:0.75;', 'Models:'));
+                    for (const [m, v] of modEntries) {
+                        const txt = r.modelsTokens ? `${m}: ${fmtTok(v)}` : `${m}: ${fmtUsd(v)}`;
+                        modLine.appendChild(el('span', 'font-variant-numeric:tabular-nums;', txt));
+                    }
+                    parts.push(modLine);
+                }
             }
             detailBox.replaceChildren(...parts);
         }
@@ -621,22 +584,25 @@
                 svg.appendChild(rect);
             }
 
-            const hitRect = document.createElementNS(ns, 'rect');
-            hitRect.setAttribute('x', (idx * slotW).toFixed(1));
-            hitRect.setAttribute('y', String(padT - 2));
-            hitRect.setAttribute('width', Math.max(4, slotW).toFixed(1));
-            hitRect.setAttribute('height', String(chartH + padB));
-            hitRect.setAttribute('fill', 'transparent');
-            hitRect.style.cursor = 'pointer';
-            hitRect.addEventListener('mouseenter', () => { renderBarDetail(idx, false); });
-            hitRect.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                pinnedIdx = idx;
-                renderBarDetail(idx, true);
-            });
-            svg.appendChild(hitRect);
+            const hasUsageInBar = total > 0 || Number(r.turns || 0) > 0;
+            if (hasUsageInBar) {
+                const hitRect = document.createElementNS(ns, 'rect');
+                hitRect.setAttribute('x', (idx * slotW).toFixed(1));
+                hitRect.setAttribute('y', String(padT - 2));
+                hitRect.setAttribute('width', Math.max(4, slotW).toFixed(1));
+                hitRect.setAttribute('height', String(chartH + padB));
+                hitRect.setAttribute('fill', 'transparent');
+                hitRect.style.cursor = 'pointer';
+                hitRect.addEventListener('mouseenter', () => { renderBarDetail(idx, false); });
+                hitRect.addEventListener('click', (ev) => {
+                    ev.stopPropagation();
+                    pinnedIdx = idx;
+                    renderBarDetail(idx, true);
+                });
+                svg.appendChild(hitRect);
+            }
 
-            if (rows.length <= 14 || idx === 0 || idx === rows.length - 1 || idx % Math.ceil(rows.length / 6) === 0) {
+            if (rows.length <= 12 || idx === 0 || idx === rows.length - 1 || idx % Math.ceil(rows.length / 7) === 0) {
                 const tx = document.createElementNS(ns, 'text');
                 tx.setAttribute('x', (x + barW / 2).toFixed(1));
                 tx.setAttribute('y', String(H - 3));
@@ -644,7 +610,7 @@
                 tx.setAttribute('fill', 'currentColor');
                 tx.setAttribute('opacity', '0.55');
                 tx.setAttribute('font-size', '8.5');
-                tx.textContent = r.day.slice(5);
+                tx.textContent = r.label || (r.day ? r.day.slice(5) : '');
                 svg.appendChild(tx);
             }
         });
@@ -660,8 +626,11 @@
             ]));
         }
         wrap.appendChild(legend);
-        if (rows.length > 0) {
+        if (rows.length > 0 && dayTotals.some((v) => v > 0)) {
             renderBarDetail(pinnedIdx, true);
+            wrap.appendChild(detailBox);
+        } else if (rows.length > 0) {
+            detailBox.textContent = 'No token activity in this time range.';
             wrap.appendChild(detailBox);
         }
         return wrap;
@@ -672,6 +641,11 @@
         if (existing) existing.remove();
 
         let curRange = initialRange || '7d';
+        const nowDay = new Date();
+        const pad2 = (n) => (n < 10 ? `0${n}` : String(n));
+        const fmtLocalDate = (dt) => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+        let curFrom = fmtLocalDate(new Date(nowDay.getTime() - 2 * 86400000));
+        let curTo = fmtLocalDate(nowDay);
         let curAccount = initialAccount || 'all';
         let curTab = initialTab || 'overview';
         let chartMode = 'tokens';
@@ -735,11 +709,41 @@
             ]));
 
             if (curTab !== 'audit' && d) {
-                const rangeRow = el('div', 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;');
-                for (const [rid, rlabel] of [['today', 'Today'], ['7d', 'Weekly / 7d'], ['30d', '30 Days'], ['all', 'All Time']]) {
-                    rangeRow.appendChild(chip(rlabel, curRange === rid, () => { curRange = rid; void loadAndRender(); }));
+                const rangeRow = el('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px;');
+                for (const [rid, rlabel] of [
+                    ['today', 'Today'],
+                    ['yesterday', 'Yesterday'],
+                    ['48h', 'Last 48h'],
+                    ['7d', '7 Days'],
+                    ['30d', '30 Days'],
+                    ['all', 'All Time'],
+                    ['custom', 'Custom'],
+                ]) {
+                    rangeRow.appendChild(chip(rlabel, curRange === rid, () => {
+                        curRange = rid;
+                        if (rid === 'custom' && cachedDash) renderDashboard(cachedDash);
+                        else void loadAndRender();
+                    }));
                 }
                 modal.appendChild(rangeRow);
+
+                if (curRange === 'custom') {
+                    const customBar = el('div', 'display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:8px;padding:6px 8px;border-radius:8px;border:1px solid var(--border,rgba(128,128,128,0.22));background:rgba(128,128,128,0.06);');
+                    const mkDateInput = (val, onChg) => {
+                        const inp = document.createElement('input');
+                        inp.type = 'date';
+                        inp.value = val;
+                        inp.style.cssText = 'padding:3px 7px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,0.32));background:var(--card,rgba(24,24,27,0.85));color:inherit;font-size:11px;color-scheme:dark light;';
+                        inp.addEventListener('change', (ev) => { onChg(ev.target.value); });
+                        return inp;
+                    };
+                    customBar.appendChild(el('span', 'font-size:10.5px;opacity:0.75;', 'From:'));
+                    customBar.appendChild(mkDateInput(curFrom, (v) => { curFrom = v; }));
+                    customBar.appendChild(el('span', 'font-size:10.5px;opacity:0.75;', 'To:'));
+                    customBar.appendChild(mkDateInput(curTo, (v) => { curTo = v; }));
+                    customBar.appendChild(chip('Apply Range', true, () => { void loadAndRender(); }));
+                    modal.appendChild(customBar);
+                }
 
                 const accRow = el('div', 'display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px;');
                 accRow.appendChild(chip('All Accounts', curAccount === 'all', () => { curAccount = 'all'; void loadAndRender(); }));
@@ -770,9 +774,10 @@
             }
             modal.appendChild(kpis);
 
-            // Daily Stacked Chart
+            // Adaptive Timeline Stacked Chart
+            const timelineRows = Array.isArray(d.timelineSeries) ? d.timelineSeries : d.dailySeries;
             const chartHead = el('div', 'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;', [
-                el('span', 'font-size:11px;font-weight:600;opacity:0.8;', 'Daily Breakdown (Last 30 Active Days)'),
+                el('span', 'font-size:11px;font-weight:600;opacity:0.8;', d.timelineLabel || 'Usage Timeline'),
                 el('div', 'display:flex;gap:4px;', [
                     chip('Tokens', chartMode === 'tokens', () => { chartMode = 'tokens'; renderDashboard(d); }),
                     chip('By Model ($)', chartMode === 'models', () => { chartMode = 'models'; renderDashboard(d); }),
@@ -780,42 +785,19 @@
             ]);
             modal.appendChild(chartHead);
             modal.appendChild(el('div', 'margin-bottom:14px;padding:10px;border-radius:8px;border:1px solid var(--border,rgba(128,128,128,0.18));', [
-                renderStackedDailySvg(d.dailySeries, chartMode),
+                renderStackedDailySvg(timelineRows, chartMode),
             ]));
 
-            // Quota Pace Strip
-            if (Array.isArray(d.quotaPace) && d.quotaPace.length > 0) {
-                modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.8;', 'Live Quota Pace'));
-                const paceGrid = el('div', 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-bottom:14px;');
-                for (const acc of d.quotaPace) {
-                    const card = el('div', 'padding:8px 10px;border-radius:8px;border:1px solid var(--border,rgba(128,128,128,0.18));display:flex;flex-direction:column;gap:5px;');
-                    card.appendChild(el('div', 'display:flex;justify-content:space-between;font-size:11px;font-weight:600;', [
-                        el('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', acc.email),
-                        el('span', 'opacity:0.65;font-size:10px;', acc.tier),
-                    ]));
-                    for (const b of acc.buckets.slice(0, 4)) {
-                        const paceColor = b.paceStatus === 'exhausted' ? '#ef4444' : b.paceStatus === 'fast' ? '#f59e0b' : b.paceStatus === 'on-pace' ? '#3b82f6' : '#22c55e';
-                        card.appendChild(el('div', 'display:flex;flex-direction:column;gap:2px;font-size:10px;', [
-                            el('div', 'display:flex;justify-content:space-between;opacity:0.85;', [
-                                el('span', '', `${b.family} (${b.window})`),
-                                el('span', 'font-variant-numeric:tabular-nums;', `${b.percent}% left · ${fmtResetCountdown(b.resetInMs)}`),
-                            ]),
-                            el('div', 'height:4px;border-radius:999px;background:rgba(128,128,128,0.2);overflow:hidden;', [
-                                el('div', `height:100%;width:${b.percent}%;background:${paceColor};`),
-                            ]),
-                        ]));
-                    }
-                    paceGrid.appendChild(card);
-                }
-                modal.appendChild(paceGrid);
-            }
-
-            // 53-week Heatmap
-            modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.8;', '53-Week Token & Spend Heatmap'));
-            modal.appendChild(el('div', 'margin-bottom:14px;padding:8px;border-radius:8px;border:1px solid var(--border,rgba(128,128,128,0.18));', [renderHeatmapSvg(d.heatmap)]));
-
             // Combined All Accounts + Combined By Model section for selected range
-            const rangeNames = { today: 'Today', '7d': 'Weekly / 7d', '30d': '30 Days', all: 'All Time' };
+            const rangeNames = {
+                today: 'Today',
+                yesterday: 'Yesterday',
+                '48h': 'Last 48h',
+                '7d': '7 Days',
+                '30d': '30 Days',
+                all: 'All Time',
+                custom: (curFrom || curTo) ? `${curFrom || '...'} → ${curTo || '...'}` : 'Custom Range',
+            };
             const rLabel = rangeNames[curRange] || curRange;
             const allTot = d.allAccountsTotals || tot;
             const allTotTok = allTot.totalTokens || ((allTot.inputTokens || 0) + (allTot.cacheReadTokens || 0) + (allTot.outputTokens || 0));
@@ -852,12 +834,16 @@
             }
             modal.appendChild(combinedCard);
 
-            // Per-account breakdown WITH per-model sub-breakdown inside each account
-            if ((d.accounts || []).length > 0) {
+            // Per-account breakdown WITH per-model sub-breakdown inside each active account (zero-usage filtered out)
+            const activeAccounts = (d.accounts || []).filter((a) => {
+                const tok = Number(a.totalTokens || ((a.inputTokens || 0) + (a.cacheReadTokens || 0) + (a.outputTokens || 0)));
+                return tok > 0 || Number(a.turns || 0) > 0;
+            });
+            if (activeAccounts.length > 0) {
                 modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:6px;opacity:0.85;', `By Account & Account Models (${rLabel})`));
                 const accBox = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.18));border-radius:8px;overflow:hidden;margin-bottom:14px;');
-                const maxAccTok = Math.max(1, ...(d.accounts || []).map((x) => Number(x.totalTokens || 0)));
-                for (const a of d.accounts) {
+                const maxAccTok = Math.max(1, ...activeAccounts.map((x) => Number(x.totalTokens || 0)));
+                for (const a of activeAccounts) {
                     const accPct = Math.max(3, Math.round((Number(a.totalTokens || 0) / maxAccTok) * 100));
                     const isSelAcc = curAccount !== 'all' && curAccount === a.email;
                     const rowWrap = el('div', `padding:8px 10px;border-bottom:1px solid var(--border,rgba(128,128,128,0.12));background:${isSelAcc ? 'rgba(59,130,246,0.08)' : 'transparent'};`);
@@ -1096,12 +1082,21 @@
             modal.scrollTop = prevScroll;
         }
 
+        function buildDashboardUrl() {
+            let u = `${getRouterBase()}/api/usage/dashboard?range=${encodeURIComponent(curRange)}&account=${encodeURIComponent(curAccount)}`;
+            if (curRange === 'custom') {
+                if (curFrom) u += `&from=${encodeURIComponent(curFrom)}`;
+                if (curTo) u += `&to=${encodeURIComponent(curTo)}`;
+            }
+            return u;
+        }
+
         async function loadAuditAndRender() {
             const seq = ++auditReqSeq;
             if (!cachedDash) {
                 setBusy('Loading...');
                 try {
-                    const resD = await fetch(`${getRouterBase()}/api/usage/dashboard?range=${encodeURIComponent(curRange)}&account=${encodeURIComponent(curAccount)}`);
+                    const resD = await fetch(buildDashboardUrl());
                     if (resD.ok) cachedDash = await resD.json();
                 } catch (_) {}
             }
@@ -1146,7 +1141,7 @@
                 setBusy('Updating...');
             }
             try {
-                const res = await fetch(`${getRouterBase()}/api/usage/dashboard?range=${encodeURIComponent(curRange)}&account=${encodeURIComponent(curAccount)}`);
+                const res = await fetch(buildDashboardUrl());
                 if (seq !== dashReqSeq) return;
                 if (!res.ok) throw new Error('Router unavailable');
                 const data = await res.json();
@@ -1278,13 +1273,23 @@
                     el('span', 'font-variant-numeric:tabular-nums;font-weight:500;', v),
                 ]));
             }
+    const compactCtxCap = Number((d.contextTarget !== undefined ? d.contextTarget : globalThis.__SUITE_CONTEXT_TARGET) || 0) || d.contextLimit || 256000;
+            const highContext = Number(d.lastTurnContext || 0) >= Math.min(160000, Math.round(compactCtxCap * 0.72));
+            if (highContext) {
+                const dark = isDarkSurface(popNode);
+                const hintCss = dark
+                    ? 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.42);color:#6ee7b7;font-size:10.5px;font-weight:500;'
+                    : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#d1fae5;border:1px solid #059669;color:#065f46;font-size:10.5px;font-weight:600;';
+                popNode.appendChild(el('div', hintCss, `High Context (${fmtTok(d.lastTurnContext)}) — Compact Chat cuts repeat token cost`));
+            }
             if (Array.isArray(d.cacheAnomalies) && d.cacheAnomalies.length > 0) {
                 const lastA = d.cacheAnomalies[d.cacheAnomalies.length - 1];
                 const dark = isDarkSurface(popNode);
                 const alertCss = dark
                     ? 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(245,158,11,0.22);border:1px solid rgba(245,158,11,0.48);color:#fde68a;font-size:10.5px;font-weight:500;'
                     : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#fef3c7;border:1px solid #d97706;color:#78350f;font-size:10.5px;font-weight:600;';
-                popNode.appendChild(el('div', alertCss, `Cache Drop Alert: ${lastA.prevHitPct}% -> ${lastA.hitPct}% (-${lastA.dropPct}%)`));
+                const prefix = lastA.cause === 'compaction' ? 'Post-Compact Cache Reset' : 'Cold Cache Miss';
+                popNode.appendChild(el('div', alertCss, `${prefix}: ${lastA.prevHitPct}% -> ${lastA.hitPct}% (-${lastA.dropPct}%)`));
             }
             if (Array.isArray(d.subagents) && d.subagents.length > 0) {
                 popNode.appendChild(el('div', 'margin-top:7px;font-size:10.5px;font-weight:600;opacity:0.7;', `Subagents (${d.subagents.length})`));
@@ -1300,9 +1305,12 @@
             const activeTarget = Number((d.contextTarget !== undefined ? d.contextTarget : globalThis.__SUITE_CONTEXT_TARGET) || 0);
             const ctxRow = el('div', 'margin-top:8px;padding-top:7px;border-top:1px solid var(--border,rgba(128,128,128,0.2));display:flex;align-items:center;justify-content:space-between;gap:6px;');
             ctxRow.appendChild(el('span', 'font-size:10.5px;opacity:0.75;white-space:nowrap;', 'Context Size'));
-            const segWrap = el('div', 'display:flex;gap:3px;');
+            const segWrap = el('div', 'display:flex;gap:3px;flex-wrap:wrap;justify-content:flex-end;');
             for (const opt of [
                 { v: 0, l: 'Auto' },
+                { v: 128000, l: '128K' },
+                { v: 160000, l: '160K' },
+                { v: 192000, l: '192K' },
                 { v: 256000, l: '256K' },
                 { v: 500000, l: '500K' },
                 { v: 1000000, l: '1M' },
@@ -2261,7 +2269,7 @@
                     showActionToast('Recovery stopped stuck turn; draft preserved (not sent).');
                     return;
                 }
-                const sent = insertAndSendPrompt('Continue directly with the next tool call or final answer without re-analyzing previous steps.', null, () => {
+                const sent = insertAndSendPrompt('Continue.', null, () => {
                     showActionToast(`Auto-resumed stuck chat (${recoveryAttempts}/2)`);
                 }, { statusMessage: 'Resuming...' });
                 if (!sent) {

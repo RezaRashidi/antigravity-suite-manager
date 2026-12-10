@@ -765,64 +765,217 @@ test('usage_live computes per-account models, combined totals, daily bar account
     process.env.ANTIGRAVITY_ACCOUNTS_DIR = accDir;
     process.env.ANTIGRAVITY_TEST = '1';
     try {
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const yestDt = new Date(nowMs);
+        yestDt.setDate(yestDt.getDate() - 1);
+        yestDt.setHours(14, 15, 0, 0);
+        const yestIso = yestDt.toISOString();
+        const oldIso = new Date(nowMs - 5 * 86400000).toISOString();
+
         fs.writeFileSync(path.join(accDir, 'bindings.json'), JSON.stringify({
             '1111aaaa-1111-1111-1111-111111111111': { email: 'user1@example.com' },
             '2222bbbb-2222-2222-2222-222222222222': { email: 'user2@example.com' },
+            '3333cccc-3333-3333-3333-333333333333': { email: 'user3@example.com' },
+            '4444dddd-4444-4444-4444-444444444444': { email: 'zero@example.com' },
         }));
-        const nowIso = new Date().toISOString();
-        const mkTx = (cid, model, inp, cache, out) => {
+        const mkTx = (cid, model, inp, cache, out, tsIso = nowIso) => {
             const p = path.join(brainDir, cid, '.system_generated', 'logs');
             fs.mkdirSync(p, { recursive: true });
             fs.writeFileSync(path.join(p, 'transcript.jsonl'), JSON.stringify({
                 type: 'planner_response',
                 model,
                 step_index: 1,
-                timestamp: nowIso,
+                timestamp: tsIso,
                 input_tokens: inp,
                 cache_read_tokens: cache,
                 output_tokens: out,
             }) + '\n');
         };
-        mkTx('1111aaaa-1111-1111-1111-111111111111', 'models/gemini-4-hydrogen-high', 1000, 2000, 500);
-        mkTx('2222bbbb-2222-2222-2222-222222222222', 'models/gemini-4-hydrogen-high', 500, 1000, 200);
+        mkTx('1111aaaa-1111-1111-1111-111111111111', 'models/gemini-4-hydrogen-high', 1000, 2000, 500, nowIso);
+        mkTx('2222bbbb-2222-2222-2222-222222222222', 'models/gemini-4-hydrogen-high', 500, 1000, 200, nowIso);
+        mkTx('3333cccc-3333-3333-3333-333333333333', 'models/gemini-4-hydrogen-low', 200, 300, 100, yestIso);
+        mkTx('4444dddd-4444-4444-4444-444444444444', 'models/gemini-4-hydrogen-high', 400, 500, 100, oldIso);
 
         delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/bindings.js'))];
         delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/usage_live.js'))];
         const ul = require(path.join(ROOT, 'bin/lib/patch/router/usage_live.js'));
         const dash = ul.getMultiAccountDashboard({ range: 'today', account: 'user1@example.com' });
 
-        // Combined across ALL accounts stays populated even when filtered to user1
+        // Combined across ALL accounts stays populated even when filtered to user1 (today only)
+        assert.strictEqual(dash.timelineMode, 'hourly');
         assert.strictEqual(dash.allAccountsTotals.totalTokens, 5200);
         assert.strictEqual(dash.allModels.length, 1);
         assert.strictEqual(dash.allModels[0].totalTokens, 5200);
 
-        // Per-account models included on every account row
+        // Zero-usage accounts today (user3 used yesterday, zero@ used 5d ago) are filtered out of By Account
         const acc1 = dash.accounts.find(a => a.email === 'user1@example.com');
         const acc2 = dash.accounts.find(a => a.email === 'user2@example.com');
         assert.strictEqual(acc1.totalTokens, 3500);
         assert.strictEqual(acc1.models[0].totalTokens, 3500);
         assert.strictEqual(acc2.totalTokens, 1700);
         assert.strictEqual(acc2.models[0].totalTokens, 1700);
+        assert.strictEqual(dash.accounts.find(a => a.email === 'user3@example.com'), undefined);
+        assert.strictEqual(dash.accounts.find(a => a.email === 'zero@example.com'), undefined);
 
-        // Daily series bar carries per-account and per-model tokens for interactive tooltip/click
-        assert.ok(dash.dailySeries.length >= 1);
-        const dayBar = dash.dailySeries[dash.dailySeries.length - 1];
-        assert.ok(dayBar.accounts['user1@example.com'].totalTokens === 3500);
-        assert.ok(Object.values(dayBar.modelsTokens)[0] === 3500);
+        // Adaptive hourly timeline bar carries per-account, per-model, and modelAccountMatrix breakdown
+        const activeBar = dash.timelineSeries.find(b => b.totalTokens > 0);
+        assert.ok(activeBar && /^\d{2}:00$/.test(activeBar.label));
+        assert.strictEqual(activeBar.accounts['user1@example.com'].totalTokens, 3500);
+        assert.strictEqual(Object.values(activeBar.modelsTokens)[0], 3500);
+        assert.ok(Array.isArray(activeBar.modelAccountMatrix) && activeBar.modelAccountMatrix.length === 1);
+        assert.strictEqual(activeBar.modelAccountMatrix[0].account, 'user1@example.com');
+        assert.strictEqual(activeBar.modelAccountMatrix[0].totalTokens, 3500);
 
-        // UI checks: Turbo closes before Usage opens, Usage sits above Turbo z-index, chart exposes interactive detail box
+        // Yesterday & Last 48h & Custom ranges work cleanly with adaptive hourly/daily modes
+        const dashYest = ul.getMultiAccountDashboard({ range: 'yesterday', account: 'all' });
+        assert.strictEqual(dashYest.timelineMode, 'hourly');
+        assert.strictEqual(dashYest.totals.totalTokens, 600);
+        assert.strictEqual(dashYest.accounts.length, 1);
+        assert.strictEqual(dashYest.accounts[0].email, 'user3@example.com');
+        const yBar = dashYest.timelineSeries.find(b => b.totalTokens > 0);
+        assert.ok(yBar && yBar.label === '14:00' && yBar.modelAccountMatrix[0].account === 'user3@example.com');
+
+        const dash48h = ul.getMultiAccountDashboard({ range: '48h', account: 'all' });
+        assert.strictEqual(dash48h.timelineMode, 'hourly');
+        assert.strictEqual(dash48h.totals.totalTokens, 5800);
+
+        const pad2 = (n) => (n < 10 ? `0${n}` : String(n));
+        const yDateStr = `${yestDt.getFullYear()}-${pad2(yestDt.getMonth() + 1)}-${pad2(yestDt.getDate())}`;
+        const tDateObj = new Date(nowMs);
+        const tDateStr = `${tDateObj.getFullYear()}-${pad2(tDateObj.getMonth() + 1)}-${pad2(tDateObj.getDate())}`;
+        const dashCustShort = ul.getMultiAccountDashboard({ range: 'custom', from: yDateStr, to: tDateStr, account: 'all' });
+        assert.strictEqual(dashCustShort.timelineMode, 'hourly');
+        assert.strictEqual(dashCustShort.totals.totalTokens, 5800);
+
+        const oldDtObj = new Date(nowMs - 6 * 86400000);
+        const oldDateStr = `${oldDtObj.getFullYear()}-${pad2(oldDtObj.getMonth() + 1)}-${pad2(oldDtObj.getDate())}`;
+        const dashCustLong = ul.getMultiAccountDashboard({ range: 'custom', from: oldDateStr, to: tDateStr, account: 'all' });
+        assert.strictEqual(dashCustLong.timelineMode, 'daily');
+        assert.strictEqual(dashCustLong.totals.totalTokens, 6800);
+
+        // UI checks: Quota Pace & 53-week Heatmap removed; custom range & adaptive timeline present
         const updUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
         const featUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
         assert.ok(updUi.includes("Today's Usage & Tokens"));
         assert.ok(updUi.includes('closeTurboAndOpenUsage'));
+        assert.ok(updUi.includes('Open Full Usage') && !updUi.includes('Open Full Usage & Heatmap'));
+        assert.ok(updUi.indexOf("Today's Usage & Tokens") < updUi.indexOf('LAN Chat Share & Server Mode'), 'Usage card must be 2nd in Control Center before Share card');
         assert.ok(featUi.includes('z-index:2147483500'));
         assert.ok(featUi.includes('suite-chart-detail-box'));
+        assert.ok(featUi.includes('if (hasUsageInBar)'));
         assert.ok(featUi.includes("hitRect.addEventListener('mouseenter'") && featUi.includes("hitRect.addEventListener('click'"));
+        assert.ok(featUi.includes("'Yesterday'") && featUi.includes("'Last 48h'") && featUi.includes("'Custom'"));
+        assert.ok(!featUi.includes('Live Quota Pace'));
+        assert.ok(!featUi.includes('53-Week Token & Spend Heatmap'));
+        assert.ok(!featUi.includes('renderHeatmapSvg'));
     } finally {
         if (prevHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevHome;
         if (prevHomeEnv === undefined) delete process.env.HOME; else process.env.HOME = prevHomeEnv;
         if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
         if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
         fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('sticky failover binding, agy-fast audit parsing, cache drop separation, and lower optional context caps', () => {
+    const serverSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/router/server.js'), 'utf8');
+    assert.ok(serverSrc.includes('persistFailoverBinding(boundEmail)'));
+    assert.ok(serverSrc.includes('setBinding(cascadeId, nextEmail)'));
+
+    const auditMod = require(path.join(ROOT, 'bin/lib/patch/router/audit.js'));
+    const ulMod = require(path.join(ROOT, 'bin/lib/patch/router/usage_live.js'));
+
+    // Verify audit parses agy-fast batched reads and run_checks commands
+    const txLines = [
+        JSON.stringify({
+            step_index: 1,
+            type: 'PLANNER_RESPONSE',
+            timestamp: '2026-12-10T10:00:00.000Z',
+            model: 'gemini-4-hydrogen-high',
+            input_tokens: 1000,
+            cache_read_tokens: 9000, // 90%
+            output_tokens: 200,
+            tool_calls: [
+                { name: 'mcp_agy-fast_fast_read_slices', arguments: { lineRanges: ['src/app.js:1-40'] } },
+                { name: 'mcp_agy-fast_fast_quick_outline', arguments: { paths: ['src/util.js'] } },
+                { name: 'mcp_agy-fast_fast_run_checks', arguments: { commands: [{ command: 'npm test' }, { command: 'go test ./...' }] } },
+            ],
+        }),
+        // Cold miss within <=5m (prompt size did NOT shrink >=35%)
+        JSON.stringify({
+            step_index: 2,
+            type: 'PLANNER_RESPONSE',
+            timestamp: '2026-12-10T10:01:00.000Z',
+            model: 'gemini-4-hydrogen-high',
+            input_tokens: 9000,
+            cache_read_tokens: 1500, // ~14.3%
+            output_tokens: 200,
+        }),
+        // Recovery
+        JSON.stringify({
+            step_index: 3,
+            type: 'PLANNER_RESPONSE',
+            timestamp: '2026-12-10T10:01:30.000Z',
+            model: 'gemini-4-hydrogen-high',
+            input_tokens: 1000,
+            cache_read_tokens: 9000, // 90%
+            output_tokens: 200,
+        }),
+        // Post-compaction drop within <=5m (prompt shrunk from 10000 -> 4000, <=65%)
+        JSON.stringify({
+            step_index: 4,
+            type: 'PLANNER_RESPONSE',
+            timestamp: '2026-12-10T10:02:00.000Z',
+            model: 'gemini-4-hydrogen-high',
+            input_tokens: 3500,
+            cache_read_tokens: 500, // 12.5%
+            output_tokens: 150,
+        }),
+        // Recovery + TTL miss >5m later
+        JSON.stringify({
+            step_index: 5,
+            type: 'PLANNER_RESPONSE',
+            timestamp: '2026-12-10T10:03:00.000Z',
+            model: 'gemini-4-hydrogen-high',
+            input_tokens: 500,
+            cache_read_tokens: 4500, // 90%
+            output_tokens: 100,
+        }),
+        JSON.stringify({
+            step_index: 6,
+            type: 'PLANNER_RESPONSE',
+            timestamp: '2026-12-10T10:12:00.000Z',
+            model: 'gemini-4-hydrogen-high',
+            input_tokens: 4500,
+            cache_read_tokens: 500, // 10%, gap > 5m -> ttlMiss
+            output_tokens: 100,
+        }),
+    ].join('\n');
+
+    const tmpFile = path.join(os.tmpdir(), `audit-fast-${Date.now()}.jsonl`);
+    fs.writeFileSync(tmpFile, txLines + '\n');
+    try {
+        const pricingMod = require(path.join(ROOT, 'bin/lib/patch/router/pricing.js'));
+        const summary = ulMod.scanTranscriptSummary(tmpFile, pricingMod.readCachedPrices(), 0);
+        assert.strictEqual(summary.coldCacheMisses, 1);
+        assert.strictEqual(summary.compactionDrops, 1);
+        assert.strictEqual(summary.ttlMisses, 1);
+        assert.strictEqual(summary.cacheAnomalies[0].cause, 'cold_miss');
+        assert.strictEqual(summary.cacheAnomalies[1].cause, 'compaction');
+
+        const audit = auditMod.buildSessionAuditPayload({
+            cascadeId: 'test-fast-audit',
+            rawText: txLines,
+            summary,
+            accountEmail: 'user1@example.com',
+            isSubagent: false,
+            displayModelFn: (m) => m,
+        });
+        assert.strictEqual(audit.summary.uniqueFilesRead, 2);
+        assert.strictEqual(audit.summary.commandsCount, 2);
+        assert.deepStrictEqual(audit.commands.map((c) => c.command).sort(), ['go test ./...', 'npm test']);
+    } finally {
+        fs.rmSync(tmpFile, { force: true });
     }
 });

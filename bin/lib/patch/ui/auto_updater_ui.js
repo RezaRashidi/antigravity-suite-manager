@@ -621,6 +621,56 @@
             ]),
         ]));
 
+        // 2nd Card: Today's Usage & Tokens (clean M3 3-KPI strip + Open Full Usage flow)
+        const tdU = turboState?.todayUsage || null;
+        const tdTot = tdU?.allAccountsTotals || tdU?.totals || {};
+        const tdTok = Number(tdTot.totalTokens || ((tdTot.inputTokens || 0) + (tdTot.cacheReadTokens || 0) + (tdTot.outputTokens || 0)));
+        const tdAccs = (Array.isArray(tdU?.accounts) ? tdU.accounts : []).filter((a) => Number(a.totalTokens || 0) > 0 || Number(a.turns || 0) > 0);
+        const tdMods = Array.isArray(tdU?.allModels) && tdU.allModels.length ? tdU.allModels : (Array.isArray(tdU?.models) ? tdU.models : []);
+        const openTodayBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage' });
+        openTodayBtn.addEventListener('click', () => closeTurboAndOpenUsage('today'));
+        const refTodayBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh' });
+        refTodayBtn.addEventListener('click', async () => {
+            refTodayBtn.disabled = true;
+            await fetchCheck(true);
+            refTodayBtn.disabled = false;
+        });
+        const tdPromptTot = Number(tdTot.inputTokens || 0) + Number(tdTot.cacheReadTokens || 0);
+        const tdHitPct = tdPromptTot > 0 ? Math.round((Number(tdTot.cacheReadTokens || 0) / tdPromptTot) * 1000) / 10 : 0;
+        const tdTopModel = tdMods[0]?.model || '-';
+        const tdTopModelTok = tdMods[0] ? `${fmtTokCompact(tdMods[0].totalTokens)} tok` : 'No turns yet';
+        const tdBadges = [
+            ...tdAccs.slice(0, 4).map((a) => domEl('span', { className: 'tb-badge', text: `${a.email.split('@')[0]}: ${fmtTokCompact(a.totalTokens)}` })),
+            ...tdMods.slice(0, 3).map((m) => domEl('span', { className: 'tb-badge', text: `${m.model}: ${fmtTokCompact(m.totalTokens)}` })),
+        ];
+        nodes.push(domEl('div', { className: 'tb-card' }, [
+            domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
+                domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+                    domEl('span', { text: "Today's Usage & Tokens", style: 'font-weight:700;font-size:15.5px;' }),
+                    domEl('span', { className: 'tb-badge sel', text: `${tdTot.turns || 0} turns • ${tdTot.sessions || 0} chats` }),
+                ]),
+                domEl('div', { style: 'display:flex;gap:6px;flex-shrink:0;' }, [refTodayBtn, openTodayBtn]),
+            ]),
+            domEl('div', { className: 'tb-kpi-grid', style: 'margin-top:10px;' }, [
+                domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:5px;text-align:left;' }, [
+                    domEl('div', { text: 'Total Tokens', style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
+                    domEl('div', { text: tdTok > 0 ? fmtTokCompact(tdTok) : '0', style: 'font-weight:700;font-size:16.5px;color:var(--tb-accent);line-height:1.2;' }),
+                    domEl('div', { text: `In ${fmtTokCompact(tdTot.inputTokens || 0)} • Out ${fmtTokCompact(tdTot.outputTokens || 0)}`, style: 'font-size:12px;font-weight:600;color:var(--tb-muted);line-height:1.3;' }),
+                ]),
+                domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:5px;text-align:left;' }, [
+                    domEl('div', { text: 'Cache & Est. Cost', style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
+                    domEl('div', { text: `$${Number(tdTot.costUsd || 0).toFixed(4)}`, style: 'font-weight:700;font-size:16.5px;color:var(--tb-green);line-height:1.2;' }),
+                    domEl('div', { text: `Cache ${fmtTokCompact(tdTot.cacheReadTokens || 0)} (${tdHitPct}% hit)`, style: 'font-size:12px;font-weight:600;color:var(--tb-green);line-height:1.3;' }),
+                ]),
+                domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:5px;text-align:left;' }, [
+                    domEl('div', { text: `Top Model (${tdAccs.length} acct${tdAccs.length === 1 ? '' : 's'})`, style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
+                    domEl('div', { text: tdTopModel, style: 'font-weight:700;font-size:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;' }),
+                    domEl('div', { text: tdTopModelTok, style: 'font-size:12px;font-weight:600;color:var(--tb-accent);line-height:1.3;' }),
+                ]),
+            ]),
+            tdBadges.length ? domEl('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;' }, tdBadges) : null,
+        ]));
+
         const shareTotal = Number(lastShareSummary?.total || 0);
         const srvOn = Boolean(lastShareSummary?.serverEnabled);
         const shareMeta = shareTrigger
@@ -654,41 +704,6 @@
                     domEl('div', { text: shareMeta, style: 'font-size:13px;color:var(--tb-muted);margin-top:3px;' }),
                 ]),
                 shareCardBtn,
-            ]),
-        ]));
-
-        // Today's Usage Card in Control Center (click Open Usage closes Turbo and opens Usage Dashboard cleanly!)
-        const tdU = turboState?.todayUsage || null;
-        const tdTot = tdU?.allAccountsTotals || tdU?.totals || {};
-        const tdTok = Number(tdTot.totalTokens || ((tdTot.inputTokens || 0) + (tdTot.cacheReadTokens || 0) + (tdTot.outputTokens || 0)));
-        const tdAccs = Array.isArray(tdU?.accounts) ? tdU.accounts : [];
-        const tdMods = Array.isArray(tdU?.allModels) && tdU.allModels.length ? tdU.allModels : (Array.isArray(tdU?.models) ? tdU.models : []);
-        const openTodayBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage' });
-        openTodayBtn.addEventListener('click', () => closeTurboAndOpenUsage('today'));
-        const refTodayBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh' });
-        refTodayBtn.addEventListener('click', async () => {
-            refTodayBtn.disabled = true;
-            await fetchCheck(true);
-            refTodayBtn.disabled = false;
-        });
-        const tdSub = tdTok > 0
-            ? `${fmtTokCompact(tdTok)} tokens (In ${fmtTokCompact(tdTot.inputTokens)} • Out ${fmtTokCompact(tdTot.outputTokens)} • Cache ${fmtTokCompact(tdTot.cacheReadTokens)}) • ${tdTot.turns || 0} turns • $${Number(tdTot.costUsd || 0).toFixed(4)}`
-            : 'No tokens recorded today yet';
-        const tdAccSummary = tdAccs.slice(0, 3).map((a) => `${a.email.split('@')[0]}: ${fmtTokCompact(a.totalTokens)}`).join(' • ');
-        const tdModSummary = tdMods.slice(0, 3).map((m) => `${m.model}: ${fmtTokCompact(m.totalTokens)}`).join(' • ');
-        nodes.push(domEl('div', { className: 'tb-card' }, [
-            domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-                domEl('div', { style: 'min-width:0;flex:1;' }, [
-                    domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-                        domEl('span', { text: "Today's Usage & Tokens", style: 'font-weight:700;font-size:15px;' }),
-                        domEl('span', { className: 'tb-badge sel', text: `${fmtTokCompact(tdTok)} tok` }),
-                    ]),
-                    domEl('div', { text: tdSub, style: 'font-size:13px;color:var(--tb-accent);font-weight:600;margin-top:3px;' }),
-                    (tdAccSummary || tdModSummary)
-                        ? domEl('div', { text: [tdAccSummary ? `Accounts: ${tdAccSummary}` : '', tdModSummary ? `Models: ${tdModSummary}` : ''].filter(Boolean).join('   |   '), style: 'font-size:12px;color:var(--tb-muted);margin-top:3px;' })
-                        : null,
-                ]),
-                domEl('div', { style: 'display:flex;gap:6px;flex-shrink:0;' }, [refTodayBtn, openTodayBtn]),
             ]),
         ]));
 
@@ -1255,7 +1270,7 @@
         const shareQuickBtn = shareTrigger ? domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Share Active Chat' }) : null;
         if (shareQuickBtn) shareQuickBtn.addEventListener('click', () => { shareTrigger(); });
         const openHeatBtn = (fCtrl?.openUsage || window.__antigravitySuiteFeatures?.openUsageDashboardModal)
-            ? domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage & Heatmap' })
+            ? domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage' })
             : null;
         if (openHeatBtn) openHeatBtn.addEventListener('click', () => { closeTurboAndOpenUsage('all'); });
         const refUseBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh Usage' });

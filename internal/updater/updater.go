@@ -310,13 +310,154 @@ func replaceExeFile(srcTmp, exePath string) error {
 	return nil
 }
 
+// ProgressFn reports self-update progress (0-100) and human-readable stage text.
+type ProgressFn func(pct int, stage string)
+
+// CleanExecutablePath normalizes an executable path by stripping Linux " (deleted)" markers.
+func CleanExecutablePath(p string) string {
+	p = strings.TrimSpace(p)
+	for strings.HasSuffix(p, " (deleted)") {
+		p = strings.TrimSuffix(p, " (deleted)")
+	}
+	return p
+}
+
+// ResolveExecutablePath resolves the real on-disk executable path before self-replacement,
+// stripping Linux " (deleted)" suffixes and falling back to known Turbo install paths.
+func ResolveExecutablePath() string {
+	exePath, err := os.Executable()
+	if err == nil && exePath != "" {
+		exePath = CleanExecutablePath(exePath)
+		if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
+			exePath = CleanExecutablePath(resolved)
+		}
+	}
+	if exePath != "" {
+		if st, sErr := os.Stat(exePath); sErr == nil && !st.IsDir() {
+			return exePath
+		}
+	}
+	for _, cand := range []string{
+		filepath.Join(paths.HomeDir(), ".local", "bin", "antigravity-turbo"),
+		filepath.Join(paths.ConfigDir(), "bin", "antigravity-turbo"),
+	} {
+		if cand == "" {
+			continue
+		}
+		if runtime.GOOS == "windows" {
+			cand += ".exe"
+		}
+		if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+			return cand
+		}
+	}
+	return exePath
+}
+
+func formatDownloadBytes(n int64) string {
+	if n >= 1024*1024 {
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024*1024))
+	}
+	if n >= 1024 {
+		return fmt.Sprintf("%.0f KB", float64(n)/1024)
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
+func downloadRawBinaryWithProgress(ctx context.Context, assetURL string, knownSize int64, ver string, dstTmp string, report func(int, string)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "antigravity-turbo/"+version.Current())
+	req.Header.Set("Accept", "application/octet-stream")
+	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	client := &http.Client{Timeout: 3 * time.Minute}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d downloading release asset", resp.StatusCode)
+	}
+	total := resp.ContentLength
+	if total <= 0 && knownSize > 0 {
+		total = knownSize
+	}
+	f, err := os.OpenFile(dstTmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 64*1024)
+	var written int64
+	lastPct := 12
+	lastTick := time.Now()
+	report(12, fmt.Sprintf("Downloading v%s...", ver))
+	for {
+		n, rErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, wErr := f.Write(buf[:n]); wErr != nil {
+				_ = f.Close()
+				_ = os.Remove(dstTmp)
+				return wErr
+			}
+			written += int64(n)
+			pct := 50
+			if total > 0 {
+				pct = 12 + int((written*80)/total)
+				if pct > 92 {
+					pct = 92
+				}
+			}
+			if pct > lastPct || time.Since(lastTick) >= 200*time.Millisecond {
+				lastPct = pct
+				lastTick = time.Now()
+				if total > 0 {
+					report(pct, fmt.Sprintf("Downloading v%s (%s / %s)...", ver, formatDownloadBytes(written), formatDownloadBytes(total)))
+				} else {
+					report(pct, fmt.Sprintf("Downloading v%s (%s)...", ver, formatDownloadBytes(written)))
+				}
+			}
+		}
+		if rErr == io.EOF {
+			break
+		}
+		if rErr != nil {
+			_ = f.Close()
+			_ = os.Remove(dstTmp)
+			return rErr
+		}
+	}
+	_ = f.Close()
+	if written < 256*1024 {
+		_ = os.Remove(dstTmp)
+		return fmt.Errorf("downloaded binary unexpectedly small (%d bytes)", written)
+	}
+	if err := os.Chmod(dstTmp, 0o755); err != nil {
+		_ = os.Remove(dstTmp)
+		return err
+	}
+	return nil
+}
+
 // ApplySelf pulls local git repo (if any), downloads newer GitHub Release or rebuilds locally from Go source, and syncs sibling binary paths.
 func ApplySelf(ctx context.Context) (*SelfCheckResult, error) {
-	cur := version.Current()
-	exePath, _ := os.Executable()
-	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != "" {
-		exePath = resolved
+	return ApplySelfWithProgress(ctx, nil)
+}
+
+// ApplySelfWithProgress performs self-update while reporting percentage & stage progress to onProgress.
+func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfCheckResult, error) {
+	report := func(pct int, stage string) {
+		if onProgress != nil {
+			onProgress(pct, stage)
+		}
 	}
+	cur := version.Current()
+	exePath := ResolveExecutablePath()
+	report(4, "Syncing suite repository metadata...")
 
 	repoDir := FindSuiteRepoDir()
 	if repoDir != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
@@ -328,6 +469,7 @@ func ApplySelf(ctx context.Context) (*SelfCheckResult, error) {
 		}
 	}
 
+	report(8, "Checking latest release & version...")
 	repoVer, _ := FetchRemoteSuiteVersion(ctx)
 	if repoVer == "" && repoDir != "" {
 		if raw, err := os.ReadFile(filepath.Join(repoDir, "VERSION")); err == nil {
@@ -340,8 +482,36 @@ func ApplySelf(ctx context.Context) (*SelfCheckResult, error) {
 		if up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src}); err == nil {
 			if rel, found, detErr := up.DetectLatest(ctx, selfupdate.ParseSlug(RepoSlug)); detErr == nil && found && rel != nil {
 				if isVersionGreater(rel.Version(), cur) && (repoVer == "" || !isVersionGreater(repoVer, rel.Version())) {
+					lowerAsset := strings.ToLower(rel.AssetName)
+					isRawBinary := rel.AssetURL != "" && !strings.HasSuffix(lowerAsset, ".tar.gz") && !strings.HasSuffix(lowerAsset, ".tgz") && !strings.HasSuffix(lowerAsset, ".zip")
+					if isRawBinary && exePath != "" {
+						tmpDl := fmt.Sprintf("%s.dl.%d", exePath, os.Getpid())
+						if runtime.GOOS == "windows" {
+							tmpDl += ".exe"
+						}
+						if dErr := downloadRawBinaryWithProgress(ctx, rel.AssetURL, int64(rel.AssetByteSize), rel.Version(), tmpDl, report); dErr == nil {
+							report(95, "Installing downloaded binary...")
+							if rErr := replaceExeFile(tmpDl, exePath); rErr == nil {
+								SyncSiblingBinaries(exePath)
+								report(100, fmt.Sprintf("Updated to v%s — restarting...", rel.Version()))
+								return &SelfCheckResult{
+									CurrentVersion:   cur,
+									LatestVersion:    rel.Version(),
+									RepoVersion:      repoVer,
+									UpdateAvailable:  false,
+									ReleaseAvailable: true,
+									ReleaseURL:       rel.URL,
+									AssetName:        rel.AssetName,
+								}, nil
+							}
+							_ = os.Remove(tmpDl)
+						}
+					}
+					report(35, fmt.Sprintf("Downloading v%s release archive...", rel.Version()))
 					if latest, uErr := up.UpdateSelf(ctx, cur, selfupdate.ParseSlug(RepoSlug)); uErr == nil {
+						report(96, "Finalizing binary update...")
 						SyncSiblingBinaries(exePath)
+						report(100, fmt.Sprintf("Updated to v%s — restarting...", latest.Version()))
 						return &SelfCheckResult{
 							CurrentVersion:   cur,
 							LatestVersion:    latest.Version(),
@@ -360,6 +530,7 @@ func ApplySelf(ctx context.Context) (*SelfCheckResult, error) {
 	// Fallback / unreleased main commits: rebuild from local Go source when toolchain & repo exist.
 	if repoDir != "" && exePath != "" {
 		if _, err := exec.LookPath("go"); err == nil {
+			report(35, "Building updated Antigravity Turbo from source...")
 			tmpOut := fmt.Sprintf("%s.new.%d", exePath, os.Getpid())
 			if runtime.GOOS == "windows" {
 				tmpOut += ".exe"
@@ -372,12 +543,14 @@ func ApplySelf(ctx context.Context) (*SelfCheckResult, error) {
 			cmd.Dir = repoDir
 			out, bErr := cmd.CombinedOutput()
 			if bErr == nil {
+				report(92, "Replacing executable binary...")
 				if rErr := replaceExeFile(tmpOut, exePath); rErr == nil {
 					SyncSiblingBinaries(exePath)
 					newVer := repoVer
 					if newVer == "" {
 						newVer = cur
 					}
+					report(100, fmt.Sprintf("Rebuilt v%s — restarting...", newVer))
 					return &SelfCheckResult{
 						CurrentVersion:  cur,
 						LatestVersion:   newVer,
@@ -401,11 +574,14 @@ func ApplySelf(ctx context.Context) (*SelfCheckResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	report(40, "Downloading release via GitHub updater...")
 	latest, err := up.UpdateSelf(ctx, cur, selfupdate.ParseSlug(RepoSlug))
 	if err != nil {
 		return nil, fmt.Errorf("self-update failed (%s/%s): %w", runtime.GOOS, runtime.GOARCH, err)
 	}
+	report(96, "Syncing sibling binary paths...")
 	SyncSiblingBinaries(exePath)
+	report(100, fmt.Sprintf("Updated to v%s — restarting...", latest.Version()))
 	return &SelfCheckResult{
 		CurrentVersion:  cur,
 		LatestVersion:   latest.Version(),

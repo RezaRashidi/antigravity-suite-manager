@@ -444,8 +444,8 @@
                 sbSegs,
             ]));
 
-            const ctSegs = el('div', 'display:flex;gap:4px;');
-            for (const opt of [{ v: 0, l: 'Default' }, { v: 256000, l: '256K' }, { v: 500000, l: '500K' }, { v: 1000000, l: '1M' }]) {
+            const ctSegs = el('div', 'display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;');
+            for (const opt of [{ v: 0, l: 'Default' }, { v: 128000, l: '128K' }, { v: 160000, l: '160K' }, { v: 192000, l: '192K' }, { v: 256000, l: '256K' }, { v: 500000, l: '500K' }, { v: 1000000, l: '1M' }]) {
                 const b = el('button', 'padding:3px 7px;border-radius:5px;border:1px solid rgba(128,128,128,0.35);background:transparent;color:inherit;font-size:11px;cursor:pointer;', opt.l, { type: 'button' });
                 b.addEventListener('click', () => { state.config.contextTarget = opt.v; saveConfig(false); syncUi(); });
                 ctxTargetBtns.set(opt.v, b);

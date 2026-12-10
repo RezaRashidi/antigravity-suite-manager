@@ -228,4 +228,20 @@ func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
 	if formatCompactTokensGo(1500) != "1.5K" || formatCompactTokensGo(2500000) != "2.50M" {
 		t.Fatalf("unexpected token compact format")
 	}
+
+	// Verify Linux "(deleted)" executable path cleanup and GUI update progress state
+	if got := updater.CleanExecutablePath("/home/user/.local/bin/antigravity-turbo (deleted)"); got != "/home/user/.local/bin/antigravity-turbo" {
+		t.Fatalf("CleanExecutablePath mismatch: %q", got)
+	}
+	if exe := updater.ResolveExecutablePath(); exe == "" || strings.Contains(exe, "(deleted)") {
+		t.Fatalf("ResolveExecutablePath returned invalid path: %q", exe)
+	}
+	stCheck.setGuiUpdateProgress(true, 64, "Downloading v2.6.3...")
+	if !stCheck.guiUpdating || stCheck.guiUpdatePct != 64 || stCheck.guiUpdateStage != "Downloading v2.6.3..." {
+		t.Fatalf("unexpected GUI update progress state: updating=%v pct=%d stage=%q", stCheck.guiUpdating, stCheck.guiUpdatePct, stCheck.guiUpdateStage)
+	}
+	stCheck.setGuiUpdateProgress(false, 0, "")
+	if stCheck.guiUpdating || stCheck.guiUpdatePct != 0 {
+		t.Fatalf("expected cleared GUI update progress state")
+	}
 }

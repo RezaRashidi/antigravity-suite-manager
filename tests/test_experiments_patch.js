@@ -271,6 +271,9 @@ test('sidebar limit, context target patches, multi-account dashboard and fulltex
     const san = catalog.sanitizeExperimentsPayload({ config: { sidebarChatLimit: -1, contextTarget: 500000 } });
     assert.strictEqual(san.config.sidebarChatLimit, -1);
     assert.strictEqual(san.config.contextTarget, 500000);
+    const sanLow = catalog.sanitizeExperimentsPayload({ config: { contextTarget: 128000 } });
+    assert.strictEqual(sanLow.config.contextTarget, 128000);
+    assert.strictEqual(catalog.sanitizeExperimentsPayload(null).config.contextTarget, 0);
 
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-live-test-'));
     const origHome = process.env.REAL_HOME;

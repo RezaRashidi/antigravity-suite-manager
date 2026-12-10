@@ -25,6 +25,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -168,7 +169,7 @@ type UsageAccountItem struct {
 	Models          []UsageModelItem `json:"models"`
 }
 
-// UsageDailyAccount describes per-account tokens within a single day bar.
+// UsageDailyAccount describes per-account tokens within a single timeline bar.
 type UsageDailyAccount struct {
 	Email       string  `json:"email"`
 	Turns       int     `json:"turns"`
@@ -176,28 +177,45 @@ type UsageDailyAccount struct {
 	CostUsd     float64 `json:"costUsd"`
 }
 
-// UsageDailyBar represents one interactive day column in the daily usage chart.
+// UsageModelAccountEntry captures exact per-model + per-account consumption inside one timeline bar.
+type UsageModelAccountEntry struct {
+	Model       string  `json:"model"`
+	Account     string  `json:"account"`
+	Inp         int64   `json:"inp"`
+	Cache       int64   `json:"cache"`
+	Out         int64   `json:"out"`
+	TotalTokens int64   `json:"totalTokens"`
+	Turns       int     `json:"turns"`
+	CostUsd     float64 `json:"costUsd"`
+}
+
+// UsageDailyBar represents one interactive bar (hour or day) in the adaptive usage timeline chart.
 type UsageDailyBar struct {
-	Day          string                       `json:"day"`
-	Inp          int64                        `json:"inp"`
-	Cache        int64                        `json:"cache"`
-	Out          int64                        `json:"out"`
-	TotalTokens  int64                        `json:"totalTokens"`
-	Turns        int                          `json:"turns"`
-	CostUsd      float64                      `json:"costUsd"`
-	ModelsTokens map[string]int64             `json:"modelsTokens"`
-	Accounts     map[string]UsageDailyAccount `json:"accounts"`
+	Day                string                       `json:"day"`
+	Label              string                       `json:"label"`
+	Inp                int64                        `json:"inp"`
+	Cache              int64                        `json:"cache"`
+	Out                int64                        `json:"out"`
+	TotalTokens        int64                        `json:"totalTokens"`
+	Turns              int                          `json:"turns"`
+	CostUsd            float64                      `json:"costUsd"`
+	ModelsTokens       map[string]int64             `json:"modelsTokens"`
+	Accounts           map[string]UsageDailyAccount `json:"accounts"`
+	ModelAccountMatrix []UsageModelAccountEntry     `json:"modelAccountMatrix"`
 }
 
 // UsageDashboardData mirrors /api/usage/dashboard JSON response.
 type UsageDashboardData struct {
 	Range             string             `json:"range"`
+	TimelineMode      string             `json:"timelineMode"`
+	TimelineLabel     string             `json:"timelineLabel"`
 	Totals            UsageTotals        `json:"totals"`
 	AllAccountsTotals UsageTotals        `json:"allAccountsTotals"`
 	Accounts          []UsageAccountItem `json:"accounts"`
 	Models            []UsageModelItem   `json:"models"`
 	AllModels         []UsageModelItem   `json:"allModels"`
 	DailySeries       []UsageDailyBar    `json:"dailySeries"`
+	TimelineSeries    []UsageDailyBar    `json:"timelineSeries"`
 }
 
 type usageBarBtn struct {
@@ -244,6 +262,9 @@ type AppState struct {
 	usageRange         string
 	selectedUsageDay   int
 	jobRunning         bool
+	guiUpdating        bool
+	guiUpdatePct       int
+	guiUpdateStage     string
 	remoteCheckRunning bool
 	activeJobLabel     string
 	jobBanner          string
@@ -316,10 +337,11 @@ type AppState struct {
 	rtlSaveBtn    widget.Clickable
 
 	// Flags & Usage widgets
-	expToggles     []*expFlagSet
-	saveExpBtn     widget.Clickable
-	usageRangeBtns [4]widget.Clickable // today, 7d, 30d, all
-	usageDayBtns   []*usageBarBtn
+	expToggles          []*expFlagSet
+	saveExpBtn          widget.Clickable
+	usageRangeBtns      [7]widget.Clickable // today, yesterday, 48h, 7d, 30d, all, custom
+	usageCustomApplyBtn widget.Clickable
+	usageDayBtns        []*usageBarBtn
 
 	// Updates & Repo widgets
 	selfUpdateBtn    widget.Clickable
@@ -380,6 +402,8 @@ type AppState struct {
 	rtlFaIn       widget.Editor
 	rtlEnIn       widget.Editor
 	rtlCodeIn     widget.Editor
+	usageFromIn   widget.Editor
+	usageToIn     widget.Editor
 
 	list widget.List
 }
@@ -426,10 +450,13 @@ func NewAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 	for _, ed := range []*widget.Editor{
 		&st.customURLIn, &st.proxyURLIn, &st.errSearchIn, &st.instNameIn,
 		&st.appDirIn, &st.ideDirIn, &st.importPathIn, &st.backupLabelIn,
-		&st.rtlFaIn, &st.rtlEnIn, &st.rtlCodeIn,
+		&st.rtlFaIn, &st.rtlEnIn, &st.rtlCodeIn, &st.usageFromIn, &st.usageToIn,
 	} {
 		ed.SingleLine = true
 	}
+	todayStr := time.Now().Format("2006-01-02")
+	st.usageFromIn.SetText(time.Now().AddDate(0, 0, -2).Format("2006-01-02"))
+	st.usageToIn.SetText(todayStr)
 	for _, item := range expDefaultsCatalog {
 		st.expToggles = append(st.expToggles, &expFlagSet{id: item.id, label: item.label})
 	}
@@ -714,13 +741,22 @@ func (s *AppState) RefreshSync() {
 	}
 }
 
-func fetchUsageDashboardHTTP(rangeStr string) (UsageDashboardData, bool) {
+func fetchUsageDashboardHTTP(rangeStr, fromStr, toStr string) (UsageDashboardData, bool) {
 	var out UsageDashboardData
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return out, false
 	}
-	cl := &http.Client{Timeout: 2500 * time.Millisecond}
-	resp, err := cl.Get(accounts.RouterBaseURL() + "/api/usage/dashboard?range=" + url.QueryEscape(rangeStr) + "&account=all")
+	cl := &http.Client{Timeout: 3500 * time.Millisecond}
+	u := accounts.RouterBaseURL() + "/api/usage/dashboard?range=" + url.QueryEscape(rangeStr) + "&account=all"
+	if rangeStr == "custom" {
+		if strings.TrimSpace(fromStr) != "" {
+			u += "&from=" + url.QueryEscape(strings.TrimSpace(fromStr))
+		}
+		if strings.TrimSpace(toStr) != "" {
+			u += "&to=" + url.QueryEscape(strings.TrimSpace(toStr))
+		}
+	}
+	resp, err := cl.Get(u)
 	if err != nil || resp == nil {
 		return out, false
 	}
@@ -731,13 +767,29 @@ func fetchUsageDashboardHTTP(rangeStr string) (UsageDashboardData, bool) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, false
 	}
+	// Filter zero-usage accounts from By Account display
+	var nonZero []UsageAccountItem
+	for _, a := range out.Accounts {
+		tot := a.TotalTokens
+		if tot == 0 {
+			tot = a.InputTokens + a.CacheReadTokens + a.OutputTokens
+		}
+		if tot > 0 || a.Turns > 0 {
+			nonZero = append(nonZero, a)
+		}
+	}
+	out.Accounts = nonZero
 	return out, true
 }
 
 func (s *AppState) RefreshUsageAsync(rangeStr string) {
+	s.mu.Lock()
+	fromStr := strings.TrimSpace(s.usageFromIn.Text())
+	toStr := strings.TrimSpace(s.usageToIn.Text())
+	s.mu.Unlock()
 	go func() {
-		td, okTd := fetchUsageDashboardHTTP("today")
-		rg, okRg := fetchUsageDashboardHTTP(rangeStr)
+		td, okTd := fetchUsageDashboardHTTP("today", "", "")
+		rg, okRg := fetchUsageDashboardHTTP(rangeStr, fromStr, toStr)
 		if !okTd && !okRg {
 			return
 		}
@@ -747,12 +799,22 @@ func (s *AppState) RefreshUsageAsync(rangeStr string) {
 		}
 		if okRg {
 			s.rangeUsage = rg
-			s.usageDayBtns = make([]*usageBarBtn, 0, len(rg.DailySeries))
-			for _, bar := range rg.DailySeries {
+			series := rg.TimelineSeries
+			if len(series) == 0 {
+				series = rg.DailySeries
+			}
+			s.usageDayBtns = make([]*usageBarBtn, 0, len(series))
+			for _, bar := range series {
 				s.usageDayBtns = append(s.usageDayBtns, &usageBarBtn{bar: bar})
 			}
-			if s.selectedUsageDay < 0 || s.selectedUsageDay >= len(rg.DailySeries) {
-				s.selectedUsageDay = len(rg.DailySeries) - 1
+			if s.selectedUsageDay < 0 || s.selectedUsageDay >= len(series) || (series[s.selectedUsageDay].TotalTokens == 0 && series[s.selectedUsageDay].Turns == 0) {
+				s.selectedUsageDay = -1
+				for idx := len(series) - 1; idx >= 0; idx-- {
+					if series[idx].TotalTokens > 0 || series[idx].Turns > 0 {
+						s.selectedUsageDay = idx
+						break
+					}
+				}
 			}
 		}
 		s.mu.Unlock()
@@ -837,27 +899,52 @@ func (s *AppState) FetchRemoteChecksAsync() {
 	}()
 }
 
+func (s *AppState) setGuiUpdateProgress(active bool, pct int, stage string) {
+	if pct < 0 {
+		pct = 0
+	}
+	if pct > 100 {
+		pct = 100
+	}
+	s.mu.Lock()
+	s.guiUpdating = active
+	s.guiUpdatePct = pct
+	s.guiUpdateStage = stage
+	if active && stage != "" {
+		s.jobBanner = fmt.Sprintf("[%d%%] %s", pct, stage)
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
 // UpdateAndRestartGUI updates the antigravity-turbo binary + repo and relaunches the new GUI window cleanly.
 func (s *AppState) UpdateAndRestartGUI() {
+	s.setGuiUpdateProgress(true, 2, "Preparing GUI update...")
 	s.runAsync("Updating & restarting Antigravity Turbo GUI", func() (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer s.setGuiUpdateProgress(false, 0, "")
+		// Resolve the real binary path BEFORE overwriting on disk so Linux does not append " (deleted)".
+		launchExe := updater.ResolveExecutablePath()
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
 		defer cancel()
-		res, err := updater.ApplySelf(ctx)
+		res, err := updater.ApplySelfWithProgress(ctx, func(pct int, stage string) {
+			s.setGuiUpdateProgress(true, pct, stage)
+		})
 		if err != nil {
 			return "", err
 		}
-		exe, eErr := os.Executable()
-		if eErr == nil && exe != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
-			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
-				exe = resolved
-			}
-			cmd := exec.Command(exe, "gui")
-			cmd.Env = append(os.Environ(), "ANTIGRAVITY_RELAUNCHED=1")
-			if sErr := cmd.Start(); sErr == nil {
+		if launchExe == "" || strings.HasSuffix(launchExe, " (deleted)") {
+			launchExe = updater.ResolveExecutablePath()
+		}
+		if launchExe != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+			s.setGuiUpdateProgress(true, 100, "Relaunching updated Antigravity Turbo GUI...")
+			_ = os.Setenv("ANTIGRAVITY_RELAUNCHED", "1")
+			if sErr := proc.Relaunch(0, launchExe, []string{"gui"}); sErr == nil {
 				go func() {
-					time.Sleep(250 * time.Millisecond)
+					time.Sleep(300 * time.Millisecond)
 					os.Exit(0)
 				}()
+			} else {
+				return "", fmt.Errorf("updated v%s -> v%s, but relaunch failed (%s): %w", res.CurrentVersion, res.LatestVersion, launchExe, sErr)
 			}
 		}
 		return fmt.Sprintf("Updated GUI binary v%s -> v%s", res.CurrentVersion, res.LatestVersion), nil
@@ -1431,14 +1518,14 @@ func (s *AppState) UpdateSinglePatch(target, patchID string) {
 		remoteAhead := hasRem && (!hasEmb || patcher.CompareVersions(rm.Version, em.Version) > 0)
 
 		if remoteAhead || hasNewBinary {
+			exe := updater.ResolveExecutablePath()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			_, _ = updater.ApplySelf(ctx)
+			_, _ = updater.ApplySelfWithProgress(ctx, func(pct int, stage string) {
+				s.setBanner(fmt.Sprintf("[%d%%] %s", pct, stage), "", true)
+			})
 			cancel()
 
-			if exe, err := os.Executable(); err == nil && exe != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
-				if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
-					exe = resolved
-				}
+			if exe != "" && !strings.HasSuffix(exe, " (deleted)") && os.Getenv("ANTIGRAVITY_TEST") != "1" {
 				if out, pErr := exec.Command(exe, "patch", target, "--only", patchID).CombinedOutput(); pErr == nil {
 					return fmt.Sprintf("Updated %s on %s cleanly", patchID, strings.ToUpper(target)), nil
 				} else {

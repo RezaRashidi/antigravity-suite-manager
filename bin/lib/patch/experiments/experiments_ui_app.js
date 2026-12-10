@@ -386,9 +386,12 @@
                 sbWrap,
             ]));
 
-            const ctWrap = el('div', { style: 'display:flex;gap:4px;' });
+            const ctWrap = el('div', { style: 'display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;' });
             for (const opt of [
                 { v: 0, l: 'Default' },
+                { v: 128000, l: '128K' },
+                { v: 160000, l: '160K' },
+                { v: 192000, l: '192K' },
                 { v: 256000, l: '256K' },
                 { v: 500000, l: '500K' },
                 { v: 1000000, l: '1M' },

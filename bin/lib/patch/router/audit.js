@@ -121,6 +121,33 @@ function extractRowArtifacts(row) {
                     range: (startLine && endLine) ? `L${startLine}-${endLine}` : '',
                     stepIndex,
                 });
+            } else if (/^(?:mcp_agy-fast_fast_read_slices|fast_read_slices)$/i.test(tName)) {
+                if (Array.isArray(args.slices)) {
+                    for (const sl of args.slices) {
+                        const sp = stripOuterQuotes(sl?.path || '');
+                        if (sp) {
+                            const rTxt = Array.isArray(sl?.ranges) && sl.ranges[0] ? `L${sl.ranges[0][0]}-${sl.ranges[0][1]}` : '';
+                            fileReads.push({ filePath: sp, range: rTxt, stepIndex });
+                        }
+                    }
+                }
+                if (Array.isArray(args.lineRanges)) {
+                    for (const lr of args.lineRanges) {
+                        const m = String(lr || '').match(/^([^:]+):(.*)$/);
+                        if (m) fileReads.push({ filePath: stripOuterQuotes(m[1]), range: `L${m[2]}`, stepIndex });
+                    }
+                }
+                if (Array.isArray(args.outlines)) {
+                    for (const op of args.outlines) {
+                        const sop = stripOuterQuotes(op || '');
+                        if (sop) fileReads.push({ filePath: sop, range: 'outline', stepIndex });
+                    }
+                }
+            } else if (/^(?:mcp_agy-fast_fast_quick_outline|fast_quick_outline)$/i.test(tName) && Array.isArray(args.paths)) {
+                for (const op of args.paths) {
+                    const sop = stripOuterQuotes(op || '');
+                    if (sop) fileReads.push({ filePath: sop, range: 'outline', stepIndex });
+                }
             } else if (/^(?:edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content)$/i.test(tName) && fp) {
                 fileEdits.push({ filePath: fp, tool: tName, stepIndex });
             } else if (tName === 'mcp_agy-fast_fast_apply_edits' && Array.isArray(args.edits)) {
@@ -133,8 +160,15 @@ function extractRowArtifacts(row) {
                     }
                 }
             } else if (/^(?:run_command|mcp_agy-fast_fast_run_checks)$/i.test(tName)) {
-                const cmd = stripOuterQuotes(args.CommandLine || args.command || '');
-                if (cmd) commands.push({ command: cmd.slice(0, 220), cwd, exitCode: null, durationMs: 0, stepIndex });
+                if (Array.isArray(args.commands)) {
+                    for (const cObj of args.commands) {
+                        const subCmd = stripOuterQuotes(cObj?.command || cObj?.CommandLine || '');
+                        if (subCmd) commands.push({ command: subCmd.slice(0, 220), cwd: stripOuterQuotes(cObj?.cwd || cwd || ''), exitCode: null, durationMs: 0, stepIndex });
+                    }
+                } else {
+                    const cmd = stripOuterQuotes(args.CommandLine || args.command || '');
+                    if (cmd) commands.push({ command: cmd.slice(0, 220), cwd, exitCode: null, durationMs: 0, stepIndex });
+                }
             }
         }
     }

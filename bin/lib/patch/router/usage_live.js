@@ -22,7 +22,21 @@ const MAX_PLAUSIBLE_TPS = 600;
 const MIN_QUALIFIED_MS = 1000;
 const MIN_QUALIFIED_TOKENS = 30;
 const MAX_ACTIVE_CHUNK_GAP_MS = 5000;
-const INDEX_CACHE_VERSION = 6;
+const INDEX_CACHE_VERSION = 8;
+
+function pad2(n) { return n < 10 ? '0' + n : String(n); }
+function toLocalDayKey(ms) {
+    if (!ms || ms <= 0) return '';
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function toLocalHourKey(ms) {
+    if (!ms || ms <= 0) return '';
+    const d = new Date(ms);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}`;
+}
 let _titlesCache = { home: null, dbMtime: 0, walMtime: 0, ts: 0, map: {} };
 let _contextTargetCache = { file: null, mtimeMs: -1, size: -1, value: 0 };
 let _bindingsMapCache = { file: null, mtimeMs: -1, size: -1, map: {} };
@@ -99,7 +113,7 @@ function readContextTargetOverride() {
         }
         const raw = JSON.parse(fs.readFileSync(expPath, 'utf8'));
         const t = Number(raw?.config?.contextTarget || 0);
-        const val = [256000, 500000, 1000000].includes(t) ? t : 0;
+        const val = [128000, 160000, 192000, 256000, 500000, 1000000].includes(t) ? t : 0;
         _contextTargetCache = { file: expPath, mtimeMs: st.mtimeMs, size: st.size, value: val };
         return val;
     } catch (_) {}
@@ -679,9 +693,12 @@ function createTranscriptScanState() {
         cacheSavings: 0,
         title: '',
         cacheAnomalies: [],
+        compactionDrops: [],
+        ttlMisses: [],
         seen: new Set(),
         prevHit: null,
         prevMs: 0,
+        prevPromptTot: 0,
     };
 }
 
@@ -882,17 +899,38 @@ function ingestTranscriptLines(state, lines, pricing) {
         const rateQuality = rtQualityOverride || classifyRateQuality({ genMs, outputTokens: out, tokPerSec });
 
         let anomaly = false;
-        if (state.prevHit !== null && state.prevHit >= 50 && hitPct < state.prevHit - 25 && tsMs > 0 && state.prevMs > 0 && (tsMs - state.prevMs) <= 300000) {
-            anomaly = true;
-            state.cacheAnomalies.push({
-                stepIndex: row.step_index ?? state.turns.length,
-                prevHitPct: state.prevHit,
-                hitPct,
-                dropPct: Math.round((state.prevHit - hitPct) * 10) / 10,
-                timestamp: row.timestamp || row.created_at || null,
-            });
+        if (state.prevHit !== null && state.prevHit >= 50 && hitPct < state.prevHit - 25 && tsMs > 0 && state.prevMs > 0) {
+            const dropPct = Math.round((state.prevHit - hitPct) * 10) / 10;
+            const gapMs = tsMs - state.prevMs;
+            if (gapMs > 300000) {
+                state.ttlMisses.push({
+                    stepIndex: row.step_index ?? state.turns.length,
+                    prevHitPct: state.prevHit,
+                    hitPct,
+                    dropPct,
+                    gapMs,
+                    timestamp: row.timestamp || row.created_at || null,
+                });
+            } else {
+                const isCompaction = state.prevPromptTot > 0 && promptTot <= state.prevPromptTot * 0.65;
+                const entry = {
+                    stepIndex: row.step_index ?? state.turns.length,
+                    prevHitPct: state.prevHit,
+                    hitPct,
+                    dropPct,
+                    cause: isCompaction ? 'compaction' : 'cold_miss',
+                    timestamp: row.timestamp || row.created_at || null,
+                };
+                if (isCompaction) {
+                    state.compactionDrops.push(entry);
+                } else {
+                    anomaly = true;
+                }
+                state.cacheAnomalies.push(entry);
+            }
         }
         state.prevHit = hitPct;
+        state.prevPromptTot = promptTot;
         if (tsMs > 0) state.prevMs = tsMs;
 
         state.totalInput += inp;
@@ -1001,6 +1039,9 @@ function buildSummaryFromState(state, pricing, contextOverride = 0) {
         turns: state.turns,
         visibleTurns,
         cacheAnomalies: state.cacheAnomalies,
+        coldCacheMisses: state.cacheAnomalies.filter((a) => a.cause !== 'compaction').length,
+        compactionDrops: (state.compactionDrops || []).length,
+        ttlMisses: (state.ttlMisses || []).length,
         lastTsMs: state.turns.length ? state.turns[state.turns.length - 1].tsMs : parseIsoMs(null),
     };
 }
@@ -1149,6 +1190,8 @@ function scanTranscriptForDashboardCached(tPath, pricing, fallbackMs = 0, st = n
         bucketMap: new Map(),
         rateCache: new Map(),
         cacheAnomalies: [],
+        compactionDrops: [],
+        ttlMisses: [],
         seen: new Set(),
         toolsCount: {},
         skillsCount: {},
@@ -1157,11 +1200,13 @@ function scanTranscriptForDashboardCached(tPath, pricing, fallbackMs = 0, st = n
         title: '',
         prevHit: null,
         prevMs: 0,
+        prevPromptTot: 0,
         totalTurns: 0,
         result: null,
     };
 
-    const fallbackDay = fallbackMs > 0 ? new Date(fallbackMs).toISOString().slice(0, 10) : '';
+    const fallbackDay = fallbackMs > 0 ? toLocalDayKey(fallbackMs) : '';
+    const fallbackHour = fallbackMs > 0 ? toLocalHourKey(fallbackMs) : '';
     const getRate = (m) => {
         let r = state.rateCache.get(m);
         if (!r) {
@@ -1222,25 +1267,50 @@ function scanTranscriptForDashboardCached(tPath, pricing, fallbackMs = 0, st = n
         const tsMs = parseIsoMs(row.timestamp || row.created_at || row.createdAt || '');
 
         let anomaly = false;
-        if (state.prevHit !== null && state.prevHit >= 50 && hitPct < state.prevHit - 25 && tsMs > 0 && state.prevMs > 0 && (tsMs - state.prevMs) <= 300000) {
-            anomaly = true;
-            state.cacheAnomalies.push({
-                stepIndex: row.step_index ?? state.totalTurns,
-                prevHitPct: state.prevHit,
-                hitPct,
-                dropPct: Math.round((state.prevHit - hitPct) * 10) / 10,
-                timestamp: row.timestamp || row.created_at || null,
-            });
+        if (state.prevHit !== null && state.prevHit >= 50 && hitPct < state.prevHit - 25 && tsMs > 0 && state.prevMs > 0) {
+            const dropPct = Math.round((state.prevHit - hitPct) * 10) / 10;
+            const gapMs = tsMs - state.prevMs;
+            if (gapMs > 300000) {
+                if (!state.ttlMisses) state.ttlMisses = [];
+                state.ttlMisses.push({
+                    stepIndex: row.step_index ?? state.totalTurns,
+                    prevHitPct: state.prevHit,
+                    hitPct,
+                    dropPct,
+                    gapMs,
+                    timestamp: row.timestamp || row.created_at || null,
+                });
+            } else {
+                const isCompaction = state.prevPromptTot > 0 && promptTot <= state.prevPromptTot * 0.65;
+                const entry = {
+                    stepIndex: row.step_index ?? state.totalTurns,
+                    prevHitPct: state.prevHit,
+                    hitPct,
+                    dropPct,
+                    cause: isCompaction ? 'compaction' : 'cold_miss',
+                    timestamp: row.timestamp || row.created_at || null,
+                };
+                if (isCompaction) {
+                    if (!state.compactionDrops) state.compactionDrops = [];
+                    state.compactionDrops.push(entry);
+                } else {
+                    anomaly = true;
+                }
+                state.cacheAnomalies.push(entry);
+            }
         }
         state.prevHit = hitPct;
+        state.prevPromptTot = promptTot;
         if (tsMs > 0) state.prevMs = tsMs;
         state.totalTurns += 1;
 
-        const day = tsMs > 0 ? new Date(tsMs).toISOString().slice(0, 10) : fallbackDay;
-        const bKey = `${day}|${state.lastModel}`;
+        const effMs = tsMs > 0 ? tsMs : fallbackMs;
+        const day = toLocalDayKey(effMs) || fallbackDay;
+        const hourKey = toLocalHourKey(effMs) || fallbackHour;
+        const bKey = `${hourKey || day}|${state.lastModel}`;
         let b = state.bucketMap.get(bKey);
         if (!b) {
-            b = { day, maxTsMs: tsMs, model: state.lastModel, turns: 0, inp: 0, cache: 0, out: 0, cost: 0, save: 0, anom: 0 };
+            b = { day, hourKey, maxTsMs: effMs, model: state.lastModel, turns: 0, inp: 0, cache: 0, out: 0, cost: 0, save: 0, anom: 0 };
             state.bucketMap.set(bKey, b);
         }
         if (tsMs > b.maxTsMs) b.maxTsMs = tsMs;
@@ -1272,6 +1342,7 @@ function scanTranscriptForDashboardCached(tPath, pricing, fallbackMs = 0, st = n
     for (const b of state.bucketMap.values()) {
         buckets.push({
             day: b.day,
+            hourKey: b.hourKey || '',
             maxTsMs: b.maxTsMs,
             model: b.model,
             turns: b.turns,
@@ -1491,17 +1562,60 @@ function getActiveCascadeUsage(cascadeId) {
     return summary;
 }
 
-function getRangeCutoffMs(range) {
-    const now = Date.now();
-    const d = new Date(now);
-    if (range === 'today') {
-        d.setHours(0, 0, 0, 0);
-        return d.getTime();
+function parseCustomBoundaryMs(str, endOfDay) {
+    const s = String(str || '').trim();
+    if (!s) return 0;
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+    if (m) {
+        const yr = Number(m[1]), mo = Number(m[2]) - 1, dy = Number(m[3]);
+        const hr = m[4] != null ? Number(m[4]) : (endOfDay ? 23 : 0);
+        const mn = m[5] != null ? Number(m[5]) : (endOfDay ? 59 : 0);
+        return new Date(yr, mo, dy, hr, mn, endOfDay ? 59 : 0, endOfDay ? 999 : 0).getTime();
     }
-    if (range === '24h') return now - 86400000;
-    if (range === 'weeklyQuota' || range === '7d') return now - 7 * 86400000;
-    if (range === '30d' || range === 'month') return now - 30 * 86400000;
-    return 0;
+    const parsed = Date.parse(s);
+    return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function getRangeBounds(range, fromStr = '', toStr = '', nowMs = Date.now()) {
+    const now = Number(nowMs || Date.now());
+    const startToday = new Date(now);
+    startToday.setHours(0, 0, 0, 0);
+    if (range === 'today') {
+        return { startMs: startToday.getTime(), endMs: now, mode: 'hourly', spanMs: Math.max(3600000, now - startToday.getTime()) };
+    }
+    if (range === 'yesterday') {
+        const startYest = new Date(startToday.getTime());
+        startYest.setDate(startYest.getDate() - 1);
+        return { startMs: startYest.getTime(), endMs: startToday.getTime() - 1, mode: 'hourly', spanMs: 86400000 };
+    }
+    if (range === '48h') {
+        return { startMs: now - 48 * 3600000, endMs: now, mode: 'hourly', spanMs: 48 * 3600000 };
+    }
+    if (range === '24h') {
+        return { startMs: now - 24 * 3600000, endMs: now, mode: 'hourly', spanMs: 24 * 3600000 };
+    }
+    if (range === 'weeklyQuota' || range === '7d') {
+        return { startMs: now - 7 * 86400000, endMs: now, mode: 'daily', spanMs: 7 * 86400000 };
+    }
+    if (range === '30d' || range === 'month') {
+        return { startMs: now - 30 * 86400000, endMs: now, mode: 'daily', spanMs: 30 * 86400000 };
+    }
+    if (range === 'custom') {
+        let startMs = parseCustomBoundaryMs(fromStr, false);
+        let endMs = parseCustomBoundaryMs(toStr, true);
+        if (startMs > 0 && endMs > 0 && endMs < startMs) {
+            const tmp = startMs; startMs = endMs; endMs = tmp;
+        }
+        if (startMs > 0 && endMs <= 0) endMs = now;
+        if (startMs <= 0 && endMs > 0) startMs = endMs - 7 * 86400000;
+        const spanMs = (startMs > 0 && endMs > startMs) ? (endMs - startMs) : 7 * 86400000;
+        return { startMs, endMs, mode: spanMs <= 72 * 3600000 ? 'hourly' : 'daily', spanMs };
+    }
+    return { startMs: 0, endMs: 0, mode: 'daily', spanMs: 0 };
+}
+
+function getRangeCutoffMs(range) {
+    return getRangeBounds(range).startMs;
 }
 
 function scanAllSessionsCached() {
@@ -1625,15 +1739,42 @@ function computeQuotaPace() {
     return out;
 }
 
-function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
-    const cutoff = getRangeCutoffMs(range);
+function getMultiAccountDashboard({ range = '7d', account = 'all', from = '', to = '' } = {}) {
+    const bounds = getRangeBounds(range, from, to);
     const sessions = scanAllSessionsCached();
     const accountSet = new Set();
     const byAccount = {};
     const byModel = {};
     const allByModel = {};
-    const dailyMap = {};
-    const heatmap = {};
+    const timelineMap = {};
+    const shortSpanHourly = bounds.spanMs <= 26 * 3600000;
+    const ensureTimelineSlot = (slotKey) => {
+        if (!timelineMap[slotKey]) {
+            timelineMap[slotKey] = {
+                slotKey,
+                inp: 0,
+                cache: 0,
+                out: 0,
+                costUsd: 0,
+                turns: 0,
+                models: {},
+                modelsTokens: {},
+                accounts: {},
+                pairMap: {},
+            };
+        }
+        return timelineMap[slotKey];
+    };
+    if (bounds.mode === 'hourly' && bounds.startMs > 0 && bounds.endMs >= bounds.startMs) {
+        const cur = new Date(bounds.startMs);
+        cur.setMinutes(0, 0, 0);
+        let guard = 0;
+        while (cur.getTime() <= bounds.endMs && guard < 73) {
+            ensureTimelineSlot(toLocalHourKey(cur.getTime()));
+            cur.setHours(cur.getHours() + 1);
+            guard++;
+        }
+    }
     const recentSessions = [];
     const anomalies = [];
     const toolsAgg = {};
@@ -1662,8 +1803,6 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         sessions: 0, turns: 0, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0,
         costUsd: 0, cacheSavingsUsd: 0, anomalies: 0,
     };
-    const pricing = readCachedPrices();
-    const heatmapCutoff = Date.now() - 371 * 86400000;
 
     for (const s of sessions) {
         accountSet.add(s.accountEmail);
@@ -1674,14 +1813,8 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         for (const b of s.buckets) {
             const ms = b.maxTsMs || s.mtimeMs;
             const modDisplay = displayModelName(b.model);
-            if (matchAcc && ms >= heatmapCutoff && b.day) {
-                let h = heatmap[b.day];
-                if (!h) { h = { tokens: 0, costUsd: 0, turns: 0 }; heatmap[b.day] = h; }
-                h.tokens += b.inp + b.cache + b.out;
-                h.costUsd += b.cost;
-                h.turns += b.turns;
-            }
-            if (cutoff > 0 && ms < cutoff) continue;
+            if (bounds.startMs > 0 && ms < bounds.startMs) continue;
+            if (bounds.endMs > 0 && ms > bounds.endMs) continue;
 
             sTurns += b.turns;
             sInp += b.inp;
@@ -1725,12 +1858,11 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
                 m.outputTokens += b.out;
                 m.costUsd += b.cost;
 
-                if (b.day) {
-                    let ds = dailyMap[b.day];
-                    if (!ds) {
-                        ds = { day: b.day, inp: 0, cache: 0, out: 0, costUsd: 0, turns: 0, models: {}, modelsTokens: {}, accounts: {} };
-                        dailyMap[b.day] = ds;
-                    }
+                const slotKey = bounds.mode === 'hourly'
+                    ? (b.hourKey || toLocalHourKey(ms) || b.day)
+                    : (b.day || toLocalDayKey(ms));
+                if (slotKey) {
+                    const ds = ensureTimelineSlot(slotKey);
                     ds.inp += b.inp;
                     ds.cache += b.cache;
                     ds.out += b.out;
@@ -1749,6 +1881,19 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
                     da.out += b.out;
                     da.totalTokens += b.inp + b.cache + b.out;
                     da.costUsd += b.cost;
+
+                    const pKey = `${modDisplay}||${s.accountEmail}`;
+                    let pair = ds.pairMap[pKey];
+                    if (!pair) {
+                        pair = { model: modDisplay, account: s.accountEmail, inp: 0, cache: 0, out: 0, totalTokens: 0, turns: 0, costUsd: 0 };
+                        ds.pairMap[pKey] = pair;
+                    }
+                    pair.inp += b.inp;
+                    pair.cache += b.cache;
+                    pair.out += b.out;
+                    pair.totalTokens += b.inp + b.cache + b.out;
+                    pair.turns += b.turns;
+                    pair.costUsd += b.cost;
                 }
             }
         }
@@ -1820,7 +1965,9 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         });
         for (const a of s.cacheAnomalies) {
             const ms = a.timestamp ? parseIsoMs(a.timestamp) : s.mtimeMs;
-            if (cutoff === 0 || ms >= cutoff) {
+            const inStart = bounds.startMs <= 0 || ms >= bounds.startMs;
+            const inEnd = bounds.endMs <= 0 || ms <= bounds.endMs;
+            if (inStart && inEnd) {
                 anomalies.push({ cascadeId: s.cascadeId, title: s.title, accountEmail: s.accountEmail, ...a });
             }
         }
@@ -1867,34 +2014,88 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
 
     const topSorted = (obj, lim) => Object.entries(obj).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count).slice(0, lim);
 
-    const accountsList = Object.values(byAccount).map((a) => {
-        const pt = a.inputTokens + a.cacheReadTokens;
-        const { modelsMap, ...rest } = a;
-        return {
-            ...rest,
-            totalTokens: pt + a.outputTokens,
-            cacheHitPct: pt > 0 ? Math.round((a.cacheReadTokens / pt) * 1000) / 10 : 0,
-            costUsd: Math.round(a.costUsd * 1e6) / 1e6,
-            cacheSavingsUsd: Math.round(a.cacheSavingsUsd * 1e6) / 1e6,
-            models: mapModelsList(modelsMap),
-        };
-    }).sort((a, b) => b.totalTokens - a.totalTokens || b.costUsd - a.costUsd);
+    const pricing = readCachedPrices();
+    const accountsList = Object.values(byAccount)
+        .filter((a) => (a.inputTokens + a.cacheReadTokens + a.outputTokens) > 0 || a.turns > 0)
+        .map((a) => {
+            const pt = a.inputTokens + a.cacheReadTokens;
+            const { modelsMap, ...rest } = a;
+            return {
+                ...rest,
+                totalTokens: pt + a.outputTokens,
+                cacheHitPct: pt > 0 ? Math.round((a.cacheReadTokens / pt) * 1000) / 10 : 0,
+                costUsd: Math.round(a.costUsd * 1e6) / 1e6,
+                cacheSavingsUsd: Math.round(a.cacheSavingsUsd * 1e6) / 1e6,
+                models: mapModelsList(modelsMap),
+            };
+        })
+        .sort((a, b) => b.totalTokens - a.totalTokens || b.costUsd - a.costUsd);
 
     const modelsList = mapModelsList(byModel);
     const allModelsList = mapModelsList(allByModel);
 
-    const dailySeries = Object.values(dailyMap)
-        .sort((a, b) => a.day.localeCompare(b.day))
-        .slice(-30)
-        .map((d) => ({
-            ...d,
-            totalTokens: d.inp + d.cache + d.out,
-            costUsd: Math.round(d.costUsd * 1e6) / 1e6,
-        }));
+    const formatSlotLabel = (key) => {
+        if (bounds.mode === 'hourly') {
+            if (key.length >= 13) {
+                return shortSpanHourly ? `${key.slice(11, 13)}:00` : `${key.slice(5, 10)} ${key.slice(11, 13)}h`;
+            }
+            return key;
+        }
+        return key.length > 5 ? key.slice(5) : key;
+    };
+    const formatSlotTitle = (key) => {
+        if (bounds.mode === 'hourly' && key.length >= 13) {
+            return `${key.slice(0, 10)} ${key.slice(11, 13)}:00`;
+        }
+        return key;
+    };
+
+    const maxBars = bounds.mode === 'hourly' ? 73 : 60;
+    const timelineSeries = Object.values(timelineMap)
+        .sort((a, b) => a.slotKey.localeCompare(b.slotKey))
+        .slice(-maxBars)
+        .map((d) => {
+            const { pairMap, slotKey, ...rest } = d;
+            const matrix = Object.values(pairMap || {})
+                .map((p) => ({
+                    ...p,
+                    totalTokens: p.inp + p.cache + p.out,
+                    costUsd: Math.round(p.costUsd * 1e6) / 1e6,
+                }))
+                .sort((a, b) => b.totalTokens - a.totalTokens || b.costUsd - a.costUsd);
+            return {
+                ...rest,
+                slotKey,
+                day: formatSlotTitle(slotKey),
+                label: formatSlotLabel(slotKey),
+                totalTokens: d.inp + d.cache + d.out,
+                costUsd: Math.round(d.costUsd * 1e6) / 1e6,
+                modelAccountMatrix: matrix,
+            };
+        });
+
+    const timelineTitleMap = {
+        today: 'Timeline · Today (Hourly)',
+        yesterday: 'Timeline · Yesterday (Hourly)',
+        '48h': 'Timeline · Last 48h (Hourly)',
+        '24h': 'Timeline · Last 24h (Hourly)',
+        '7d': 'Timeline · Last 7 Days (Daily)',
+        weeklyQuota: 'Timeline · Last 7 Days (Daily)',
+        '30d': 'Timeline · Last 30 Days (Daily)',
+        month: 'Timeline · Last 30 Days (Daily)',
+        all: 'Timeline · All Time (Daily)',
+    };
+    const timelineLabel = range === 'custom'
+        ? (bounds.mode === 'hourly' ? 'Timeline · Custom Range (Hourly)' : 'Timeline · Custom Range (Daily)')
+        : (timelineTitleMap[range] || (bounds.mode === 'hourly' ? 'Timeline (Hourly)' : 'Timeline (Daily)'));
 
     recentSessions.sort((a, b) => b.updatedAt - a.updatedAt);
     return {
         range,
+        from,
+        to,
+        timelineMode: bounds.mode,
+        timelineLabel,
         accountFilter: account,
         availableAccounts: Array.from(accountSet).sort(),
         totals,
@@ -1902,13 +2103,12 @@ function getMultiAccountDashboard({ range = '7d', account = 'all' } = {}) {
         accounts: accountsList,
         models: modelsList,
         allModels: allModelsList,
-        dailySeries,
+        timelineSeries,
+        dailySeries: timelineSeries,
         orchestratorVsSwarm: { main: finalizeSplit(splitStats.main), swarm: finalizeSplit(splitStats.swarm) },
         topTools: topSorted(toolsAgg, 15),
         topSkills: topSorted(skillsAgg, 15),
         topProjects: topSorted(projectsAgg, 12),
-        quotaPace: computeQuotaPace(),
-        heatmap,
         recentSessions: recentSessions.slice(0, 25),
         anomalies: anomalies.slice(-15).reverse(),
         pricingSource: pricing.source,
@@ -2051,6 +2251,7 @@ module.exports = {
     recordStreamEnd,
     getActiveCascadeUsage,
     getMultiAccountDashboard,
+    getRangeBounds,
     getSessionAudit,
     searchAllTranscripts,
     loadConversationTitlesMap,

@@ -141,13 +141,20 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 		s.RefreshUsageAsync(s.usageRange)
 		s.setBanner("Refreshing live token usage...", "", false)
 	}
-	usageRanges := [4]string{"today", "7d", "30d", "all"}
+	usageRanges := [7]string{"today", "yesterday", "48h", "7d", "30d", "all", "custom"}
 	for i := range s.usageRangeBtns {
 		if s.usageRangeBtns[i].Clicked(gtx) {
 			s.usageRange = usageRanges[i]
 			s.selectedUsageDay = -1
-			s.RefreshUsageAsync(usageRanges[i])
+			if usageRanges[i] != "custom" {
+				s.RefreshUsageAsync(usageRanges[i])
+			}
 		}
+	}
+	if s.usageCustomApplyBtn.Clicked(gtx) {
+		s.usageRange = "custom"
+		s.selectedUsageDay = -1
+		s.RefreshUsageAsync("custom")
 	}
 	for i := range s.usageDayBtns {
 		if s.usageDayBtns[i].btn.Clicked(gtx) {
@@ -1001,13 +1008,31 @@ func (s *AppState) layoutMain(gtx layout.Context, th *material.Theme, pal AppleP
 									return s.layoutErrorsAndTraffic(gtx, th, pal)
 								}
 							}
-							if !s.selfCheck.UpdateAvailable {
+							s.mu.Lock()
+							guiUpd := s.guiUpdating
+							guiPct := s.guiUpdatePct
+							guiStage := s.guiUpdateStage
+							s.mu.Unlock()
+							if !s.selfCheck.UpdateAvailable && !guiUpd {
 								return content(gtx)
 							}
 							latV := fallbackDash(s.selfCheck.LatestVersion)
 							reason := s.selfCheck.Reason
 							if reason == "" {
 								reason = fmt.Sprintf("Antigravity Turbo GUI is outdated (installed v%s -> v%s available).", version.Current(), latV)
+							}
+							hdrText := fmt.Sprintf("GUI Outdated — Update Available (v%s -> v%s)", version.Current(), latV)
+							hdrColor := pal.Amber
+							cardBg, cardBorder := pal.WarnBg, pal.Amber
+							if guiUpd {
+								hdrText = fmt.Sprintf("Updating Antigravity Turbo GUI (%d%%)", guiPct)
+								if strings.TrimSpace(guiStage) != "" {
+									reason = guiStage
+								} else {
+									reason = "Downloading updated release binary..."
+								}
+								hdrColor = pal.Accent
+								cardBg, cardBorder = pal.CardAlt, pal.Accent
 							}
 							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1016,10 +1041,11 @@ func (s *AppState) layoutMain(gtx layout.Context, th *material.Theme, pal AppleP
 										dims := layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 											gtx.Constraints.Min.X = gtx.Constraints.Max.X
 											txtCol := func(gtx layout.Context) layout.Dimensions {
-												return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+												var colItems []layout.FlexChild
+												colItems = append(colItems,
 													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-														h := m3BodyBold(th, pal, fmt.Sprintf("GUI Outdated — Update Available (v%s -> v%s)", version.Current(), latV))
-														h.Color = pal.Amber
+														h := m3BodyBold(th, pal, hdrText)
+														h.Color = hdrColor
 														return h.Layout(gtx)
 													}),
 													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -1028,6 +1054,30 @@ func (s *AppState) layoutMain(gtx layout.Context, th *material.Theme, pal AppleP
 														return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, sub.Layout)
 													}),
 												)
+												if guiUpd {
+													colItems = append(colItems, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+														return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+															barW := gtx.Constraints.Max.X
+															if barW <= 0 {
+																barW = gtx.Dp(320)
+															}
+															barH := gtx.Dp(8)
+															fillRectStroke(gtx, image.Point{X: barW, Y: barH}, unit.Dp(4), pal.Bg, pal.Border, 1)
+															fillW := (barW * guiPct) / 100
+															if fillW > 0 {
+																if fillW < gtx.Dp(6) && guiPct > 0 {
+																	fillW = gtx.Dp(6)
+																}
+																fillRectStroke(gtx, image.Point{X: fillW, Y: barH}, unit.Dp(4), pal.Accent, color.NRGBA{}, 0)
+															}
+															return layout.Dimensions{Size: image.Point{X: barW, Y: barH}}
+														})
+													}))
+												}
+												return layout.Flex{Axis: layout.Vertical}.Layout(gtx, colItems...)
+											}
+											if guiUpd {
+												return txtCol(gtx)
 											}
 											updBtn := appleButton(th, pal, &s.guiUpdateBtn, "Update & Restart GUI", true)
 											if gtx.Constraints.Max.X < gtx.Dp(540) {
@@ -1044,7 +1094,7 @@ func (s *AppState) layoutMain(gtx layout.Context, th *material.Theme, pal AppleP
 											)
 										})
 										call := macro.Stop()
-										fillRectStroke(gtx, dims.Size, unit.Dp(12), pal.WarnBg, pal.Amber, 1.2)
+										fillRectStroke(gtx, dims.Size, unit.Dp(12), cardBg, cardBorder, 1.2)
 										call.Add(gtx.Ops)
 										return dims
 									})
@@ -1287,60 +1337,104 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 		if totTok == 0 {
 			totTok = tot.InputTokens + tot.CacheReadTokens + tot.OutputTokens
 		}
-		summaryTxt := fmt.Sprintf("%s tokens (In %s • Out %s • Cache %s) • %d turns • $%.4f",
-			formatCompactTokensGo(totTok), formatCompactTokensGo(tot.InputTokens), formatCompactTokensGo(tot.OutputTokens), formatCompactTokensGo(tot.CacheReadTokens), tot.Turns, tot.CostUsd)
-		if totTok == 0 {
-			summaryTxt = "No token usage recorded today yet (or router offline)."
-		}
-		var subParts []string
-		if len(td.Accounts) > 0 {
-			var aList []string
-			for i, a := range td.Accounts {
-				if i >= 3 {
-					break
-				}
-				aList = append(aList, fmt.Sprintf("%s: %s", strings.Split(a.Email, "@")[0], formatCompactTokensGo(a.TotalTokens)))
-			}
-			subParts = append(subParts, "Accounts: "+strings.Join(aList, " • "))
+		promptTot := tot.InputTokens + tot.CacheReadTokens
+		hitPct := 0.0
+		if promptTot > 0 {
+			hitPct = float64(tot.CacheReadTokens) * 100 / float64(promptTot)
 		}
 		mods := td.AllModels
 		if len(mods) == 0 {
 			mods = td.Models
 		}
+		topModName := "-"
+		topModSub := "No turns recorded today"
 		if len(mods) > 0 {
-			var mList []string
-			for i, m := range mods {
-				if i >= 3 {
-					break
-				}
-				mList = append(mList, fmt.Sprintf("%s: %s", m.Model, formatCompactTokensGo(m.TotalTokens)))
-			}
-			subParts = append(subParts, "Models: "+strings.Join(mList, " • "))
+			topModName = mods[0].Model
+			topModSub = fmt.Sprintf("%s tok • %d turns", formatCompactTokensGo(mods[0].TotalTokens), mods[0].Turns)
 		}
-		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
-						m3Title(th, pal, "Today's Usage & Tokens").Layout,
-						func(gtx layout.Context) layout.Dimensions {
-							return m3TonalPill(gtx, th, pal.SuccessBg, pal.Accent, formatCompactTokensGo(totTok)+" tok")
-						},
-						appleButton(th, pal, &s.todayUsageRefBtn, "↻ Refresh", false).Layout,
-						appleButton(th, pal, &s.openUsageTabBtn, "Open Full Usage", true).Layout,
+		renderUsageTile := func(key, title, val, sub string, tone color.NRGBA) layout.Widget {
+			return func(gtx layout.Context) layout.Dimensions {
+				minH := gtx.Dp(92)
+				macro := op.Record(gtx.Ops)
+				dims := layout.UniformInset(unit.Dp(11)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(withSel(m3Sub(th, pal, title), pal, s.sel("ccu:"+key+":t")).Layout),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							v := withSel(m3Title(th, pal, val), pal, s.sel("ccu:"+key+":v"))
+							v.TextSize = unit.Sp(16)
+							return layout.Inset{Top: unit.Dp(4), Bottom: unit.Dp(3)}.Layout(gtx, v.Layout)
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							sl := withSel(m3Sub(th, pal, sub), pal, s.sel("ccu:"+key+":s"))
+							sl.Color = tone
+							sl.Font.Weight = font.SemiBold
+							return sl.Layout(gtx)
+						}),
 					)
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					l := withSel(m3BodyBold(th, pal, summaryTxt), pal, s.sel("cc:todayusage"))
-					l.Color = pal.Accent
-					return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, l.Layout)
-				}),
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					if len(subParts) == 0 {
-						return layout.Dimensions{}
-					}
-					return layout.Inset{Top: unit.Dp(3)}.Layout(gtx, m3Sub(th, pal, strings.Join(subParts, "   |   ")).Layout)
-				}),
-			)
+				})
+				call := macro.Stop()
+				if dims.Size.Y < minH {
+					dims.Size.Y = minH
+				}
+				fillRectStroke(gtx, dims.Size, unit.Dp(12), pal.CardAlt, pal.Border, 1)
+				call.Add(gtx.Ops)
+				return dims
+			}
+		}
+
+		var chips []layout.Widget
+		for i, a := range td.Accounts {
+			if i >= 4 {
+				break
+			}
+			aTok := a.TotalTokens
+			if aTok == 0 {
+				aTok = a.InputTokens + a.CacheReadTokens + a.OutputTokens
+			}
+			if aTok <= 0 && a.Turns <= 0 {
+				continue
+			}
+			chips = append(chips, func(gtx layout.Context) layout.Dimensions {
+				return m3TonalPill(gtx, th, pal.CardAlt, pal.Text, fmt.Sprintf("%s: %s", strings.Split(a.Email, "@")[0], formatCompactTokensGo(aTok)))
+			})
+		}
+		for i, m := range mods {
+			if i >= 3 {
+				break
+			}
+			chips = append(chips, func(gtx layout.Context) layout.Dimensions {
+				return m3TonalPill(gtx, th, pal.SuccessBg, pal.Accent, fmt.Sprintf("%s: %s", m.Model, formatCompactTokensGo(m.TotalTokens)))
+			})
+		}
+
+		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
+			var cardRows []layout.FlexChild
+			cardRows = append(cardRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
+					m3Title(th, pal, "Today's Usage & Tokens").Layout,
+					func(gtx layout.Context) layout.Dimensions {
+						return m3TonalPill(gtx, th, pal.CardAlt, pal.Muted, fmt.Sprintf("%d turns • %d chats", tot.Turns, tot.Sessions))
+					},
+					appleButton(th, pal, &s.todayUsageRefBtn, "↻ Refresh", false).Layout,
+					appleButton(th, pal, &s.openUsageTabBtn, "Open Full Usage", true).Layout,
+				)
+			}))
+			cardRows = append(cardRows, layout.Rigid(layout.Spacer{Height: unit.Dp(10)}.Layout))
+			cardRows = append(cardRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return m3ResponsiveGrid(gtx, unit.Dp(190), unit.Dp(8), unit.Dp(8),
+					renderUsageTile("tot", "Total Tokens", formatCompactTokensGo(totTok), fmt.Sprintf("In %s • Out %s", formatCompactTokensGo(tot.InputTokens), formatCompactTokensGo(tot.OutputTokens)), pal.Accent),
+					renderUsageTile("cost", "Cache & Est. Spend", fmt.Sprintf("$%.4f", tot.CostUsd), fmt.Sprintf("Cache %s (%.1f%% hit)", formatCompactTokensGo(tot.CacheReadTokens), hitPct), pal.Green),
+					renderUsageTile("mod", fmt.Sprintf("Top Model (%d acct)", len(td.Accounts)), topModName, topModSub, pal.Text),
+				)
+			}))
+			if len(chips) > 0 {
+				cardRows = append(cardRows, layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout))
+				cardRows = append(cardRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), chips...)
+				}))
+			}
+			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, cardRows...)
 		})
 	}))
 
@@ -2205,15 +2299,35 @@ func (s *AppState) layoutFlagsAndUsage(gtx layout.Context, th *material.Theme, p
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			var uRows []layout.FlexChild
 			uRows = append(uRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
+				return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
 					m3Title(th, pal, "Usage & Token Consumption").Layout,
 					appleButton(th, pal, &s.usageRangeBtns[0], "Today", s.usageRange == "today").Layout,
-					appleButton(th, pal, &s.usageRangeBtns[1], "7 Days", s.usageRange == "7d" || s.usageRange == "").Layout,
-					appleButton(th, pal, &s.usageRangeBtns[2], "30 Days", s.usageRange == "30d").Layout,
-					appleButton(th, pal, &s.usageRangeBtns[3], "All Time", s.usageRange == "all").Layout,
-					appleButton(th, pal, &s.usageBtn, "↻ Refresh Raw", false).Layout,
+					appleButton(th, pal, &s.usageRangeBtns[1], "Yesterday", s.usageRange == "yesterday").Layout,
+					appleButton(th, pal, &s.usageRangeBtns[2], "Last 48h", s.usageRange == "48h").Layout,
+					appleButton(th, pal, &s.usageRangeBtns[3], "7 Days", s.usageRange == "7d" || s.usageRange == "").Layout,
+					appleButton(th, pal, &s.usageRangeBtns[4], "30 Days", s.usageRange == "30d").Layout,
+					appleButton(th, pal, &s.usageRangeBtns[5], "All Time", s.usageRange == "all").Layout,
+					appleButton(th, pal, &s.usageRangeBtns[6], "Custom", s.usageRange == "custom").Layout,
+					appleButton(th, pal, &s.usageBtn, "↻ Refresh", false).Layout,
 				)
 			}))
+			if s.usageRange == "custom" {
+				uRows = append(uRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Top: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
+							func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Max.X = gtx.Dp(140)
+								return s.layoutEditor(th, pal, &s.usageFromIn, "From YYYY-MM-DD")(gtx)
+							},
+							func(gtx layout.Context) layout.Dimensions {
+								gtx.Constraints.Max.X = gtx.Dp(140)
+								return s.layoutEditor(th, pal, &s.usageToIn, "To YYYY-MM-DD")(gtx)
+							},
+							appleButton(th, pal, &s.usageCustomApplyBtn, "Apply Range", true).Layout,
+						)
+					})
+				}))
+			}
 			uRows = append(uRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				txt := fmt.Sprintf("All Accounts Combined Total: %s tokens (In %s • Out %s • Cache %s) • %d turns • %d chats • $%.4f",
 					formatCompactTokensGo(allTok), formatCompactTokensGo(allTot.InputTokens), formatCompactTokensGo(allTot.OutputTokens), formatCompactTokensGo(allTot.CacheReadTokens), allTot.Turns, allTot.Sessions, allTot.CostUsd)
@@ -2231,11 +2345,21 @@ func (s *AppState) layoutFlagsAndUsage(gtx layout.Context, th *material.Theme, p
 					uRows = append(uRows, layout.Rigid(withSel(m3Sub(th, pal, modLine), pal, s.sel(fmt.Sprintf("u:gm:%d", idx))).Layout))
 				}
 			}
-			if len(rg.Accounts) > 0 {
+			var activeUsageAccounts []UsageAccountItem
+			for _, a := range rg.Accounts {
+				tok := a.TotalTokens
+				if tok == 0 {
+					tok = a.InputTokens + a.CacheReadTokens + a.OutputTokens
+				}
+				if tok > 0 || a.Turns > 0 {
+					activeUsageAccounts = append(activeUsageAccounts, a)
+				}
+			}
+			if len(activeUsageAccounts) > 0 {
 				uRows = append(uRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(4)}.Layout(gtx, m3BodyBold(th, pal, "Per Account & Account Models:").Layout)
+					return layout.Inset{Top: unit.Dp(8), Bottom: unit.Dp(4)}.Layout(gtx, m3BodyBold(th, pal, "By Account & Account Models:").Layout)
 				}))
-				for aIdx, a := range rg.Accounts {
+				for aIdx, a := range activeUsageAccounts {
 					accLine := fmt.Sprintf("%s: %s tok (In %s · Out %s · Cache %s) • %d chats • $%.4f",
 						a.Email, formatCompactTokensGo(a.TotalTokens), formatCompactTokensGo(a.InputTokens), formatCompactTokensGo(a.OutputTokens), formatCompactTokensGo(a.CacheReadTokens), a.Sessions, a.CostUsd)
 					uRows = append(uRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -2250,16 +2374,26 @@ func (s *AppState) layoutFlagsAndUsage(gtx layout.Context, th *material.Theme, p
 				}
 			}
 			if len(s.usageDayBtns) > 0 {
+				tlHdr := rg.TimelineLabel
+				if strings.TrimSpace(tlHdr) == "" {
+					tlHdr = "Adaptive Usage Timeline"
+				}
 				uRows = append(uRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(4)}.Layout(gtx, m3BodyBold(th, pal, "Daily Bars (Click any day for details):").Layout)
+					return layout.Inset{Top: unit.Dp(10), Bottom: unit.Dp(4)}.Layout(gtx, m3BodyBold(th, pal, tlHdr+" (Click any slot for Model × Account details):").Layout)
 				}))
 				var barWidgets []layout.Widget
 				for i := range s.usageDayBtns {
 					idx := i
 					b := s.usageDayBtns[idx]
-					lbl := b.bar.Day
-					if len(lbl) > 5 {
-						lbl = lbl[5:]
+					if b.bar.TotalTokens <= 0 && b.bar.Turns <= 0 {
+						continue
+					}
+					lbl := b.bar.Label
+					if lbl == "" {
+						lbl = b.bar.Day
+						if len(lbl) > 5 {
+							lbl = lbl[5:]
+						}
 					}
 					btnTxt := fmt.Sprintf("%s (%s)", lbl, formatCompactTokensGo(b.bar.TotalTokens))
 					barWidgets = append(barWidgets, appleButton(th, pal, &b.btn, btnTxt, s.selectedUsageDay == idx).Layout)
@@ -2272,11 +2406,18 @@ func (s *AppState) layoutFlagsAndUsage(gtx layout.Context, th *material.Theme, p
 					var detLines []string
 					detLines = append(detLines, fmt.Sprintf("%s: %s total (In %s · Out %s · Cache %s) · %d turns · $%.4f",
 						sb.Day, formatCompactTokensGo(sb.TotalTokens), formatCompactTokensGo(sb.Inp), formatCompactTokensGo(sb.Out), formatCompactTokensGo(sb.Cache), sb.Turns, sb.CostUsd))
-					for em, da := range sb.Accounts {
-						detLines = append(detLines, fmt.Sprintf("  Account %s: %s tok (%dt · $%.4f)", em, formatCompactTokensGo(da.TotalTokens), da.Turns, da.CostUsd))
-					}
-					for mn, mt := range sb.ModelsTokens {
-						detLines = append(detLines, fmt.Sprintf("  Model %s: %s tok", mn, formatCompactTokensGo(mt)))
+					if len(sb.ModelAccountMatrix) > 0 {
+						for _, p := range sb.ModelAccountMatrix {
+							detLines = append(detLines, fmt.Sprintf("  • %s · %s: %s tok (In %s · Out %s · Cache %s · %dt · $%.4f)",
+								p.Model, p.Account, formatCompactTokensGo(p.TotalTokens), formatCompactTokensGo(p.Inp), formatCompactTokensGo(p.Out), formatCompactTokensGo(p.Cache), p.Turns, p.CostUsd))
+						}
+					} else {
+						for em, da := range sb.Accounts {
+							detLines = append(detLines, fmt.Sprintf("  Account %s: %s tok (%dt · $%.4f)", em, formatCompactTokensGo(da.TotalTokens), da.Turns, da.CostUsd))
+						}
+						for mn, mt := range sb.ModelsTokens {
+							detLines = append(detLines, fmt.Sprintf("  Model %s: %s tok", mn, formatCompactTokensGo(mt)))
+						}
 					}
 					uRows = append(uRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 						l := withSel(m3Sub(th, pal, strings.Join(detLines, "\n")), pal, s.sel("u:daydetail"))
