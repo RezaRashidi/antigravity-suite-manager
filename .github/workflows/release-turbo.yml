@@ -2,15 +2,59 @@ name: Release Antigravity Turbo
 
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release for v$(cat VERSION)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-turbo-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve version and release flag
+        id: meta
+        run: |
+          VER="$(tr -d ' \n\r' < VERSION)"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+            SHOULD_REL="true"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="v${VER}"
+            SHOULD_REL="${{ inputs.publish_release }}"
+          else
+            TAG="v${VER}"
+            if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+              SHOULD_REL="false"
+            else
+              SHOULD_REL="true"
+            fi
+          fi
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "should_release=$SHOULD_REL" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=$TAG should_release=$SHOULD_REL"
+
   build-amd64-and-windows:
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,12 +64,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Install Gio Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
       - name: Run Go unit tests
         run: go test -mod=mod ./...
       - name: Run Node test suite
         run: node --test tests/test_*.js
+      - name: Run Python compact engine test
+        run: python3 -m unittest tests/test_patch_target_scoping.py -v
       - name: Build Antigravity Turbo binaries (Linux amd64 + Windows amd64/arm64)
         run: |
           mkdir -p release-assets
@@ -38,6 +87,7 @@ jobs:
           path: release-assets/*
 
   build-linux-arm64:
+    needs: prepare
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
@@ -56,8 +106,8 @@ jobs:
           path: release-assets/*
 
   publish-release:
-    needs: [build-amd64-and-windows, build-linux-arm64]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, build-amd64-and-windows, build-linux-arm64]
+    if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -69,5 +119,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.prepare.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
+          name: Antigravity Turbo ${{ needs.prepare.outputs.tag_name }}
           files: release-assets/*
           generate_release_notes: true
