@@ -7,7 +7,7 @@ const os = require('os');
 const { patchIpcAndPreload, unpatchIpcAndPreload } = require('../bin/lib/patch/patch_multi_account_ipc.js');
 const { handleApiRequest } = require('../bin/lib/patch/router/api.js');
 
-function runTests() {
+async function runTests() {
     console.log('Running Multi-Account IPC & Login Tests...');
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_ipc_patch_test_'));
@@ -33,7 +33,7 @@ electron_1.contextBridge.exposeInMainWorld('existingBridge', {});
         let patchedIpc = fs.readFileSync(path.join(tmpDir, 'ipcHandlers.js'), 'utf8');
         assert.ok(patchedIpc.includes("electron_1.ipcMain.handle('multi-account:start-login'"), "Should inject multi-account:start-login");
         assert.ok(patchedIpc.includes("electron_1.ipcMain.handle('multi-account:get-state'"), "Should inject multi-account:get-state");
-        assert.ok(patchedIpc.includes("DISPLAY: process.env.DISPLAY || ':0'"), "Should guarantee DISPLAY env in spawn");
+        assert.ok(patchedIpc.includes("startRemoteOAuthSession"), "Should delegate login to startRemoteOAuthSession cleanly");
         assert.ok(patchedIpc.includes("/* AGY_MULTI_ACCOUNT_IPC_START */"), "Should wrap with start marker");
         assert.ok(patchedIpc.includes("/* AGY_MULTI_ACCOUNT_IPC_END */"), "Should wrap with end marker");
 
@@ -69,13 +69,13 @@ function registerIpcHandlers(storageManager) {
         assert.ok(patchedIpc.includes("electron_1.ipcMain.handle('multi-account:start-login'"), "Should inject into legacy signature");
         console.log('✓ Legacy signature IPC patch passed');
 
-        // Test 3: HTTP API /api/multi-account/login endpoint (mock spawn so tests never open browser)
-        const cp = require('child_process');
-        const origSpawn = cp.spawn;
-        let spawnArgs = null;
-        cp.spawn = (cmd, args, opts) => {
-            spawnArgs = { cmd, args, opts };
-            return { unref: () => {} };
+        // Test 3: HTTP API /api/multi-account/login endpoint (mock oauth so tests never open browser)
+        const oauthMod = require('../bin/lib/patch/router/oauth.js');
+        const origStartOAuth = oauthMod.startRemoteOAuthSession;
+        let oauthCalledWith = null;
+        oauthMod.startRemoteOAuthSession = async (opts) => {
+            oauthCalledWith = opts;
+            return { ok: true, sessionId: 'test-session', authUrl: 'https://accounts.google.com/o/oauth2/auth' };
         };
         let statusCode = 0;
         let responseBody = '';
@@ -83,6 +83,8 @@ function registerIpcHandlers(storageManager) {
             const mockReq = {
                 url: '/api/multi-account/login',
                 method: 'POST',
+                headers: {},
+                socket: { remoteAddress: '127.0.0.1' },
                 setHeader: () => {}
             };
             const mockRes = {
@@ -93,13 +95,13 @@ function registerIpcHandlers(storageManager) {
 
             const handled = handleApiRequest(mockReq, mockRes, '');
             assert.strictEqual(handled, true, "handleApiRequest should handle /api/multi-account/login");
+            await new Promise((r) => setTimeout(r, 15));
+            assert.ok(oauthCalledWith && oauthCalledWith.openBrowser === true, "Should invoke startRemoteOAuthSession");
             assert.strictEqual(statusCode, 200, "Should return HTTP 200");
             const parsed = JSON.parse(responseBody);
             assert.strictEqual(parsed.ok, true, "Response payload should have { ok: true }");
-            assert.ok(spawnArgs && Array.isArray(spawnArgs.args), "Should invoke child_process.spawn");
-            assert.deepStrictEqual(spawnArgs.args, ['-m', 'antigravity_suite.multi_account.cli', 'login']);
         } finally {
-            cp.spawn = origSpawn;
+            oauthMod.startRemoteOAuthSession = origStartOAuth;
         }
         console.log('✓ HTTP API /api/multi-account/login test passed (mocked, no browser launched)');
 

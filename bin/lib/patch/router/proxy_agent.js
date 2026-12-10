@@ -8,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const AGENT_CACHE_MAX = 8;
+const AGENT_CACHE_MAX = 32;
 const _agentCache = new Map();
 let _autoDiscoveredProxyUrl = null;
 let _configCache = { file: null, mtimeMs: -1, size: -1, data: null };
@@ -163,6 +163,7 @@ function resetProxyAgent() {
         try { ag.destroy(); } catch (_) {}
     }
     _agentCache.clear();
+    try { require('./go_egress.js').resetGoEgressConnections(); } catch (_) {}
 }
 
 function getEnvProxyUrl() {
@@ -353,7 +354,8 @@ function createAgentForProxyUrl(proxyStr, opts = {}) {
     if (!normalized) return undefined;
     const targetProtocol = opts && opts.protocol === 'http:' ? 'http:' : 'https:';
     const noCache = Boolean(opts && opts.noCache);
-    const cacheKey = `${normalized}|${targetProtocol}`;
+    const acctKey = opts && opts.accountKey ? String(opts.accountKey).toLowerCase().trim() : '';
+    const cacheKey = `${normalized}|${targetProtocol}|${acctKey}`;
     if (!noCache && _agentCache.has(cacheKey)) return _agentCache.get(cacheKey);
 
     try {
@@ -470,6 +472,31 @@ function getProxyAgent() {
     return createAgentForProxyUrl(proxyStr);
 }
 
+function getProxyAgentForAccount(accountKey = 'default') {
+    const acct = String(accountKey || 'default').toLowerCase().trim() || 'default';
+    const proxyStr = getProxyUrl();
+    if (proxyStr) {
+        return createAgentForProxyUrl(proxyStr, { accountKey: acct });
+    }
+    const directKey = `direct|https:|${acct}`;
+    if (_agentCache.has(directKey)) return _agentCache.get(directKey);
+    const ag = new https.Agent({
+        keepAlive: true,
+        keepAliveMsecs: 15000,
+        maxSockets: 16,
+        maxFreeSockets: 4,
+        timeout: 60000,
+    });
+    if (_agentCache.size >= AGENT_CACHE_MAX) {
+        const firstKey = _agentCache.keys().next().value;
+        const old = _agentCache.get(firstKey);
+        _agentCache.delete(firstKey);
+        try { old?.destroy(); } catch (_) {}
+    }
+    _agentCache.set(directKey, ag);
+    return ag;
+}
+
 module.exports = {
     getProxyConfigPath,
     normalizeProxyUrl,
@@ -482,6 +509,7 @@ module.exports = {
     getAutoDiscoveredProxyUrl,
     getProxyUrl,
     getProxyAgent,
+    getProxyAgentForAccount,
     createAgentForProxyUrl,
     socks5ConnectSocket,
     resetProxyAgent,

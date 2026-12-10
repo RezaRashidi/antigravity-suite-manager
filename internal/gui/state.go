@@ -1,0 +1,1200 @@
+package gui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"gioui.org/app"
+	"gioui.org/widget"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/features"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
+)
+
+// ErrorRecord mirrors entries written to ~/.config/antigravity/logs/errors.jsonl.
+type ErrorRecord struct {
+	ErrorID          string `json:"errorId"`
+	TS               string `json:"ts"`
+	LocalTime        string `json:"localTime"`
+	Category         string `json:"category"`
+	Model            string `json:"model"`
+	CascadeID        string `json:"cascadeId"`
+	Account          string `json:"account"`
+	RequestedAccount string `json:"requestedAccount"`
+	ActualAccount    string `json:"actualAccount"`
+	StatusCode       int    `json:"statusCode"`
+	Reason           string `json:"reason"`
+	Proxy            string `json:"proxy"`
+	Error            string `json:"error"`
+}
+
+// InstanceItem describes a detected primary App/IDE or custom clone profile.
+type InstanceItem struct {
+	ID           string
+	Name         string
+	Kind         string // "app" | "ide"
+	EngineDir    string
+	Executable   string
+	ProfileDir   string
+	Version      string
+	Installed    bool
+	HistoryMode  string
+	SkillsMode   string
+	AccountsMode string
+	KeyringMode  string
+	IsPrimary    bool
+}
+
+// RtlConfig mirrors ~/.config/antigravity/rtl_config.json.
+type RtlConfig struct {
+	IsRTL    bool   `json:"isRTL"`
+	ForceRTL bool   `json:"forceRTL"`
+	FaFont   string `json:"faFont"`
+	EnFont   string `json:"enFont"`
+	CodeFont string `json:"codeFont"`
+	LH       string `json:"lh"`
+	FS       string `json:"fs"`
+	FW       string `json:"fw"`
+}
+
+// ProxyConfig mirrors ~/.config/antigravity/proxy_config.json.
+type ProxyConfig struct {
+	Mode string `json:"mode"`
+	URL  string `json:"url"`
+}
+
+type patchClickSet struct {
+	target  string
+	patchID string
+	toggle  widget.Bool
+}
+
+type expFlagSet struct {
+	id     string
+	label  string
+	toggle widget.Bool
+}
+
+type releaseBtn struct {
+	rel installer.Release
+	btn widget.Clickable
+}
+
+type accountRowBtns struct {
+	email      string
+	verifyURL  string
+	setActive  widget.Clickable
+	setApp     widget.Clickable
+	setIde     widget.Clickable
+	refreshOne widget.Clickable
+	setPrim    widget.Clickable
+	moveUp     widget.Clickable
+	moveDown   widget.Clickable
+	copyVerify widget.Clickable
+	remove     widget.Clickable
+}
+
+type backupRowBtn struct {
+	entry   backups.BackupEntry
+	restore widget.Clickable
+}
+
+type instanceRowBtn struct {
+	inst       InstanceItem
+	selectBtn  widget.Clickable
+	launchBtn  widget.Clickable
+	patchBtn   widget.Clickable
+	installBtn widget.Clickable
+}
+
+type candBtn struct {
+	cand netprobe.Candidate
+	btn  widget.Clickable
+}
+
+// AppState manages the 8-section Material Design 3 GUI state & background jobs matching In-App Turbo.
+type AppState struct {
+	mu      sync.Mutex
+	win     *app.Window
+	appOv   string
+	ideOv   string
+	dark    bool
+	section int // 0..7
+
+	// Snapshot state
+	appInfo        paths.InstallInfo
+	ideInfo        paths.InstallInfo
+	appPatches     []patcher.TargetPatchStatus
+	idePatches     []patcher.TargetPatchStatus
+	instances      []InstanceItem
+	selectedInst   int
+	featureMap     map[string]features.FeatureSpec
+	netReport      netprobe.Report
+	proxyCfg       ProxyConfig
+	failoverPolicy string
+	rtlCfg         RtlConfig
+	selfCheck      updater.SelfCheckResult
+	appReleases    []installer.Release
+	ideReleases    []installer.Release
+	accSnapshot    accounts.Snapshot
+	backupsList    []backups.BackupEntry
+	backupManifest []backups.CategorySpec
+	errors         []ErrorRecord
+	logTail        string
+	cliOutput      string
+	modelsOnline       map[int]bool
+	expFlags           map[string]bool
+	jobRunning         bool
+	remoteCheckRunning bool
+	activeJobLabel     string
+	jobBanner          string
+	jobErr             string
+	toastKind          string
+	toastExpires       time.Time
+	lastRefresh        time.Time
+	lastErrPoll        time.Time
+	activeTarget       string // "app" or "ide"
+
+	// Confirm-twice map for destructive actions
+	confirmKeys map[string]time.Time
+	selectables map[string]*widget.Selectable
+
+	// Sidebar & header widgets
+	navBtns       [8]widget.Clickable
+	themeBtn      widget.Clickable
+	refreshBtn    widget.Clickable
+	toastCloseBtn widget.Clickable
+
+	// Control Center & Per-Instance widgets
+	checkAllUpdBtn   widget.Clickable
+	updAllPatchesBtn widget.Clickable
+	instBtns         []*instanceRowBtn
+	instLaunchBtn    widget.Clickable
+	instToggleHist   widget.Clickable
+	instToggleSkills widget.Clickable
+	instToggleAccts  widget.Clickable
+	instToggleKey    widget.Clickable
+	instRelocateBtn  widget.Clickable
+	instShortcutBtn  widget.Clickable
+	instDeleteBtn    widget.Clickable
+	instUpdateBtn    widget.Clickable
+	instCreateBtn    widget.Clickable
+	instHistSelBtn   widget.Clickable
+	instTypeSelBtn   widget.Clickable
+	instNewHist      string
+	instNewType      string
+	applyDirBtn      widget.Clickable
+	detectRelocBtn   widget.Clickable
+	shortcutBtn      widget.Clickable
+
+	// Accounts & Quotas widgets
+	accRows          []*accountRowBtns
+	accSharedBtn     widget.Clickable
+	smartSwitchBtn   widget.Clickable
+	accAddOAuthBtn   widget.Clickable
+	accRefreshAllBtn widget.Clickable
+	policySmartBtn   widget.Clickable
+	policyManualBtn  widget.Clickable
+
+	// Patches, Updates, Checksums, Experiments & Models widgets
+	targetAppBtn     widget.Clickable
+	targetIdeBtn     widget.Clickable
+	patchAllBtn      widget.Clickable
+	unpatchAllBtn    widget.Clickable
+	syncChecksumsBtn widget.Clickable
+	patchToggles     map[string]*patchClickSet
+
+	// RTL & Reading widgets
+	rtlEnableBool widget.Bool
+	rtlForceBool  widget.Bool
+	rtlFsBtn      widget.Clickable
+	rtlLhBtn      widget.Clickable
+	rtlSaveBtn    widget.Clickable
+
+	// Flags & Usage widgets
+	expToggles []*expFlagSet
+	saveExpBtn widget.Clickable
+
+	// Updates & Repo widgets
+	selfUpdateBtn    widget.Clickable
+	checkReleasesBtn widget.Clickable
+	installLatestBtn widget.Clickable
+	forceReinstBtn   widget.Clickable
+	updateRepoBtn    widget.Clickable
+	installUrlBtn    widget.Clickable
+	appRelBtns       []*releaseBtn
+	ideRelBtns       []*releaseBtn
+
+	// Backups, Data, Export/Import & Icons widgets
+	selectedBackupIdx int
+	backupCatBtns     [5]widget.Clickable // all, history, suite, app, ide selector cards
+	backupCreateBtn   widget.Clickable
+	backupRefreshBtn  widget.Clickable
+	backupRows        []*backupRowBtn
+	exportBtns        [3]widget.Clickable // history, suite, all
+	importArchiveBtn  widget.Clickable
+	cleanCacheBtn     widget.Clickable
+	cleanDataBtns     [4]widget.Clickable // app, ide, history, all
+	uninstallBtns     [4]widget.Clickable // app-keep, app-purge, ide-keep, ide-purge
+	migrateChatsBtn   widget.Clickable
+	iconApplyBtn      widget.Clickable
+	iconAcc1CycleBtn  widget.Clickable
+	iconAcc2CycleBtn  widget.Clickable
+	iconIdeCycleBtn   widget.Clickable
+	iconAcc1Theme     string
+	iconAcc2Theme     string
+	iconIdeTheme      string
+
+	// Network, Benchmarks & Services widgets
+	proxyModeBtns [5]widget.Clickable // auto, tun, http, socks5, direct
+	proxySaveBtn  widget.Clickable
+	netScanBtn    widget.Clickable
+	benchGoBtn    widget.Clickable
+	benchFullBtn  widget.Clickable
+	usageBtn      widget.Clickable
+	restartSvcBtn widget.Clickable
+	candBtns      []*candBtn
+
+	// Errors & Traffic widgets
+	errSearchBtn  widget.Clickable
+	errClearBtn   widget.Clickable
+	errRefreshBtn widget.Clickable
+	errAutoBool   widget.Bool
+	errCopyBtns   []widget.Clickable
+
+	// Text inputs
+	customURLIn   widget.Editor
+	proxyURLIn    widget.Editor
+	errSearchIn   widget.Editor
+	instNameIn    widget.Editor
+	appDirIn      widget.Editor
+	ideDirIn      widget.Editor
+	importPathIn  widget.Editor
+	backupLabelIn widget.Editor
+	rtlFaIn       widget.Editor
+	rtlEnIn       widget.Editor
+	rtlCodeIn     widget.Editor
+
+	list widget.List
+}
+
+var expDefaultsCatalog = []struct {
+	id    string
+	label string
+}{
+	{"enable-input-draft-persistence", "Input Draft Persistence"},
+	{"configure-artifact-width", "Configurable Artifact Width"},
+	{"enable-conversation-forking", "Conversation Forking"},
+	{"enable-context-usage-indicator", "Context Usage Indicator"},
+	{"enable-auto-recover-stall", "Auto-Recover Thinking Stall"},
+	{"enable-clean-copy-and-save", "Clean Copy & Save Responses"},
+	{"enable-fulltext-search", "Fulltext Search"},
+	{"enable-speed-telemetry", "Speed Telemetry"},
+	{"enable-open-in-ide-button", "Open in IDE Button"},
+}
+
+func NewAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
+	st := &AppState{
+		win:           w,
+		appOv:         appDirOv,
+		ideOv:         ideDirOv,
+		dark:          DetectSystemDarkTheme(),
+		activeTarget:  "app",
+		instNewHist:   "shared",
+		instNewType:   "app",
+		iconAcc1Theme: "black",
+		iconAcc2Theme: "black",
+		iconIdeTheme:  "white",
+		featureMap:     features.ByID(),
+		backupManifest: backups.CategoryManifest(),
+		confirmKeys:    map[string]time.Time{},
+		patchToggles:   map[string]*patchClickSet{},
+		modelsOnline:   map[int]bool{},
+		expFlags:       map[string]bool{},
+	}
+	st.list.Axis = 1
+	for _, ed := range []*widget.Editor{
+		&st.customURLIn, &st.proxyURLIn, &st.errSearchIn, &st.instNameIn,
+		&st.appDirIn, &st.ideDirIn, &st.importPathIn, &st.backupLabelIn,
+		&st.rtlFaIn, &st.rtlEnIn, &st.rtlCodeIn,
+	} {
+		ed.SingleLine = true
+	}
+	for _, item := range expDefaultsCatalog {
+		st.expToggles = append(st.expToggles, &expFlagSet{id: item.id, label: item.label})
+	}
+	st.RefreshSync()
+	return st
+}
+
+func (s *AppState) isFeatureVisible(id string) bool {
+	f, ok := s.featureMap[id]
+	if !ok {
+		return true
+	}
+	return f.SupportedOnCurrentOS
+}
+
+func (s *AppState) invalidate() {
+	if s.win != nil {
+		s.win.Invalidate()
+	}
+}
+
+func summarizeToastText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, ln := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(ln)
+		if t != "" {
+			if len(t) > 115 {
+				return t[:112] + "..."
+			}
+			return t
+		}
+	}
+	return s
+}
+
+func (s *AppState) setBanner(msg, errMsg string, running bool) {
+	kind := "info"
+	if errMsg != "" {
+		kind = "error"
+	} else if !running && msg != "" {
+		kind = "success"
+	}
+	s.setToast(kind, msg, errMsg, running)
+}
+
+func (s *AppState) setToast(kind, msg, errMsg string, running bool) {
+	s.mu.Lock()
+	s.toastKind = kind
+	s.jobBanner = summarizeToastText(msg)
+	s.jobErr = summarizeToastText(errMsg)
+	s.jobRunning = running
+	if !running {
+		if errMsg != "" {
+			s.toastKind = "error"
+			s.toastExpires = time.Now().Add(9 * time.Second)
+		} else if s.jobBanner != "" {
+			if kind == "warning" {
+				s.toastExpires = time.Now().Add(5 * time.Second)
+			} else {
+				s.toastExpires = time.Now().Add(4500 * time.Millisecond)
+			}
+		} else {
+			s.toastExpires = time.Time{}
+		}
+	} else {
+		s.toastKind = "info"
+		s.toastExpires = time.Time{}
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *AppState) dismissBanner() {
+	s.mu.Lock()
+	s.jobBanner = ""
+	s.jobErr = ""
+	s.toastKind = ""
+	s.toastExpires = time.Time{}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *AppState) sel(key string) *widget.Selectable {
+	if s.selectables == nil {
+		s.selectables = map[string]*widget.Selectable{}
+	}
+	st := s.selectables[key]
+	if st == nil {
+		st = &widget.Selectable{}
+		s.selectables[key] = st
+	}
+	return st
+}
+
+func (s *AppState) isConfirmArmed(key string) bool {
+	exp, ok := s.confirmKeys[key]
+	if !ok {
+		return false
+	}
+	if time.Now().After(exp) {
+		delete(s.confirmKeys, key)
+		return false
+	}
+	return true
+}
+
+func (s *AppState) armOrConsumeConfirm(key, prompt string) bool {
+	if s.isConfirmArmed(key) {
+		delete(s.confirmKeys, key)
+		return true
+	}
+	s.confirmKeys[key] = time.Now().Add(4500 * time.Millisecond)
+	s.setToast("warning", prompt, "", false)
+	return false
+}
+
+func (s *AppState) runAsync(label string, fn func() (string, error)) {
+	s.mu.Lock()
+	if s.jobRunning {
+		busy := s.activeJobLabel
+		s.mu.Unlock()
+		if busy == "" {
+			busy = "Another operation"
+		}
+		s.setToast("warning", busy+" is still running — please wait a moment", "", false)
+		return
+	}
+	s.jobRunning = true
+	s.activeJobLabel = label
+	s.toastKind = "info"
+	s.jobBanner = label + "..."
+	s.jobErr = ""
+	s.toastExpires = time.Time{}
+	s.mu.Unlock()
+	s.invalidate()
+
+	go func() {
+		out, err := fn()
+		s.RefreshSync()
+		s.mu.Lock()
+		s.jobRunning = false
+		s.activeJobLabel = ""
+		if err != nil {
+			s.toastKind = "error"
+			s.jobErr = summarizeToastText(err.Error())
+			s.jobBanner = ""
+			s.toastExpires = time.Now().Add(9 * time.Second)
+		} else {
+			s.toastKind = "success"
+			s.jobBanner = summarizeToastText(out)
+			s.jobErr = ""
+			if s.jobBanner != "" {
+				s.toastExpires = time.Now().Add(4500 * time.Millisecond)
+			}
+		}
+		if out != "" {
+			s.cliOutput = out
+		}
+		s.mu.Unlock()
+		s.invalidate()
+	}()
+}
+
+// RefreshSync refreshes local filesystem state + fast loopback checks.
+func (s *AppState) RefreshSync() {
+	appInfo := paths.DetectApp(s.appOv)
+	ideInfo := paths.DetectIDE(s.ideOv)
+	appPatches := patcher.InspectTarget("app", appInfo.Dir)
+	idePatches := patcher.InspectTarget("ide", ideInfo.Dir)
+	insts := detectAllInstances(appInfo, ideInfo)
+	netRep := netprobe.Discover()
+	pCfg := readProxyConfigFile()
+	fPol := readFailoverPolicyFile()
+	rtl := readRtlConfigFile()
+	accSnap := accounts.LoadSnapshot()
+	bkList, _ := backups.List()
+	errs := readErrorRecords(s.errSearchIn.Text(), 40)
+	tail := readTurboLogsTail(s.errSearchIn.Text())
+	expMap := readExperimentsFlagsFile()
+	m50998 := isLocalPortOpen(50998)
+	m50999 := isLocalPortOpen(50999)
+
+	s.mu.Lock()
+	s.appInfo = appInfo
+	s.ideInfo = ideInfo
+	s.appPatches = appPatches
+	s.idePatches = idePatches
+	s.instances = insts
+	if s.selectedInst >= len(insts) {
+		s.selectedInst = 0
+	}
+	s.netReport = netRep
+	s.proxyCfg = pCfg
+	s.failoverPolicy = fPol
+	s.rtlCfg = rtl
+	s.rtlEnableBool.Value = rtl.IsRTL
+	s.rtlForceBool.Value = rtl.ForceRTL
+	s.accSnapshot = accSnap
+	s.backupsList = bkList
+	s.errors = errs
+	s.logTail = tail
+	s.expFlags = expMap
+	s.modelsOnline[50998] = m50998
+	s.modelsOnline[50999] = m50999
+	s.lastRefresh = time.Now()
+	s.lastErrPoll = time.Now()
+
+	if s.appDirIn.Text() == "" {
+		s.appDirIn.SetText(appInfo.Dir)
+	}
+	if s.ideDirIn.Text() == "" {
+		s.ideDirIn.SetText(ideInfo.Dir)
+	}
+	if s.proxyURLIn.Text() == "" && pCfg.URL != "" {
+		s.proxyURLIn.SetText(pCfg.URL)
+	}
+	if s.rtlFaIn.Text() == "" && rtl.FaFont != "" {
+		s.rtlFaIn.SetText(rtl.FaFont)
+	}
+	if s.rtlEnIn.Text() == "" && rtl.EnFont != "" {
+		s.rtlEnIn.SetText(rtl.EnFont)
+	}
+	if s.rtlCodeIn.Text() == "" && rtl.CodeFont != "" {
+		s.rtlCodeIn.SetText(rtl.CodeFont)
+	}
+
+	syncPatch := func(tgt string, list []patcher.TargetPatchStatus) {
+		for _, p := range list {
+			k := tgt + ":" + p.ID
+			cs, ok := s.patchToggles[k]
+			if !ok {
+				cs = &patchClickSet{target: tgt, patchID: p.ID}
+				s.patchToggles[k] = cs
+			}
+			cs.toggle.Value = p.Installed
+		}
+	}
+	syncPatch("app", appPatches)
+	syncPatch("ide", idePatches)
+
+	for _, ef := range s.expToggles {
+		if v, ok := expMap[ef.id]; ok {
+			ef.toggle.Value = v
+		} else {
+			ef.toggle.Value = true
+		}
+	}
+
+	s.instBtns = make([]*instanceRowBtn, 0, len(insts))
+	for _, in := range insts {
+		s.instBtns = append(s.instBtns, &instanceRowBtn{inst: in})
+	}
+
+	s.accRows = make([]*accountRowBtns, 0, len(accSnap.Accounts))
+	for _, a := range accSnap.Accounts {
+		s.accRows = append(s.accRows, &accountRowBtns{email: a.Email, verifyURL: a.VerifyURL})
+	}
+
+	s.backupRows = make([]*backupRowBtn, 0, len(bkList))
+	for _, bk := range bkList {
+		s.backupRows = append(s.backupRows, &backupRowBtn{entry: bk})
+	}
+
+	s.candBtns = make([]*candBtn, 0, len(netRep.Candidates))
+	for _, c := range netRep.Candidates {
+		s.candBtns = append(s.candBtns, &candBtn{cand: c})
+	}
+	s.errCopyBtns = make([]widget.Clickable, len(errs))
+	s.mu.Unlock()
+}
+
+func (s *AppState) FetchRemoteChecksAsync() {
+	s.mu.Lock()
+	if s.remoteCheckRunning {
+		s.mu.Unlock()
+		return
+	}
+	s.remoteCheckRunning = true
+	s.mu.Unlock()
+	s.setToast("info", "Checking updates & releases in background...", "", false)
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		sc := updater.CheckSelf(ctx)
+		appRels, _ := installer.FetchReleases(ctx, "app")
+		ideRels, _ := installer.FetchReleases(ctx, "ide")
+
+		s.mu.Lock()
+		s.remoteCheckRunning = false
+		s.selfCheck = sc
+		s.appReleases = appRels
+		s.ideReleases = ideRels
+		s.appRelBtns = make([]*releaseBtn, 0, len(appRels))
+		for _, r := range appRels {
+			s.appRelBtns = append(s.appRelBtns, &releaseBtn{rel: r})
+		}
+		s.ideRelBtns = make([]*releaseBtn, 0, len(ideRels))
+		for _, r := range ideRels {
+			s.ideRelBtns = append(s.ideRelBtns, &releaseBtn{rel: r})
+		}
+		s.mu.Unlock()
+		s.setToast("success", fmt.Sprintf("Checked Turbo v%s • App releases: %d • IDE releases: %d", sc.LatestVersion, len(appRels), len(ideRels)), "", false)
+	}()
+}
+
+// UpdateTargetPatches updates and re-patches App, IDE, or both in-place without redownloading installers.
+func (s *AppState) UpdateTargetPatches(scope string) {
+	label := "Updating & re-patching " + strings.ToUpper(scope) + " patches"
+	if scope == "all" {
+		label = "Updating & re-patching App + IDE patches"
+	}
+	s.runAsync(label, func() (string, error) {
+		var msgs []string
+		if (scope == "all" || scope == "app") && s.appInfo.Dir != "" {
+			applied, err := patcher.PatchApp(s.appInfo.Dir, nil, true)
+			if err != nil {
+				return "", fmt.Errorf("App patch failed: %w", err)
+			}
+			msgs = append(msgs, fmt.Sprintf("App (%d patches)", len(applied)))
+		}
+		if (scope == "all" || scope == "ide") && s.ideInfo.Dir != "" {
+			applied, err := patcher.PatchIDE(s.ideInfo.Dir, nil, true)
+			if err != nil {
+				return "", fmt.Errorf("IDE patch failed: %w", err)
+			}
+			u, tot, _ := checksums.Sync(s.ideInfo.Dir, false)
+			msgs = append(msgs, fmt.Sprintf("IDE (%d patches, %s)", len(applied), checksums.FormatSyncSummary(u, tot)))
+		}
+		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: s.appOv, IDEDir: s.ideOv})
+		if len(msgs) == 0 {
+			return "No installed App/IDE target found to patch", nil
+		}
+		return "Updated & re-patched: " + strings.Join(msgs, " | "), nil
+	})
+}
+
+func isLocalPortOpen(port int) bool {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 180*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	_ = c.Close()
+	return true
+}
+
+func detectAllInstances(appInfo, ideInfo paths.InstallInfo) []InstanceItem {
+	home := paths.HomeDir()
+	out := []InstanceItem{
+		{
+			ID:           "app1",
+			Name:         "Antigravity App (Primary)",
+			Kind:         "app",
+			EngineDir:    appInfo.Dir,
+			Executable:   appInfo.Executable,
+			ProfileDir:   home,
+			Version:      appInfo.Version,
+			Installed:    appInfo.Installed,
+			HistoryMode:  "Primary Master",
+			SkillsMode:   "Shared",
+			AccountsMode: "Shared (:41999)",
+			KeyringMode:  detectKeyringState(filepath.Join(home, ".gemini", "cache", "antigravity-keyring-unavailable")),
+			IsPrimary:    true,
+		},
+		{
+			ID:           "ide1",
+			Name:         "Antigravity IDE (Primary)",
+			Kind:         "ide",
+			EngineDir:    ideInfo.Dir,
+			Executable:   ideInfo.Executable,
+			ProfileDir:   home,
+			Version:      ideInfo.Version,
+			Installed:    ideInfo.Installed,
+			HistoryMode:  detectSharedLink(filepath.Join(home, ".gemini", "antigravity")),
+			SkillsMode:   "Shared",
+			AccountsMode: "Shared (:41999)",
+			KeyringMode:  detectKeyringState(filepath.Join(home, ".gemide", "cache", "antigravity-keyring-unavailable")),
+			IsPrimary:    true,
+		},
+	}
+
+	if runtime.GOOS != "windows" {
+		p2 := filepath.Join(home, ".antigravity-profile2")
+		if _, err := os.Stat(p2); err == nil {
+			out = append(out, InstanceItem{
+				ID:           "app2",
+				Name:         "Antigravity App (Profile 2)",
+				Kind:         "app",
+				EngineDir:    appInfo.Dir,
+				Executable:   appInfo.Executable,
+				ProfileDir:   p2,
+				Version:      appInfo.Version,
+				Installed:    appInfo.Installed,
+				HistoryMode:  detectSharedLink(filepath.Join(p2, ".gemini", "antigravity")),
+				SkillsMode:   detectSharedLink(filepath.Join(p2, ".gemini", "antigravity", "skills")),
+				AccountsMode: "Shared / Custom",
+				KeyringMode:  detectKeyringState(filepath.Join(p2, ".gemini", "cache", "antigravity-keyring-unavailable")),
+			})
+		}
+		if ents, err := os.ReadDir(home); err == nil {
+			for _, e := range ents {
+				if e.IsDir() && strings.HasPrefix(e.Name(), ".antigravity-clone-") {
+					cid := strings.TrimPrefix(e.Name(), ".antigravity-clone-")
+					cp := filepath.Join(home, e.Name())
+					kind := "app"
+					eng := appInfo
+					if strings.Contains(strings.ToLower(cid), "ide") {
+						kind = "ide"
+						eng = ideInfo
+					}
+					out = append(out, InstanceItem{
+						ID:           cid,
+						Name:         "Clone: " + cid,
+						Kind:         kind,
+						EngineDir:    eng.Dir,
+						Executable:   eng.Executable,
+						ProfileDir:   cp,
+						Version:      eng.Version,
+						Installed:    eng.Installed,
+						HistoryMode:  detectSharedLink(filepath.Join(cp, ".gemini", "antigravity")),
+						SkillsMode:   detectSharedLink(filepath.Join(cp, ".gemini", "antigravity", "skills")),
+						AccountsMode: "Clone",
+						KeyringMode:  detectKeyringState(filepath.Join(cp, ".gemini", "cache", "antigravity-keyring-unavailable")),
+					})
+				}
+			}
+		}
+	}
+	return out
+}
+
+func detectSharedLink(target string) string {
+	fi, err := os.Lstat(target)
+	if err != nil {
+		return "Default"
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return "Shared Sync"
+	}
+	return "Isolated"
+}
+
+func detectKeyringState(marker string) string {
+	if _, err := os.Stat(marker); err == nil {
+		return "File Storage"
+	}
+	return "GNOME Keyring"
+}
+
+func readExperimentsFlagsFile() map[string]bool {
+	out := map[string]bool{}
+	p := filepath.Join(paths.ConfigDir(), "experiments.json")
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		return out
+	}
+	var doc struct {
+		Flags map[string]bool `json:"flags"`
+	}
+	if json.Unmarshal(raw, &doc) == nil && doc.Flags != nil {
+		return doc.Flags
+	}
+	return out
+}
+
+func writeExperimentsFlagsFile(flags map[string]bool) error {
+	p := filepath.Join(paths.ConfigDir(), "experiments.json")
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	doc := map[string]any{}
+	if raw, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(raw, &doc)
+	}
+	doc["flags"] = flags
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, append(raw, '\n'), 0o600)
+}
+
+func runGoNetworkBenchmark(proxyURL string) (string, error) {
+	targets := []string{
+		"https://daily-cloudcode-pa.googleapis.com",
+		"https://aicode.googleapis.com",
+		"https://oauth2.googleapis.com",
+		"https://api.github.com",
+	}
+	probe := func(label string, tr *http.Transport) []string {
+		cl := &http.Client{Timeout: 6 * time.Second}
+		if tr != nil {
+			cl.Transport = tr
+		}
+		var out []string
+		for _, u := range targets {
+			start := time.Now()
+			resp, err := cl.Head(u)
+			ms := time.Since(start).Milliseconds()
+			if err != nil {
+				out = append(out, fmt.Sprintf("  [%s] %s -> ERR (%v) in %dms", label, u, err, ms))
+				continue
+			}
+			_ = resp.Body.Close()
+			out = append(out, fmt.Sprintf("  [%s] %s -> HTTP %d in %dms", label, u, resp.StatusCode, ms))
+		}
+		return out
+	}
+
+	var lines []string
+	lines = append(lines, "=== Direct Connection Latency ===")
+	lines = append(lines, probe("Direct", &http.Transport{Proxy: nil})...)
+	if strings.TrimSpace(proxyURL) != "" {
+		if pu, err := url.Parse(strings.TrimSpace(proxyURL)); err == nil {
+			lines = append(lines, "")
+			lines = append(lines, "=== Configured Proxy ("+proxyURL+") ===")
+			lines = append(lines, probe("Proxy", &http.Transport{Proxy: http.ProxyURL(pu)})...)
+		}
+	}
+	rep := netprobe.Discover()
+	if rep.TunActive {
+		lines = append(lines, fmt.Sprintf("\nActive TUN interfaces: %v", rep.TunNames))
+	}
+	if len(rep.Candidates) > 0 {
+		lines = append(lines, "\n=== Local Proxy Candidates Port Ping ===")
+		for _, c := range rep.Candidates {
+			hostPort := fmt.Sprintf("127.0.0.1:%d", c.Port)
+			if c.Port <= 0 {
+				lines = append(lines, fmt.Sprintf("  %s (%s)", c.URL, c.Source))
+				continue
+			}
+			start := time.Now()
+			conn, err := net.DialTimeout("tcp", hostPort, 800*time.Millisecond)
+			ms := time.Since(start).Milliseconds()
+			if err != nil {
+				lines = append(lines, fmt.Sprintf("  %s -> unreachable (%v)", c.URL, err))
+			} else {
+				_ = conn.Close()
+				lines = append(lines, fmt.Sprintf("  %s (%s) -> TCP OK in %dms", c.URL, c.Source, ms))
+			}
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func readUsageSummaryLocal() string {
+	p := filepath.Join(paths.ConfigDir(), "usage_stats.json")
+	if raw, err := os.ReadFile(p); err == nil && len(raw) > 0 {
+		return string(raw)
+	}
+	resp, err := (&http.Client{Timeout: 3 * time.Second}).Get(accounts.RouterBaseURL() + "/api/usage/dashboard?range=7d&account=all")
+	if err == nil {
+		defer resp.Body.Close()
+		var buf strings.Builder
+		b := make([]byte, 4096)
+		n, _ := resp.Body.Read(b)
+		buf.Write(b[:n])
+		if buf.Len() > 0 {
+			return buf.String()
+		}
+	}
+	return "No local usage stats recorded yet (start Antigravity router to accumulate live token metrics)."
+}
+
+func readProxyConfigFile() ProxyConfig {
+	cfg := ProxyConfig{Mode: "auto"}
+	p := filepath.Join(paths.ConfigDir(), "proxy_config.json")
+	if raw, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	if cfg.Mode == "" {
+		cfg.Mode = "auto"
+	}
+	return cfg
+}
+
+func writeProxyConfigFile(mode, rawURL string) error {
+	p := filepath.Join(paths.ConfigDir(), "proxy_config.json")
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	cur := map[string]any{}
+	if raw, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(raw, &cur)
+	}
+	cur["mode"] = strings.ToLower(strings.TrimSpace(mode))
+	if rawURL != "" || mode == "direct" || mode == "auto" || mode == "tun" {
+		cur["url"] = strings.TrimSpace(rawURL)
+	}
+	out, err := json.MarshalIndent(cur, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(p, append(out, '\n'), 0o600); err != nil {
+		return err
+	}
+	syncRouterPost("/api/turbo/proxy", map[string]any{"mode": cur["mode"], "url": cur["url"]})
+	return nil
+}
+
+func syncRouterPost(pathSuffix string, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	cl := &http.Client{Timeout: 1800 * time.Millisecond}
+	resp, err := cl.Post(accounts.RouterBaseURL()+pathSuffix, "application/json", strings.NewReader(string(raw)))
+	if err == nil && resp != nil {
+		_ = resp.Body.Close()
+	}
+}
+
+func readFailoverPolicyFile() string {
+	p := filepath.Join(accounts.AccountsDir(), "router_policy.json")
+	if raw, err := os.ReadFile(p); err == nil {
+		var doc struct {
+			FailoverPolicy string `json:"failoverPolicy"`
+		}
+		if json.Unmarshal(raw, &doc) == nil && doc.FailoverPolicy == "manual" {
+			return "manual"
+		}
+	}
+	return "smart"
+}
+
+func writeFailoverPolicyFile(policy string) error {
+	val := "smart"
+	if strings.ToLower(strings.TrimSpace(policy)) == "manual" {
+		val = "manual"
+	}
+	p := filepath.Join(accounts.AccountsDir(), "router_policy.json")
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	out, err := json.MarshalIndent(map[string]any{
+		"failoverPolicy": val,
+		"updated_at":     time.Now().UTC().Format(time.RFC3339),
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(p, append(out, '\n'), 0o600); err != nil {
+		return err
+	}
+	syncRouterPost("/api/turbo/failover-policy", map[string]string{"policy": val})
+	return nil
+}
+
+func readRtlConfigFile() RtlConfig {
+	cfg := RtlConfig{IsRTL: true, LH: "1.6", FS: "16"}
+	p := filepath.Join(paths.ConfigDir(), "rtl_config.json")
+	if raw, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	if cfg.LH == "" {
+		cfg.LH = "1.6"
+	}
+	if cfg.FS == "" {
+		cfg.FS = "16"
+	}
+	return cfg
+}
+
+func writeRtlConfigFile(cfg RtlConfig) error {
+	p := filepath.Join(paths.ConfigDir(), "rtl_config.json")
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	cur := map[string]any{}
+	if raw, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(raw, &cur)
+	}
+	cur["isRTL"] = cfg.IsRTL
+	cur["forceRTL"] = cfg.ForceRTL
+	cur["faFont"] = strings.TrimSpace(cfg.FaFont)
+	cur["enFont"] = strings.TrimSpace(cfg.EnFont)
+	cur["codeFont"] = strings.TrimSpace(cfg.CodeFont)
+	cur["lh"] = cfg.LH
+	cur["fs"] = cfg.FS
+	cur["fw"] = cfg.FW
+	out, err := json.MarshalIndent(cur, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(p, append(out, '\n'), 0o600)
+}
+
+func readErrorRecords(filter string, limit int) []ErrorRecord {
+	logDir := filepath.Join(paths.ConfigDir(), "logs")
+	entries, err := os.ReadDir(logDir)
+	if err != nil {
+		return nil
+	}
+	q := strings.ToLower(strings.TrimSpace(filter))
+	var out []ErrorRecord
+	for _, e := range entries {
+		if e.IsDir() || (!strings.HasPrefix(e.Name(), "errors") || !strings.HasSuffix(e.Name(), ".jsonl")) {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(logDir, e.Name()))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			t := strings.TrimSpace(line)
+			if t == "" {
+				continue
+			}
+			var rec ErrorRecord
+			if json.Unmarshal([]byte(t), &rec) != nil {
+				continue
+			}
+			if q != "" {
+				hay := strings.ToLower(strings.Join([]string{
+					rec.ErrorID, rec.Model, rec.Account, rec.RequestedAccount, rec.ActualAccount, rec.Error, rec.Reason, rec.CascadeID,
+				}, " "))
+				if !strings.Contains(hay, q) {
+					continue
+				}
+			}
+			out = append(out, rec)
+		}
+	}
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].TS > out[i].TS {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func readTurboLogsTail(filter string) string {
+	q := strings.ToLower(strings.TrimSpace(filter))
+	var parts []string
+	for _, name := range []string{"traffic.log", "router.log", "ui_debug.log"} {
+		fp := filepath.Join(paths.ConfigDir(), name)
+		raw, err := os.ReadFile(fp)
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		var kept []string
+		for _, ln := range lines {
+			if q == "" || strings.Contains(strings.ToLower(ln), q) {
+				kept = append(kept, ln)
+			}
+		}
+		if len(kept) > 40 {
+			kept = kept[len(kept)-40:]
+		}
+		if len(kept) > 0 {
+			parts = append(parts, "=== "+name+" ===\n"+strings.Join(kept, "\n"))
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// QueryErrorRecords filters persistent Error IDs from logs/errors.jsonl.
+func QueryErrorRecords(filter string, limit int) []ErrorRecord {
+	if limit <= 0 {
+		limit = 30
+	}
+	return readErrorRecords(filter, limit)
+}
+
+func findManageScript() string {
+	cands := []string{
+		filepath.Join(os.Getenv("ANTIGRAVITY_SUITE_DIR"), "bin", "manage-antigravity.sh"),
+		filepath.Join(paths.HomeDir(), ".antigravity-suite-manager", "bin", "manage-antigravity.sh"),
+	}
+	for _, c := range cands {
+		if c != "" {
+			if _, err := os.Stat(c); err == nil {
+				return c
+			}
+		}
+	}
+	return ""
+}
+
+func runManageScript(args ...string) (string, error) {
+	if runtime.GOOS == "windows" {
+		return "", fmt.Errorf("this Linux-only suite shell command is disabled on Windows")
+	}
+	scr := findManageScript()
+	if scr == "" {
+		return "", fmt.Errorf("manage-antigravity.sh not found")
+	}
+	cmd := exec.Command("bash", append([]string{scr, "--no-auto-update"}, args...)...)
+	cmd.Env = append(os.Environ(), "REAL_HOME="+paths.HomeDir(), "TERM=dumb", "NO_COLOR=1")
+	out, err := cmd.CombinedOutput()
+	txt := strings.TrimSpace(string(out))
+	if err != nil {
+		if txt != "" {
+			return txt, fmt.Errorf("%s", txt)
+		}
+		return "", err
+	}
+	return txt, nil
+}
+
+func (s *AppState) ApplyPatchToggle(target, patchID string, enable bool) {
+	act := "Unpatching"
+	if enable {
+		act = "Patching"
+	}
+	s.runAsync(fmt.Sprintf("%s %s/%s", act, target, patchID), func() (string, error) {
+		if target == "app" {
+			dir := s.appInfo.Dir
+			if enable {
+				_, err := patcher.PatchApp(dir, []string{patchID}, false)
+				return fmt.Sprintf("Applied %s on App", patchID), err
+			}
+			err := patcher.UnpatchAppOnly(dir, []string{patchID})
+			return fmt.Sprintf("Unpatched %s on App", patchID), err
+		}
+		dir := s.ideInfo.Dir
+		if enable {
+			_, err := patcher.PatchIDE(dir, []string{patchID}, false)
+			return fmt.Sprintf("Applied %s on IDE", patchID), err
+		}
+		err := patcher.UnpatchIDEOnly(dir, []string{patchID})
+		return fmt.Sprintf("Unpatched %s on IDE", patchID), err
+	})
+}
+
+func (s *AppState) InstallTargetVersion(target, verOrURL string, forceDownload bool) {
+	s.runAsync(fmt.Sprintf("Installing %s (%s)", strings.ToUpper(target), verOrURL), func() (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		dir := s.appInfo.Dir
+		if target == "ide" {
+			dir = s.ideInfo.Dir
+		}
+		if strings.TrimSpace(dir) == "" {
+			dir = paths.DefaultInstallDir(target)
+		}
+		cur := paths.ReadInstalledVersion(target, dir)
+		rel, err := installer.ResolveTarget(ctx, target, verOrURL, cur)
+		if err != nil {
+			return "", err
+		}
+		arch, err := installer.Download(ctx, rel, forceDownload, func(ph string, pct int, msg string) {
+			s.setBanner(fmt.Sprintf("[%s %d%%] %s", ph, pct, msg), "", true)
+		})
+		if err != nil {
+			return "", err
+		}
+		if err := installer.InstallPackage(ctx, target, arch, dir, nil); err != nil {
+			return "", err
+		}
+		if target == "ide" {
+			_, err = patcher.PatchIDE(dir, nil, true)
+		} else {
+			_, err = patcher.PatchApp(dir, nil, true)
+		}
+		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: s.appOv, IDEDir: s.ideOv})
+		return fmt.Sprintf("Installed & patched %s v%s", strings.ToUpper(target), rel.Version), err
+	})
+}

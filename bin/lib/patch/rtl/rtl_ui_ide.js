@@ -227,11 +227,6 @@
         }
 
         function syncPanelAndStatusBar() {
-            const statusLink = document.getElementById('antigravity-rtl-statusbar-btn');
-            if (statusLink) {
-                statusLink.textContent = state.isRTL ? '⇄ RTL: On' : '⇄ RTL: Off';
-                statusLink.style.color = state.isRTL ? '#38bdf8' : 'inherit';
-            }
             const toggleLabel = document.getElementById('rtl-panel-toggle-label');
             if (toggleLabel) toggleLabel.textContent = state.isRTL ? 'Enabled' : 'Disabled';
             const masterBtn = document.getElementById('rtl-panel-master-btn');
@@ -251,51 +246,17 @@
                 forceBtn.style.background = state.forceRTL ? 'var(--vscode-button-background, #3b82f6)' : '#64748b';
                 forceKnob.style.left = state.forceRTL ? '19px' : '3px';
             }
+            try { window.dispatchEvent(new CustomEvent('suite:rtl-updated', { detail: { ...state } })); } catch (_) {}
         }
 
         function tryInsertStatusBarItem() {
-            if (headless) return;
-            if (document.getElementById('antigravity-rtl-statusbar-btn')) return;
-            const bar =
-                document.querySelector('.part.statusbar .right-items') ||
-                document.querySelector('.part.statusbar .items-container.right-items') ||
-                document.querySelector('[id="workbench.parts.statusbar"] .right-items') ||
-                document.querySelector('.part.statusbar') ||
-                document.querySelector('[id="workbench.parts.statusbar"]');
-            if (!bar) return;
-
-            const item = document.createElement('a');
-            item.id = 'antigravity-rtl-statusbar-btn';
-            item.className = 'statusbar-item right';
-            item.href = '#';
-            item.style.cssText = `
-                cursor: pointer !important; padding: 0 8px !important;
-                display: inline-flex !important; align-items: center !important; justify-content: center !important;
-                font-size: 11px !important; height: 100% !important; line-height: 22px !important;
-                user-select: none !important; text-decoration: none !important; white-space: nowrap !important;
-                color: ${state.isRTL ? '#38bdf8' : 'inherit'} !important; opacity: 0.95; box-sizing: border-box !important;
-            `;
-            item.title = 'Antigravity RTL (Click for settings, Alt+R to toggle)';
-            item.textContent = state.isRTL ? '⇄ RTL: On' : '⇄ RTL: Off';
-            item.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const panel = ensureSettingsPanel();
-                if (isPanelOpen) {
-                    closePanel();
-                } else {
-                    syncPanelAndStatusBar();
-                    panel.style.display = 'block';
-                    isPanelOpen = true;
-                }
-            });
-            bar.prepend(item);
+            // Consolidated inside Turbo modal; no separate statusbar item mounted.
         }
 
         const watcher = engine.createWatcher(
             document,
             () => ({ isRTL: state.isRTL, forceRTL: state.forceRTL }),
-            () => tryInsertStatusBarItem()
+            () => {}
         );
 
         function refreshAll() {
@@ -326,8 +287,22 @@
         });
 
         engine.onToggleShortcut(document, () => setRTLActive(!state.isRTL));
+        root.__antigravityRtlController = {
+            getState: () => ({ ...state }),
+            getFonts: () => getFonts(),
+            getWeightOptions: () => (typeof styles.getAvailableWeights === 'function' ? styles.getAvailableWeights(getFonts(), state.faFont) : [{ value: '', label: 'Auto' }]),
+            getLineHeightOptions: () => (typeof styles.getLineHeightOptions === 'function' ? styles.getLineHeightOptions() : [{ value: '1.6', label: '1.6 (Default)' }]),
+            getFontSizeOptions: () => (typeof styles.getFontSizeOptions === 'function' ? styles.getFontSizeOptions() : [{ value: '16', label: '16px (Default)' }]),
+            update: (patch, immediate = true) => {
+                if (patch && typeof patch === 'object') Object.assign(state, patch);
+                saveConfig(immediate);
+                refreshAll();
+                return { ...state };
+            },
+            toggle: () => { setRTLActive(!state.isRTL); return { ...state }; },
+            refresh: () => refreshAll(),
+        };
         refreshAll();
-        tryInsertStatusBarItem();
     }
 
     if (root) {

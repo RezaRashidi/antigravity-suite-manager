@@ -14,7 +14,7 @@ const ver = getInstalledVersion();
 assert.ok(ver && ver.length >= 3, `Expected valid version string, got: ${ver}`);
 const ua = getAuthenticUserAgent();
 assert.ok(ua.startsWith('antigravity/hub/'), `UA must start with antigravity/hub/, got: ${ua}`);
-assert.ok(ua.includes('(os_type='), `UA must include os_type, got: ${ua}`);
+assert.ok(ua.includes('os_type='), `UA must include os_type, got: ${ua}`);
 assert.ok(ua.includes('arch='), `UA must include arch, got: ${ua}`);
 console.log(`✓ UA Test passed: ${ua}`);
 

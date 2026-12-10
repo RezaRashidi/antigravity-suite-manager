@@ -3,10 +3,16 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const ACCOUNTS_DIR = process.env.ANTIGRAVITY_ACCOUNTS_DIR ||
-    path.join(process.env.REAL_HOME || os.homedir(), '.config', 'antigravity', 'accounts');
-const BINDINGS_FILE = path.join(ACCOUNTS_DIR, 'bindings.json');
-const TRAFFIC_LOG = path.join(ACCOUNTS_DIR, 'traffic.log');
+function getAccountsDir() {
+    return process.env.ANTIGRAVITY_ACCOUNTS_DIR ||
+        path.join(process.env.REAL_HOME || os.homedir(), '.config', 'antigravity', 'accounts');
+}
+function getBindingsFile() {
+    return path.join(getAccountsDir(), 'bindings.json');
+}
+function getTrafficLog() {
+    return path.join(getAccountsDir(), 'traffic.log');
+}
 
 let _activeAccountEmail = null;
 let _ensuredDirPath = null;
@@ -15,76 +21,131 @@ let _trafficWriteCount = 0;
 const TRAFFIC_LOG_MAX_BYTES = 2 * 1024 * 1024;
 
 function ensureAccountsDir() {
-    if (_ensuredDirPath === ACCOUNTS_DIR && fs.existsSync(ACCOUNTS_DIR)) return;
+    const accountsDir = getAccountsDir();
+    if (_ensuredDirPath === accountsDir && fs.existsSync(accountsDir)) return;
     try {
-        if (!fs.existsSync(ACCOUNTS_DIR)) fs.mkdirSync(ACCOUNTS_DIR, { recursive: true, mode: 0o700 });
-        try { fs.chmodSync(ACCOUNTS_DIR, 0o700); } catch (_) {}
-        _ensuredDirPath = ACCOUNTS_DIR;
+        if (!fs.existsSync(accountsDir)) fs.mkdirSync(accountsDir, { recursive: true, mode: 0o700 });
+        try { fs.chmodSync(accountsDir, 0o700); } catch (_) {}
+        _ensuredDirPath = accountsDir;
     } catch (_) {}
 }
 
 function logTraffic(message) {
     try {
         ensureAccountsDir();
+        const trafficLog = getTrafficLog();
         _trafficWriteCount++;
         if (_trafficWriteCount === 1 || (_trafficWriteCount % 50) === 0) {
             try {
-                const st = fs.statSync(TRAFFIC_LOG);
+                const st = fs.statSync(trafficLog);
                 if (st.size >= TRAFFIC_LOG_MAX_BYTES) {
-                    try { fs.renameSync(TRAFFIC_LOG, `${TRAFFIC_LOG}.1`); } catch (_) {}
+                    try { fs.renameSync(trafficLog, `${trafficLog}.1`); } catch (_) {}
                 }
             } catch (_) {}
         }
-        fs.appendFileSync(TRAFFIC_LOG, `[${new Date().toISOString()}] ${message}\n`, { encoding: 'utf8', mode: 0o600 });
+        fs.appendFileSync(trafficLog, `[${new Date().toISOString()}] ${message}\n`, { encoding: 'utf8', mode: 0o600 });
     } catch (_) {}
 }
 
 function getBindings() {
+    const bindingsFile = getBindingsFile();
     try {
-        if (!fs.existsSync(BINDINGS_FILE)) {
-            _bindingsCache = { file: BINDINGS_FILE, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
+        if (!fs.existsSync(bindingsFile)) {
+            _bindingsCache = { file: bindingsFile, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
             return {};
         }
-        const st = fs.statSync(BINDINGS_FILE);
+        const st = fs.statSync(bindingsFile);
         if (
             _bindingsCache.data &&
-            _bindingsCache.file === BINDINGS_FILE &&
+            _bindingsCache.file === bindingsFile &&
             _bindingsCache.mtimeMs === st.mtimeMs &&
             _bindingsCache.ctimeMs === st.ctimeMs &&
             _bindingsCache.size === st.size
         ) {
             return { ..._bindingsCache.data };
         }
-        const parsed = JSON.parse(fs.readFileSync(BINDINGS_FILE, 'utf8'));
+        const parsed = JSON.parse(fs.readFileSync(bindingsFile, 'utf8'));
         const clean = (parsed && typeof parsed === 'object') ? parsed : {};
-        _bindingsCache = { file: BINDINGS_FILE, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, data: clean };
+        _bindingsCache = { file: bindingsFile, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, data: clean };
         return { ...clean };
     } catch (_) {}
     return {};
 }
 
-function setActiveAccount(email) {
+function isSharedAppIde() {
+    const b = getBindings();
+    return b.__shared_app_ide !== false;
+}
+
+function setSharedAppIde(shared) {
+    ensureAccountsDir();
+    const b = getBindings();
+    const isShared = Boolean(shared);
+    b.__shared_app_ide = isShared;
+    if (isShared) {
+        const cur = b.__active_app_account || b.__active_account || b.__active_ide_account || '';
+        if (cur) {
+            b.__active_account = cur;
+            b.__active_app_account = cur;
+            b.__active_ide_account = cur;
+        }
+    } else {
+        if (!b.__active_app_account && b.__active_account) b.__active_app_account = b.__active_account;
+        if (!b.__active_ide_account && b.__active_account) b.__active_ide_account = b.__active_account;
+    }
+    try {
+        const bindingsFile = getBindingsFile();
+        const tmp = `${bindingsFile}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
+        try { fs.chmodSync(tmp, 0o600); } catch (_) {}
+        fs.renameSync(tmp, bindingsFile);
+        _bindingsCache = { file: bindingsFile, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
+        logTraffic(`[SCOPE] Shared App & IDE account mode set to: ${isShared ? 'SHARED' : 'SEPARATE'}`);
+    } catch (_) {}
+    return isShared;
+}
+
+function setActiveAccount(email, target = 'both') {
     if (!email || email === 'Primary (Native)') return;
     _activeAccountEmail = email;
     ensureAccountsDir();
     const b = getBindings();
-    b.__active_account = email;
+    const tgt = (target === 'app' || target === 'ide') ? target : 'both';
+    const shared = b.__shared_app_ide !== false;
+    if (shared || tgt === 'both') {
+        b.__active_account = email;
+        b.__active_app_account = email;
+        b.__active_ide_account = email;
+    } else if (tgt === 'ide') {
+        b.__active_ide_account = email;
+    } else {
+        b.__active_app_account = email;
+        b.__active_account = email;
+    }
     try {
-        const tmp = `${BINDINGS_FILE}.tmp.${process.pid}.${Date.now()}`;
+        const bindingsFile = getBindingsFile();
+        const tmp = `${bindingsFile}.tmp.${process.pid}.${Date.now()}`;
         fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
         try { fs.chmodSync(tmp, 0o600); } catch (_) {}
-        fs.renameSync(tmp, BINDINGS_FILE);
-        _bindingsCache = { file: BINDINGS_FILE, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
-        logTraffic(`[ACTIVE] Active account set to: ${email}`);
+        fs.renameSync(tmp, bindingsFile);
+        _bindingsCache = { file: bindingsFile, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
+        logTraffic(`[ACTIVE] Active account (${tgt}${shared ? '/shared' : ''}) set to: ${email}`);
     } catch (_) {}
 }
 
-function getActiveAccountEmail(accountsMap = {}) {
+function getActiveAccountEmail(accountsMap = {}, target = 'auto') {
     const normalizedMap = Array.isArray(accountsMap)
         ? Object.fromEntries(accountsMap.filter(a => a && a.email).map(a => [a.email.toLowerCase(), a]))
         : (accountsMap || {});
     const hasAccounts = Object.keys(normalizedMap).length > 0;
+    const HARD_BLOCKED = new Set(['verify_required', 'auth_failed', 'no_license']);
     let health = null;
+    const isHardBlocked = (acc) => {
+        if (!acc) return false;
+        if (HARD_BLOCKED.has(acc.license_status)) return true;
+        if (acc.tier === 'Verify Required' || acc.tier === 'No License' || acc.tier === 'Auth Required') return true;
+        return false;
+    };
     const isHealthy = (email) => {
         if (!hasAccounts) return true;
         const acc = normalizedMap[email.toLowerCase()];
@@ -95,15 +156,30 @@ function getActiveAccountEmail(accountsMap = {}) {
         return typeof health.isAccountHealthy === 'function' ? health.isAccountHealthy(acc, normalizedMap) : true;
     };
 
-    if (_activeAccountEmail && _activeAccountEmail !== 'Primary (Native)') {
-        if (!hasAccounts || isHealthy(_activeAccountEmail)) {
-            return _activeAccountEmail;
+    const b = getBindings();
+    const shared = b.__shared_app_ide !== false;
+    let preferred = b.__active_account;
+    if (!shared && target === 'ide' && b.__active_ide_account) {
+        preferred = b.__active_ide_account;
+    } else if (!shared && target === 'app' && b.__active_app_account) {
+        preferred = b.__active_app_account;
+    }
+    if (preferred && preferred !== 'Primary (Native)') {
+        if (!hasAccounts) {
+            if (target === 'auto' || target === 'app' || shared) _activeAccountEmail = preferred;
+            return preferred;
+        }
+        const pinnedAcc = normalizedMap[preferred.toLowerCase()];
+        if (pinnedAcc && !isHardBlocked(pinnedAcc)) {
+            const resolved = pinnedAcc.email || preferred;
+            if (target === 'auto' || target === 'app' || shared) _activeAccountEmail = resolved;
+            return resolved;
         }
     }
-    const b = getBindings();
-    if (b.__active_account && b.__active_account !== 'Primary (Native)') {
-        if (!hasAccounts || isHealthy(b.__active_account)) {
-            _activeAccountEmail = b.__active_account;
+    if (_activeAccountEmail && _activeAccountEmail !== 'Primary (Native)') {
+        if (!hasAccounts) return _activeAccountEmail;
+        const memAcc = normalizedMap[_activeAccountEmail.toLowerCase()];
+        if (memAcc && !isHardBlocked(memAcc) && (!b.__active_account || b.__active_account === 'Primary (Native)')) {
             return _activeAccountEmail;
         }
     }
@@ -145,11 +221,12 @@ function setBinding(cascadeId, email = null, model = null) {
         _activeAccountEmail = finalEmail;
     }
     try {
-        const tmp = `${BINDINGS_FILE}.tmp.${process.pid}.${Date.now()}`;
+        const bindingsFile = getBindingsFile();
+        const tmp = `${bindingsFile}.tmp.${process.pid}.${Date.now()}`;
         fs.writeFileSync(tmp, JSON.stringify(b, null, 2), { encoding: 'utf8', mode: 0o600 });
         try { fs.chmodSync(tmp, 0o600); } catch (_) {}
-        fs.renameSync(tmp, BINDINGS_FILE);
-        _bindingsCache = { file: BINDINGS_FILE, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
+        fs.renameSync(tmp, bindingsFile);
+        _bindingsCache = { file: bindingsFile, mtimeMs: -1, ctimeMs: -1, size: -1, data: null };
         logTraffic(`[BIND] Chat: ${cascadeId} bound to account: ${finalEmail}${finalModel ? ' | model: ' + finalModel : ''}`);
     } catch (e) {
         console.error('[MultiAccountRouter] Failed to write bindings:', e.message);
@@ -169,14 +246,19 @@ function requireParentCompat(baseName) {
 }
 
 module.exports = {
-    ACCOUNTS_DIR,
-    BINDINGS_FILE,
-    TRAFFIC_LOG,
+    get ACCOUNTS_DIR() { return getAccountsDir(); },
+    get BINDINGS_FILE() { return getBindingsFile(); },
+    get TRAFFIC_LOG() { return getTrafficLog(); },
+    getAccountsDir,
+    getBindingsFile,
+    getTrafficLog,
     ensureAccountsDir,
     logTraffic,
     getBindings,
     setBinding,
     setActiveAccount,
     getActiveAccountEmail,
+    isSharedAppIde,
+    setSharedAppIde,
     requireParentCompat,
 };

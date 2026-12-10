@@ -150,29 +150,51 @@
 
     function isConfigExhausted(cfg) {
         const qi = cfg?.quotaInfo;
-        if (!qi || typeof qi.remainingFraction !== 'number' || qi.remainingFraction > 0) return false;
+        if (!qi) return false;
         const resetMs = toResetDateMs(qi.resetTime);
-        return !resetMs || resetMs > Date.now();
+        if (typeof qi.remainingFraction === 'number') {
+            if (qi.remainingFraction > 0) return false;
+            return !resetMs || resetMs > Date.now();
+        }
+        return resetMs > Date.now();
+    }
+
+    function pickMinBucket(list) {
+        if (!Array.isArray(list) || !list.length) return null;
+        let best = null;
+        let bestFrac = Infinity;
+        for (const b of list) {
+            if (!b) continue;
+            const f = typeof b.fraction === 'number' ? b.fraction : (typeof b.percent === 'number' ? b.percent / 100 : null);
+            if (typeof f === 'number' && Number.isFinite(f)) {
+                if (f < bestFrac) {
+                    bestFrac = f;
+                    best = b;
+                }
+            } else if (!best) {
+                best = b;
+            }
+        }
+        return best;
     }
 
     function findMatchingAccountBucket(cfg, quotas) {
         if (!Array.isArray(quotas) || !quotas.length) return null;
         const label = String(cfg?.label || '').toLowerCase();
         if (/claude|opus|sonnet|haiku/.test(label)) {
-            return quotas.find(b => b && (b.family === 'claude' || /claude/i.test(b.label || ''))) || null;
+            const explicit = quotas.filter(b => b && (b.family === 'claude' || /claude/i.test(b.label || '')));
+            return pickMinBucket(explicit);
         }
         if (/flash|lite|hydrogen/.test(label)) {
-            return quotas.find(b => b && /flash|hydrogen/i.test(b.label || ''))
-                || quotas.find(b => b && b.family === 'gemini')
-                || null;
+            const explicit = quotas.filter(b => b && /flash|hydrogen/i.test(b.label || ''));
+            return pickMinBucket(explicit.length ? explicit : quotas.filter(b => b && b.family === 'gemini'));
         }
         if (/gemini|pro|neon|carbon|argon|ultra/.test(label)) {
-            return quotas.find(b => b && /pro|neon|carbon|argon/i.test(b.label || ''))
-                || quotas.find(b => b && b.family === 'gemini')
-                || null;
+            const explicit = quotas.filter(b => b && /pro|neon|carbon|argon/i.test(b.label || ''));
+            return pickMinBucket(explicit.length ? explicit : quotas.filter(b => b && b.family === 'gemini'));
         }
         if (/gpt|openai|oss|o1|o3|o4/.test(label)) {
-            return quotas.find(b => b && /gpt|openai|oss/i.test(b.label || '')) || null;
+            return pickMinBucket(quotas.filter(b => b && /gpt|openai|oss/i.test(b.label || '')));
         }
         return null;
     }
@@ -252,8 +274,9 @@
             if (targetFrac === null) return cfg;
 
             const curFrac = cfg.quotaInfo?.remainingFraction;
+            const hasResetTime = Boolean(cfg.quotaInfo?.resetTime);
             const exhaustedBefore = isConfigExhausted(cfg);
-            if (curFrac === targetFrac && ((targetFrac > 0 && !exhaustedBefore) || targetFrac <= 0)) {
+            if (curFrac === targetFrac && ((targetFrac > 0 && !exhaustedBefore && !hasResetTime) || targetFrac <= 0)) {
                 return cfg;
             }
 
@@ -270,7 +293,98 @@
         return changed ? nextConfigs : configs;
     }
 
+    let isReconcilingStore = false;
+    function syncStoreWithActiveAccount(storeObj, overrideAcc, summaryGroups) {
+        try {
+            const st = storeObj || window.__antigravityStore;
+            const acc = overrideAcc || window.__antigravityActiveAccount || window.__antigravityLastSwitchDetail?.account || null;
+            if (!st || typeof st.getState !== 'function' || typeof st.dispatch !== 'function' || !acc) return false;
+            const userStatus = st.getState()?.userStatus;
+            const rawConfigs = userStatus?.cascadeModelConfigData?.clientModelConfigs;
+            if (!Array.isArray(rawConfigs) || !rawConfigs.length) return false;
+            const nextConfigs = reconcileModelConfigsQuota(rawConfigs, acc, summaryGroups || null);
+            window.__antigravityAvailableConfigs = nextConfigs;
+            if (nextConfigs === rawConfigs) return false;
+            isReconcilingStore = true;
+            try {
+                st.dispatch({
+                    type: 'userStatus/setUserStatus',
+                    payload: {
+                        ...userStatus,
+                        cascadeModelConfigData: {
+                            ...userStatus.cascadeModelConfigData,
+                            clientModelConfigs: nextConfigs,
+                        },
+                    },
+                });
+            } finally {
+                isReconcilingStore = false;
+            }
+            return true;
+        } catch (_) {
+            isReconcilingStore = false;
+            return false;
+        }
+    }
+
+    function ensureUserStatusQuotaGuard(storeObj) {
+        if (!storeObj || typeof storeObj.subscribe !== 'function' || storeObj._agyQuotaGuardAttached) return;
+        storeObj._agyQuotaGuardAttached = true;
+        let lastConfigsRef = null;
+        storeObj.subscribe(() => {
+            if (isReconcilingStore) return;
+            const curConfigs = storeObj.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || null;
+            if (!curConfigs || curConfigs === lastConfigsRef) return;
+            lastConfigsRef = curConfigs;
+            const acc = window.__antigravityActiveAccount || window.__antigravityLastSwitchDetail?.account || null;
+            if (!acc) return;
+            syncStoreWithActiveAccount(storeObj, acc, null);
+            lastConfigsRef = storeObj.getState?.()?.userStatus?.cascadeModelConfigData?.clientModelConfigs || curConfigs;
+        });
+    }
+
+    function discoverReactStore() {
+        try {
+            if (window.__antigravityStore) return window.__antigravityStore;
+            const root = document.getElementById('root') || document.body?.firstElementChild;
+            if (!root) return null;
+            const keys = Object.keys(root);
+            const fiberKey = keys.find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$') || k.startsWith('__reactInternalInstance$'))
+                || (root.firstElementChild && Object.keys(root.firstElementChild).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$') || k.startsWith('__reactInternalInstance$')));
+            if (!fiberKey) return null;
+            const startNode = root[fiberKey] || (root.firstElementChild && root.firstElementChild[fiberKey]);
+            if (!startNode) return null;
+            const queue = [startNode.current || startNode];
+            let visited = 0;
+            while (queue.length > 0 && visited < 12000) {
+                const node = queue.shift();
+                visited++;
+                if (!node) continue;
+                const st = node.memoizedProps?.store?.dispatch ? node.memoizedProps.store : (node.stateNode?.store?.dispatch ? node.stateNode.store : null);
+                if (st) {
+                    window.__antigravityStore = st;
+                    ensureUserStatusQuotaGuard(st);
+                    return st;
+                }
+                if (node.child) queue.push(node.child);
+                if (node.sibling) queue.push(node.sibling);
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    window.__antigravitySyncQuotaToStore = (acc) => {
+        if (acc && acc.email && acc.email !== 'Account') window.__antigravityActiveAccount = acc;
+        const st = window.__antigravityStore || discoverReactStore();
+        if (st) {
+            ensureUserStatusQuotaGuard(st);
+            return syncStoreWithActiveAccount(st, acc || window.__antigravityActiveAccount, null);
+        }
+        return false;
+    };
+
     window.__antigravityReconcileQuota = reconcileModelConfigsQuota;
+    window.__antigravityEnsureQuotaGuard = ensureUserStatusQuotaGuard;
 
     let activeRefreshSeq = 0;
     let activeRefreshStartTs = 0;
@@ -281,6 +395,7 @@
         if (switchDetail && typeof switchDetail === 'object' && switchDetail.email) {
             lastSwitchDetail = switchDetail;
             window.__antigravityLastSwitchDetail = switchDetail;
+            if (switchDetail.account) window.__antigravityActiveAccount = switchDetail.account;
         } else if (window.__antigravityActiveRefreshPromise && (now - activeRefreshStartTs < 150)) {
             return window.__antigravityActiveRefreshPromise;
         }
@@ -358,6 +473,7 @@
                 if (store) {
                     window.__antigravityStore = store;
                     window.__antigravityClient = client;
+                    ensureUserStatusQuotaGuard(store);
                     try { store.dispatch({ type: 'modelQuotaApi/resetApiState' }); } catch (_) {}
 
                     let quotaSummaryGroups = null;
@@ -425,8 +541,8 @@
                         const rawConfigs = Array.isArray(statusObj.cascadeModelConfigData.clientModelConfigs)
                             ? statusObj.cascadeModelConfigData.clientModelConfigs
                             : [];
-                        const nextConfigs = (effDetail || quotaSummaryGroups)
-                            ? reconcileModelConfigsQuota(rawConfigs, activeAcc, quotaSummaryGroups)
+                        const nextConfigs = (effDetail || quotaSummaryGroups || activeAcc || window.__antigravityActiveAccount)
+                            ? reconcileModelConfigsQuota(rawConfigs, activeAcc || window.__antigravityActiveAccount, quotaSummaryGroups)
                             : rawConfigs;
                         window.__antigravityAvailableConfigs = nextConfigs;
                         const nextStatus = nextConfigs !== rawConfigs
@@ -438,7 +554,12 @@
                                 },
                             }
                             : { ...statusObj };
-                        store.dispatch({ type: 'userStatus/setUserStatus', payload: nextStatus });
+                        isReconcilingStore = true;
+                        try {
+                            store.dispatch({ type: 'userStatus/setUserStatus', payload: nextStatus });
+                        } finally {
+                            isReconcilingStore = false;
+                        }
                     }
                 }
             } catch (err) {
@@ -576,6 +697,10 @@
     window.addEventListener('antigravity:account-switched', (ev) => {
         void triggerDynamicModelRefresh(ev?.detail);
     });
+    if (typeof setTimeout === 'function') {
+        setTimeout(() => { void window.__antigravitySyncQuotaToStore?.(); }, 800);
+        setTimeout(() => { void window.__antigravitySyncQuotaToStore?.(); }, 2500);
+    }
 
     if (typeof document !== 'undefined') {
         if (document.readyState === 'loading') {

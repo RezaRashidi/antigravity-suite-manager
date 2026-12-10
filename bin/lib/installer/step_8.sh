@@ -15,6 +15,11 @@ step_8_setup_launchers_and_sync() {
     fi
     "${TARGET_BIN}/manage-antigravity.sh" ide-shortcuts >/dev/null 2>&1 || true
     "${TARGET_BIN}/manage-antigravity.sh" merge-history >/dev/null 2>&1 || true
+    if command -v antigravity-turbo >/dev/null 2>&1; then
+        antigravity-turbo shortcut --desktop --menu >/dev/null 2>&1 || true
+    elif [ -x "${TARGET_BIN}/antigravity-turbo" ]; then
+        "${TARGET_BIN}/antigravity-turbo" shortcut --desktop --menu >/dev/null 2>&1 || true
+    fi
 
     echo -e "${GREEN}[OK] Launchers configured.${NC}"
     echo -e "${GREEN}[OK] Unified Chat History synchronized.${NC}"

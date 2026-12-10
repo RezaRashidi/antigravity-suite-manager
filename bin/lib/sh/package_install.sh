@@ -98,6 +98,8 @@ install_binary() {
               "$target_dir/resources/app/out/antigravity_ide_selector_patch.marker" \
               "$target_dir/resources/app/out/antigravity_rtl_patch.marker" \
               "$target_dir/resources/app/out/antigravity_ide_experiments_patch.marker" \
+              "$target_dir/resources/app/out/antigravity_context_cost_patch.marker" \
+              "$target_dir/resources/app/out/antigravity_share_patch.marker" \
               "$target_dir/resources/app/out/antigravity_fork_patch.marker" \
               "$target_dir/resources/app/out/main.js.rtl-bak" 2>/dev/null || true
     fi

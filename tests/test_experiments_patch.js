@@ -12,6 +12,9 @@ const expRouter = require(path.join(ROOT, 'bin/lib/patch/router/experiments.js')
 const pricing = require(path.join(ROOT, 'bin/lib/patch/router/pricing.js'));
 const mainPatcher = require(path.join(ROOT, 'bin/lib/patch/experiments/main_js_patcher.js'));
 const { patchAppExperiments, unpatchAppExperiments, patchIdeExperiments, unpatchIdeExperiments } = require(path.join(ROOT, 'bin/lib/patch/patch_experiments.js'));
+const { patchAppConversationForking, unpatchAppConversationForking, patchIdeConversationForking, unpatchIdeConversationForking } = require(path.join(ROOT, 'bin/lib/patch/patch_conversation_forking.js'));
+const { patchAppOpenIde, unpatchAppOpenIde } = require(path.join(ROOT, 'bin/lib/patch/patch_open_ide.js'));
+const { patchAppContextCost, unpatchAppContextCost, patchIdeContextCost, unpatchIdeContextCost } = require(path.join(ROOT, 'bin/lib/patch/patch_context_cost.js'));
 
 test('experiment catalog excludes unsafe or natively-active overrides and merges customFlagOverrides without clobbering', () => {
     const ids = new Set(catalog.EXPERIMENT_CATALOG.map((x) => x.id));
@@ -132,7 +135,7 @@ test('main_js_patcher injects native Context Indicator and reprices costSummary 
     assert.strictEqual(repriceFn.total.turn.pricing.inputPricePerMillionTokens, 2.0);
 });
 
-test('patchAppExperiments and patchIdeExperiments unify Experiments, Forking, Cost and Open-IDE cleanly', () => {
+test('experiments, fork, open_ide, and context_cost patch and unpatch independently on App and IDE', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'patch-exp-'));
     try {
         // Synthetic App unpacked dir including preload, ideInstall constants, and --dev_mode
@@ -148,7 +151,12 @@ test('patchAppExperiments and patchIdeExperiments unify Experiments, Forking, Co
         fs.writeFileSync(path.join(distDir, 'preload.js'), origPreload);
         fs.writeFileSync(path.join(distDir, 'ideInstall', 'constants.js'), origConst);
 
+        // Apply each separated App patch independently
         patchAppExperiments(appDir);
+        patchAppConversationForking(appDir);
+        patchAppOpenIde(appDir);
+        patchAppContextCost(appDir);
+
         assert.ok(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8').includes('experiments_app_hook.js'));
         assert.ok(fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8').includes('dev_ui_server.js'));
         assert.ok(!fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8').includes("'--dev_mode'"));
@@ -157,20 +165,37 @@ test('patchAppExperiments and patchIdeExperiments unify Experiments, Forking, Co
         assert.ok(patchedPreload.includes('OPEN_IDE_PRELOAD_START'));
         assert.ok(patchedPreload.includes('enable-open-in-ide-button'));
         assert.ok(fs.readFileSync(path.join(distDir, 'ideInstall', 'constants.js'), 'utf8').includes('OPEN_IDE_CONST_START'));
-        patchAppExperiments(appDir); // idempotent second call
+
+        // Idempotent second calls
+        patchAppExperiments(appDir);
+        patchAppConversationForking(appDir);
+        patchAppOpenIde(appDir);
+        patchAppContextCost(appDir);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8').split('ANTIGRAVITY_SUITE_EXPERIMENTS_START').length - 1, 1);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8').split('OPEN_IDE_PRELOAD_START').length - 1, 1);
+
+        // Unpatching experiments alone keeps fork, open_ide & context_cost intact
+        unpatchAppExperiments(appDir);
+        assert.strictEqual(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8'), origUtils);
+        assert.ok(fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8').includes('dev_ui_server.js'));
+        assert.ok(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8').includes('FORK_EXP_PRELOAD_START'));
+        assert.ok(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8').includes('OPEN_IDE_PRELOAD_START'));
+        patchAppExperiments(appDir);
 
         // Verify v2.38+ Promise.all([shellEnvReads.take(), ...]) layout also injects SUITE_DEV_UI_START
         const modernLs = "async function startLanguageServer(port, csrf, options = {}) {\n    const [loginShellEnv] = await Promise.all([shellEnvReads.take()]);\n    const env = {};\n    env['ANTIGRAVITY_SERVER_CSRF_TOKEN'] = csrf;\n}\n";
         fs.writeFileSync(path.join(distDir, 'languageServer.js'), modernLs);
-        patchAppExperiments(appDir);
+        patchAppContextCost(appDir);
         const patchedModernLs = fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8');
         assert.ok(patchedModernLs.includes('SUITE_DEV_UI_START') && patchedModernLs.includes('SUITE_DEV_UI_ENV_START'), 'v2.38+ languageServer.js must inject both DEV_UI hooks');
         // Restore origLs before unpatch check
         fs.writeFileSync(path.join(distDir, 'languageServer.js'), origLs);
-        patchAppExperiments(appDir);
+        patchAppConversationForking(appDir);
+        patchAppContextCost(appDir);
 
+        unpatchAppOpenIde(appDir);
+        unpatchAppConversationForking(appDir);
+        unpatchAppContextCost(appDir);
         unpatchAppExperiments(appDir);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8'), origUtils);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8'), origPreload);
@@ -179,6 +204,7 @@ test('patchAppExperiments and patchIdeExperiments unify Experiments, Forking, Co
         assert.ok(!fs.existsSync(path.join(distDir, 'experiments')));
         assert.ok(!fs.existsSync(path.join(distDir, 'antigravity_fork_patch.marker')));
         assert.ok(!fs.existsSync(path.join(distDir, 'antigravity_open_ide_patch.marker')));
+        assert.ok(!fs.existsSync(path.join(distDir, 'antigravity_context_cost_patch.marker')));
 
         // Synthetic IDE dir including workbench & conversationForking
         const ideDir = path.join(tmp, 'ide');
@@ -193,11 +219,15 @@ test('patchAppExperiments and patchIdeExperiments unify Experiments, Forking, Co
         fs.writeFileSync(path.join(outDir, 'vs/workbench/workbench.desktop.main.js'), origWb);
 
         patchIdeExperiments(ideDir);
+        patchIdeConversationForking(ideDir);
+        patchIdeContextCost(ideDir);
         assert.ok(fs.readFileSync(path.join(outDir, 'main.js'), 'utf8').includes('antigravity-experiments-main.js'));
         assert.ok(fs.readFileSync(path.join(outDir, 'main.js'), 'utf8').includes('/*FORK_EXP*/!0'));
         assert.ok(fs.readFileSync(path.join(outDir, 'vs/workbench/workbench.desktop.main.js'), 'utf8').includes('/*FORK_EXP*/!0'));
         assert.ok(!fs.readFileSync(path.join(outDir, 'jetskiAgent/main.js'), 'utf8').includes('r.costSummary=t.costSummary)'));
 
+        unpatchIdeContextCost(ideDir);
+        unpatchIdeConversationForking(ideDir);
         unpatchIdeExperiments(ideDir);
         assert.strictEqual(fs.readFileSync(path.join(outDir, 'main.js'), 'utf8'), origIdeMain);
         assert.strictEqual(fs.readFileSync(path.join(outDir, 'jetskiAgent/main.js'), 'utf8'), origJetski);

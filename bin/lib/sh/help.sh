@@ -9,9 +9,10 @@ Usage:
   $(basename "$0") [command|options]
 
 Interactive Modes:
-  (no args)     Open the modern Antigravity Control Center (detected instances, hotkeys)
-  --menu        Open the modern Antigravity Control Center (alias: --center, --control-center)
-  --classic-menu Open the classic 29-item numbered bash menu
+  (no args)     Launch Antigravity Turbo native Go GUI (falls back to TUI in headless SSH)
+  gui | turbo   Launch Antigravity Turbo native Go GUI explicitly
+  --tui         Open the terminal Control Center (alias: tui, --classic-menu)
+  --menu        Open the modern Control Center (launches GUI if display available)
   -w, --wizard  Launch the interactive step-by-step setup wizard (prompts after each step)
   -s, --step <N|name>      Start execution from step N (1-8 or alias e.g. paths, icons)
   -o, --only-step <N|name> Execute only step N and exit (1-8 or alias e.g. paths, icons)
@@ -38,8 +39,16 @@ Commands:
   remove-instance Delete an App or IDE instance and archive its profile (alias: remove)
   selector      Apply prompt-bar account selector & multi-account patch (alias: patch-selector)
   unpatch-selector Revert prompt-bar account selector patch
-  experiments   Apply Unified Experiments, Conversation Forking, Cost & Open-IDE patch (aliases: flags, fork, open-ide)
-  unpatch-experiments Revert Unified Experiments, Forking, Cost & Open-IDE patch (aliases: unpatch-flags, unpatch-fork, unpatch-open-ide)
+  experiments   Apply Experiment Flags & UI Features patch (alias: flags) [all|app|ide]
+  unpatch-experiments Revert Experiment Flags & UI Features patch
+  fork          Apply Conversation Forking patch (alias: patch-fork) [all|app|ide]
+  unpatch-fork  Revert Conversation Forking patch
+  open-ide      Apply Open in IDE titlebar button patch (App only)
+  unpatch-open-ide Revert Open in IDE titlebar button patch
+  context-cost  Apply Context, Cost, No-Project & Auth Bypass patch [all|app|ide]
+  unpatch-context-cost Revert Context, Cost & Defaults patch
+  share         Apply standalone LAN Chat Share & Server Mode patch (alias: patch-share) [all|app|ide]
+  unpatch-share Revert LAN Chat Share & Server Mode patch [all|app|ide]
   patch-window  Fix X11 BaseWindow maximize/resize bottom cutoff in App (alias: window-bounds, fix-window)
   unpatch-window Revert X11 Window Bounds patch (alias: unpatch-window-bounds)
   models        Custom models & multi-provider discovery/selection (alias: custom-models)

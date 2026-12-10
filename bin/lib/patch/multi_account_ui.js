@@ -1,7 +1,7 @@
 // Antigravity Multi-Account UI Injector: Main Controller
 (function initUI() {
     if (window.__antigravityRenderSelector) { window.__antigravityRenderSelector(); return; }
-    let state = { accounts: [], bindings: {} }, cascadeId = "default", rTimer = null, lastF = 0, lastActiveEmail = null, lastSavedModels = {}, isRestoring = false, restoreSeq = 0, lastUserModelClickTs = 0, lastUserModelClickCid = null, lastTypingTs = 0, lastDragEndTs = 0, inFlightRefresh = null, inFlightByEmail = {}, lastAccRefresh = {};
+    let state = { accounts: [], bindings: {} }, cascadeId = "default", rTimer = null, lastF = 0, lastActiveEmail = null, lastSavedModels = {}, isRestoring = false, restoreSeq = 0, lastUserModelClickTs = 0, lastUserModelClickCid = null, lastTypingTs = 0, lastDragEndTs = 0, inFlightRefresh = null, inFlightByEmail = {}, lastAccRefresh = {}, hasBootHydrated = false, bootLockedEmail = null, bootLockedCid = null;
     const HOVER_REFRESH_COOLDOWN_MS = 30 * 1000;
     const isDraftId = (id) => !id || id === "default" || id.startsWith("chat_") || id.startsWith("draft_");
     const isTypingEl = (el) => Boolean(el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable || el.closest?.('[contenteditable], .monaco-editor, [data-lexical-editor], [role="textbox"]')));
@@ -54,10 +54,94 @@
         }
     }
     const apiH = () => window.__AGY_ROUTER_HOST__ || localStorage.getItem("agy_router_host") || "http://127.0.0.1:41999";
-    function toast(msg) {
+    let _switchChipText = '';
+    let _switchChipTimer = null;
+    function findPromptComposerRect() {
+        try {
+            if (typeof document.querySelector !== 'function') return null;
+            const scope =
+                document.querySelector('[data-testid="conversation-view"]:not([hidden])') ||
+                document.querySelector('[data-testid="conversation-view"]') ||
+                document;
+            const box = scope.querySelector('[aria-label="Message input"], [contenteditable="true"][role="textbox"], textarea[placeholder*="Ask"]') ||
+                document.querySelector('[aria-label="Message input"], [contenteditable="true"][role="textbox"], textarea[placeholder*="Ask"]');
+            const composer = (box && typeof box.closest === 'function' && (
+                box.closest('[data-testid="composer"], .surface-composer, form') ||
+                box.parentElement?.parentElement
+            )) || scope.querySelector('[data-testid="composer"], .surface-composer') || box;
+            const targetEl = composer || box;
+            if (!targetEl || typeof targetEl.getBoundingClientRect !== 'function') return null;
+            const r = targetEl.getBoundingClientRect();
+            if (r && r.width > 40 && r.height > 20 && r.top > 20 && r.top < window.innerHeight) {
+                return r;
+            }
+        } catch (_) {}
+        return null;
+    }
+    function positionAbovePromptInput(el, extraBottomOffset = 10) {
+        if (!el || !el.style) return;
+        const r = findPromptComposerRect();
+        const vw = Number(window.innerWidth) || 1200;
+        const vh = Number(window.innerHeight) || 800;
+        if (r) {
+            const cx = Math.round(Math.max(120, Math.min(vw - 120, r.left + r.width / 2)));
+            const bottom = Math.round(Math.max(24, Math.min(vh - 48, vh - r.top + extraBottomOffset)));
+            el.style.left = cx + 'px';
+            el.style.right = 'auto';
+            el.style.bottom = bottom + 'px';
+            el.style.transform = 'translateX(-50%)';
+        } else {
+            el.style.left = '50%';
+            el.style.right = 'auto';
+            el.style.bottom = (84 + extraBottomOffset) + 'px';
+            el.style.transform = 'translateX(-50%)';
+        }
+    }
+    function isPromptCurrentlyRunning() {
+        try {
+            if (typeof document.querySelector !== 'function') return false;
+            const scope =
+                document.querySelector('[data-testid="conversation-view"]:not([hidden])') ||
+                document.querySelector('[data-testid="conversation-view"]') ||
+                document;
+            const btn = scope.querySelector('[data-testid="chat-composer-send-wrapper"] button, button[aria-label*="Stop"], button[title*="Stop"]');
+            const lbl = ((btn?.getAttribute?.('aria-label') || btn?.getAttribute?.('title') || btn?.textContent || '')).toLowerCase();
+            return Boolean(btn && /(stop|cancel|abort)/.test(lbl));
+        } catch (_) {}
+        return false;
+    }
+    function showPromptSwitchNotice(email, viaFailover = false) {
+        const em = String(email || '').trim();
+        if (!em) return;
+        _switchChipText = viaFailover ? `Switched to ${em} (Smart)` : `Switched to ${em}`;
+        if (_switchChipTimer) clearTimeout(_switchChipTimer);
+        _switchChipTimer = setTimeout(() => {
+            _switchChipText = '';
+            const chip = document.getElementById('agy-switch-chip');
+            if (chip) chip.remove();
+        }, 6500);
+        if (typeof document.body?.appendChild === 'function') {
+            let chip = document.getElementById('agy-switch-chip');
+            if (!chip) {
+                chip = document.createElement('span');
+                chip.id = 'agy-switch-chip';
+                chip.className = 'agy-switch-chip';
+                document.body.appendChild(chip);
+            }
+            chip.textContent = _switchChipText;
+            chip.title = _switchChipText;
+            positionAbovePromptInput(chip, 12);
+        }
+    }
+    function toast(msg, durationMs = 2400) {
         let t = document.getElementById("antigravity-account-toast") || Object.assign(document.createElement("div"), { id: "antigravity-account-toast", className: "agy-toast" });
-        if (!t.parentElement && document.body) document.body.appendChild(t);
-        t.textContent = msg; t.style.opacity = "1"; setTimeout(() => t.style.opacity = "0", 2000);
+        if (!t.parentElement && typeof document.body?.appendChild === 'function') document.body.appendChild(t);
+        t.textContent = msg;
+        if (t.style) t.style.opacity = "1";
+        const chipEl = document.getElementById('agy-switch-chip');
+        positionAbovePromptInput(t, chipEl ? 48 : 12);
+        if (t._agyTimer) clearTimeout(t._agyTimer);
+        t._agyTimer = setTimeout(() => { if (t.style) t.style.opacity = "0"; }, Math.max(1500, Number(durationMs) || 2400));
     }
     async function fetchState(force = false, waitRefresh = false, targetEmail = null, forceLive = false) {
         const emKey = targetEmail ? String(targetEmail).toLowerCase() : null;
@@ -91,6 +175,11 @@
                 const seen = new Set();
                 res.accounts = res.accounts.filter(a => a?.email && !seen.has(a.email.toLowerCase()) && seen.add(a.email.toLowerCase()));
                 state = res;
+                const curAct = getActive();
+                if (curAct?.email && curAct.email !== "Account") {
+                    window.__antigravityActiveAccount = curAct;
+                    window.__antigravitySyncQuotaToStore?.(curAct);
+                }
                 const ddOpen = document.getElementById("agy-acc-dd")?.classList.contains("open");
                 if (ddOpen) {
                     updateOpenDropdownUI();
@@ -232,9 +321,18 @@
             }
         } catch (_) {}
     }
+    function isAccBadForUi(a) {
+        return Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
+    }
     function getActive() {
+        if (bootLockedEmail && bootLockedCid === cascadeId) {
+            const locked = state.accounts?.find(a => a.email && a.email.toLowerCase() === bootLockedEmail.toLowerCase());
+            if (locked && !isAccBadForUi(locked)) return locked;
+        }
         const b = state.bindings?.[cascadeId], em = (typeof b === "object" ? b?.email : b), d = state.active_default || state.bindings?.__active_account;
-        return (em && state.accounts?.find(a => a.email && a.email.toLowerCase() === em.toLowerCase())) || state.accounts?.find(a => a.email && a.email.toLowerCase() === d?.toLowerCase()) || state.accounts?.[0] || { email: "Account" };
+        const boundAcc = em ? state.accounts?.find(a => a.email && a.email.toLowerCase() === em.toLowerCase()) : null;
+        if (boundAcc && !isAccBadForUi(boundAcc)) return boundAcc;
+        return state.accounts?.find(a => a.email && a.email.toLowerCase() === d?.toLowerCase()) || state.accounts?.[0] || { email: "Account" };
     }
     async function doLogout(em) {
         if (!em || !confirm(`Log out and remove ${em}?`)) return;
@@ -326,6 +424,8 @@
                 isRestoring = true;
                 const prevCid = cascadeId;
                 cascadeId = newCid;
+                const isBootHydration = (prevCid === "default" && !hasBootHydrated);
+                hasBootHydrated = true;
                 if (prevCid && isDraftId(prevCid) && newCid && !isDraftId(newCid) && state.bindings?.[prevCid]) {
                     const em = typeof state.bindings[prevCid] === "object" ? state.bindings[prevCid].email : state.bindings[prevCid];
                     const mod = (typeof state.bindings[prevCid] === "object" ? state.bindings[prevCid].model : null) || lastSavedModels[prevCid] || '';
@@ -337,32 +437,58 @@
                     void handleChatModelRestoration(newCid);
                 } else {
                     const b = state.bindings?.[newCid];
-                    const em = (typeof b === "object" ? b?.email : b) || getActive()?.email;
+                    const chatBoundEmail = (typeof b === "object" ? b?.email : b);
+                    const activeDef = state.active_default || state.bindings?.__active_account || '';
+                    const activeAccObj = activeDef ? state.accounts?.find(a => a.email && a.email.toLowerCase() === activeDef.toLowerCase()) : null;
+                    const boundAccObj = chatBoundEmail ? state.accounts?.find(a => a.email && a.email.toLowerCase() === chatBoundEmail.toLowerCase()) : null;
+                    const isBadAcc = (a) => Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
+                    const em = (isBootHydration && activeAccObj && !isBadAcc(activeAccObj) && (!boundAccObj || isBadAcc(boundAccObj) || activeAccObj.email.toLowerCase() !== boundAccObj.email.toLowerCase()))
+                        ? activeAccObj.email
+                        : ((chatBoundEmail && chatBoundEmail !== "Account" && !isBadAcc(boundAccObj)) ? chatBoundEmail : getActive()?.email);
+                    if (isBootHydration && em && activeAccObj && em.toLowerCase() === activeAccObj.email.toLowerCase()) {
+                        bootLockedEmail = em;
+                        bootLockedCid = newCid;
+                    } else if (!isBootHydration) {
+                        bootLockedEmail = null;
+                        bootLockedCid = null;
+                    }
                     const mod = (typeof b === "object" ? b?.model : null) || lastSavedModels[newCid] || '';
                     if (em && em !== "Account") {
                         const accountChanged = Boolean(lastActiveEmail && em.toLowerCase() !== lastActiveEmail.toLowerCase());
                         lastActiveEmail = em;
-                        switchedChatAccount = true;
-                        fetch(apiH() + "/api/multi-account/set-active", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: em, model: mod }) })
-                            .then(() => {
-                                if (accountChanged) notifyAccountSwitch(em, newCid, 'chat-switch');
-                                else {
-                                    const cfgs = window.__antigravityAvailableConfigs || [];
-                                    if (!cfgs.length || cfgs.length < 15 || cfgs.some(c => c?.disabled)) {
-                                        try { window.__antigravityRefreshModels?.(); } catch (_) {}
+                        switchedChatAccount = !isBootHydration;
+                        if (isBootHydration) {
+                            const cfgs = window.__antigravityAvailableConfigs || [];
+                            if (!cfgs.length || cfgs.length < 15 || cfgs.some(c => c?.disabled)) {
+                                try { window.__antigravityRefreshModels?.(); } catch (_) {}
+                            }
+                            void handleChatModelRestoration(newCid);
+                        } else {
+                            fetch(apiH() + "/api/multi-account/set-active", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: em, model: mod }) })
+                                .then(() => {
+                                    if (accountChanged) notifyAccountSwitch(em, newCid, 'chat-switch');
+                                    else {
+                                        const cfgs = window.__antigravityAvailableConfigs || [];
+                                        if (!cfgs.length || cfgs.length < 15 || cfgs.some(c => c?.disabled)) {
+                                            try { window.__antigravityRefreshModels?.(); } catch (_) {}
+                                        }
                                     }
-                                }
-                                void handleChatModelRestoration(newCid);
-                            })
-                            .catch(() => {
-                                void handleChatModelRestoration(newCid);
-                            });
+                                    void handleChatModelRestoration(newCid);
+                                })
+                                .catch(() => {
+                                    void handleChatModelRestoration(newCid);
+                                });
+                        }
                     } else {
                         void handleChatModelRestoration(newCid);
                     }
                 }
             }
             const { target, insertAfter, floating } = targetInfo, active = getActive();
+            if (active?.email && active.email !== "Account") {
+                window.__antigravityActiveAccount = active;
+                window.__antigravitySyncQuotaToStore?.(active);
+            }
             const isWinFocused = typeof document.hasFocus !== "function" || document.hasFocus();
             if (!switchedChatAccount && isWinFocused && active?.email && active.email !== "Account") {
                 if (!lastActiveEmail) {
@@ -409,7 +535,19 @@
                     ]),
                     uiEl('div', { id: 'agy-flyout', className: 'agy-usage-flyout' }),
                 ]);
-                pill.replaceChildren(btnEl, ddEl);
+                pill.replaceChildren(...[btnEl, ddEl].filter(Boolean));
+                if (_switchChipText && typeof document.body?.appendChild === 'function') {
+                    let chip = document.getElementById('agy-switch-chip');
+                    if (!chip) {
+                        chip = document.createElement('span');
+                        chip.id = 'agy-switch-chip';
+                        chip.className = 'agy-switch-chip';
+                        document.body.appendChild(chip);
+                    }
+                    chip.textContent = _switchChipText;
+                    chip.title = _switchChipText;
+                    positionAbovePromptInput(chip, 12);
+                }
             }
             const btn = document.getElementById("agy-acc-btn"), dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout");
             if (btn && dd) btn.onclick = (e) => { e.stopPropagation(); if (!dd.classList.toggle("open")) return fly?.classList.remove("visible"); updateDdPos(); };
@@ -598,8 +736,12 @@
                             let bindRes = null;
                             const b = state.bindings?.[cascadeId];
                             const curMod = (typeof b === "object" ? b?.model : null) || lastSavedModels[cascadeId] || '';
+                            const isDraftTarget = isDraftId(cascadeId);
+                            const runningNow = isPromptCurrentlyRunning();
                             try {
-                                const r = await fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId, email: em, model: curMod, active: true }) });
+                                const payload = { cascadeId, email: em, model: curMod };
+                                if (isDraftTarget) payload.active = true;
+                                const r = await fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
                                 bindRes = await r.json();
                             } catch (_) {}
                             if (bindRes && bindRes.skipped && bindRes.unhealthy) {
@@ -609,7 +751,11 @@
                                 try { if (window.antigravityMultiAccount) await Promise.race([window.antigravityMultiAccount.bindCascade?.(cascadeId, em), new Promise(r => setTimeout(r, 200))]); } catch (_) {}
                                 if (!state.bindings) state.bindings = {};
                                 state.bindings[cascadeId] = { email: em, model: curMod };
-                                state.active_default = em; state.bindings.__active_account = em;
+                                if (isDraftTarget) {
+                                    state.active_default = em;
+                                    state.bindings.__active_account = em;
+                                }
+                                bootLockedEmail = null; bootLockedCid = null;
                                 lastActiveEmail = em;
                                 const cachedTarget = (state.accounts || []).find(a => a.email?.toLowerCase() === em.toLowerCase()) || null;
                                 const bindAcc = bindRes?.account && bindRes.account.email?.toLowerCase() === em.toLowerCase() ? bindRes.account : null;
@@ -620,10 +766,16 @@
                                 }
                                 window.dispatchEvent(new CustomEvent('antigravity:account-switched', { detail: { email: em, cascadeId, account: targetAcc, force: true } }));
                                 try { if (window.__antigravityRefreshModels && !window.__antigravityMountInit) void window.__antigravityRefreshModels({ email: em, cascadeId, account: targetAcc, force: true }); } catch (_) {}
-                                render(); toast(`✓ Switched chat to ${em.split("@")[0]}`);
-                                setTimeout(() => {
-                                    void handleChatModelRestoration(cascadeId);
-                                }, 250);
+                                _switchChipText = '';
+                                if (_switchChipTimer) { clearTimeout(_switchChipTimer); _switchChipTimer = null; }
+                                document.getElementById('agy-switch-chip')?.remove();
+                                render();
+                                toast(runningNow ? `Switched to ${em} (next request)` : `Switched to ${em}`, 3200);
+                                if (!runningNow) {
+                                    setTimeout(() => {
+                                        void handleChatModelRestoration(cascadeId);
+                                    }, 250);
+                                }
                             }
                         }
                         dd.classList.remove("open"); fly?.classList.remove("visible");
@@ -919,16 +1071,52 @@
     window.addEventListener('focus', async () => {
         scheduleRender();
         await fetchState(false);
-        if (typeof document.hasFocus === "function" && !document.hasFocus()) return;
-        const active = getActive();
-        if (active?.email && active.email !== "Account" && state.active_default && active.email.toLowerCase() !== state.active_default.toLowerCase()) {
-            lastActiveEmail = active.email;
-            fetch(apiH() + "/api/multi-account/set-active", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId, email: active.email }) })
-                .then(() => notifyAccountSwitch(active.email, cascadeId, 'window-focus'))
-                .catch(() => {});
-        }
     });
-    window.addEventListener("resize", updateDdPos);
+    let _lastUiEventSeq = -1;
+    let _eventsPollInFlight = false;
+    async function pollRouterEvents() {
+        if (document.hidden || _eventsPollInFlight) return;
+        _eventsPollInFlight = true;
+        try {
+            const qs = _lastUiEventSeq >= 0 ? `?since=${_lastUiEventSeq}` : '';
+            const r = await fetch(apiH() + "/api/multi-account/events" + qs);
+            const data = await r.json();
+            if (!data?.ok) return;
+            const nextSeq = Number(data.seq || 0);
+            if (_lastUiEventSeq < 0) {
+                _lastUiEventSeq = nextSeq;
+                return;
+            }
+            if (Array.isArray(data.events) && data.events.length > 0) {
+                for (const ev of data.events) {
+                    if (ev.type === 'failover' && ev.fromAccount && ev.toAccount) {
+                        const why = ev.reason ? `${ev.reason}` : `HTTP ${ev.statusCode || 403}`;
+                        const errSuffix = ev.errorId ? ` (${ev.errorId})` : '';
+                        showPromptSwitchNotice(ev.toAccount, true);
+                        toast(`Switched to ${ev.toAccount} (${why})${errSuffix}`, 5200);
+                    } else if (ev.type === 'model_error' && ev.statusCode === 429) {
+                        const acc = ev.account || 'unknown';
+                        const fromPart = (ev.requestedAccount && ev.requestedAccount !== acc) ? ` [failover from ${ev.requestedAccount}]` : '';
+                        const idPart = ev.errorId ? ` • ${ev.errorId}` : '';
+                        toast(`Quota 429 on ${acc}${fromPart}${idPart}`, 6000);
+                    }
+                }
+                void fetchState(false);
+            }
+            if (nextSeq > _lastUiEventSeq) _lastUiEventSeq = nextSeq;
+        } catch (_) {
+        } finally {
+            _eventsPollInFlight = false;
+        }
+    }
+    setInterval(pollRouterEvents, 2500);
+    window.addEventListener("resize", () => {
+        updateDdPos();
+        const chipEl = document.getElementById('agy-switch-chip');
+        if (chipEl) positionAbovePromptInput(chipEl, 12);
+        const toastEl = document.getElementById('antigravity-account-toast');
+        if (toastEl && toastEl.style?.opacity === '1') positionAbovePromptInput(toastEl, chipEl ? 48 : 12);
+    });
     document.addEventListener("keydown", (e) => {
         if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.shiftKey) { render(); void fetchState(true); return; }
         if (!e.ctrlKey && !e.metaKey && !e.altKey) lastTypingTs = Date.now();

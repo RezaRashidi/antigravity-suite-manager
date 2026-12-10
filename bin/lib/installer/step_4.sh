@@ -71,5 +71,14 @@ step_4_deploy_scripts() {
     done
 
     chown -R "${REAL_USER}:${REAL_USER}" "$TARGET_BIN" "$TARGET_ICONS" "$TARGET_CONF" "${REAL_HOME}/manage-antigravity.sh" "${REAL_HOME}/install.sh" 2>/dev/null || true
+
+    local turbo_sh="${SCRIPT_DIR}/bin/lib/sh/turbo_install.sh"
+    [ ! -f "$turbo_sh" ] && [ -n "${ANTIGRAVITY_SUITE_DIR:-}" ] && turbo_sh="${ANTIGRAVITY_SUITE_DIR}/bin/lib/sh/turbo_install.sh"
+    if [ -f "$turbo_sh" ]; then
+        # shellcheck source=/dev/null
+        source "$turbo_sh"
+        local repo_root="${ANTIGRAVITY_SUITE_DIR:-$SCRIPT_DIR}"
+        migrate_legacy_suite_to_turbo "$repo_root" "$TARGET_BIN" "$TARGET_CONF" 0 >/dev/null || true
+    fi
     echo -e "${GREEN}[OK] Installed management tools to ${TARGET_BIN} and symlinked ~/manage-antigravity.sh${NC}"
 }

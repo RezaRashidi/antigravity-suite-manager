@@ -1,0 +1,170 @@
+package gui
+
+import (
+	"image"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+	"gioui.org/widget"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+)
+
+func TestPaletteAndErrorRecordLookup(t *testing.T) {
+	light := Palette(false)
+	dark := Palette(true)
+	if light.Dark || !dark.Dark {
+		t.Fatalf("expected distinct light/dark palettes")
+	}
+	if light.Bg == dark.Bg || light.Accent == dark.Accent {
+		t.Fatalf("expected Apple HIG light and dark palette colors to differ")
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	logDir := filepath.Join(tmp, ".config", "antigravity", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sample := `{"errorId":"ERR-20261210-A1B2C3","ts":"2026-12-10T10:00:00Z","localTime":"2026-12-10 13:30:00","model":"gemini-4","account":"user2@example.com","requestedAccount":"user1@example.com","actualAccount":"user2@example.com","statusCode":429,"error":"Quota reached"}` + "\n"
+	sample += `{"errorId":"ERR-20261210-999999","ts":"2026-12-10T10:01:00Z","localTime":"2026-12-10 13:31:00","model":"claude-4","account":"user1@example.com","statusCode":502,"error":"Upstream timeout"}` + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "errors.jsonl"), []byte(sample), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	matched := QueryErrorRecords("ERR-20261210-A1B2C3", 10)
+	if len(matched) != 1 || matched[0].ActualAccount != "user2@example.com" || matched[0].StatusCode != 429 {
+		t.Fatalf("unexpected Error ID match: %+v", matched)
+	}
+}
+
+func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+
+	st := NewAppState(nil, "", "")
+	st.setBanner("Backup created", "", false)
+	if st.toastExpires.IsZero() {
+		t.Fatalf("expected toastExpires to be set for success toast")
+	}
+	st.dismissBanner()
+	if st.jobBanner != "" || !st.toastExpires.IsZero() {
+		t.Fatalf("expected dismissBanner to clear toast")
+	}
+
+	if st.armOrConsumeConfirm("clean:app", "Click again") {
+		t.Fatalf("first click on destructive action must only arm confirmation")
+	}
+	if !st.armOrConsumeConfirm("clean:app", "Click again") {
+		t.Fatalf("second click within window must execute")
+	}
+
+	if err := writeFailoverPolicyFile("manual"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFailoverPolicyFile(); got != "manual" {
+		t.Fatalf("expected manual policy, got %q", got)
+	}
+	if err := writeFailoverPolicyFile("smart"); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFailoverPolicyFile(); got != "smart" {
+		t.Fatalf("expected smart policy, got %q", got)
+	}
+
+	if err := writeRtlConfigFile(RtlConfig{IsRTL: true, ForceRTL: true, FaFont: "Vazirmatn", FS: "17", LH: "1.8"}); err != nil {
+		t.Fatal(err)
+	}
+	rtl := readRtlConfigFile()
+	if !rtl.ForceRTL || rtl.FaFont != "Vazirmatn" || rtl.FS != "17" {
+		t.Fatalf("unexpected rtl config round-trip: %+v", rtl)
+	}
+
+	th, pal := NewAppleTheme(true)
+	if th.TextSize < unit.Sp(16) {
+		t.Fatalf("expected readable base font size >= 16sp, got %v", th.TextSize)
+	}
+	if m3Title(th, pal, "t").TextSize < unit.Sp(18) || m3Sub(th, pal, "s").TextSize < unit.Sp(14.5) {
+		t.Fatalf("expected larger readable typography scales")
+	}
+
+	if got := summarizeToastText("First line summary\nSecond line verbose detail"); got != "First line summary" {
+		t.Fatalf("expected 1-line toast summary, got %q", got)
+	}
+	st.setToast("error", "", "Something failed\ndetailed trace", false)
+	if st.toastKind != "error" || st.jobErr != "Something failed" || st.toastExpires.IsZero() {
+		t.Fatalf("unexpected error toast state: kind=%q err=%q exp=%v", st.toastKind, st.jobErr, st.toastExpires)
+	}
+
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+	_ = accounts.SetActiveTarget("user1@example.com", "both")
+	_ = accounts.SetSharedAppIde(false)
+	_ = accounts.SetActiveTarget("user2@example.com", "ide")
+	snap := accounts.LoadSnapshot()
+	if snap.SharedAppIde {
+		t.Fatalf("expected SharedAppIde=false after toggle")
+	}
+	if snap.ActiveApp != "user1@example.com" || snap.ActiveIde != "user2@example.com" {
+		t.Fatalf("expected separate App=%q IDE=%q, got App=%q IDE=%q", "user1@example.com", "user2@example.com", snap.ActiveApp, snap.ActiveIde)
+	}
+
+	// Simulate an older in-memory router omitting top-level shared_app_ide: disk __shared_app_ide=false must win.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"accounts":[{"email":"user1@example.com"},{"email":"user2@example.com"}],"bindings":{},"active_default":"user1@example.com"}`))
+	}))
+	defer srv.Close()
+	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1:")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", port)
+	snapOnline := accounts.LoadSnapshot()
+	if snapOnline.SharedAppIde {
+		t.Fatalf("expected disk __shared_app_ide=false to override legacy router without shared_app_ide")
+	}
+	if snapOnline.ActiveIde != "user2@example.com" {
+		t.Fatalf("expected disk ActiveIde=user2@example.com, got %q", snapOnline.ActiveIde)
+	}
+
+	// Verify selectable label helper, responsive wrap row, and responsive multi-column grid
+	sel1 := st.sel("row1")
+	sel2 := st.sel("row1")
+	if sel1 == nil || sel1 != sel2 {
+		t.Fatalf("expected stable per-key selectable state")
+	}
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops: &ops,
+		Constraints: layout.Constraints{Max: image.Pt(320, 800)},
+	}
+	var clicks [4]widget.Clickable
+	wrapDims := m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
+		appleButton(th, pal, &clicks[0], "Smart Quota Failover", true).Layout,
+		appleButton(th, pal, &clicks[1], "Strict Manual", false).Layout,
+		appleButton(th, pal, &clicks[2], "Smart Switch Best", false).Layout,
+		appleButton(th, pal, &clicks[3], "Refresh Quotas", false).Layout,
+	)
+	if wrapDims.Size.X > 320 || wrapDims.Size.Y <= 40 || wrapDims.Size.Y > 220 {
+		t.Fatalf("unexpected wrap row dimensions at 320px width: %+v", wrapDims.Size)
+	}
+	gridDims := m3ResponsiveGrid(gtx, unit.Dp(200), unit.Dp(8), unit.Dp(8),
+		m3Body(th, pal, "A").Layout,
+		m3Body(th, pal, "B").Layout,
+		m3Body(th, pal, "C").Layout,
+	)
+	if gridDims.Size.X != 320 || gridDims.Size.Y <= 0 {
+		t.Fatalf("unexpected responsive grid dims: %+v", gridDims.Size)
+	}
+}

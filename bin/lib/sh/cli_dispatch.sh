@@ -26,6 +26,18 @@ dispatch_command() {
         interactive_menu; return 0
     fi
     case "$COMMAND" in
+        gui|turbo)
+            local tb=""
+            if declare -f turbo_find_binary >/dev/null 2>&1; then
+                tb=$(turbo_find_binary 2>/dev/null || true)
+                [ -z "$tb" ] && tb=$(migrate_legacy_suite_to_turbo "${ANTIGRAVITY_SUITE_DIR:-}" "${LOCAL_BIN}" "${REAL_HOME}/.config/antigravity" 0 2>/dev/null || true)
+            fi
+            if [ -n "$tb" ] && [ -x "$tb" ]; then
+                exec "$tb" gui "${CMD_ARGS[@]}"
+            fi
+            log_err "antigravity-turbo binary not found; falling back to terminal control center."
+            ANTIGRAVITY_TUI=1 interactive_menu
+            ;;
         classic-menu) show_classic_menu ;;
         wizard) run_wizard_flow ;;
         wizard_step) run_installer_step "$START_STEP" ;;
@@ -72,8 +84,16 @@ dispatch_command() {
         multi-account|multiaccount|accounts) dispatch_multi_account "${CMD_ARGS[@]}" ;;
         patch-selector|selector|patch-accounts) FORCE_INSTALL=true dispatch_selector ;;
         unpatch-selector|unpatch-accounts) dispatch_unpatch_selector ;;
-        experiments|patch-experiments|flags|fork|patch-fork|open-ide|patch-open-ide) FORCE_INSTALL=true dispatch_experiments "${CMD_ARGS[@]}" ;;
-        unpatch-experiments|unpatch-flags|unpatch-fork|unpatch-open-ide) dispatch_unpatch_experiments "${CMD_ARGS[@]}" ;;
+        experiments|patch-experiments|flags) FORCE_INSTALL=true dispatch_experiments "${CMD_ARGS[@]}" ;;
+        unpatch-experiments|unpatch-flags) dispatch_unpatch_experiments "${CMD_ARGS[@]}" ;;
+        fork|patch-fork) FORCE_INSTALL=true dispatch_fork_only "${CMD_ARGS[@]}" ;;
+        unpatch-fork) dispatch_unpatch_fork_only "${CMD_ARGS[@]}" ;;
+        open-ide|patch-open-ide) FORCE_INSTALL=true dispatch_open_ide_only "${CMD_ARGS[@]}" ;;
+        unpatch-open-ide) dispatch_unpatch_open_ide_only "${CMD_ARGS[@]}" ;;
+        context-cost|patch-context-cost|cost-patch) FORCE_INSTALL=true dispatch_context_cost "${CMD_ARGS[@]}" ;;
+        unpatch-context-cost) dispatch_unpatch_context_cost "${CMD_ARGS[@]}" ;;
+        share|patch-share) FORCE_INSTALL=true dispatch_share "${CMD_ARGS[@]}" ;;
+        unpatch-share) dispatch_unpatch_share "${CMD_ARGS[@]}" ;;
         window-bounds|patch-window-bounds|patch-window|fix-window) dispatch_window_bounds "${CMD_ARGS[@]}" ;;
         unpatch-window-bounds|unpatch-window) dispatch_unpatch_window_bounds "${CMD_ARGS[@]}" ;;
         patch-models|models-patch) dispatch_patch_models "${CMD_ARGS[@]}" ;;

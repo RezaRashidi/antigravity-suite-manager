@@ -635,9 +635,6 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
     delete headers['keep-alive'];
     const isGeneration = req.url.includes('generateContent') || req.url.includes('streamGenerateContent');
     const shouldBufferAndModify = isCloudCodeUrl && !isGeneration;
-    if (shouldBufferAndModify) {
-        delete headers['accept-encoding'];
-    }
     const transport = useMultiAccount ? http : https;
     const options = {
         method: req.method,
@@ -1157,7 +1154,6 @@ function handleRequest(req, res) {
             fwdHeaders['host'] = 'daily-cloudcode-pa.googleapis.com';
             delete fwdHeaders['connection'];
             delete fwdHeaders['keep-alive'];
-            delete fwdHeaders['accept-encoding'];
             const fwdOptions = {
                 method: req.method,
                 headers: fwdHeaders,
@@ -1171,10 +1167,18 @@ function handleRequest(req, res) {
                     googleReq.destroy();
                     sendFallbackCatalog(res, "timeout");
                 });
-                let googleBody = "";
-                googleRes.on("data", (chunk) => (googleBody += chunk));
+                const googleChunks = [];
+                googleRes.on("data", (chunk) => googleChunks.push(chunk));
                 googleRes.on("end", () => {
                     try {
+                        let rawGoogleBuf = Buffer.concat(googleChunks);
+                        const gEnc = String(googleRes.headers['content-encoding'] || '').toLowerCase();
+                        if (gEnc === 'gzip') {
+                            try { rawGoogleBuf = require('zlib').gunzipSync(rawGoogleBuf); } catch (_) {}
+                        } else if (gEnc === 'deflate') {
+                            try { rawGoogleBuf = require('zlib').inflateSync(rawGoogleBuf); } catch (_) {}
+                        }
+                        const googleBody = rawGoogleBuf.toString('utf-8');
                         logProxyDebug(`[Proxy] fetchAvailableModels response status: ${googleRes.statusCode}, body length: ${googleBody.length}`);
                         if (googleRes.statusCode === 200 && googleBody && googleBody.length > 50) {
                             const googleJson = JSON.parse(googleBody);

@@ -8,6 +8,8 @@ const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 const { ACCOUNTS_DIR, ensureAccountsDir, logTraffic, requireParentCompat } = require('./bindings.js');
 const { getProxyAgent } = require('./proxy_agent.js');
+const { getAuthenticUserAgent } = require('./ua.js');
+const { bufferedUpstreamRequest } = require('./upstream_http.js');
 
 // Consumer Antigravity Client ID & Secret
 const _CID_BYTES = [107, 106, 109, 107, 106, 106, 108, 106, 108, 106, 111, 99, 107, 119, 46, 55, 50, 41, 41, 51, 52, 104, 50, 104, 107, 54, 57, 40, 63, 104, 105, 111, 44, 46, 53, 54, 53, 48, 50, 110, 61, 110, 106, 105, 63, 42, 116, 59, 42, 42, 41, 116, 61, 53, 53, 61, 54, 63, 47, 41, 63, 40, 57, 53, 52, 46, 63, 52, 46, 116, 57, 53, 55];
@@ -136,7 +138,7 @@ function getOAuthClientCredentials() {
     return all[0] || getDefaultCreds();
 }
 
-async function requestTokenRefresh(clientId, clientSecret, refreshToken) {
+async function requestTokenRefresh(clientId, clientSecret, refreshToken, accountKey = 'default') {
     const postData = new URLSearchParams({
         client_id: clientId,
         client_secret: clientSecret,
@@ -144,39 +146,33 @@ async function requestTokenRefresh(clientId, clientSecret, refreshToken) {
         grant_type: 'refresh_token',
     }).toString();
 
-    return new Promise((resolve) => {
-        const agent = getProxyAgent();
-        const reqOpts = {
-            hostname: 'oauth2.googleapis.com',
-            path: '/token',
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'Content-Length': Buffer.byteLength(postData),
-            },
-            timeout: 7000,
-        };
-        if (agent) reqOpts.agent = agent;
-        const req = https.request(reqOpts, (res) => {
-            let body = '';
-            res.on('data', chunk => body += chunk);
-            res.on('end', () => {
-                try {
-                    const d = JSON.parse(body);
-                    if (d.access_token) {
-                        return resolve({ ok: true, data: d });
-                    }
-                    return resolve({ ok: false, error: d.error || 'no_access_token', status: res.statusCode });
-                } catch (e) {
-                    return resolve({ ok: false, error: 'json_parse_error', status: res.statusCode });
-                }
-            });
-        });
-        req.on('timeout', () => req.destroy(new Error('OAuth request timeout')));
-        req.on('error', err => resolve({ ok: false, error: err.message, status: 0 }));
-        req.write(postData);
-        req.end();
+    const r = await bufferedUpstreamRequest({
+        hostname: 'oauth2.googleapis.com',
+        port: 443,
+        path: '/token',
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': getAuthenticUserAgent(),
+            'Accept-Encoding': 'gzip',
+            'Content-Length': Buffer.byteLength(postData),
+        },
+        body: postData,
+        timeout: 7000,
+        accountKey,
     });
+    if (!r.ok) {
+        return { ok: false, error: r.error || 'network error', status: 0 };
+    }
+    try {
+        const d = JSON.parse(r.text);
+        if (d.access_token) {
+            return { ok: true, data: d };
+        }
+        return { ok: false, error: d.error || 'no_access_token', status: r.statusCode };
+    } catch (_) {
+        return { ok: false, error: 'json_parse_error', status: r.statusCode };
+    }
 }
 
 const _inFlightTokenRefreshes = new Map();
@@ -213,10 +209,11 @@ async function refreshGoogleToken(account, forceRefresh = false) {
         for (let i = 0; i < candidates.length; i++) {
             const cred = candidates[i];
             const isPreferredCred = Boolean(preferred && cred.clientId === preferred) || (!preferred && i === 0);
-            let result = await requestTokenRefresh(cred.clientId, cred.clientSecret, refreshToken);
+            const acctKey = account?.email || 'default';
+            let result = await requestTokenRefresh(cred.clientId, cred.clientSecret, refreshToken, acctKey);
             const isTransientResult = (r) => !r || !r.status || r.status >= 500 || /timeout|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|socket hang up/i.test(String(r.error || ''));
             if (!result.ok && isPreferredCred && isTransientResult(result)) {
-                result = await requestTokenRefresh(cred.clientId, cred.clientSecret, refreshToken);
+                result = await requestTokenRefresh(cred.clientId, cred.clientSecret, refreshToken, acctKey);
             }
             if (result.ok && result.data?.access_token) {
                 const d = result.data;
@@ -372,7 +369,7 @@ function parseOAuthCallbackInput(rawInput) {
     return { code: raw, state: '', error: '', hasStateParam: false };
 }
 
-function exchangeOAuthCode(code, redirectUri, options = {}) {
+async function exchangeOAuthCode(code, redirectUri, options = {}) {
     const preferred = options.preferredClientId || null;
     const cred = preferred
         ? (getAllOAuthCredentials(preferred)[0] || getOAuthClientCredentials())
@@ -404,42 +401,36 @@ function exchangeOAuthCode(code, redirectUri, options = {}) {
         }
     }
 
-    return new Promise((resolve) => {
-        const client = useHttp ? http : https;
-        const agent = useHttp ? null : getProxyAgent();
-        const reqOpts = {
-            hostname: tokenHost,
-            port: tokenPort,
-            path: tokenPath,
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/x-www-form-urlencoded',
-                'Content-Length': Buffer.byteLength(postData),
-            },
-            timeout: 12000,
-        };
-        if (agent) reqOpts.agent = agent;
-        const req = client.request(reqOpts, (res) => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', (c) => { if (body.length < 1024 * 1024) body += c; });
-            res.on('end', () => {
-                try {
-                    const d = JSON.parse(body);
-                    if (d && d.access_token) {
-                        return resolve({ ok: true, data: d, clientId: cred.clientId });
-                    }
-                    return resolve({ ok: false, error: d?.error_description || d?.error || `HTTP ${res.statusCode}` });
-                } catch (_) {
-                    return resolve({ ok: false, error: `Invalid OAuth token JSON (HTTP ${res.statusCode})` });
-                }
-            });
-        });
-        req.on('error', (err) => resolve({ ok: false, error: err?.message || 'OAuth network error' }));
-        req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve({ ok: false, error: 'OAuth token request timed out' }); });
-        req.write(postData);
-        req.end();
+    const r = await bufferedUpstreamRequest({
+        protocol: useHttp ? 'http:' : 'https:',
+        hostname: tokenHost,
+        port: tokenPort,
+        path: tokenPath,
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': getAuthenticUserAgent(),
+            'Accept-Encoding': 'gzip',
+            'Content-Length': Buffer.byteLength(postData),
+        },
+        body: postData,
+        timeout: 12000,
+        useGoEgress: !useHttp,
+        useProxyAgent: !useHttp,
+        accountKey: 'oauth-exchange',
     });
+    if (!r.ok) {
+        return { ok: false, error: r.error || 'OAuth network error' };
+    }
+    try {
+        const d = JSON.parse(r.text);
+        if (d && d.access_token) {
+            return { ok: true, data: d, clientId: cred.clientId };
+        }
+        return { ok: false, error: d?.error_description || d?.error || `HTTP ${r.statusCode}` };
+    } catch (_) {
+        return { ok: false, error: `Invalid OAuth token JSON (HTTP ${r.statusCode})` };
+    }
 }
 
 function saveAccountRecordFromTokens(tokenData, clientId, options = {}) {
@@ -516,24 +507,23 @@ function saveAccountRecordFromTokens(tokenData, clientId, options = {}) {
 
     if (!options.skipWarmup) {
         try {
-            const { getAuthenticUserAgent } = require('./ua.js');
-            const agent = getProxyAgent();
-            const reqOpts = {
+            const warmupBody = JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' } });
+            void bufferedUpstreamRequest({
                 hostname: 'daily-cloudcode-pa.googleapis.com',
+                port: 443,
                 path: '/v1internal:loadCodeAssist',
                 method: 'POST',
                 headers: {
                     Authorization: `Bearer ${tokenData.access_token}`,
                     'Content-Type': 'application/json',
                     'User-Agent': getAuthenticUserAgent(),
+                    'Accept-Encoding': 'gzip',
+                    'Content-Length': Buffer.byteLength(warmupBody),
                 },
+                body: warmupBody,
                 timeout: 4000,
-            };
-            if (agent) reqOpts.agent = agent;
-            const r = https.request(reqOpts, (res) => res.resume());
-            r.on('error', () => {});
-            r.write('{}');
-            r.end();
+                accountKey: email,
+            }).catch(() => {});
         } catch (_) {}
         try {
             const mar = requireParentCompat('multi_account_router');

@@ -7,6 +7,14 @@
 const fs = require('fs');
 const path = require('path');
 
+function getRawFs() {
+    try {
+        return require('original-fs');
+    } catch (_) {
+        return fs;
+    }
+}
+
 const REGISTRY_PATH = path.join(__dirname, 'patch_versions.json');
 
 function loadPatchRegistry() {
@@ -98,17 +106,18 @@ function removePatchRecorded(targetKind, targetDir, patchId) {
 }
 
 function readAsarEntryBuffer(asarPath, parts) {
-    if (!asarPath || !fs.existsSync(asarPath)) return null;
+    const rawFs = getRawFs();
+    if (!asarPath || !rawFs.existsSync(asarPath)) return null;
     try {
-        const fd = fs.openSync(asarPath, 'r');
+        const fd = rawFs.openSync(asarPath, 'r');
         try {
             const hdrPrefix = Buffer.alloc(16);
-            if (fs.readSync(fd, hdrPrefix, 0, 16, 0) !== 16) return null;
+            if (rawFs.readSync(fd, hdrPrefix, 0, 16, 0) !== 16) return null;
             const headerSize = hdrPrefix.readUInt32LE(4);
             const jsonLen = hdrPrefix.readUInt32LE(12);
             if (jsonLen <= 0 || jsonLen > 32 * 1024 * 1024) return null;
             const jsonBuf = Buffer.alloc(jsonLen);
-            if (fs.readSync(fd, jsonBuf, 0, jsonLen, 16) !== jsonLen) return null;
+            if (rawFs.readSync(fd, jsonBuf, 0, jsonLen, 16) !== jsonLen) return null;
             let node = JSON.parse(jsonBuf.toString('utf8'));
             for (const part of parts) {
                 if (!node || !node.files || !node.files[part]) return null;
@@ -118,12 +127,16 @@ function readAsarEntryBuffer(asarPath, parts) {
             const size = Number(node.size);
             const offset = Number(node.offset);
             const out = Buffer.alloc(size);
-            fs.readSync(fd, out, 0, size, 8 + headerSize + offset);
+            rawFs.readSync(fd, out, 0, size, 8 + headerSize + offset);
             return out;
         } finally {
-            fs.closeSync(fd);
+            rawFs.closeSync(fd);
         }
     } catch (_) {
+        try {
+            const vpath = path.join(asarPath, ...parts);
+            if (fs.existsSync(vpath)) return fs.readFileSync(vpath);
+        } catch (__) {}
         return null;
     }
 }
@@ -151,6 +164,9 @@ function inspectAppInstallPatches(appDir) {
         result[id] = {
             id,
             label: info.label || id,
+            description: info.description || '',
+            platforms: Array.isArray(info.platforms) ? info.platforms : ['linux', 'windows'],
+            testedVersions: info.testedVersions || {},
             latestVersion: info.version,
             installedVersion: installed,
             status: !installed ? 'inactive' : (installed === info.version ? 'active' : 'outdated'),
@@ -174,6 +190,9 @@ function inspectIdeInstallPatches(ideDir) {
         result[id] = {
             id,
             label: info.label || id,
+            description: info.description || '',
+            platforms: Array.isArray(info.platforms) ? info.platforms : ['linux', 'windows'],
+            testedVersions: info.testedVersions || {},
             latestVersion: info.version,
             installedVersion: installed,
             status: !installed ? 'inactive' : (installed === info.version ? 'active' : 'outdated'),

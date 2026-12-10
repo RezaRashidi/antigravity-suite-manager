@@ -248,7 +248,7 @@ function registerIpc() {
         ipcMain.handle('multi-account:get-state', async () => {
             const raw = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
             const accounts = router.sanitizeAccountForClient ? raw.map(router.sanitizeAccountForClient) : raw;
-            return { accounts, bindings: router.getBindings(), active_default: router.getActiveAccountEmail?.() };
+            return { accounts, bindings: router.getBindings(), active_default: router.getActiveAccountEmail ? router.getActiveAccountEmail(raw) : undefined };
         });
         ipcMain.handle('multi-account:bind-cascade', async (_e, c, em, m) => {
             router.setBinding(c, em, m || '');
@@ -272,19 +272,13 @@ function registerIpc() {
             return true;
         });
         ipcMain.handle('multi-account:start-login', async () => {
-            const { spawn } = require('child_process'), rh = process.env.REAL_HOME || require('os').homedir();
-            const py = process.platform === 'win32' ? 'python' : (process.env.PYTHON || 'python3');
-            const sDirs = [process.env.ANTIGRAVITY_SUITE_DIR, path.join(rh, 'PhpstormProjects', 'antigravity-suite-manager'), path.join(rh, '.antigravity-suite-manager')].filter(Boolean);
-            const env = {
-                ...process.env,
-                DISPLAY: process.env.DISPLAY || ':0',
-                XAUTHORITY: process.env.XAUTHORITY || path.join(rh, '.Xauthority'),
-                REAL_HOME: rh,
-                ANTIGRAVITY_ACCOUNTS_DIR: process.env.ANTIGRAVITY_ACCOUNTS_DIR || path.join(rh, '.config', 'antigravity', 'accounts'),
-                PYTHONPATH: sDirs.map(d => path.join(d, 'src')).join(':') + (process.env.PYTHONPATH ? ':' + process.env.PYTHONPATH : '')
-            };
-            spawn(py, ['-m', 'antigravity_suite.multi_account.cli', 'login'], { detached: true, stdio: 'ignore', env }).unref();
-            return true;
+            try {
+                const oauth = require('./router/oauth.js');
+                await oauth.startRemoteOAuthSession({ openBrowser: true, copyToClipboard: true });
+                return true;
+            } catch (_) {
+                return false;
+            }
         });
     } catch (_) {}
 }
@@ -297,7 +291,7 @@ function getInjectionScripts() {
         if (router) {
             const raw = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
             const accounts = router.sanitizeAccountForClient ? raw.map(router.sanitizeAccountForClient) : raw;
-            initialData = { accounts, bindings: router.getBindings(), active_default: router.getActiveAccountEmail?.() };
+            initialData = { accounts, bindings: router.getBindings(), active_default: router.getActiveAccountEmail ? router.getActiveAccountEmail(raw) : undefined };
         }
     } catch (_) {}
 

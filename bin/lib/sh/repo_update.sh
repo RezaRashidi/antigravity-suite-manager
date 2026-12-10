@@ -116,6 +116,9 @@ auto_update_suite_repo() {
     if [ -n "$head_before" ] && [ -n "$head_after" ] && [ "$head_before" != "$head_after" ]; then
         log_success "Suite updated automatically (${head_before:0:7}..${head_after:0:7}). Redeploying..."
         redeploy_suite_links "$repo_dir"
+        if declare -f migrate_legacy_suite_to_turbo >/dev/null 2>&1; then
+            migrate_legacy_suite_to_turbo "$repo_dir" "${LOCAL_BIN}" "${REAL_HOME}/.config/antigravity" 0 >/dev/null 2>&1 || true
+        fi
         export ANTIGRAVITY_AUTO_UPDATED=1
         exec bash "$script_path" "$@"
     fi
@@ -150,6 +153,10 @@ update_suite_repo() {
 
     log_info "Redeploying suite scripts and libraries to ${LOCAL_BIN}..."
     redeploy_suite_links "$repo_dir"
+    if declare -f migrate_legacy_suite_to_turbo >/dev/null 2>&1; then
+        log_info "Updating Antigravity Turbo binary and Desktop shortcuts..."
+        migrate_legacy_suite_to_turbo "$repo_dir" "${LOCAL_BIN}" "${REAL_HOME}/.config/antigravity" 0 >/dev/null || true
+    fi
     log_info "Restarting background services with updated codebase..."
     restart_suite_services
     log_success "Antigravity Suite Manager repository update complete!"

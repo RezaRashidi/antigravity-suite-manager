@@ -492,18 +492,48 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
 }
 .agy-toast {
     position: fixed;
-    bottom: 68px;
-    right: 24px;
-    background: rgba(24, 24, 27, 0.92);
-    color: #ffffff;
-    font-size: 12px;
-    padding: 6px 14px;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+    bottom: 92px;
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    background: var(--agy-dropdown-bg, #ffffff);
+    color: var(--agy-dropdown-text, #1f2937);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 15px;
+    border-radius: 10px;
+    border: 1px solid var(--agy-dropdown-border, rgba(0, 0, 0, 0.14));
+    box-shadow: var(--agy-dropdown-shadow, 0 8px 24px rgba(0, 0, 0, 0.16));
     z-index: 9999999;
     pointer-events: none;
+    max-width: min(560px, 90vw);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     transition: opacity 0.25s ease;
+}
+.agy-switch-chip {
+    position: fixed;
+    bottom: 92px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 9999998;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    background: var(--agy-dropdown-bg, #ffffff);
+    color: var(--agy-dropdown-text, #1f2937);
+    border: 1px solid var(--agy-dropdown-border, rgba(59, 130, 246, 0.35));
+    box-shadow: var(--agy-dropdown-shadow, 0 6px 20px rgba(0, 0, 0, 0.14));
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    max-width: min(420px, 85vw);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
 }
 
 /* ==========================================================================
@@ -534,35 +564,35 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 6px 8px 6px 12px;
-    border-radius: 10px;
-    background: rgba(24, 24, 27, 0.94);
+    padding: 7px 10px 7px 13px;
+    border-radius: 12px;
+    background: var(--agy-dropdown-bg, #ffffff);
     backdrop-filter: blur(10px);
-    border: 1px solid rgba(239, 68, 68, 0.36);
+    border: 1px solid var(--agy-dropdown-border, rgba(239, 68, 68, 0.36));
     border-left: 3px solid #ef4444;
-    color: #f4f4f5;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
-    font: 11.5px/1.35 system-ui, -apple-system, sans-serif;
+    color: var(--agy-dropdown-text, #1f2937);
+    box-shadow: var(--agy-dropdown-shadow, 0 8px 24px rgba(0, 0, 0, 0.18));
+    font: 12.5px/1.35 system-ui, -apple-system, sans-serif;
 }
-.agy-vpn-msg-col { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.agy-vpn-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 11.5px; color: #f4f4f5; }
+.agy-vpn-msg-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.agy-vpn-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; color: var(--agy-dropdown-text, #1f2937); }
 .agy-vpn-dot { width: 7px; height: 7px; border-radius: 50%; background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.7); flex-shrink: 0; }
-.agy-vpn-sub { font-size: 10.5px; color: #a1a1aa; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agy-vpn-sub { font-size: 11.5px; color: var(--agy-dropdown-subtext, #6b7280); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agy-vpn-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
 .agy-vpn-btn {
-    padding: 4px 9px;
-    border-radius: 6px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--agy-dropdown-text, #f4f4f5);
-    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    border: 1px solid var(--agy-dropdown-border, rgba(128, 128, 128, 0.25));
+    background: var(--agy-dropdown-hover, rgba(128, 128, 128, 0.08));
+    color: var(--agy-dropdown-text, #1f2937);
+    font-size: 11.5px;
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
     transition: background 0.14s ease, border-color 0.14s ease;
 }
-.agy-vpn-banner .agy-vpn-btn { color: #f4f4f5; }
-.agy-vpn-btn:hover { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.28); }
+.agy-vpn-banner .agy-vpn-btn { color: var(--agy-dropdown-text, #1f2937); }
+.agy-vpn-btn:hover { background: var(--agy-dropdown-hover, rgba(128, 128, 128, 0.18)); border-color: var(--agy-dropdown-border, rgba(128, 128, 128, 0.38)); }
 .agy-vpn-btn.primary { background: #2563eb; border-color: #3b82f6; color: #ffffff; font-weight: 600; }
 .agy-vpn-btn.primary:hover { background: #1d4ed8; }
 .agy-vpn-btn:disabled { opacity: 0.55; cursor: default; }

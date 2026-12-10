@@ -16,7 +16,8 @@ function patchIpcAndPreload(distDir) {
             if (!accounts || !accounts.length) accounts = Object.values(router.loadAllAccounts());
             const safeAccounts = router.sanitizeAccountForClient ? accounts.map(router.sanitizeAccountForClient) : accounts;
             const bindings = router.getBindings();
-            return { accounts: safeAccounts, bindings, active_default: router.getActiveAccountEmail ? router.getActiveAccountEmail() : bindings.__active_account, proxy_running: true };
+            const activeDefault = router.getActiveAccountEmail ? router.getActiveAccountEmail(accounts) : bindings.__active_account;
+            return { accounts: safeAccounts, bindings, active_default: activeDefault, proxy_running: true };
         } catch (_) {
             try {
                 const router = require('./multi_account_router.js');
@@ -57,19 +58,8 @@ function patchIpcAndPreload(distDir) {
     });
     electron_1.ipcMain.handle('multi-account:start-login', async () => {
         try {
-            const { spawn } = require('child_process');
-            const py = process.platform === 'win32' ? 'python' : (process.env.PYTHON || 'python3');
-            const rh = process.env.REAL_HOME || require('os').homedir();
-            const sDirs = [process.env.ANTIGRAVITY_SUITE_DIR, require('path').join(rh, 'PhpstormProjects', 'antigravity-suite-manager'), require('path').join(rh, '.antigravity-suite-manager')].filter(Boolean);
-            const env = {
-                ...process.env,
-                DISPLAY: process.env.DISPLAY || ':0',
-                XAUTHORITY: process.env.XAUTHORITY || require('path').join(rh, '.Xauthority'),
-                REAL_HOME: rh,
-                ANTIGRAVITY_ACCOUNTS_DIR: process.env.ANTIGRAVITY_ACCOUNTS_DIR || require('path').join(rh, '.config', 'antigravity', 'accounts'),
-                PYTHONPATH: sDirs.map(d => require('path').join(d, 'src')).join(':') + (process.env.PYTHONPATH ? ':' + process.env.PYTHONPATH : '')
-            };
-            spawn(py, ['-m', 'antigravity_suite.multi_account.cli', 'login'], { detached: true, stdio: 'ignore', env }).unref();
+            const oauth = require('./router/oauth.js');
+            await oauth.startRemoteOAuthSession({ openBrowser: true, copyToClipboard: true });
             return true;
         } catch (_) { return false; }
     });

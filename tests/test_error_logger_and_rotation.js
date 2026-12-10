@@ -164,6 +164,7 @@ describe('Error Logger Redaction & 2-Day Rotation', () => {
         // Write day 2 error -> should roll day 1 to errors-2026-12-07.jsonl AND delete errors-2026-12-06.jsonl (>= 2 days old)
         errorLogger.resetErrorLoggerStateForTest();
         errorLogger.logModelError({ model: 'gemini-4-neon-high', error: 'day2-err' }, day2);
+        fs.utimesSync(activePath, new Date(day2), new Date(day2));
 
         const arc1 = path.join(rotDir, 'errors-2026-12-07.jsonl');
         assert.strictEqual(fs.existsSync(arc0), false, '2-day-old errors-2026-12-06.jsonl must be deleted');

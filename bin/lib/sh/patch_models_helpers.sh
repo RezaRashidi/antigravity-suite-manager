@@ -27,11 +27,19 @@ detect_active_patches() {
     local asar="$1"
     ACTIVE_PATCH_RTL=false; ACTIVE_PATCH_SELECTOR=false
     ACTIVE_PATCH_WINDOW_BOUNDS=false; ACTIVE_PATCH_EXPERIMENTS=false
+    ACTIVE_PATCH_FORK=false; ACTIVE_PATCH_OPEN_IDE=false
+    ACTIVE_PATCH_CONTEXT_COST=false; ACTIVE_PATCH_SHARE=false
+    ACTIVE_PATCH_AUTO_UPDATER=false
     [ ! -f "$asar" ] && return 0
 
     (grep -qa "ANTIGRAVITY_SUITE_RTL" "$asar" 2>/dev/null || grep -qa "ANTIGRAVITY RTL PATCH" "$asar" 2>/dev/null) && ACTIVE_PATCH_RTL=true
     (grep -qa "ANTIGRAVITY_SUITE_SELECTOR_PATCH" "$asar" 2>/dev/null || grep -qa "multi_account_ui" "$asar" 2>/dev/null) && ACTIVE_PATCH_SELECTOR=true
-    (grep -qa "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH" "$asar" 2>/dev/null || grep -qa "ANTIGRAVITY_SUITE_FORK_PATCH" "$asar" 2>/dev/null || grep -qa "FORK_EXP_PRELOAD_START" "$asar" 2>/dev/null || grep -qa "ANTIGRAVITY_SUITE_OPEN_IDE_PATCH" "$asar" 2>/dev/null) && ACTIVE_PATCH_EXPERIMENTS=true
+    grep -qa "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_EXPERIMENTS=true
+    (grep -qa "ANTIGRAVITY_SUITE_FORK_PATCH" "$asar" 2>/dev/null || grep -qa "FORK_EXP_PRELOAD_START" "$asar" 2>/dev/null) && ACTIVE_PATCH_FORK=true
+    (grep -qa "ANTIGRAVITY_SUITE_OPEN_IDE_PATCH" "$asar" 2>/dev/null || grep -qa "OPEN_IDE_PRELOAD_START" "$asar" 2>/dev/null) && ACTIVE_PATCH_OPEN_IDE=true
+    (grep -qa "ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH" "$asar" 2>/dev/null || grep -qa "SUITE_DEV_UI_START" "$asar" 2>/dev/null) && ACTIVE_PATCH_CONTEXT_COST=true
+    grep -qa "ANTIGRAVITY_SUITE_SHARE_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_SHARE=true
+    grep -qa "ANTIGRAVITY_SUITE_AUTO_UPDATER_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_AUTO_UPDATER=true
     grep -qa "ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_WINDOW_BOUNDS=true
     return 0
 }
@@ -41,7 +49,10 @@ restore_pristine_models_base() {
     detect_active_patches "$asar"
     local has_active=false
     if [ "$ACTIVE_PATCH_RTL" = "true" ] || [ "$ACTIVE_PATCH_SELECTOR" = "true" ] || \
-       [ "$ACTIVE_PATCH_WINDOW_BOUNDS" = "true" ] || [ "$ACTIVE_PATCH_EXPERIMENTS" = "true" ]; then
+       [ "$ACTIVE_PATCH_WINDOW_BOUNDS" = "true" ] || [ "$ACTIVE_PATCH_EXPERIMENTS" = "true" ] || \
+       [ "$ACTIVE_PATCH_FORK" = "true" ] || [ "$ACTIVE_PATCH_OPEN_IDE" = "true" ] || \
+       [ "$ACTIVE_PATCH_CONTEXT_COST" = "true" ] || [ "$ACTIVE_PATCH_SHARE" = "true" ] || \
+       [ "$ACTIVE_PATCH_AUTO_UPDATER" = "true" ]; then
         has_active=true
     fi
     local has_model_patch=false
@@ -80,11 +91,26 @@ reapply_post_model_patches() {
         FORCE_INSTALL=true patch_selector_app >/dev/null 2>&1 || patch_selector_app
     fi
     if [ "$exp" = "true" ]; then
-        log_info "Re-applying Unified Experiments, Forking, Cost & Open-IDE on top of custom models patch..."
+        log_info "Re-applying Experiment Flags & UI patch on top of custom models patch..."
         FORCE_INSTALL=true patch_experiments_app >/dev/null 2>&1 || patch_experiments_app
+    fi
+    if [ "${ACTIVE_PATCH_FORK:-false}" = "true" ]; then
+        FORCE_INSTALL=true patch_fork_app >/dev/null 2>&1 || patch_fork_app
+    fi
+    if [ "${ACTIVE_PATCH_OPEN_IDE:-false}" = "true" ]; then
+        FORCE_INSTALL=true patch_open_ide_app >/dev/null 2>&1 || patch_open_ide_app
+    fi
+    if [ "${ACTIVE_PATCH_CONTEXT_COST:-false}" = "true" ]; then
+        FORCE_INSTALL=true patch_context_cost_app >/dev/null 2>&1 || patch_context_cost_app
+    fi
+    if [ "${ACTIVE_PATCH_SHARE:-false}" = "true" ]; then
+        FORCE_INSTALL=true patch_share_app >/dev/null 2>&1 || patch_share_app
     fi
     if [ "$win_bounds" = "true" ]; then
         log_info "Re-applying X11 Window Bounds patch on top of custom models patch..."
         FORCE_INSTALL=true patch_window_bounds_app >/dev/null 2>&1 || patch_window_bounds_app
+    fi
+    if [ "${ACTIVE_PATCH_AUTO_UPDATER:-false}" = "true" ]; then
+        FORCE_INSTALL=true patch_auto_updater_app >/dev/null 2>&1 || patch_auto_updater_app
     fi
 }

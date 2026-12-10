@@ -56,6 +56,17 @@ if [ "$IS_LOCAL_REPO" = true ]; then
     setup_suite_env_and_links "$TARGET_BIN" "$SCRIPT_DIR"
     export ANTIGRAVITY_SUITE_DIR="$SCRIPT_DIR"
     export PYTHONPATH="${SCRIPT_DIR}/src:${PYTHONPATH:-}"
+    if [ -f "${SCRIPT_DIR}/bin/lib/sh/turbo_install.sh" ]; then
+        # shellcheck source=/dev/null
+        source "${SCRIPT_DIR}/bin/lib/sh/turbo_install.sh"
+        TURBO_BIN_PATH=$(migrate_legacy_suite_to_turbo "$SCRIPT_DIR" "$TARGET_BIN" "$TARGET_CONF" 0 2>/dev/null || true)
+        if [ $# -eq 0 ] && [ "${ANTIGRAVITY_TUI:-0}" != "1" ] && turbo_has_display && [ -n "$TURBO_BIN_PATH" ] && [ -x "$TURBO_BIN_PATH" ]; then
+            echo -e "\033[1;32m[OK] Antigravity Turbo ready: ${TURBO_BIN_PATH}\033[0m"
+            echo -e "\033[0;36m     Desktop shortcut created. Launching Antigravity Turbo GUI...\033[0m"
+            launch_turbo_gui "$TURBO_BIN_PATH" 1
+            exit 0
+        fi
+    fi
     exec bash "${SCRIPT_DIR}/bin/manage-antigravity.sh" "$@"
 fi
 
@@ -89,6 +100,25 @@ fi
 setup_suite_env_and_links "$TARGET_BIN" "$INSTALL_REPO_DIR"
 export ANTIGRAVITY_SUITE_DIR="$INSTALL_REPO_DIR"
 export PYTHONPATH="${INSTALL_REPO_DIR}/src:${PYTHONPATH:-}"
+
+TURBO_BIN_PATH=""
+if [ -f "${INSTALL_REPO_DIR}/bin/lib/sh/turbo_install.sh" ]; then
+    # shellcheck source=/dev/null
+    source "${INSTALL_REPO_DIR}/bin/lib/sh/turbo_install.sh"
+    echo -e "\033[1;34m[INFO] Installing/migrating Antigravity Turbo (Go GUI & Desktop shortcut)...\033[0m"
+    TURBO_BIN_PATH=$(migrate_legacy_suite_to_turbo "$INSTALL_REPO_DIR" "$TARGET_BIN" "$TARGET_CONF" 0 || true)
+fi
+
+if [ $# -eq 0 ] && [ "${ANTIGRAVITY_TUI:-0}" != "1" ] && [ -n "$TURBO_BIN_PATH" ] && [ -x "$TURBO_BIN_PATH" ]; then
+    echo -e "\033[1;32m[OK] Antigravity Turbo installed at: ${TURBO_BIN_PATH}\033[0m"
+    echo -e "\033[0;32m[OK] Desktop & Application Menu shortcuts created (Antigravity Turbo).\033[0m"
+    echo -e "\033[0;36m     CLI shortcut: antigravity-turbo | ~/manage-antigravity.sh\033[0m"
+    if turbo_has_display; then
+        echo -e "\033[1;36m     Launching Antigravity Turbo GUI...\033[0m"
+        launch_turbo_gui "$TURBO_BIN_PATH" 1
+        exit 0
+    fi
+fi
 
 MANAGE_SH="${INSTALL_REPO_DIR}/bin/manage-antigravity.sh"
 [ ! -f "$MANAGE_SH" ] && MANAGE_SH="${TARGET_BIN}/manage-antigravity.sh"

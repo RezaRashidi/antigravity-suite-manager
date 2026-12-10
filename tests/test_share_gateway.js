@@ -1,12 +1,24 @@
 'use strict';
 
 process.env.ANTIGRAVITY_SHARE_PERSIST = '0';
+process.env.ANTIGRAVITY_TEST = '1';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
+const fs = require('fs');
 const http = require('http');
 const net = require('net');
+const os = require('os');
+const path = require('path');
+
+const _isolatedTestHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-share-gw-test-'));
+process.env.REAL_HOME = _isolatedTestHome;
+process.env.ANTIGRAVITY_ACCOUNTS_DIR = path.join(_isolatedTestHome, 'accounts');
+fs.mkdirSync(process.env.ANTIGRAVITY_ACCOUNTS_DIR, { recursive: true });
+test.after(() => {
+    try { fs.rmSync(_isolatedTestHome, { recursive: true, force: true }); } catch (_) {}
+});
 
 const shareGw = require('../bin/lib/patch/router/share_gateway.js');
 const wsProxy = require('../bin/lib/patch/router/ws_proxy.js');
@@ -1840,19 +1852,19 @@ test('Topbar button typography matches Usage/Share and Server Mode activation & 
 
     const expUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/experiments/experiments_ui_app.js'), 'utf8');
     const rtlUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/rtl/rtl_ui_app.js'), 'utf8');
-    const featUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+    const shareUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/ui/share_ui.js'), 'utf8');
 
     // No !important font-family / line-height overrides on Flags or RTL topbar buttons, and no orphaned statusDot
     assert.ok(!expUi.includes('#suite-flags-topbar-btn {'), 'Flags topbar button must inherit native app font/line-height like Usage');
     assert.ok(!rtlUi.includes('#rtl-topbar-btn {'), 'RTL topbar button must inherit native app font/line-height like Usage');
     assert.ok(!rtlUi.includes('rtl-status-dot') && !rtlUi.includes('statusDot'), 'RTL topbar button must not reference removed statusDot');
     assert.ok(expUi.includes('.ag-exp-dot { position: absolute;'), 'Flags pending dot must use absolute positioning');
-    assert.ok(!featUi.includes('`Copied: ') && featUi.includes('flashBtnLabel('), 'Copy actions must show inline button feedback instead of writing Copied URL to bottom statusMsg');
+    assert.ok(!shareUi.includes('`Copied: ') && shareUi.includes('flashBtnLabel('), 'Copy actions must show inline button feedback instead of writing Copied URL to bottom statusMsg');
 
     // Server Mode form has 1-click Start/Stop buttons and password Show/Hide + non-ASCII warning
-    assert.ok(featUi.includes('Enable & Start Server Mode'), 'Server tab must provide 1-click Enable & Start Server Mode CTA');
-    assert.ok(featUi.includes('Stop Server Mode') && featUi.includes('Save Server Changes'), 'Server tab must expose Save Server Changes and Stop Server Mode buttons');
-    assert.ok(featUi.includes('Toggle password visibility') && featUi.includes('Non-ASCII characters detected'), 'Server password box must offer Show/Hide and non-ASCII hint');
+    assert.ok(shareUi.includes('Enable & Start Server Mode'), 'Server tab must provide 1-click Enable & Start Server Mode CTA');
+    assert.ok(shareUi.includes('Stop Server Mode') && shareUi.includes('Save Server Changes'), 'Server tab must expose Save Server Changes and Stop Server Mode buttons');
+    assert.ok(shareUi.includes('Toggle password visibility') && shareUi.includes('Non-ASCII characters detected'), 'Server password box must offer Show/Hide and non-ASCII hint');
 
     // Live /_auth/login page renders Show/Hide password toggle + non-ASCII keyboard hint + verifies login with synthetic password
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-server-ux-'));

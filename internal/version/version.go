@@ -1,0 +1,70 @@
+package version
+
+import (
+	"encoding/json"
+	"runtime"
+	"strings"
+
+	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
+)
+
+// PatchMeta describes one managed patch entry in patch_versions.json.
+type PatchMeta struct {
+	Label          string            `json:"label"`
+	Description    string            `json:"description,omitempty"`
+	Version        string            `json:"version"`
+	Platforms      []string          `json:"platforms,omitempty"`
+	TestedVersions map[string]string `json:"testedVersions,omitempty"`
+	Targets        []string          `json:"targets"`
+}
+
+// PatchRegistryFile mirrors bin/lib/patch/patch_versions.json.
+type PatchRegistryFile struct {
+	Patches map[string]PatchMeta `json:"patches"`
+}
+
+// Info holds build, runtime, and embedded patch registry metadata.
+type Info struct {
+	Version   string               `json:"version"`
+	GoVersion string               `json:"goVersion"`
+	OS        string               `json:"os"`
+	Arch      string               `json:"arch"`
+	Patches   map[string]PatchMeta `json:"patches"`
+}
+
+// Current returns normalized suite version string from embedded VERSION.
+func Current() string {
+	v := strings.TrimSpace(suiteassets.SuiteVersion)
+	if v == "" {
+		return "0.0.0"
+	}
+	return strings.TrimPrefix(v, "v")
+}
+
+// LoadPatchRegistry parses the embedded bin/lib/patch/patch_versions.json file.
+func LoadPatchRegistry() (map[string]PatchMeta, error) {
+	raw, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/patch_versions.json")
+	if err != nil {
+		return nil, err
+	}
+	var parsed PatchRegistryFile
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	if parsed.Patches == nil {
+		parsed.Patches = map[string]PatchMeta{}
+	}
+	return parsed.Patches, nil
+}
+
+// Snapshot returns full version + embedded patch metadata.
+func Snapshot() Info {
+	patches, _ := LoadPatchRegistry()
+	return Info{
+		Version:   Current(),
+		GoVersion: runtime.Version(),
+		OS:        runtime.GOOS,
+		Arch:      runtime.GOARCH,
+		Patches:   patches,
+	}
+}

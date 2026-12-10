@@ -23,7 +23,11 @@ G, Y, R, B, C, NC, BOLD = (
 _DEFAULT_PATCHES: Dict[str, Dict[str, Any]] = {
     "rtl": {"label": "RTL Typography", "version": "2.1.0", "targets": ["app", "ide"]},
     "selector": {"label": "Multi-Account & Router", "version": "3.2.0", "targets": ["app", "ide"]},
-    "experiments": {"label": "Experiments, Fork & Cost", "version": "2.4.0", "targets": ["app", "ide"]},
+    "experiments": {"label": "Experiment Flags & UI", "version": "3.0.0", "targets": ["app", "ide"]},
+    "fork": {"label": "Conversation Forking", "version": "1.2.0", "targets": ["app", "ide"]},
+    "open_ide": {"label": "Open in IDE Button", "version": "1.1.0", "targets": ["app"]},
+    "context_cost": {"label": "Context, Cost & Defaults", "version": "1.0.0", "targets": ["app", "ide"]},
+    "share": {"label": "LAN Chat Share & Server", "version": "1.0.0", "targets": ["app", "ide"]},
     "models": {"label": "Custom Models UI/Bridge", "version": "1.3.0", "targets": ["app", "ide"]},
     "window_bounds": {"label": "X11 Window Bounds", "version": "1.1.0", "targets": ["app"]},
     "auto_updater": {"label": "In-App Auto-Updater", "version": "1.0.0", "targets": ["app", "ide"]},

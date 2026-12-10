@@ -170,6 +170,10 @@ downgrade_app() {
     [ "$HAD_APP_RTL" = true ] && [ "$SKIP_RTL" != true ] && { FORCE_INSTALL=true patch_rtl_app --force; }
     [ "$HAD_APP_SELECTOR" = true ] && { FORCE_INSTALL=true patch_selector_app; }
     [ "$HAD_APP_EXPERIMENTS" = true ] && { FORCE_INSTALL=true patch_experiments_app; }
+    [ "$HAD_APP_FORK" = true ] && { FORCE_INSTALL=true patch_fork_app; }
+    [ "$HAD_APP_OPEN_IDE" = true ] && { FORCE_INSTALL=true patch_open_ide_app; }
+    [ "$HAD_APP_CONTEXT_COST" = true ] && { FORCE_INSTALL=true patch_context_cost_app; }
+    [ "$HAD_APP_SHARE" = true ] && { FORCE_INSTALL=true patch_share_app; }
     [ "$HAD_APP_WINDOW_BOUNDS" = true ] && { FORCE_INSTALL=true patch_window_bounds_app; }
 
     log_success "Antigravity App downgrade to v${target_ver} complete."
@@ -255,7 +259,10 @@ downgrade_ide() {
     fi
     [ "$HAD_IDE_RTL" = true ] && [ "$SKIP_RTL" != true ] && { FORCE_INSTALL=true patch_rtl_ide --force; }
     [ "$HAD_IDE_EXPERIMENTS" = true ] && { FORCE_INSTALL=true patch_experiments_ide; }
-    if [ "$HAD_IDE_SELECTOR" = true ] || [ "$HAD_IDE_RTL" = true ] || [ "$HAD_IDE_EXPERIMENTS" = true ]; then
+    [ "$HAD_IDE_FORK" = true ] && { FORCE_INSTALL=true patch_fork_ide; }
+    [ "$HAD_IDE_CONTEXT_COST" = true ] && { FORCE_INSTALL=true patch_context_cost_ide; }
+    [ "$HAD_IDE_SHARE" = true ] && { FORCE_INSTALL=true patch_share_ide; }
+    if [ "$HAD_IDE_SELECTOR" = true ] || [ "$HAD_IDE_RTL" = true ] || [ "$HAD_IDE_EXPERIMENTS" = true ] || [ "$HAD_IDE_FORK" = true ] || [ "$HAD_IDE_CONTEXT_COST" = true ] || [ "$HAD_IDE_SHARE" = true ]; then
         fix_ide_checksums "${IDE_INSTALL_DIR}"
     fi
 

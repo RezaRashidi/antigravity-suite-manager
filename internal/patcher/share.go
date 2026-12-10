@@ -1,0 +1,71 @@
+package patcher
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+var reShareAppUtils = regexp.MustCompile(`[ \t]*/\* ANTIGRAVITY_SUITE_SHARE_START \*/[\s\S]*?/\* ANTIGRAVITY_SUITE_SHARE_END \*/\r?\n?`)
+
+func patchAppShare(distDir, ver string) error {
+	if err := copyEmbeddedFile("bin/lib/patch/ui/share_ui.js", filepath.Join(distDir, "ui", "share_ui.js"), 0o644); err != nil {
+		return err
+	}
+	if err := copyEmbeddedFile("bin/lib/patch/share_app_hook.js", filepath.Join(distDir, "share_app_hook.js"), 0o644); err != nil {
+		return err
+	}
+	for _, rf := range []string{"share_gateway.js", "ws_proxy.js"} {
+		_ = copyEmbeddedFile("bin/lib/patch/router/"+rf, filepath.Join(distDir, "router", rf), 0o644)
+	}
+	pkgPath := filepath.Join(distDir, "router", "package.json")
+	if _, err := os.Stat(pkgPath); err != nil {
+		_ = copyEmbeddedFile("bin/lib/patch/router/package.json", pkgPath, 0o644)
+	}
+
+	utilsPath := filepath.Join(distDir, "utils.js")
+	raw, err := os.ReadFile(utilsPath)
+	if err != nil {
+		return err
+	}
+	code := reShareAppUtils.ReplaceAllString(string(raw), "")
+	if !reWinLoadURL.MatchString(code) {
+		return fmt.Errorf("win.loadURL(url) anchor not found in dist/utils.js")
+	}
+	hook := "    /* ANTIGRAVITY_SUITE_SHARE_START */\n    try { require('./share_app_hook.js')(win); } catch (e) { console.error('[Suite Share] Hook error:', e.message); }\n    /* ANTIGRAVITY_SUITE_SHARE_END */"
+	code = replaceFirstSubmatch(reWinLoadURL, code, hook+"\n$1")
+	if err := os.WriteFile(utilsPath, []byte(code), 0o644); err != nil {
+		return err
+	}
+	_ = os.WriteFile(filepath.Join(distDir, "antigravity_share_patch.marker"), []byte("ANTIGRAVITY_SUITE_SHARE_PATCH_V1|VER="+ver+"\n"), 0o644)
+	return RecordManifestApplied("app", distDir, "share", ver)
+}
+
+func patchIdeShare(outDir, ver string) error {
+	if err := copyEmbeddedFile("bin/lib/patch/share_ide_main.js", filepath.Join(outDir, "antigravity-share-main.js"), 0o644); err != nil {
+		return err
+	}
+	if err := copyEmbeddedFile("bin/lib/patch/ui/share_ui.js", filepath.Join(outDir, "share_ui.js"), 0o644); err != nil {
+		return err
+	}
+	if err := prependImportIfMissing(filepath.Join(outDir, "main.js"), "import './antigravity-share-main.js';\n"); err != nil {
+		return err
+	}
+	_ = os.WriteFile(filepath.Join(outDir, "antigravity_share_patch.marker"), []byte("ANTIGRAVITY_SUITE_SHARE_PATCH_V1|VER="+ver+"\n"), 0o644)
+	return RecordManifestApplied("ide", outDir, "share", ver)
+}
+
+func unpatchIdeShare(outDir string) {
+	mainPath := filepath.Join(outDir, "main.js")
+	if raw, err := os.ReadFile(mainPath); err == nil {
+		code := strings.ReplaceAll(string(raw), "import './antigravity-share-main.js';\n", "")
+		code = strings.ReplaceAll(code, "import './antigravity-share-main.js';", "")
+		_ = os.WriteFile(mainPath, []byte(code), 0o644)
+	}
+	for _, f := range []string{"antigravity-share-main.js", "share_ui.js", "antigravity_share_patch.marker"} {
+		_ = os.Remove(filepath.Join(outDir, f))
+	}
+	_ = RemoveManifestRecorded("ide", outDir, "share")
+}

@@ -305,13 +305,120 @@ function resolveConcreteEmail(email, accountsMap = null) {
     return '';
 }
 
-function getAccountRateLimit(email) {
+function modelBucketMatches(bucket, modelName) {
+    if (!bucket || !modelName) return false;
+    const low = String(modelName).toLowerCase();
+    const fam = String(bucket.family || '').toLowerCase();
+    const lbl = String(bucket.label || '').toLowerCase();
+    if (/claude|opus|sonnet|haiku/.test(low)) return fam === 'claude' || /claude/.test(lbl);
+    if (/gpt|openai|oss|o1|o3|o4/.test(low)) return fam === 'claude' || /gpt|openai|oss/.test(lbl);
+    if (/argon/.test(low)) return fam === 'argon' || /argon/.test(lbl);
+    if (/flash|lite|hydrogen/.test(low)) return /flash|hydrogen/.test(lbl) || fam === 'gemini';
+    if (/gemini|pro|neon|carbon|ultra/.test(low)) return /pro|neon|carbon|gemini/.test(lbl) || fam === 'gemini';
+    return false;
+}
+
+function getBucketFraction(b) {
+    if (!b || typeof b !== 'object') return null;
+    if (typeof b.fraction === 'number' && Number.isFinite(b.fraction)) return b.fraction;
+    if (typeof b.percent === 'number' && Number.isFinite(b.percent)) return b.percent / 100;
+    return null;
+}
+
+function isSameRateLimitFamily(rlModel, modelName) {
+    if (!rlModel || !modelName) return true;
+    const a = normalizeModelKey(rlModel);
+    const b = normalizeModelKey(modelName);
+    if (!a || !b) return true;
+    if (a === b) return true;
+    return _MODEL_FAMILY_TOKENS.some(tok => a.includes(tok) && b.includes(tok));
+}
+
+function doesAccountHaveQuota(acc, modelName = null) {
+    if (!acc) return { ok: false, fraction: 0, known: true, reason: 'missing' };
+    if (acc.license_status === 'exhausted') {
+        return { ok: false, fraction: 0, known: true, reason: 'exhausted' };
+    }
+    const rl = getAccountRateLimit(acc.email) || (isRateLimitEntryFresh(acc.rate_limit_error) ? acc.rate_limit_error : null);
+    if (rl && isSameRateLimitFamily(rl.model, modelName)) {
+        return { ok: false, fraction: 0, known: true, reason: 'rate_limit_429' };
+    }
+    const quotas = Array.isArray(acc.quotas) ? acc.quotas : [];
+    if (quotas.length > 0) {
+        let matched = modelName ? quotas.filter(b => modelBucketMatches(b, modelName)) : [];
+        if (modelName && /flash|lite|hydrogen/.test(String(modelName).toLowerCase())) {
+            const specific = matched.filter(b => /flash|hydrogen/i.test(b.label || ''));
+            if (specific.length > 0) matched = specific;
+        }
+        const pool = matched.length > 0 ? matched : quotas;
+        let maxFrac = -1;
+        let sawNumeric = false;
+        for (const b of pool) {
+            const f = getBucketFraction(b);
+            if (f !== null) {
+                sawNumeric = true;
+                if (f > maxFrac) maxFrac = f;
+            }
+        }
+        if (sawNumeric) {
+            if (maxFrac <= 0) {
+                return { ok: false, fraction: 0, known: true, reason: 'quota_zero' };
+            }
+            return { ok: true, fraction: maxFrac, known: true };
+        }
+    }
+    return { ok: true, fraction: 0.5, known: false };
+}
+
+function getRouterPolicyPath() {
+    return path.join(ACCOUNTS_DIR, 'router_policy.json');
+}
+
+function getRouterFailoverPolicy() {
+    try {
+        const p = getRouterPolicyPath();
+        if (fs.existsSync(p)) {
+            const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+            if (parsed?.failoverPolicy === 'manual' || parsed?.failoverPolicy === 'smart') {
+                return parsed.failoverPolicy;
+            }
+        }
+    } catch (_) {}
+    return 'smart';
+}
+
+function setRouterFailoverPolicy(policy) {
+    const val = String(policy || '').toLowerCase() === 'manual' ? 'manual' : 'smart';
+    ensureAccountsDir();
+    writeJsonAtomic(getRouterPolicyPath(), { failoverPolicy: val, updated_at: new Date().toISOString() });
+    logTraffic(`[POLICY] Router failover policy set to: ${val}`);
+    return val;
+}
+
+function getAccountRateLimit(email, modelName = '') {
     const resolved = resolveConcreteEmail(email);
     if (!resolved) return null;
     const key = resolved.toLowerCase();
     const mem = _rateLimitedAccounts.get(key);
-    if (mem && isRateLimitEntryFresh(mem)) return { ...mem };
-    if (mem) _rateLimitedAccounts.delete(key);
+    if (mem) {
+        if (isRateLimitEntryFresh(mem)) {
+            if (!modelName || isSameRateLimitFamily(mem.model, modelName)) return { ...mem };
+            return null;
+        }
+        _rateLimitedAccounts.delete(key);
+    }
+    try {
+        const fpJson = findAccountJsonPath(resolved);
+        if (fpJson && fs.existsSync(fpJson)) {
+            const cur = JSON.parse(fs.readFileSync(fpJson, 'utf8'));
+            if (cur?.rate_limit_error && isRateLimitEntryFresh(cur.rate_limit_error)) {
+                _rateLimitedAccounts.set(key, cur.rate_limit_error);
+                if (!modelName || isSameRateLimitFamily(cur.rate_limit_error.model, modelName)) {
+                    return { ...cur.rate_limit_error };
+                }
+            }
+        }
+    } catch (_) {}
     return null;
 }
 
@@ -434,29 +541,52 @@ function isAccountHealthy(accOrEmail, accountsMap = null) {
 
 function pickHealthyFallbackAccount(accountsMap = {}, excludeEmails = [], preferredEmail = null, modelName = null, parentAcc = null, parentModelName = null) {
     const excluded = new Set((excludeEmails || []).filter(Boolean).map(e => String(e).toLowerCase()));
-    const entries = Object.values(accountsMap || {}).filter(a =>
+    const healthyEntries = Object.values(accountsMap || {}).filter(a =>
         a && a.email &&
         !excluded.has(a.email.toLowerCase()) &&
         isAccountHealthy(a, accountsMap) &&
         (!modelName || accountSupportsModel(a, modelName, accountsMap, parentAcc, parentModelName))
     );
-    if (!entries.length) return null;
+    if (!healthyEntries.length) return null;
+
+    const quotaEntries = healthyEntries.filter(a => doesAccountHaveQuota(a, modelName).ok);
+    if (!quotaEntries.length) return null;
 
     if (preferredEmail && preferredEmail !== 'Primary (Native)') {
-        const pref = entries.find(a => a.email.toLowerCase() === preferredEmail.toLowerCase());
+        const pref = quotaEntries.find(a => a.email.toLowerCase() === preferredEmail.toLowerCase());
         if (pref) return pref.email;
     }
 
-    entries.sort((a, b) => {
+    const orderList = getAccountOrder();
+    const orderIdx = new Map();
+    orderList.forEach((em, idx) => orderIdx.set(String(em).toLowerCase(), idx));
+
+    quotaEntries.sort((a, b) => {
+        const qa = doesAccountHaveQuota(a, modelName);
+        const qb = doesAccountHaveQuota(b, modelName);
+        const aKnown = qa.known ? 1 : 0;
+        const bKnown = qb.known ? 1 : 0;
+        if (aKnown !== bKnown) return bKnown - aKnown;
+
         const aOk = a.license_status === 'ok' ? 1 : 0;
         const bOk = b.license_status === 'ok' ? 1 : 0;
         if (aOk !== bOk) return bOk - aOk;
+
         const aTier = String(a.tier_type || a.tier || '').toLowerCase().includes('paid') ? 1 : 0;
         const bTier = String(b.tier_type || b.tier || '').toLowerCase().includes('paid') ? 1 : 0;
         if (aTier !== bTier) return bTier - aTier;
+
+        if (qa.known && qb.known && Math.abs(qa.fraction - qb.fraction) > 0.05) {
+            return qb.fraction - qa.fraction;
+        }
+
+        const oa = orderIdx.has(a.email.toLowerCase()) ? orderIdx.get(a.email.toLowerCase()) : 99999;
+        const ob = orderIdx.has(b.email.toLowerCase()) ? orderIdx.get(b.email.toLowerCase()) : 99999;
+        if (oa !== ob) return oa - ob;
+
         return a.email.localeCompare(b.email);
     });
-    return entries[0].email;
+    return quotaEntries[0].email;
 }
 
 function findPrimaryTokenFiles() {
@@ -856,6 +986,9 @@ module.exports = {
     recordAccountRateLimit,
     clearAccountRateLimit,
     getAccountRateLimit,
+    doesAccountHaveQuota,
+    getRouterFailoverPolicy,
+    setRouterFailoverPolicy,
     _unhealthyAccounts,
     _unsupportedModels,
     _rateLimitedAccounts,

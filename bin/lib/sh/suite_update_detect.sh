@@ -30,6 +30,10 @@ detect_active_app_patches() {
     HAD_APP_WINDOW_BOUNDS=false
     HAD_APP_MODELS=false
     HAD_APP_EXPERIMENTS=false
+    HAD_APP_FORK=false
+    HAD_APP_OPEN_IDE=false
+    HAD_APP_CONTEXT_COST=false
+    HAD_APP_SHARE=false
     HAD_APP_AUTO_UPDATER=false
 
     [ ! -f "$asar" ] && return 0
@@ -40,8 +44,20 @@ detect_active_app_patches() {
     if grep -qa "ANTIGRAVITY_SUITE_RTL" "$asar" 2>/dev/null || grep -qa "ANTIGRAVITY RTL PATCH" "$asar" 2>/dev/null; then
         HAD_APP_RTL=true
     fi
-    if grep -qa "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH" "$asar" 2>/dev/null || grep -qa "ANTIGRAVITY_SUITE_FORK_PATCH" "$asar" 2>/dev/null || grep -qa "FORK_EXP_PRELOAD_START" "$asar" 2>/dev/null || grep -qa "ANTIGRAVITY_SUITE_OPEN_IDE_PATCH" "$asar" 2>/dev/null; then
+    if grep -qa "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH" "$asar" 2>/dev/null; then
         HAD_APP_EXPERIMENTS=true
+    fi
+    if grep -qa "ANTIGRAVITY_SUITE_FORK_PATCH" "$asar" 2>/dev/null || grep -qa "FORK_EXP_PRELOAD_START" "$asar" 2>/dev/null; then
+        HAD_APP_FORK=true
+    fi
+    if grep -qa "ANTIGRAVITY_SUITE_OPEN_IDE_PATCH" "$asar" 2>/dev/null || grep -qa "OPEN_IDE_PRELOAD_START" "$asar" 2>/dev/null; then
+        HAD_APP_OPEN_IDE=true
+    fi
+    if grep -qa "ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH" "$asar" 2>/dev/null || grep -qa "SUITE_DEV_UI_START" "$asar" 2>/dev/null; then
+        HAD_APP_CONTEXT_COST=true
+    fi
+    if grep -qa "ANTIGRAVITY_SUITE_SHARE_PATCH_V1" "$asar" 2>/dev/null || grep -qa "share_app_hook" "$asar" 2>/dev/null; then
+        HAD_APP_SHARE=true
     fi
     if grep -qa "ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH" "$asar" 2>/dev/null; then
         HAD_APP_WINDOW_BOUNDS=true
@@ -64,6 +80,9 @@ detect_active_ide_patches() {
     HAD_IDE_SELECTOR=false
     HAD_IDE_RTL=false
     HAD_IDE_EXPERIMENTS=false
+    HAD_IDE_FORK=false
+    HAD_IDE_CONTEXT_COST=false
+    HAD_IDE_SHARE=false
     HAD_IDE_AUTO_UPDATER=false
 
     [ ! -d "$IDE_INSTALL_DIR" ] && return 0
@@ -76,8 +95,17 @@ detect_active_ide_patches() {
     if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_rtl_patch.marker" ] || ([ -f "$main_js" ] && (grep -qa "antigravity-rtl-main.js" "$main_js" 2>/dev/null || [ -f "${main_js}.rtl-bak" ])); then
         HAD_IDE_RTL=true
     fi
-    if [ -f "$exp_marker" ] || [ -f "$fork_marker" ] || ([ -f "$main_js" ] && grep -qa "antigravity-experiments-main.js" "$main_js" 2>/dev/null) || ([ -f "$wb_js" ] && grep -qa "conversationForking:{enabled:!0" "$wb_js" 2>/dev/null); then
+    if [ -f "$exp_marker" ] || ([ -f "$main_js" ] && grep -qa "antigravity-experiments-main.js" "$main_js" 2>/dev/null); then
         HAD_IDE_EXPERIMENTS=true
+    fi
+    if [ -f "$fork_marker" ] || ([ -f "$wb_js" ] && grep -qa "FORK_EXP" "$wb_js" 2>/dev/null); then
+        HAD_IDE_FORK=true
+    fi
+    if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_context_cost_patch.marker" ] || [ -f "${IDE_INSTALL_DIR}/resources/app/out/jetskiAgent/main.js.costctx-bak" ]; then
+        HAD_IDE_CONTEXT_COST=true
+    fi
+    if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_share_patch.marker" ] || ([ -f "$main_js" ] && grep -qa "antigravity-share-main.js" "$main_js" 2>/dev/null); then
+        HAD_IDE_SHARE=true
     fi
     if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_auto_updater_patch.marker" ] || ([ -f "$main_js" ] && grep -qa "antigravity-auto-updater-main.js" "$main_js" 2>/dev/null); then
         HAD_IDE_AUTO_UPDATER=true

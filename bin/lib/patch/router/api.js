@@ -1,5 +1,5 @@
 // Multi-Account Router: Web API and In-Chat Remote Control Interceptor
-const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, logTraffic, requireParentCompat } = require('./bindings.js');
+const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, isSharedAppIde, setSharedAppIde, logTraffic, requireParentCompat } = require('./bindings.js');
 const { loadAllAccounts, isAccountHealthy, pickHealthyFallbackAccount, isValidEmailIdentifier, sanitizeAccountForClient } = require('./accounts.js');
 
 function isAllowedOrigin(origin) {
@@ -33,7 +33,7 @@ function applyCorsHeaders(req, res) {
 
 function handleApiRequest(req, res, bodyStr) {
     const url = req.url || '';
-    if (!url.startsWith('/api/multi-account') && !url.startsWith('/api/experiments') && !url.startsWith('/api/usage') && !url.startsWith('/api/share') && !url.startsWith('/api/updater') && url !== '/ui_bundle.js') return false;
+    if (!url.startsWith('/api/multi-account') && !url.startsWith('/api/experiments') && !url.startsWith('/api/usage') && !url.startsWith('/api/share') && !url.startsWith('/api/updater') && !url.startsWith('/api/turbo') && url !== '/ui_bundle.js') return false;
     if (isOriginRequestBlocked(req)) {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Forbidden origin' }));
@@ -41,6 +41,10 @@ function handleApiRequest(req, res, bodyStr) {
     }
     applyCorsHeaders(req, res);
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }
+
+    if (url.startsWith('/api/turbo/')) {
+        return require('./turbo_api.js').handleTurboApiRequest(req, res, bodyStr);
+    }
 
     if (url.startsWith('/api/updater')) {
         try {
@@ -420,11 +424,27 @@ function handleApiRequest(req, res, bodyStr) {
         }
         return true;
     }
+    if (url.startsWith('/api/multi-account/events') && req.method === 'GET') {
+        try {
+            const q = new URL(url, 'http://localhost').searchParams;
+            const el = require('./error_logger.js');
+            const since = Number(q.get('since') || 0) || 0;
+            const out = el.getRouterUiEvents(since);
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+            res.end(JSON.stringify({ ok: true, ...out }));
+        } catch (err) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: false, error: err?.message || 'events error' }));
+        }
+        return true;
+    }
     if (url.startsWith('/api/multi-account/errors') && req.method === 'GET') {
         try {
             const q = new URL(url, 'http://localhost').searchParams;
             const el = require('./error_logger.js');
             const out = el.readRecentErrors({
+                errorId: q.get('errorId') || q.get('id') || '',
+                search: q.get('search') || q.get('q') || '',
                 model: q.get('model') || '',
                 category: q.get('category') || '',
                 limit: Number(q.get('limit') || 100) || 100,
@@ -470,7 +490,14 @@ function handleApiRequest(req, res, bodyStr) {
                     const rawAccs = mar.loadAllAccountsWithQuotasSync();
                     const accounts = rawAccs.map(sanitizeAccountForClient), bindings = getBindings();
                     res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(rawAccs) }));
+                    res.end(JSON.stringify({
+                        accounts,
+                        bindings,
+                        shared_app_ide: isSharedAppIde(),
+                        active_default: getActiveAccountEmail(rawAccs, 'app'),
+                        active_app: getActiveAccountEmail(rawAccs, 'app'),
+                        active_ide: getActiveAccountEmail(rawAccs, 'ide'),
+                    }));
                 });
             return true;
         }
@@ -478,7 +505,14 @@ function handleApiRequest(req, res, bodyStr) {
         const rawAccs = mar.loadAllAccountsWithQuotasSync();
         const accounts = rawAccs.map(sanitizeAccountForClient), bindings = getBindings();
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ accounts, bindings, active_default: getActiveAccountEmail(rawAccs) }));
+        res.end(JSON.stringify({
+            accounts,
+            bindings,
+            shared_app_ide: isSharedAppIde(),
+            active_default: getActiveAccountEmail(rawAccs, 'app'),
+            active_app: getActiveAccountEmail(rawAccs, 'app'),
+            active_ide: getActiveAccountEmail(rawAccs, 'ide'),
+        }));
         return true;
     }
     const getSwitchedAccountSummary = (email) => {
@@ -519,9 +553,14 @@ function handleApiRequest(req, res, bodyStr) {
                     return true;
                 }
                 setBinding(data.cascadeId, data.email, data.model || null);
-                setActiveAccount(data.email);
                 const s = require('./server.js');
-                if (s.setLastCascadeId) s.setLastCascadeId(data.cascadeId, data.email);
+                const isDraftTarget = !data.cascadeId || data.cascadeId === 'default' || data.cascadeId === '__default__' || String(data.cascadeId).startsWith('draft_') || String(data.cascadeId).startsWith('chat_');
+                if (isDraftTarget || data.setGlobalActive === true) {
+                    setActiveAccount(data.email);
+                }
+                if (s.setLastCascadeId && (!s.hasOtherActiveGenStream || !s.hasOtherActiveGenStream(data.cascadeId))) {
+                    s.setLastCascadeId(data.cascadeId, data.email);
+                }
                 try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
                 switchedAccount = getSwitchedAccountSummary(data.email);
             }
@@ -533,12 +572,13 @@ function handleApiRequest(req, res, bodyStr) {
     if (req.url === '/api/multi-account/set-active' && req.method === 'POST') {
         try {
             const data = JSON.parse(bodyStr);
+            const targetScope = (data.target === 'app' || data.target === 'ide') ? data.target : 'both';
             let skipped = false, skipReason = null;
             if (data.email) {
                 const accounts = loadAllAccounts();
                 const acc = accounts[data.email.toLowerCase()];
                 if (!acc || isAccountHealthy(acc, accounts) || !pickHealthyFallbackAccount(accounts)) {
-                    setActiveAccount(data.email);
+                    setActiveAccount(data.email, targetScope);
                 } else {
                     skipped = true;
                     skipReason = acc.license_status || 'unhealthy';
@@ -550,15 +590,74 @@ function handleApiRequest(req, res, bodyStr) {
                     setBinding(data.cascadeId, data.email, data.model);
                 }
                 const s = require('./server.js');
-                if (s.setLastCascadeId) s.setLastCascadeId(data.cascadeId, data.email);
+                if (s.setLastCascadeId && (!s.hasOtherActiveGenStream || !s.hasOtherActiveGenStream(data.cascadeId))) {
+                    s.setLastCascadeId(data.cascadeId, data.email);
+                }
             }
             let switchedAccount = null;
             if (!skipped) {
                 try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
                 switchedAccount = getSwitchedAccountSummary(data.email);
             }
+            const accountsNow = loadAllAccounts();
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(skipped ? { ok: false, skipped: true, unhealthy: true, reason: skipReason } : { ok: true, account: switchedAccount }));
+            res.end(JSON.stringify(skipped ? { ok: false, skipped: true, unhealthy: true, reason: skipReason } : {
+                ok: true,
+                account: switchedAccount,
+                shared_app_ide: isSharedAppIde(),
+                active_default: getActiveAccountEmail(accountsNow, 'app'),
+                active_app: getActiveAccountEmail(accountsNow, 'app'),
+                active_ide: getActiveAccountEmail(accountsNow, 'ide'),
+            }));
+        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
+        return true;
+    }
+    if (req.url === '/api/multi-account/set-shared' && req.method === 'POST') {
+        try {
+            const data = JSON.parse(bodyStr || '{}');
+            const shared = setSharedAppIde(Boolean(data.shared));
+            const accountsNow = loadAllAccounts();
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                ok: true,
+                shared_app_ide: shared,
+                active_default: getActiveAccountEmail(accountsNow, 'app'),
+                active_app: getActiveAccountEmail(accountsNow, 'app'),
+                active_ide: getActiveAccountEmail(accountsNow, 'ide'),
+            }));
+        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
+        return true;
+    }
+    if (req.url === '/api/multi-account/smart-switch' && req.method === 'POST') {
+        try {
+            const data = JSON.parse(bodyStr || '{}');
+            const targetScope = (data.target === 'app' || data.target === 'ide') ? data.target : 'both';
+            const accounts = loadAllAccounts();
+            const prevEmail = getActiveAccountEmail(accounts, targetScope === 'ide' ? 'ide' : 'app');
+            const picked = pickHealthyFallbackAccount(accounts, [], null, data.model || null);
+            if (!picked) {
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: 'No healthy account with remaining quota available' }));
+                return true;
+            }
+            setActiveAccount(picked, targetScope);
+            try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
+            try {
+                const { recordRouterUiEvent } = require('./error_logger.js');
+                if (typeof recordRouterUiEvent === 'function' && picked !== prevEmail) {
+                    recordRouterUiEvent({ type: 'failover', fromAccount: prevEmail, toAccount: picked, reason: 'smart_switch' });
+                }
+            } catch (_) {}
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                ok: true,
+                email: picked,
+                from: prevEmail,
+                shared_app_ide: isSharedAppIde(),
+                active_default: getActiveAccountEmail(accounts, 'app'),
+                active_app: getActiveAccountEmail(accounts, 'app'),
+                active_ide: getActiveAccountEmail(accounts, 'ide'),
+            }));
         } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
         return true;
     }
@@ -629,20 +728,15 @@ function handleApiRequest(req, res, bodyStr) {
             return true;
         }
         try {
-            const { spawn } = require('child_process'), rh = process.env.REAL_HOME || require('os').homedir();
-            const py = process.platform === 'win32' ? 'python' : (process.env.PYTHON || 'python3');
-            const sDirs = [process.env.ANTIGRAVITY_SUITE_DIR, require('path').join(rh, 'PhpstormProjects', 'antigravity-suite-manager'), require('path').join(rh, '.antigravity-suite-manager')].filter(Boolean);
-            const env = {
-                ...process.env,
-                DISPLAY: process.env.DISPLAY || ':0',
-                XAUTHORITY: process.env.XAUTHORITY || require('path').join(rh, '.Xauthority'),
-                REAL_HOME: rh,
-                ANTIGRAVITY_ACCOUNTS_DIR: process.env.ANTIGRAVITY_ACCOUNTS_DIR || require('path').join(rh, '.config', 'antigravity', 'accounts'),
-                PYTHONPATH: sDirs.map(d => require('path').join(d, 'src')).join(':') + (process.env.PYTHONPATH ? ':' + process.env.PYTHONPATH : '')
-            };
-            spawn(py, ['-m', 'antigravity_suite.multi_account.cli', 'login'], { detached: true, stdio: 'ignore', env }).unref();
-            res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true }));
-        } catch (_) { res.writeHead(500); res.end(JSON.stringify({ error: 'login spawn failed' })); }
+            const oauth = require('./oauth.js');
+            oauth.startRemoteOAuthSession({ openBrowser: true, copyToClipboard: true }).then((out) => {
+                res.writeHead(out.ok ? 200 : 500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify(out));
+            }).catch((err) => {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'login init failed' }));
+            });
+        } catch (_) { res.writeHead(500); res.end(JSON.stringify({ error: 'login init failed' })); }
         return true;
     }
     if (req.url.startsWith('/api/multi-account/login-status') && req.method === 'GET') {

@@ -91,35 +91,59 @@ function resolveInstallDir(target, overrideDir = '') {
     return conf.appDir || '/opt/Antigravity-x64';
 }
 
-function readAsarPackageVersion(asarPath) {
-    if (!asarPath || !fs.existsSync(asarPath)) return null;
+function getRawFs() {
     try {
-        const fd = fs.openSync(asarPath, 'r');
+        return require('original-fs');
+    } catch (_) {
+        return fs;
+    }
+}
+
+function readAsarEntryBuffer(asarPath, parts) {
+    const rawFs = getRawFs();
+    if (!asarPath || !rawFs.existsSync(asarPath)) return null;
+    try {
+        const fd = rawFs.openSync(asarPath, 'r');
         try {
             const prefix = Buffer.alloc(16);
-            if (fs.readSync(fd, prefix, 0, 16, 0) !== 16) return null;
+            if (rawFs.readSync(fd, prefix, 0, 16, 0) !== 16) return null;
             const headerSize = prefix.readUInt32LE(4);
             const jsonLen = prefix.readUInt32LE(12);
             if (jsonLen <= 0 || jsonLen > 32 * 1024 * 1024) return null;
             const hdrBuf = Buffer.alloc(jsonLen);
-            if (fs.readSync(fd, hdrBuf, 0, jsonLen, 16) !== jsonLen) return null;
-            const hdr = JSON.parse(hdrBuf.toString('utf8'));
-            const entry = hdr?.files?.['package.json'];
-            if (!entry || entry.offset === undefined || entry.size === undefined) return null;
-            const buf = Buffer.alloc(Number(entry.size));
-            fs.readSync(fd, buf, 0, buf.length, 8 + headerSize + Number(entry.offset));
-            const raw = buf.toString('utf8');
-            try {
-                const pkg = JSON.parse(raw);
-                if (pkg?.version) return String(pkg.version);
-            } catch (_) {
-                const m = raw.match(/"version"\s*:\s*"([^"]+)"/);
-                if (m) return m[1];
+            if (rawFs.readSync(fd, hdrBuf, 0, jsonLen, 16) !== jsonLen) return null;
+            let node = JSON.parse(hdrBuf.toString('utf8'));
+            for (const part of parts) {
+                if (!node || !node.files || !node.files[part]) return null;
+                node = node.files[part];
             }
+            if (node.offset === undefined || node.size === undefined) return null;
+            const buf = Buffer.alloc(Number(node.size));
+            rawFs.readSync(fd, buf, 0, buf.length, 8 + headerSize + Number(node.offset));
+            return buf;
         } finally {
-            fs.closeSync(fd);
+            rawFs.closeSync(fd);
         }
-    } catch (_) {}
+    } catch (_) {
+        try {
+            const vpath = path.join(asarPath, ...parts);
+            if (fs.existsSync(vpath)) return fs.readFileSync(vpath);
+        } catch (__) {}
+        return null;
+    }
+}
+
+function readAsarPackageVersion(asarPath) {
+    const buf = readAsarEntryBuffer(asarPath, ['package.json']);
+    if (!buf) return null;
+    const raw = buf.toString('utf8');
+    try {
+        const pkg = JSON.parse(raw);
+        if (pkg?.version) return String(pkg.version);
+    } catch (_) {
+        const m = raw.match(/"version"\s*:\s*"([^"]+)"/);
+        if (m) return m[1];
+    }
     return null;
 }
 
@@ -140,7 +164,16 @@ function readInstalledVersion(target, installDir) {
         } catch (_) {}
         return null;
     }
-    return readAsarPackageVersion(path.join(installDir, 'resources', 'app.asar'));
+    const asarVer = readAsarPackageVersion(path.join(installDir, 'resources', 'app.asar'));
+    if (asarVer) return asarVer;
+    try {
+        const electron = require('electron');
+        if (electron?.app && typeof electron.app.getVersion === 'function') {
+            const v = electron.app.getVersion();
+            if (v) return String(v);
+        }
+    } catch (_) {}
+    return null;
 }
 
 function compareVersions(a, b) {
@@ -258,24 +291,8 @@ function loadRegistryAndPatches(target, installDir) {
     } else {
         const asar = path.join(installDir || '', 'resources', 'app.asar');
         try {
-            const fd = fs.openSync(asar, 'r');
-            try {
-                const pfx = Buffer.alloc(16);
-                if (fs.readSync(fd, pfx, 0, 16, 0) === 16) {
-                    const hs = pfx.readUInt32LE(4);
-                    const jl = pfx.readUInt32LE(12);
-                    const hb = Buffer.alloc(jl);
-                    fs.readSync(fd, hb, 0, jl, 16);
-                    const node = JSON.parse(hb.toString('utf8'))?.files?.dist?.files?.['suite_patches.json'];
-                    if (node && node.offset !== undefined && node.size !== undefined) {
-                        const buf = Buffer.alloc(Number(node.size));
-                        fs.readSync(fd, buf, 0, buf.length, 8 + hs + Number(node.offset));
-                        manifestPatches = JSON.parse(buf.toString('utf8')).patches || {};
-                    }
-                }
-            } finally {
-                fs.closeSync(fd);
-            }
+            const buf = readAsarEntryBuffer(asar, ['dist', 'suite_patches.json']);
+            if (buf) manifestPatches = JSON.parse(buf.toString('utf8')).patches || {};
         } catch (_) {}
         try {
             const extMp = path.join(installDir || '', 'resources', 'suite_patches.json');
@@ -358,9 +375,12 @@ function triggerDetachedUpdate(options = {}) {
         path.join(getRealHome(), '.local', 'bin', 'run_detached_update.sh'),
     ];
     const workerScript = scriptCands.find((p) => fs.existsSync(p));
-    if (!workerScript) {
+    let turboBin = null;
+    try { turboBin = require('./turbo_bin.js').findTurboBinary(); } catch (_) {}
+    if (!workerScript && !turboBin) {
         return { ok: false, error: 'Detached updater script not found' };
     }
+    const useTurbo = Boolean(turboBin) && (process.platform === 'win32' || !workerScript);
 
     const statusFile = getStatusFilePath(target);
     try {
@@ -377,7 +397,7 @@ function triggerDetachedUpdate(options = {}) {
 
     const runSpawn = options.spawnFn || spawn;
     if ((process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) && typeof options.spawnFn !== 'function') {
-        return { ok: true, target, mode, installDir, workerScript, dryTest: true };
+        return { ok: true, target, mode, installDir, workerScript, turboBin, dryTest: true };
     }
     const env = {
         ...process.env,
@@ -386,11 +406,18 @@ function triggerDetachedUpdate(options = {}) {
         ANTIGRAVITY_CACHE_DIR: path.dirname(statusFile),
         [target === 'ide' ? 'ANTIGRAVITY_IDE_DIR' : 'ANTIGRAVITY_APP_DIR']: installDir,
     };
-    const child = runSpawn('bash', [workerScript, target, mode, installDir], {
-        detached: true,
-        stdio: 'ignore',
-        env,
-    });
+    const child = useTurbo
+        ? runSpawn(turboBin, ['detached-update', '--target', target, '--mode', mode, '--dir', installDir, '--pid', String(process.pid)], {
+            detached: true,
+            stdio: 'ignore',
+            env,
+            windowsHide: true,
+        })
+        : runSpawn('bash', [workerScript, target, mode, installDir], {
+            detached: true,
+            stdio: 'ignore',
+            env,
+        });
     child?.unref?.();
     return { ok: true, target, mode, installDir, status: readUpdaterStatus(target) };
 }

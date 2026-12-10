@@ -19,6 +19,7 @@ const {
     resetProxyAgent,
 } = require('./proxy_agent.js');
 const { getAuthenticUserAgent } = require('./ua.js');
+const { decodeUpstreamBuffer } = require('./upstream_http.js');
 
 const DEFAULT_ENDPOINT_URL = 'https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels';
 const EXCLUDED_PORTS = new Set([22, 53, 631, 41999, 42999, 50998, 50999]);
@@ -134,6 +135,27 @@ function parseHexPortList(procText, expectedStates) {
         if (isLocalOrWildcard) out.add(port);
     }
     return out;
+}
+
+function readTurboNetProbeCandidates() {
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return [];
+    try {
+        const turboBin = require('./turbo_bin.js').findTurboBinary();
+        if (!turboBin) return [];
+        const res = spawnSync(turboBin, ['net-probe', '--json'], {
+            encoding: 'utf8',
+            timeout: 1500,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            windowsHide: true,
+        });
+        if (res.status === 0 && res.stdout) {
+            const parsed = JSON.parse(res.stdout);
+            if (Array.isArray(parsed.candidates)) {
+                return parsed.candidates.map((c) => c && c.url).filter(Boolean);
+            }
+        }
+    } catch (_) {}
+    return [];
 }
 
 function readListeningProxyPorts() {
@@ -269,6 +291,9 @@ function discoverProxyCandidates(opts = {}) {
     }
 
     if (!isTest || opts.includeSystem) {
+        if (process.platform === 'win32') {
+            for (const u of readTurboNetProbeCandidates()) add(u, 'windows_netprobe');
+        }
         for (const u of readGnomeProxyCandidates()) add(u, 'gnome_gsettings');
         for (const u of readLocalAppConfigCandidates()) add(u, 'app_config');
         const openPorts = opts.listeningPorts || readListeningProxyPorts();
@@ -353,6 +378,7 @@ function probeAntigravityEndpoint(proxyUrl, opts = {}) {
             Host: u.host,
             'Content-Type': 'application/json',
             'User-Agent': getAuthenticUserAgent(),
+            'Accept-Encoding': 'gzip',
             'Content-Length': Buffer.byteLength(body),
         };
         if (opts.token) headers.Authorization = `Bearer ${opts.token}`;
@@ -374,7 +400,7 @@ function probeAntigravityEndpoint(proxyUrl, opts = {}) {
                 if (bytes < 8192) { chunks.push(c); bytes += c.length; }
             });
             res.on('end', () => {
-                const text = Buffer.concat(chunks).toString('utf8');
+                const text = decodeUpstreamBuffer(Buffer.concat(chunks), res.headers['content-encoding']).toString('utf8');
                 const code = Number(res.statusCode || 0);
                 if (code === 403 && !/verify your account|VALIDATION_REQUIRED/i.test(text)) {
                     return finish({

@@ -7,6 +7,11 @@ const os = require('os');
 const path = require('path');
 
 const http = require('http');
+const _isolatedStallDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-stall-test-'));
+process.env.REAL_HOME = _isolatedStallDir;
+process.env.ANTIGRAVITY_ACCOUNTS_DIR = path.join(_isolatedStallDir, 'accounts');
+process.env.ANTIGRAVITY_TEST = '1';
+test.after(() => { try { fs.rmSync(_isolatedStallDir, { recursive: true, force: true }); } catch (_) {} });
 const usageLive = require('../bin/lib/patch/router/usage_live.js');
 const catalog = require('../bin/lib/patch/experiments_catalog.js');
 const routerServer = require('../bin/lib/patch/router/server.js');

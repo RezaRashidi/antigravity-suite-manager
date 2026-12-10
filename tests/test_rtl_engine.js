@@ -629,10 +629,11 @@ async function invokeWindowLoadUrl(win, url) {
 
             const injectedRtlStyle = simDoc.getElementById('antigravity-rtl-style');
             const injectedFontStyle = simDoc.getElementById('antigravity-rtl-base-font');
-            const rtlTopBtn = simDoc.getElementById('rtl-topbar-btn');
+            const rtlCtrl = simWin.__antigravityRtlController;
             assert.ok(injectedRtlStyle && injectedRtlStyle.textContent.includes('PersianOnlyFont'), 'Runtime RTL mount must inject Persian font stylesheet');
             assert.ok(injectedFontStyle && injectedFontStyle.textContent.includes('@font-face'), 'Runtime RTL mount must inject base font');
-            assert.ok(rtlTopBtn && rtlTopBtn.className.includes('hover:bg-muted/60'), 'Runtime RTL mount must attach #rtl-topbar-btn cleanly');
+            assert.ok(rtlCtrl && typeof rtlCtrl.update === 'function' && rtlCtrl.getState().isRTL === true, 'Runtime RTL mount must expose __antigravityRtlController for Turbo consolidation');
+            assert.strictEqual(simDoc.getElementById('rtl-topbar-btn'), null, 'RTL topbar button must stay consolidated inside Turbo modal');
             assert.strictEqual(simPromptFaP.getAttribute('dir'), 'rtl', 'Persian prompt paragraph must get dir="rtl"');
             assert.strictEqual(simPromptEnP.getAttribute('dir'), 'ltr', 'URL prompt paragraph must get dir="ltr"');
 

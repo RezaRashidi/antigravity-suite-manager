@@ -16,6 +16,9 @@ from antigravity_suite.icon.tray_sync import sync_tray_cache
 
 
 def _identify_custom(win_cmd: str, c1: str):
+    c1_l = (c1 or "").lower()
+    if "antigravity-turbo" in c1_l or "antigravity-turbo" in win_cmd:
+        return "antigravity-turbo"
     m_app = re.search(r'\.antigravity-profile-(app-[a-zA-Z0-9_-]+)', win_cmd) or re.search(r'\.antigravity-profile-([a-zA-Z0-9_-]+)', win_cmd)
     if m_app and "profile2" not in m_app.group(0):
         return f"antigravity-{m_app.group(1)}" if not m_app.group(1).startswith("antigravity") else m_app.group(1)

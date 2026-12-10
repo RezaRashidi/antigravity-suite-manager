@@ -1,6 +1,7 @@
 // Antigravity Experimental Conversation Forking Patcher
 const fs = require('fs');
 const path = require('path');
+const { recordPatchApplied, removePatchRecorded, getPatchVersion } = require('./patch_manifest.js');
 
 const FORK_TARGET = '.get("conversationForking")?.enabled??!1';
 const FORK_REPLACEMENT = '.get("conversationForking")?.enabled??/*FORK_EXP*/!0';
@@ -34,6 +35,10 @@ function patchIdeConversationForking(ideDir) {
             }
         }
     }
+    try {
+        fs.writeFileSync(path.join(outDir, 'antigravity_fork_patch.marker'), `ANTIGRAVITY_SUITE_FORK_PATCH_V1|VER=${getPatchVersion('fork')}\n`, 'utf8');
+        recordPatchApplied('ide', outDir, 'fork');
+    } catch (_) {}
 }
 
 function unpatchIdeConversationForking(ideDir) {
@@ -58,6 +63,10 @@ function unpatchIdeConversationForking(ideDir) {
             }
         }
     }
+    try {
+        fs.rmSync(path.join(outDir, 'antigravity_fork_patch.marker'), { force: true });
+        removePatchRecorded('ide', outDir, 'fork');
+    } catch (_) {}
 }
 
 const PRELOAD_FORK_SNIPPET = `/* FORK_EXP_PRELOAD_START */
@@ -166,7 +175,8 @@ function patchAppConversationForking(targetDir) {
 
     try {
         const markerPath = path.join(distDir, 'antigravity_fork_patch.marker');
-        fs.writeFileSync(markerPath, 'ANTIGRAVITY_SUITE_FORK_PATCH_V1\n', 'utf8');
+        fs.writeFileSync(markerPath, `ANTIGRAVITY_SUITE_FORK_PATCH_V1|VER=${getPatchVersion('fork')}\n`, 'utf8');
+        recordPatchApplied('app', distDir, 'fork');
     } catch (_) {}
 }
 
@@ -197,7 +207,33 @@ function unpatchAppConversationForking(targetDir) {
     try {
         const markerPath = path.join(distDir, 'antigravity_fork_patch.marker');
         if (fs.existsSync(markerPath)) fs.unlinkSync(markerPath);
+        removePatchRecorded('app', distDir, 'fork');
     } catch (_) {}
+}
+
+if (require.main === module) {
+    const args = process.argv.slice(2);
+    const isUnpatch = args.includes('--unpatch');
+    const isApp = args.includes('--app');
+    const isIde = args.includes('--ide');
+    const target = args.find((a) => !a.startsWith('-'));
+    if (!target || (!isApp && !isIde)) {
+        console.error('Usage: patch_conversation_forking.js <--app|--ide> [--unpatch] <target_dir>');
+        process.exit(1);
+    }
+    try {
+        if (isApp) {
+            if (isUnpatch) unpatchAppConversationForking(target);
+            else patchAppConversationForking(target);
+        } else {
+            if (isUnpatch) unpatchIdeConversationForking(target);
+            else patchIdeConversationForking(target);
+        }
+        console.log('OK');
+    } catch (err) {
+        console.error(err && err.message ? err.message : String(err));
+        process.exit(1);
+    }
 }
 
 

@@ -338,22 +338,13 @@
             ]);
 
             function attachElements() {
-                if (headless) return;
-                if (!document.getElementById('rtl-topbar-wrapper')) {
-                    const anchor =
-                        document.querySelector('[data-testid="titlebar-more-actions"]') ||
-                        document.querySelector('[data-testid="install-editor"]');
-                    if (anchor && anchor.parentElement) anchor.parentElement.appendChild(widgetWrapper);
-                }
-                if (!document.getElementById('rtl-dropdown-panel') && document.body) {
-                    document.body.appendChild(dropdownPanel);
-                }
+                // Consolidated inside Turbo modal; no separate topbar button mounted.
             }
 
             const watcher = engine.createWatcher(
                 document,
                 () => ({ isRTL: state.isRTL, forceRTL: state.forceRTL }),
-                () => attachElements()
+                () => {}
             );
 
             function syncUiControls() {
@@ -362,6 +353,7 @@
                 forceBtn.setAttribute('aria-checked', state.forceRTL ? 'true' : 'false');
                 forceRow.classList.toggle('ag-rtl-disabled', !state.isRTL);
                 settingsWrapper.classList.toggle('ag-rtl-disabled', !state.isRTL);
+                try { window.dispatchEvent(new CustomEvent('suite:rtl-updated', { detail: { ...state } })); } catch (_) {}
             }
 
             function refreshAll() {
@@ -469,7 +461,21 @@
             }, { passive: true });
 
             engine.onToggleShortcut(document, () => setRTLActive(!state.isRTL));
-            attachElements();
+            root.__antigravityRtlController = {
+                getState: () => ({ ...state }),
+                getFonts: () => getFonts(),
+                getWeightOptions: () => (typeof styles.getAvailableWeights === 'function' ? styles.getAvailableWeights(getFonts(), state.faFont) : [{ value: '', label: 'Auto' }]),
+                getLineHeightOptions: () => (typeof styles.getLineHeightOptions === 'function' ? styles.getLineHeightOptions() : [{ value: '1.6', label: '1.6 (Default)' }]),
+                getFontSizeOptions: () => (typeof styles.getFontSizeOptions === 'function' ? styles.getFontSizeOptions() : [{ value: '16', label: '16px (Default)' }]),
+                update: (patch, immediate = true) => {
+                    if (patch && typeof patch === 'object') Object.assign(state, patch);
+                    saveConfig(immediate);
+                    refreshAll();
+                    return { ...state };
+                },
+                toggle: () => { setRTLActive(!state.isRTL); return { ...state }; },
+                refresh: () => refreshAll(),
+            };
             refreshAll();
         }
 

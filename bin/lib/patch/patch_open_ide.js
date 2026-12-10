@@ -1,5 +1,6 @@
 // Antigravity Native "Open in IDE" Titlebar Button Patcher
 const fs = require('fs'), os = require('os'), path = require('path');
+const { recordPatchApplied, removePatchRecorded, getPatchVersion } = require('./patch_manifest.js');
 const MARKER = 'antigravity_open_ide_patch.marker';
 const PRE_START = '/* OPEN_IDE_PRELOAD_START */', PRE_END = '/* OPEN_IDE_PRELOAD_END */';
 const CST_START = '/* OPEN_IDE_CONST_START */', CST_END = '/* OPEN_IDE_CONST_END */';
@@ -67,7 +68,10 @@ function patchAppOpenIde(targetDir) {
             fs.writeFileSync(cPath, code.replace("case 'linux':", `case 'linux':\n            ${CST_START} if (fs.existsSync('/opt/antigravity-ide')) return '/opt/antigravity-ide'; ${CST_END}`), 'utf8');
         }
     }
-    try { fs.writeFileSync(path.join(dist, MARKER), 'ANTIGRAVITY_SUITE_OPEN_IDE_PATCH_V1\n', 'utf8'); } catch (_) {}
+    try {
+        fs.writeFileSync(path.join(dist, MARKER), `ANTIGRAVITY_SUITE_OPEN_IDE_PATCH_V1|VER=${getPatchVersion('open_ide')}\n`);
+        recordPatchApplied('app', dist, 'open_ide');
+    } catch (_) {}
     return true;
 }
 
@@ -83,7 +87,11 @@ function unpatchAppOpenIde(targetDir) {
         let code = fs.readFileSync(cPath, 'utf8');
         if (code.includes(CST_START)) fs.writeFileSync(cPath, code.replace(/\s*\/\* OPEN_IDE_CONST_START \*\/[\s\S]*?\/\* OPEN_IDE_CONST_END \*\//, ''), 'utf8');
     }
-    try { const m = path.join(dist, MARKER); if (fs.existsSync(m)) fs.unlinkSync(m); } catch (_) {}
+    try {
+        const m = path.join(dist, MARKER);
+        if (fs.existsSync(m)) fs.unlinkSync(m);
+        removePatchRecorded('app', dist, 'open_ide');
+    } catch (_) {}
     return true;
 }
 

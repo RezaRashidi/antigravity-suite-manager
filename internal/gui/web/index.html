@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>⚡ Antigravity Turbo</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --surface: #121826;
+    --surface2: #182134;
+    --border: rgba(148, 163, 184, 0.16);
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-2: #818cf8;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    background: radial-gradient(circle at top right, rgba(56, 189, 248, 0.10), transparent 40%), var(--bg);
+    color: var(--text); min-height: 100vh; display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 20px; border-bottom: 1px solid var(--border); background: rgba(18, 24, 38, 0.9);
+    backdrop-filter: blur(8px); position: sticky; top: 0; z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: rgba(56,189,248,0.14); color: var(--accent); border: 1px solid rgba(56,189,248,0.3); }
+  .pill.ok { background: rgba(52,211,153,0.14); color: var(--ok); border-color: rgba(52,211,153,0.3); }
+  .pill.warn { background: rgba(251,191,36,0.14); color: var(--warn); border-color: rgba(251,191,36,0.3); }
+  .pill.bad { background: rgba(248,113,113,0.14); color: var(--bad); border-color: rgba(248,113,113,0.3); }
+  nav {
+    display: flex; gap: 6px; padding: 10px 20px; border-bottom: 1px solid var(--border);
+    background: rgba(18, 24, 38, 0.5); flex-wrap: wrap;
+  }
+  .tab {
+    border: 1px solid transparent; background: transparent; color: var(--muted);
+    padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 500;
+  }
+  .tab:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+  .tab.active { color: #fff; background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.35); }
+  main { flex: 1; padding: 20px; max-width: 1040px; width: 100%; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  .card h3 { margin: 0; font-size: 14px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; word-break: break-all; }
+  .btn {
+    background: linear-gradient(135deg, #0284c7, #4f46e5); color: #fff; border: none; border-radius: 8px;
+    padding: 7px 13px; font-size: 12.5px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.sec { background: var(--surface2); border: 1px solid var(--border); color: var(--text); }
+  .btn.danger { background: rgba(248,113,113,0.16); border: 1px solid rgba(248,113,113,0.35); color: var(--bad); }
+  input, select {
+    background: var(--surface2); border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 7px 10px; font-size: 12.5px; outline: none;
+  }
+  input[type="text"] { width: 100%; }
+  .patch-list { display: flex; flex-direction: column; gap: 6px; }
+  .patch-item {
+    display: flex; align-items: center; justify-content: space-between; padding: 7px 10px;
+    border-radius: 8px; background: var(--surface2); border: 1px solid rgba(255,255,255,0.05); font-size: 12.5px;
+  }
+  .job-banner {
+    background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35);
+    border-radius: 10px; padding: 10px 14px; display: none; flex-direction: column; gap: 6px;
+  }
+  .bar { height: 6px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .bar > div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); width: 0%; transition: width 0.25s; }
+  pre {
+    margin: 0; background: #070a10; border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+    font-size: 11px; line-height: 1.45; max-height: 260px; overflow: auto; color: #cbd5e1; white-space: pre-wrap;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>⚡ Antigravity Turbo</span>
+    <span id="hdr-ver" class="pill">v...</span>
+    <span id="hdr-os" class="pill">...</span>
+  </div>
+  <div class="row">
+    <button class="btn sec" onclick="checkSelfUpdate()">Check Turbo Update</button>
+    <button class="btn" onclick="refreshAll()">↻ Refresh</button>
+  </div>
+</header>
+
+<nav>
+  <button class="tab active" data-tab="install" onclick="switchTab('install')">1. Install & Patches</button>
+  <button class="tab" data-tab="updates" onclick="switchTab('updates')">2. Releases & Downgrade</button>
+  <button class="tab" data-tab="network" onclick="switchTab('network')">3. Proxy & Shortcuts</button>
+  <button class="tab" data-tab="accounts" onclick="switchTab('accounts')">4. Accounts & Logs</button>
+</nav>
+
+<main>
+  <div id="job-banner" class="job-banner">
+    <div class="row">
+      <strong id="job-title">Working...</strong>
+      <span id="job-pct" class="muted">0%</span>
+    </div>
+    <div class="bar"><div id="job-bar"></div></div>
+    <div id="job-msg" class="muted"></div>
+  </div>
+
+  <section id="tab-install" class="grid">
+    <div class="card">
+      <h3>
+        <span>Antigravity App (Hub)</span>
+        <span id="app-badge" class="pill">checking</span>
+      </h3>
+      <div class="row">
+        <span class="muted">Version: <strong id="app-ver" style="color:var(--text)">—</strong></span>
+        <span id="app-run" class="pill">idle</span>
+      </div>
+      <div class="row">
+        <input id="app-dir" type="text" placeholder="Install directory..." style="flex:1" />
+        <button class="btn sec" onclick="browseDir('app-dir')">Browse</button>
+      </div>
+      <div id="app-patches" class="patch-list"></div>
+      <div class="row">
+        <button class="btn" onclick="runPatch('app')">⚡ Apply All Patches</button>
+        <button class="btn sec" onclick="runInstall('app', 'latest')">Install / Update Latest</button>
+        <button class="btn sec" onclick="runLaunch('app')">Launch</button>
+        <button class="btn danger" onclick="runUnpatch('app')">Restore Original</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>
+        <span>Antigravity IDE (VS Code)</span>
+        <span id="ide-badge" class="pill">checking</span>
+      </h3>
+      <div class="row">
+        <span class="muted">Version: <strong id="ide-ver" style="color:var(--text)">—</strong></span>
+        <span id="ide-cs" class="pill">checksums</span>
+      </div>
+      <div class="row">
+        <input id="ide-dir" type="text" placeholder="Install directory..." style="flex:1" />
+        <button class="btn sec" onclick="browseDir('ide-dir')">Browse</button>
+      </div>
+      <div id="ide-patches" class="patch-list"></div>
+      <div class="row">
+        <button class="btn" onclick="runPatch('ide')">⚡ Apply All Patches</button>
+        <button class="btn sec" onclick="runInstall('ide', 'latest')">Install / Update Latest</button>
+        <button class="btn sec" onclick="runChecksums()">Sync Checksums</button>
+        <button class="btn sec" onclick="runLaunch('ide')">Launch</button>
+        <button class="btn danger" onclick="runUnpatch('ide')">Restore</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-updates" class="grid hidden">
+    <div class="card">
+      <h3><span>Antigravity App Releases</span><button class="btn sec" onclick="loadReleases('app')">Fetch List</button></h3>
+      <div class="row">
+        <select id="rel-app-sel" style="flex:1"><option value="latest">Latest Upstream</option><option value="prev">Previous Version</option></select>
+        <button class="btn" onclick="installSelected('app')">Install / Downgrade</button>
+      </div>
+      <input id="rel-app-url" type="text" placeholder="Or paste custom URL (.tar.gz / .exe)..." />
+      <button class="btn sec" onclick="installCustomUrl('app')">Install from Custom URL</button>
+    </div>
+
+    <div class="card">
+      <h3><span>Antigravity IDE Releases</span><button class="btn sec" onclick="loadReleases('ide')">Fetch List</button></h3>
+      <div class="row">
+        <select id="rel-ide-sel" style="flex:1"><option value="latest">Latest Upstream</option><option value="prev">Previous Version</option></select>
+        <button class="btn" onclick="installSelected('ide')">Install / Downgrade</button>
+      </div>
+      <input id="rel-ide-url" type="text" placeholder="Or paste custom URL (.tar.gz / .exe)..." />
+      <button class="btn sec" onclick="installCustomUrl('ide')">Install from Custom URL</button>
+    </div>
+
+    <div class="card" style="grid-column:1 / -1">
+      <h3><span>Antigravity Turbo Self-Update</span><span id="self-badge" class="pill">current</span></h3>
+      <div id="self-info" class="muted">Click "Check Turbo Update" to query GitHub Releases.</div>
+      <div class="row">
+        <button class="btn" onclick="applySelfUpdate()">Update Antigravity Turbo Binary</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-network" class="grid hidden">
+    <div class="card">
+      <h3><span>Network & Proxy Mode</span><span id="tun-badge" class="pill">TUN check</span></h3>
+      <div class="row">
+        <select id="proxy-mode" style="flex:1">
+          <option value="auto">Auto Detect (TUN / System / VPN)</option>
+          <option value="tun">TUN Mode (Direct Kernel Route)</option>
+          <option value="manual">Manual Proxy URL</option>
+          <option value="direct">Direct (No Proxy)</option>
+        </select>
+        <button class="btn" onclick="saveProxy()">Save Proxy</button>
+      </div>
+      <input id="proxy-url" type="text" placeholder="http://127.0.0.1:2070 or socks5://127.0.0.1:10808" />
+      <div id="net-candidates" class="patch-list"></div>
+    </div>
+
+    <div class="card">
+      <h3><span>Desktop & Start Menu Shortcuts</span></h3>
+      <p class="muted">Creates native Windows <code>.lnk</code> (with embedded icon) or Linux <code>.desktop</code> launchers for Turbo, App, and IDE.</p>
+      <div class="row">
+        <button class="btn" onclick="manageShortcuts(false)">Create Desktop & Menu Shortcuts</button>
+        <button class="btn danger" onclick="manageShortcuts(true)">Remove Shortcuts</button>
+      </div>
+      <div id="shortcut-result" class="muted mono"></div>
+    </div>
+  </section>
+
+  <section id="tab-accounts" class="grid hidden">
+    <div class="card">
+      <h3><span>Configured Accounts</span><span id="acc-count" class="pill">0</span></h3>
+      <div id="acc-list" class="patch-list"></div>
+    </div>
+    <div class="card">
+      <h3><span>Router & Activity Logs</span><button class="btn sec" onclick="loadLogs()">Reload</button></h3>
+      <pre id="logs-pre">Loading logs...</pre>
+    </div>
+  </section>
+</main>
+
+<script>
+const TOKEN = "__TURBO_TOKEN__";
+let currentState = null;
+
+async function api(path, body) {
+  const opts = { headers: { "X-Turbo-Token": TOKEN } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  const data = await r.json();
+  if (!r.ok && data && data.error) throw new Error(data.error);
+  return data;
+}
+
+function switchTab(id) {
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === id));
+  document.querySelectorAll("main > section").forEach(s => s.classList.toggle("hidden", s.id !== "tab-" + id));
+  if (id === "accounts") loadLogs();
+}
+
+function el(tag, props, children) {
+  const n = document.createElement(tag);
+  if (props) Object.assign(n, props);
+  if (Array.isArray(children)) children.forEach(c => n.appendChild(typeof c === "string" ? document.createTextNode(c) : c));
+  return n;
+}
+
+function renderPatches(containerId, list) {
+  const box = document.getElementById(containerId);
+  box.replaceChildren();
+  (list || []).forEach(p => {
+    const status = !p.installed ? "not installed" : (p.outdated ? `v${p.installedVersion} → v${p.latestVersion}` : `v${p.installedVersion}`);
+    const cls = !p.installed ? "pill warn" : (p.outdated ? "pill warn" : "pill ok");
+    box.appendChild(el("div", { className: "patch-item" }, [
+      el("span", { textContent: p.label }),
+      el("span", { className: cls, textContent: status }),
+    ]));
+  });
+}
+
+async function refreshAll() {
+  const st = await api("/api/state");
+  currentState = st;
+  document.getElementById("hdr-ver").textContent = "v" + st.version;
+  document.getElementById("hdr-os").textContent = st.os + "/" + st.arch;
+
+  const app = st.app || {};
+  document.getElementById("app-badge").textContent = app.installed ? "Installed" : "Missing";
+  document.getElementById("app-badge").className = "pill " + (app.installed ? "ok" : "warn");
+  document.getElementById("app-ver").textContent = app.version || "—";
+  document.getElementById("app-run").textContent = app.running ? "Running" : "Stopped";
+  document.getElementById("app-run").className = "pill " + (app.running ? "ok" : "");
+  if (!document.getElementById("app-dir").value) document.getElementById("app-dir").value = app.dir || "";
+  renderPatches("app-patches", app.patches);
+
+  const ide = st.ide || {};
+  document.getElementById("ide-badge").textContent = ide.installed ? "Installed" : "Missing";
+  document.getElementById("ide-badge").className = "pill " + (ide.installed ? "ok" : "warn");
+  document.getElementById("ide-ver").textContent = ide.version || "—";
+  document.getElementById("ide-cs").textContent = ide.checksumsValid ? "Checksums OK" : (ide.installed ? "Needs Sync" : "—");
+  document.getElementById("ide-cs").className = "pill " + (ide.checksumsValid ? "ok" : "warn");
+  if (!document.getElementById("ide-dir").value) document.getElementById("ide-dir").value = ide.dir || "";
+  renderPatches("ide-patches", ide.patches);
+
+  const net = st.net || {};
+  const tb = document.getElementById("tun-badge");
+  tb.textContent = net.tunActive ? "TUN: " + (net.tunNames || []).join(",") : "No TUN";
+  tb.className = "pill " + (net.tunActive ? "ok" : "");
+  const cBox = document.getElementById("net-candidates");
+  cBox.replaceChildren();
+  (net.candidates || []).forEach(c => {
+    const btn = el("button", { className: "btn sec", textContent: "Use" });
+    btn.onclick = () => {
+      document.getElementById("proxy-mode").value = "manual";
+      document.getElementById("proxy-url").value = c.url;
+    };
+    cBox.appendChild(el("div", { className: "patch-item" }, [
+      el("span", { textContent: `${c.label} (${c.url})` }),
+      btn,
+    ]));
+  });
+  if (st.proxyConfig) {
+    document.getElementById("proxy-mode").value = st.proxyConfig.mode || "auto";
+    document.getElementById("proxy-url").value = st.proxyConfig.url || "";
+  }
+
+  const accList = document.getElementById("acc-list");
+  accList.replaceChildren();
+  const accs = st.accounts || [];
+  document.getElementById("acc-count").textContent = String(accs.length);
+  accs.forEach(a => {
+    const cls = a.verifyRequired ? "pill bad" : (a.rateLimited ? "pill warn" : "pill ok");
+    const status = a.verifyRequired ? "Verify" : (a.rateLimited ? "429" : (a.tier || "Active"));
+    accList.appendChild(el("div", { className: "patch-item" }, [
+      el("span", { textContent: a.email }),
+      el("span", { className: cls, textContent: status }),
+    ]));
+  });
+
+  if (st.job && st.job.running) pollJob();
+}
+
+let pollTimer = null;
+function showJob(j) {
+  const b = document.getElementById("job-banner");
+  if (!j || (!j.running && !j.message && !j.error)) { b.style.display = "none"; return; }
+  b.style.display = "flex";
+  document.getElementById("job-title").textContent = j.error ? "Failed" : (j.running ? (j.phase || "Working...") : "Completed");
+  document.getElementById("job-pct").textContent = (j.percent || 0) + "%";
+  document.getElementById("job-bar").style.width = (j.percent || 0) + "%";
+  document.getElementById("job-msg").textContent = j.error || j.message || "";
+}
+
+function pollJob() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    try {
+      const j = await api("/api/job");
+      showJob(j);
+      if (!j.running) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+        await refreshAll();
+      }
+    } catch (_) {}
+  }, 600);
+}
+
+async function runPatch(target) {
+  const dir = document.getElementById(target + "-dir").value;
+  await api("/api/patch", { target, dir, force: true });
+  pollJob();
+}
+async function runUnpatch(target) {
+  const dir = document.getElementById(target + "-dir").value;
+  await api("/api/unpatch", { target, dir });
+  pollJob();
+}
+async function runInstall(target, version, url) {
+  const dir = document.getElementById(target + "-dir").value;
+  await api("/api/install", { target, dir, version, url: url || "", force: true });
+  pollJob();
+}
+async function installSelected(target) {
+  const v = document.getElementById("rel-" + target + "-sel").value;
+  await runInstall(target, v);
+}
+async function installCustomUrl(target) {
+  const u = document.getElementById("rel-" + target + "-url").value.trim();
+  if (u) await runInstall(target, "", u);
+}
+async function loadReleases(target) {
+  const list = await api("/api/releases?target=" + target);
+  const sel = document.getElementById("rel-" + target + "-sel");
+  sel.replaceChildren(
+    el("option", { value: "latest", textContent: "Latest Upstream" }),
+    el("option", { value: "prev", textContent: "Previous Version" })
+  );
+  (list || []).slice(0, 20).forEach(r => {
+    sel.appendChild(el("option", { value: r.version, textContent: `v${r.version}${r.cached ? " (cached)" : ""}` }));
+  });
+}
+async function runChecksums() {
+  const dir = document.getElementById("ide-dir").value;
+  await api("/api/checksums", { dir });
+  await refreshAll();
+}
+async function runLaunch(target) {
+  const dir = document.getElementById(target + "-dir").value;
+  await api("/api/launch", { target, dir });
+}
+async function browseDir(inputId) {
+  const res = await api("/api/browse-dir", { initial: document.getElementById(inputId).value });
+  if (res && res.path) document.getElementById(inputId).value = res.path;
+}
+async function saveProxy() {
+  await api("/api/proxy", {
+    mode: document.getElementById("proxy-mode").value,
+    url: document.getElementById("proxy-url").value.trim(),
+  });
+  await refreshAll();
+}
+async function manageShortcuts(remove) {
+  const res = await api("/api/shortcut", {
+    remove: Boolean(remove),
+    desktop: true,
+    menu: true,
+    appDir: document.getElementById("app-dir").value,
+    ideDir: document.getElementById("ide-dir").value,
+  });
+  document.getElementById("shortcut-result").textContent = (res.paths || []).join("\n") || "Done";
+}
+async function checkSelfUpdate() {
+  switchTab("updates");
+  const r = await api("/api/self-update");
+  const sb = document.getElementById("self-badge");
+  sb.textContent = r.updateAvailable ? `New: v${r.latestVersion}` : "Up to date";
+  sb.className = "pill " + (r.updateAvailable ? "warn" : "ok");
+  document.getElementById("self-info").textContent = r.error
+    ? "Check error: " + r.error
+    : `Installed v${r.currentVersion} | Latest Release: v${r.latestVersion || r.currentVersion}`;
+}
+async function applySelfUpdate() {
+  await api("/api/self-update", {});
+  pollJob();
+}
+async function loadLogs() {
+  const r = await api("/api/logs");
+  document.getElementById("logs-pre").textContent = r.text || "(no logs yet)";
+}
+
+refreshAll().catch(e => showJob({ running: false, error: e.message }));
+</script>
+</body>
+</html>

@@ -4,6 +4,19 @@
 interactive_menu() {
     local sdir
     sdir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)"
+    if [ "${ANTIGRAVITY_TUI:-0}" != "1" ] && declare -f turbo_has_display >/dev/null 2>&1 && turbo_has_display; then
+        local turbo_bin=""
+        turbo_bin=$(turbo_find_binary 2>/dev/null || true)
+        if [ -z "$turbo_bin" ] && declare -f migrate_legacy_suite_to_turbo >/dev/null 2>&1; then
+            local repo_dir="${ANTIGRAVITY_SUITE_DIR:-$sdir}"
+            turbo_bin=$(migrate_legacy_suite_to_turbo "$repo_dir" "${LOCAL_BIN:-${REAL_HOME:-$HOME}/.local/bin}" "${REAL_HOME:-$HOME}/.config/antigravity" 0 2>/dev/null || true)
+        fi
+        if [ -n "$turbo_bin" ] && [ -x "$turbo_bin" ]; then
+            launch_turbo_gui "$turbo_bin" 0
+            return 0
+        fi
+    fi
+
     local detect_py="${sdir}/bin/antigravity-detect.py"
     [ ! -f "$detect_py" ] && detect_py="${sdir}/antigravity-detect.py"
     [ ! -f "$detect_py" ] && detect_py="${REAL_HOME}/.local/bin/antigravity-detect.py"

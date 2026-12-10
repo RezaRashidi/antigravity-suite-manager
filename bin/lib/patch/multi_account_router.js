@@ -8,6 +8,23 @@ const _refreshPromises = new Map();
 const _lastRefreshByScope = new Map();
 const NON_FORCED_REFRESH_MIN_INTERVAL_MS = 30 * 1000;
 
+async function runWithBoundedConcurrency(items, concurrency, delayMsFn, worker) {
+    if (!Array.isArray(items) || !items.length) return;
+    let nextIdx = 0;
+    const workers = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async (_, workerId) => {
+        while (true) {
+            const idx = nextIdx++;
+            if (idx >= items.length) break;
+            if (idx > 0 && typeof delayMsFn === 'function') {
+                const ms = delayMsFn(idx, workerId);
+                if (ms > 0) await new Promise(r => setTimeout(r, ms));
+            }
+            await worker(items[idx], idx);
+        }
+    });
+    await Promise.all(workers);
+}
+
 async function refreshQuotasAsync(force = false, targetEmail = null) {
     const scopeKey = targetEmail ? String(targetEmail).toLowerCase() : '__all__';
     const lastScopeTs = _lastRefreshByScope.get(scopeKey) || 0;
@@ -57,13 +74,23 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                 : accountsList;
             if (!targets.length) return;
 
+            const SKIP_BG_UNHEALTHY = new Set(['verify_required', 'auth_failed', 'no_license']);
+            const refreshTargets = (!targetEmail && !force && targets.length > 1)
+                ? targets.filter(a => !SKIP_BG_UNHEALTHY.has(a.license_status))
+                : targets;
+
+            const isTestEnv = process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
+            const staggerDelayFn = (!isTestEnv && refreshTargets.length > 1)
+                ? () => (150 + Math.floor(Math.random() * 200))
+                : null;
+
             const shouldFetchLs = !targetEmail || targets.some(a => a.is_primary);
             const lsPromise = shouldFetchLs
                 ? Promise.race([fetchLanguageServerTelemetry(), new Promise(r => setTimeout(() => r(null), 1200))])
                 : Promise.resolve(null);
             const [lsTelemetry] = await Promise.all([
                 lsPromise,
-                Promise.all(targets.map(async (acc) => {
+                runWithBoundedConcurrency(refreshTargets, 2, staggerDelayFn, async (acc) => {
                 try {
                     const direct = await Promise.race([
                         fetchDirectAccountQuotas(acc, force),
@@ -72,15 +99,10 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     const directFailed = direct && (direct.status === 'verify_required' || direct.status === 'no_license' || direct.status === 'auth_failed' || direct.status === 'forbidden_transient');
                     const hasFreshModels = Boolean(direct && ((direct.available_models && direct.available_models.length > 0) || direct.model_count > 0));
                     if (direct?.tier_type && !directFailed && hasFreshModels) {
-                        const prevHadPaidGemini = Array.isArray(acc.available_model_ids) && acc.available_model_ids.some(id => /gemini-4-(?:neon|carbon)/i.test(String(id)));
-                        const newHasPaidGemini = Array.isArray(direct.available_model_ids) && direct.available_model_ids.some(id => /gemini-4-(?:neon|carbon)/i.test(String(id)));
-                        const isPartialPaidDrop = direct.tier_type === 'Paid Pro' && prevHadPaidGemini && !newHasPaidGemini;
                         acc.tier_type = direct.tier_type;
-                        if (!isPartialPaidDrop) {
-                            acc.available_models = direct.available_models || [];
-                            acc.available_model_ids = direct.available_model_ids || [];
-                            acc.model_count = direct.model_count || acc.available_models.length;
-                        }
+                        acc.available_models = direct.available_models || [];
+                        acc.available_model_ids = direct.available_model_ids || [];
+                        acc.model_count = direct.model_count || acc.available_models.length;
                         if (direct.tier_type === 'Paid Pro') {
                             acc.plan = 'Google AI Paid Pro';
                             acc.tier = 'Paid Pro';
@@ -96,6 +118,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                         }
                     }
                     if (direct?.is_bypassed !== undefined) acc.is_bypassed = direct.is_bypassed;
+                    if (direct?.cloudaicompanion_project) acc.cloudaicompanion_project = direct.cloudaicompanion_project;
                     if (direct && typeof direct.plan_notice === 'string') {
                         if (direct.plan_notice) {
                             acc.plan_notice = direct.plan_notice;
@@ -158,6 +181,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                                 delete cur.rate_limit_error;
                             }
                             if (acc.quotas?.length) cur.quotas = acc.quotas;
+                            if (acc.cloudaicompanion_project) cur.cloudaicompanion_project = acc.cloudaicompanion_project;
                             if (acc.is_bypassed !== undefined) cur.is_bypassed = acc.is_bypassed;
                             if (typeof direct.plan_notice === 'string') {
                                 if (direct.plan_notice) {
@@ -223,7 +247,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     }
                 }
             } catch (_) {}
-        }))]);
+        })]);
         const lsRes = lsTelemetry;
         if (lsRes?.buckets?.length > 0) {
             const prim = targets.find(a => a.is_primary && (!a.quotas || !a.quotas.length) && !['verify_required', 'no_license', 'auth_failed'].includes(a.license_status));
@@ -396,7 +420,7 @@ module.exports = {
     isValidEmailIdentifier,
     sanitizeAccountForClient,
     setLastCascadeId,
-    getActiveAccountEmail: () => getActiveAccountEmail(loadAllAccounts()),
+    getActiveAccountEmail: (accounts) => getActiveAccountEmail(accounts || loadAllAccounts()),
     getAuthenticUserAgent: require('./router/ua.js').getAuthenticUserAgent,
     resetProxyAgent: require('./router/proxy_agent.js').resetProxyAgent,
 };

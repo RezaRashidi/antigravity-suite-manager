@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 const { redactProxyCredentials } = require('./proxy_agent.js');
 
 const ACTIVE_FILENAME = 'errors.jsonl';
@@ -14,6 +15,45 @@ const SWEEP_INTERVAL_MS = 60 * 1000;
 let _lastSweepAt = 0;
 let _lastActiveDate = null;
 let _lastDir = null;
+let _uiEventSeq = 0;
+const _uiEvents = [];
+const MAX_UI_EVENTS = 80;
+
+function generateErrorId(nowMs = Date.now()) {
+    const dayCompact = formatLocalDate(nowMs).replace(/-/g, '');
+    const hex = crypto.randomBytes(3).toString('hex').toUpperCase();
+    return `ERR-${dayCompact}-${hex}`;
+}
+
+function recordRouterUiEvent(ev = {}) {
+    _uiEventSeq += 1;
+    const item = {
+        seq: _uiEventSeq,
+        ts: new Date().toISOString(),
+        type: String(ev.type || 'info'),
+        fromAccount: ev.fromAccount || '',
+        toAccount: ev.toAccount || '',
+        account: ev.account || '',
+        requestedAccount: ev.requestedAccount || '',
+        statusCode: ev.statusCode ? Number(ev.statusCode) : null,
+        reason: ev.reason ? String(ev.reason) : '',
+        model: ev.model ? String(ev.model) : '',
+        cascadeId: ev.cascadeId ? String(ev.cascadeId) : '',
+        errorId: ev.errorId ? String(ev.errorId) : '',
+        message: ev.message ? String(ev.message) : '',
+    };
+    _uiEvents.push(item);
+    if (_uiEvents.length > MAX_UI_EVENTS) {
+        _uiEvents.splice(0, _uiEvents.length - MAX_UI_EVENTS);
+    }
+    return item;
+}
+
+function getRouterUiEvents(sinceSeq = 0) {
+    const s = Number(sinceSeq) || 0;
+    const events = s > 0 ? _uiEvents.filter((e) => e.seq > s) : _uiEvents.slice(-10);
+    return { seq: _uiEventSeq, events };
+}
 
 function getErrorLogDir() {
     if (process.env.ANTIGRAVITY_ERROR_LOG_DIR && process.env.ANTIGRAVITY_ERROR_LOG_DIR.trim()) {
@@ -175,7 +215,9 @@ function logModelError(entry = {}, nowMs = Date.now()) {
             ? (redactProxyCredentials(entry.proxy) || sanitizeErrorText(entry.proxy))
             : 'direct';
 
+        const errorId = entry.errorId ? String(entry.errorId).trim() : generateErrorId(nowMs);
         const rec = {
+            errorId,
             ts: new Date(nowMs).toISOString(),
             localTime: formatLocalDateTime(nowMs),
             source: entry.source || 'router',
@@ -183,6 +225,9 @@ function logModelError(entry = {}, nowMs = Date.now()) {
             model: entry.model || 'unknown',
             cascadeId: entry.cascadeId || 'general',
             account: entry.account || null,
+            requestedAccount: entry.requestedAccount || entry.account || null,
+            actualAccount: entry.actualAccount || entry.account || null,
+            failoverChain: Array.isArray(entry.failoverChain) ? entry.failoverChain.slice(-8) : [],
             statusCode: entry.statusCode !== undefined && entry.statusCode !== null ? Number(entry.statusCode) : null,
             reason: entry.reason ? String(entry.reason) : '',
             path: entry.path ? String(entry.path) : '',
@@ -219,6 +264,8 @@ function readRecentErrors(opts = {}) {
     const limit = Math.max(1, Math.min(1000, Number(opts.limit || 100) || 100));
     const modelFilter = opts.model ? String(opts.model).trim().toLowerCase() : '';
     const categoryFilter = opts.category ? String(opts.category).trim().toLowerCase() : '';
+    const errorIdFilter = (opts.errorId || opts.id) ? String(opts.errorId || opts.id).trim().toLowerCase() : '';
+    const searchFilter = (opts.search || opts.q) ? String(opts.search || opts.q).trim().toLowerCase() : '';
 
     const rot = rotateErrorLogsIfNeeded(nowMs, { retentionDays: opts.retentionDays }) || {
         dir: getErrorLogDir(),
@@ -246,8 +293,16 @@ function readRecentErrors(opts = {}) {
                 if (!t) continue;
                 try {
                     const obj = JSON.parse(t);
+                    if (errorIdFilter && !String(obj.errorId || '').toLowerCase().includes(errorIdFilter)) continue;
                     if (modelFilter && !String(obj.model || '').toLowerCase().includes(modelFilter)) continue;
                     if (categoryFilter && String(obj.category || '').toLowerCase() !== categoryFilter) continue;
+                    if (searchFilter) {
+                        const hay = [
+                            obj.errorId, obj.model, obj.account, obj.requestedAccount,
+                            obj.actualAccount, obj.error, obj.reason, obj.cascadeId, obj.bodySnippet,
+                        ].filter(Boolean).join(' ').toLowerCase();
+                        if (!hay.includes(searchFilter)) continue;
+                    }
                     entries.push(obj);
                     const mKey = String(obj.model || 'unknown');
                     const cKey = String(obj.category || 'error');
@@ -278,6 +333,8 @@ function resetErrorLoggerStateForTest() {
     _lastSweepAt = 0;
     _lastActiveDate = null;
     _lastDir = null;
+    _uiEventSeq = 0;
+    _uiEvents.length = 0;
 }
 
 module.exports = {
@@ -288,6 +345,9 @@ module.exports = {
     getErrorLogDir,
     getActiveErrorLogPath,
     formatLocalDate,
+    generateErrorId,
+    recordRouterUiEvent,
+    getRouterUiEvents,
     sanitizeErrorText,
     extractHttpErrorMessage,
     rotateErrorLogsIfNeeded,

@@ -1,0 +1,94 @@
+package proc
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/shirou/gopsutil/v4/process"
+)
+
+// Exists checks whether a process with the given PID is still running.
+func Exists(pid int32) bool {
+	if pid <= 0 {
+		return false
+	}
+	ok, err := process.PidExists(pid)
+	return err == nil && ok
+}
+
+// WaitExit blocks until pid exits or timeout elapses.
+func WaitExit(pid int32, timeout time.Duration) bool {
+	if pid <= 0 {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if !Exists(pid) {
+			return true
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return !Exists(pid)
+}
+
+// IsAntigravityRunning checks whether an Antigravity App or IDE process is currently active.
+func IsAntigravityRunning(target string) bool {
+	procs, err := process.Processes()
+	if err != nil {
+		return false
+	}
+	selfPid := int32(os.Getpid())
+	for _, p := range procs {
+		if p.Pid == selfPid {
+			continue
+		}
+		name, err := p.Name()
+		if err != nil {
+			continue
+		}
+		ln := strings.ToLower(name)
+		exe, _ := p.Exe()
+		le := strings.ToLower(exe)
+		if !strings.Contains(ln, "antigravity") && !strings.Contains(le, "antigravity") {
+			continue
+		}
+		if strings.Contains(ln, "turbo") || strings.Contains(ln, "language_server") {
+			continue
+		}
+		switch target {
+		case "ide":
+			if strings.Contains(le, "antigravity-ide") || strings.Contains(le, "antigravity ide") || strings.Contains(ln, "antigravity ide") {
+				return true
+			}
+		case "app":
+			if strings.Contains(le, "antigravity2") || strings.Contains(le, "antigravity-x64") || (!strings.Contains(le, "ide") && strings.Contains(ln, "antigravity")) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// Relaunch waits for waitPID to exit (up to 15s) and launches execPath detached with args.
+func Relaunch(waitPID int32, execPath string, args []string) error {
+	if waitPID > 0 {
+		WaitExit(waitPID, 15*time.Second)
+		time.Sleep(200 * time.Millisecond)
+	}
+	cleanExec := filepath.Clean(execPath)
+	if cleanExec == "" {
+		return fmt.Errorf("executable path required")
+	}
+	cmd := exec.Command(cleanExec, args...)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	configureDetached(cmd)
+	return cmd.Start()
+}

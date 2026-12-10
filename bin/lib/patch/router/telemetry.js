@@ -1,8 +1,8 @@
 // Multi-Account Router: Telemetry & Live Quota Summaries
-const http = require('http'), https = require('https'), fs = require('fs');
+const http = require('http'), fs = require('fs');
 const { refreshGoogleToken } = require('./oauth.js');
-const { getProxyAgent } = require('./proxy_agent.js');
 const { getAuthenticUserAgent } = require('./ua.js');
+const { bufferedUpstreamRequest } = require('./upstream_http.js');
 const { logTraffic } = require('./bindings.js');
 const { classifyHttpError, markAccountUnhealthy, clearAccountUnhealthy, markAccountBypassed, recordAccountRateLimit, clearAccountRateLimit } = require('./accounts.js');
 const { isGeoOrRegionBlockedTier } = require('./eligibility_middleware.js');
@@ -196,43 +196,36 @@ function classifyAccountTier(models = {}) {
     };
 }
 
-async function fetchAccountModels(token) {
-    return new Promise((resolve) => {
-        const agent = getProxyAgent();
-        const body = JSON.stringify({ project: "aicode-consumers" });
-        const reqOpts = {
-            hostname: 'daily-cloudcode-pa.googleapis.com',
-            port: 443,
-            method: 'POST',
-            path: '/v1internal:fetchAvailableModels',
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-                'User-Agent': getAuthenticUserAgent(),
-                'Content-Length': Buffer.byteLength(body)
-            },
-            timeout: 5000
-        };
-        if (agent) reqOpts.agent = agent;
-        const req = https.request(reqOpts, (res) => {
-            let data = ''; res.on('data', c => data += c);
-            res.on('error', () => resolve({ tierType: null, models: [], modelIds: [], modelCount: 0 }));
-            res.on('end', () => {
-                try {
-                    if (res.statusCode === 200) {
-                        const parsed = JSON.parse(data);
-                        const models = parsed.models || {};
-                        try { require('./server.js').updateModelCatalogCache?.(models, parsed); } catch (_) {}
-                        return resolve(classifyAccountTier(models));
-                    }
-                } catch (_) {}
-                resolve({ tierType: null, models: [], modelIds: [], modelCount: 0 });
-            });
-        });
-        req.on('timeout', () => req.destroy(new Error('timeout')));
-        req.on('error', () => resolve({ tierType: null, models: [], modelIds: [], modelCount: 0 }));
-        req.write(body); req.end();
+async function fetchAccountModels(token, projectId = '', accountKey = 'default') {
+    const proj = (typeof projectId === 'string' && projectId.trim() && projectId.trim() !== 'default')
+        ? projectId.trim()
+        : 'aicode-consumers';
+    const body = JSON.stringify({ project: proj });
+    const r = await bufferedUpstreamRequest({
+        hostname: 'daily-cloudcode-pa.googleapis.com',
+        port: 443,
+        method: 'POST',
+        path: '/v1internal:fetchAvailableModels',
+        headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': getAuthenticUserAgent(),
+            'Accept-Encoding': 'gzip',
+            'Content-Length': Buffer.byteLength(body)
+        },
+        body,
+        timeout: 5000,
+        accountKey,
     });
+    try {
+        if (r.ok && r.statusCode === 200) {
+            const parsed = JSON.parse(r.text);
+            const models = parsed.models || {};
+            try { require('./server.js').updateModelCatalogCache?.(models, parsed); } catch (_) {}
+            return classifyAccountTier(models);
+        }
+    } catch (_) {}
+    return { tierType: null, models: [], modelIds: [], modelCount: 0 };
 }
 
 function parseLoadCodeAssistInfo(rawBody = '', statusCode = 200) {
@@ -246,6 +239,7 @@ function parseLoadCodeAssistInfo(rawBody = '', statusCode = 200) {
         planNotice: '',
         planNoticeUrl: '',
         paidTierId: '',
+        cloudaicompanionProject: '',
     };
     const rawStr = String(rawBody || '');
     let json = null;
@@ -295,6 +289,9 @@ function parseLoadCodeAssistInfo(rawBody = '', statusCode = 200) {
 
     const paidTier = (json.paidTier && typeof json.paidTier === 'object') ? json.paidTier : null;
     out.paidTierId = String(paidTier?.id || '');
+    out.cloudaicompanionProject = typeof json.cloudaicompanionProject === 'string'
+        ? json.cloudaicompanionProject.trim()
+        : (json.cloudaicompanionProject?.id ? String(json.cloudaicompanionProject.id).trim() : '');
     const upgradeText = String(paidTier?.upgradeSubscriptionText || curTier?.upgradeSubscriptionText || '').trim();
     const upgradeUri = String(paidTier?.upgradeSubscriptionUri || curTier?.upgradeSubscriptionUri || '').trim();
     if (/ineligible|not eligible/i.test(upgradeText) || /why-am-i-ineligible/i.test(upgradeUri)) {
@@ -304,67 +301,53 @@ function parseLoadCodeAssistInfo(rawBody = '', statusCode = 200) {
     return out;
 }
 
-function fetchAccountLoadCodeAssistOnce(token, timeoutMs = 6500) {
-    return new Promise((resolve) => {
-        const agent = getProxyAgent();
-        const body = JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY', pluginType: 'GEMINI' } });
-        const reqOpts = {
-            hostname: 'daily-cloudcode-pa.googleapis.com',
-            port: 443,
-            method: 'POST',
-            path: '/v1internal:loadCodeAssist',
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-                'User-Agent': getAuthenticUserAgent(),
-                'Content-Length': Buffer.byteLength(body)
-            },
-            timeout: timeoutMs
-        };
-        if (agent) reqOpts.agent = agent;
-        const req = https.request(reqOpts, (res) => {
-            let d = ''; res.on('data', c => d += c);
-            res.on('error', () => resolve(null));
-            res.on('end', () => resolve(res.statusCode > 0 ? parseLoadCodeAssistInfo(d, res.statusCode) : null));
-        });
-        req.on('timeout', () => req.destroy(new Error('timeout')));
-        req.on('error', () => resolve(null));
-        req.write(body); req.end();
+async function fetchAccountLoadCodeAssistOnce(token, timeoutMs = 6500, accountKey = 'default') {
+    const body = JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' } });
+    const r = await bufferedUpstreamRequest({
+        hostname: 'daily-cloudcode-pa.googleapis.com',
+        port: 443,
+        method: 'POST',
+        path: '/v1internal:loadCodeAssist',
+        headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': getAuthenticUserAgent(),
+            'Accept-Encoding': 'gzip',
+            'Content-Length': Buffer.byteLength(body)
+        },
+        body,
+        timeout: timeoutMs,
+        accountKey,
     });
+    if (!r.ok || r.statusCode <= 0) return null;
+    return parseLoadCodeAssistInfo(r.text, r.statusCode);
 }
 
-async function fetchAccountLoadCodeAssist(token) {
-    const first = await fetchAccountLoadCodeAssistOnce(token, 6500);
+async function fetchAccountLoadCodeAssist(token, accountKey = 'default') {
+    const first = await fetchAccountLoadCodeAssistOnce(token, 6500, accountKey);
     if (first !== null) return first;
-    return await fetchAccountLoadCodeAssistOnce(token, 6500);
+    return await fetchAccountLoadCodeAssistOnce(token, 6500, accountKey);
 }
 
-function warmUpCodeAssist(token) {
-    return new Promise((resolve) => {
-        const agent = getProxyAgent();
-        const reqOpts = {
-            hostname: 'daily-cloudcode-pa.googleapis.com',
-            port: 443,
-            method: 'POST',
-            path: '/v1internal:loadCodeAssist',
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-                'User-Agent': getAuthenticUserAgent(),
-                'Content-Length': 2
-            },
-            timeout: 5000
-        };
-        if (agent) reqOpts.agent = agent;
-        const req = https.request(reqOpts, (res) => {
-            let d = ''; res.on('data', c => d += c);
-            res.on('error', () => resolve(false));
-            res.on('end', () => resolve(res.statusCode === 200));
-        });
-        req.on('timeout', () => req.destroy(new Error('timeout')));
-        req.on('error', () => resolve(false));
-        req.write('{}'); req.end();
+async function warmUpCodeAssist(token, accountKey = 'default') {
+    const body = JSON.stringify({ metadata: { ideType: 'ANTIGRAVITY' } });
+    const r = await bufferedUpstreamRequest({
+        hostname: 'daily-cloudcode-pa.googleapis.com',
+        port: 443,
+        method: 'POST',
+        path: '/v1internal:loadCodeAssist',
+        headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': getAuthenticUserAgent(),
+            'Accept-Encoding': 'gzip',
+            'Content-Length': Buffer.byteLength(body)
+        },
+        body,
+        timeout: 5000,
+        accountKey,
     });
+    return Boolean(r.ok && r.statusCode === 200);
 }
 
 async function fetchDirectAccountQuotas(account, force = false, retriedAuth = false) {
@@ -384,231 +367,241 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
         }
         return { status: 'refresh_failed', message: `OAuth refresh failed (${oauthErr || 'network error'})`, buckets: [] };
     }
-    const modelInfoPromise = fetchAccountModels(token).catch(() => ({ tierType: null, models: [], modelIds: [], modelCount: 0 }));
-    const lcaPromise = fetchAccountLoadCodeAssist(token).catch(() => null);
-    return new Promise((resolve) => {
-        const agent = getProxyAgent();
-        const reqOpts = {
-            hostname: 'daily-cloudcode-pa.googleapis.com',
-            port: 443,
-            method: 'POST',
-            path: '/v1internal:retrieveUserQuotaSummary',
-            headers: {
-                'Authorization': `Bearer ${token}`,
-                'Content-Type': 'application/json',
-                'User-Agent': getAuthenticUserAgent(),
-                'Content-Length': 2
-            },
-            timeout: 7000
-        };
-        if (agent) reqOpts.agent = agent;
-        const req = https.request(reqOpts, (res) => {
-            let body = ''; res.on('data', c => body += c);
-            res.on('error', (err) => {
-                logTraffic(`[QUOTA] [${em}] Response Error: ${err.message}`);
-                resolve({ status: 'network_error', message: `Refresh failed: ${err.message || 'response error'}`, buckets: [] });
-            });
-            res.on('end', async () => {
-                let data = { status: 'unknown', buckets: [] };
-                let quotaSummaryOk = false;
-                const mapQuota403Reason = (status, rawText) => {
-                    const classified = classifyHttpError(status, rawText);
-                    if (classified.reason === 'verify_required' || classified.reason === 'no_license' || classified.reason === 'auth_failed') {
-                        return classified;
-                    }
-                    if (/PERMISSION_DENIED|"error"\s*:/i.test(String(rawText || ''))) {
-                        return { reason: 'no_license', message: 'Subscription Required', persist: true };
-                    }
-                    return classified;
-                };
+    let knownProj = String(account.cloudaicompanion_project || '').trim();
+    const shouldCheckLcaFirst = !knownProj || force || account.license_status !== 'ok';
+    let preFetchedLca = null;
+    if (shouldCheckLcaFirst) {
+        preFetchedLca = await fetchAccountLoadCodeAssist(token, em).catch(() => null);
+        if (preFetchedLca?.cloudaicompanionProject) {
+            knownProj = preFetchedLca.cloudaicompanionProject;
+        }
+    }
+    const lcaPromise = shouldCheckLcaFirst ? Promise.resolve(preFetchedLca) : Promise.resolve(null);
+    const modelInfoPromise = fetchAccountModels(token, knownProj, em).catch(() => ({ tierType: null, models: [], modelIds: [], modelCount: 0 }));
+
+    const quotaReqBody = knownProj ? JSON.stringify({ project: knownProj }) : '{}';
+    const quotaReqOpts = {
+        hostname: 'daily-cloudcode-pa.googleapis.com',
+        port: 443,
+        method: 'POST',
+        path: '/v1internal:retrieveUserQuotaSummary',
+        headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            'User-Agent': getAuthenticUserAgent(),
+            'Accept-Encoding': 'gzip',
+            'Content-Length': Buffer.byteLength(quotaReqBody),
+        },
+        body: quotaReqBody,
+        timeout: 7000,
+        accountKey: em,
+    };
+
+    const res = await bufferedUpstreamRequest(quotaReqOpts);
+    if (!res.ok) {
+        logTraffic(`[QUOTA] [${em}] Network Error: ${res.error}`);
+        return { status: 'network_error', message: `Refresh failed: ${res.error || 'network error'}`, buckets: [] };
+    }
+
+    const body = res.text || '';
+    let data = { status: 'unknown', buckets: [] };
+    let quotaSummaryOk = false;
+    const mapQuota403Reason = (status, rawText) => {
+        const classified = classifyHttpError(status, rawText);
+        if (classified.reason === 'verify_required' || classified.reason === 'no_license' || classified.reason === 'auth_failed') {
+            return classified;
+        }
+        if (/PERMISSION_DENIED|"error"\s*:/i.test(String(rawText || ''))) {
+            return { reason: 'no_license', message: 'Subscription Required', persist: true };
+        }
+        return classified;
+    };
+    try {
+        if (res.statusCode === 200) {
+            clearAccountUnhealthy(em);
+            if (force) clearAccountRateLimit(em);
+            data = { status: 'ok', buckets: parseGroupsToBuckets(JSON.parse(body).groups || []) };
+            quotaSummaryOk = data.buckets.length > 0;
+            logTraffic(`[QUOTA] [${em}] HTTP 200 | Buckets: ${data.buckets.length}`);
+        } else if (res.statusCode === 403) {
+            const preClassified = classifyHttpError(403, body);
+            const needsWarmup = preClassified.reason === 'forbidden_transient';
+            const preLca = needsWarmup
+                ? (preFetchedLca !== null || shouldCheckLcaFirst ? preFetchedLca : await fetchAccountLoadCodeAssist(token, em).catch(() => null))
+                : null;
+            if (preLca?.cloudaicompanionProject) knownProj = preLca.cloudaicompanionProject;
+            const warmed = Boolean(needsWarmup && preLca && preLca.hasCurrentTier && !preLca.requiresVerification);
+            let finalStatus = 403;
+            let finalBody = body;
+            let recovered200 = false;
+            if (warmed) {
                 try {
-                    if (res.statusCode === 200) {
+                    const retryBody = knownProj ? JSON.stringify({ project: knownProj }) : '{}';
+                    const retryRes = await bufferedUpstreamRequest({
+                        ...quotaReqOpts,
+                        headers: {
+                            ...quotaReqOpts.headers,
+                            'Content-Length': Buffer.byteLength(retryBody),
+                        },
+                        body: retryBody,
+                    });
+                    if (retryRes.ok && retryRes.statusCode === 200) {
                         clearAccountUnhealthy(em);
-                        if (force) clearAccountRateLimit(em);
-                        data = { status: 'ok', buckets: parseGroupsToBuckets(JSON.parse(body).groups || []) };
+                        data = { status: 'ok', buckets: parseGroupsToBuckets(JSON.parse(retryRes.text).groups || []) };
                         quotaSummaryOk = data.buckets.length > 0;
-                        logTraffic(`[QUOTA] [${em}] HTTP 200 | Buckets: ${data.buckets.length}`);
-                    } else if (res.statusCode === 403) {
-                        const preClassified = classifyHttpError(403, body);
-                        const needsWarmup = preClassified.reason === 'forbidden_transient';
-                        const preLca = needsWarmup ? await lcaPromise : null;
-                        const warmed = Boolean(needsWarmup && preLca && preLca.hasCurrentTier && !preLca.requiresVerification);
-                        let finalStatus = 403;
-                        let finalBody = body;
-                        let recovered200 = false;
-                        if (warmed) {
-                            try {
-                                const retryRes = await new Promise((resRetry) => {
-                                    const r = https.request(reqOpts, (rs) => {
-                                        let b = ''; rs.on('data', c => b += c);
-                                        rs.on('error', () => resRetry(null));
-                                        rs.on('end', () => resRetry({ statusCode: rs.statusCode, body: b }));
-                                    });
-                                    if (agent) r.agent = agent;
-                                    r.on('timeout', () => r.destroy(new Error('timeout')));
-                                    r.on('error', () => resRetry(null));
-                                    r.write('{}'); r.end();
-                                });
-                                if (retryRes && retryRes.statusCode === 200) {
-                                    clearAccountUnhealthy(em);
-                                    data = { status: 'ok', buckets: parseGroupsToBuckets(JSON.parse(retryRes.body).groups || []) };
-                                    quotaSummaryOk = data.buckets.length > 0;
-                                    logTraffic(`[QUOTA] [${em}] Recovered 403 via loadCodeAssist warmup | Buckets: ${data.buckets.length}`);
-                                    recovered200 = true;
-                                } else if (retryRes) {
-                                    finalStatus = retryRes.statusCode || 403;
-                                    finalBody = retryRes.body || body;
-                                }
-                            } catch (_) {}
-                        }
-                        if (!recovered200) {
-                            const classified = mapQuota403Reason(finalStatus, finalBody);
-                            const [minfo, lcaEarly] = await Promise.all([modelInfoPromise, lcaPromise]);
-                            if (lcaEarly && lcaEarly.requiresVerification && !lcaEarly.hasCurrentTier) {
-                                const vMsg = lcaEarly.verifyMessage || 'Verify your account to continue.';
-                                const vUrl = lcaEarly.verifyUrl || 'https://accounts.google.com/ServiceLogin';
-                                markAccountUnhealthy(em, 'verify_required', vMsg, undefined, account, { persist: true, verifyUrl: vUrl });
-                                data = { status: 'verify_required', message: vMsg, verify_url: vUrl, buckets: [] };
-                                logTraffic(`[QUOTA] [${em}] loadCodeAssist reported VALIDATION_REQUIRED -> verify_required`);
-                            } else if (lcaEarly === null && account.license_status === 'verify_required') {
-                                data = {
-                                    status: 'verify_required',
-                                    message: account.license_message || 'Verify your account to continue.',
-                                    verify_url: account.verify_url || '',
-                                    buckets: [],
-                                };
-                                logTraffic(`[QUOTA] [${em}] loadCodeAssist timed out; preserving existing verify_required status`);
-                            } else if (classified.reason !== 'verify_required' && minfo && minfo.modelCount > 0 && Array.isArray(minfo.buckets) && minfo.buckets.length > 0 && (lcaEarly !== null || account.license_status === 'ok')) {
-                                clearAccountUnhealthy(em);
-                                data = { status: 'ok', buckets: minfo.buckets, quota_source: 'fetchAvailableModels' };
-                                logTraffic(`[QUOTA] [${em}] HTTP 403 (${classified.reason}) recovered via Free fetchAvailableModels | Models: ${minfo.modelCount} | Buckets: ${minfo.buckets.length}`);
-                            } else if (lcaEarly === null && classified.reason !== 'verify_required') {
-                                data = { status: 'refresh_failed', message: 'Verification status unavailable (loadCodeAssist timeout)', buckets: [] };
-                                logTraffic(`[QUOTA] [${em}] loadCodeAssist unavailable; deferring status update`);
-                            } else {
-                                markAccountUnhealthy(em, classified.reason, classified.message, undefined, account, { persist: classified.persist, verifyUrl: classified.verifyUrl });
-                                data = { status: classified.reason, message: classified.message, verify_url: classified.verifyUrl || '', buckets: [] };
-                                logTraffic(`[QUOTA] [${em}] HTTP 403 (${classified.reason}) | Body: ${String(finalBody || '').slice(0, 150)}`);
-                            }
-                        }
-                    } else if (res.statusCode === 401) {
-                        if (!retriedAuth && (account.token?.refresh_token || account.refresh_token)) {
-                            const freshToken = await refreshGoogleToken(account, true);
-                            if (freshToken && freshToken !== token) {
-                                logTraffic(`[QUOTA] [${em}] HTTP 401 recovered via forced OAuth refresh; retrying quota check`);
-                                return resolve(await fetchDirectAccountQuotas(account, true, true));
-                            }
-                        }
-                        if (retriedAuth || account._oauthError === 'invalid_grant' || !(account.token?.refresh_token || account.refresh_token)) {
-                            const isTestEnv = process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
-                            markAccountUnhealthy(em, 'auth_failed', 'Logged out or HTTP 401 Unauthorized. Please log in again.', isTestEnv ? (10 * 60 * 1000) : undefined, account);
-                            data = { status: 'auth_failed', message: 'Logged out or HTTP 401 Unauthorized. Please log in again.', buckets: [] };
-                            logTraffic(`[QUOTA] [${em}] HTTP 401 (Auth Failed) | Body: ${body.slice(0, 150)}`);
-                        } else {
-                            data = { status: 'refresh_failed', message: `Temporary HTTP 401 (${account._oauthError || 'refresh unavailable'})`, buckets: [] };
-                            logTraffic(`[QUOTA] [${em}] HTTP 401 transient (${account._oauthError || 'no fresh token'})`);
-                        }
-                    } else if (res.statusCode === 429) {
-                        let rlReset = '';
-                        let rlMsg = 'Resource Exhausted (HTTP 429)';
-                        try {
-                            const parsed429 = JSON.parse(body);
-                            rlMsg = parsed429?.error?.message || rlMsg;
-                            const dets = parsed429?.error?.details || parsed429?.details || [];
-                            for (const d of dets) {
-                                const ts = d?.metadata?.quotaResetTimeStamp || d?.metadata?.resetTime;
-                                if (ts) { rlReset = String(ts); break; }
-                            }
-                        } catch (_) {}
-                        recordAccountRateLimit(em, { statusCode: 429, message: rlMsg, resetTime: rlReset, source: 'quota_refresh' });
-                        data = {
-                            status: 'rate_limited_429',
-                            message: rlMsg,
-                            rate_limit_error: {
-                                statusCode: 429,
-                                model: '',
-                                message: rlMsg,
-                                resetTime: rlReset,
-                                source: 'quota_refresh',
-                                at: new Date().toISOString(),
-                            },
-                            buckets: [],
-                        };
-                        logTraffic(`[QUOTA] [${em}] HTTP 429 (Rate Limited): ${rlMsg}`);
-                    } else {
-                        data = { status: 'refresh_failed', message: `Refresh failed (HTTP ${res.statusCode})`, buckets: [] };
-                        logTraffic(`[QUOTA] [${em}] HTTP ${res.statusCode} | Body: ${body.slice(0, 150)}`);
+                        logTraffic(`[QUOTA] [${em}] Recovered 403 via loadCodeAssist warmup | Buckets: ${data.buckets.length}`);
+                        recovered200 = true;
+                    } else if (retryRes.ok && retryRes.statusCode > 0) {
+                        finalStatus = retryRes.statusCode;
+                        finalBody = retryRes.text || body;
                     }
                 } catch (_) {}
-                try {
-                    const minfo = await modelInfoPromise;
-                    if (data.status === 'rate_limited_429') {
-                        const freshBuckets = (minfo?.buckets?.length) ? minfo.buckets : (_dirCache[em]?.data?.buckets || []);
-                        data.buckets = freshBuckets;
-                        const hasRemaining = freshBuckets.length > 0 && freshBuckets.some(b => (b.fraction ?? 0) > 0);
-                        data.status = hasRemaining ? 'ok' : 'exhausted';
-                    } else if ((!data.buckets || !data.buckets.length) && data.status === 'ok' && minfo?.buckets?.length) {
-                        data.buckets = minfo.buckets;
-                    } else if (data.status === 'ok' && minfo?.buckets?.length) {
-                        const presentFamilies = new Set((data.buckets || []).map(b => b.family));
-                        for (const mb of minfo.buckets) {
-                            if (mb && (mb.fraction ?? 1) === 0 && !presentFamilies.has(mb.family)) {
-                                data.buckets.push(mb);
-                                presentFamilies.add(mb.family);
-                            }
-                        }
-                    }
-                    data.tier_type = minfo.tierType;
-                    data.available_models = minfo.models;
-                    data.available_model_ids = minfo.modelIds || [];
-                    data.model_count = minfo.modelCount;
-                } catch (_) {
-                    if (data.status === 'rate_limited_429') {
-                        const prevBuckets = _dirCache[em]?.data?.buckets || [];
-                        data.buckets = prevBuckets;
-                        data.status = (prevBuckets.length && prevBuckets.some(b => (b.fraction ?? 0) > 0)) ? 'ok' : 'exhausted';
-                    }
+            }
+            if (!recovered200) {
+                const classified = mapQuota403Reason(finalStatus, finalBody);
+                const lcaResolve = (preFetchedLca !== null || shouldCheckLcaFirst)
+                    ? lcaPromise
+                    : fetchAccountLoadCodeAssist(token, em).catch(() => null);
+                const [minfo, lcaEarly] = await Promise.all([modelInfoPromise, lcaResolve]);
+                if (lcaEarly?.cloudaicompanionProject) knownProj = lcaEarly.cloudaicompanionProject;
+                if (lcaEarly && lcaEarly.requiresVerification && !lcaEarly.hasCurrentTier) {
+                    const vMsg = lcaEarly.verifyMessage || 'Verify your account to continue.';
+                    const vUrl = lcaEarly.verifyUrl || 'https://accounts.google.com/ServiceLogin';
+                    markAccountUnhealthy(em, 'verify_required', vMsg, undefined, account, { persist: true, verifyUrl: vUrl });
+                    data = { status: 'verify_required', message: vMsg, verify_url: vUrl, buckets: [] };
+                    logTraffic(`[QUOTA] [${em}] loadCodeAssist reported VALIDATION_REQUIRED -> verify_required`);
+                } else if (lcaEarly === null && account.license_status === 'verify_required') {
+                    data = {
+                        status: 'verify_required',
+                        message: account.license_message || 'Verify your account to continue.',
+                        verify_url: account.verify_url || '',
+                        buckets: [],
+                    };
+                    logTraffic(`[QUOTA] [${em}] loadCodeAssist timed out; preserving existing verify_required status`);
+                } else if (classified.reason !== 'verify_required' && minfo && minfo.modelCount > 0 && Array.isArray(minfo.buckets) && minfo.buckets.length > 0 && (lcaEarly !== null || account.license_status === 'ok')) {
+                    clearAccountUnhealthy(em);
+                    data = { status: 'ok', buckets: minfo.buckets, quota_source: 'fetchAvailableModels' };
+                    logTraffic(`[QUOTA] [${em}] HTTP 403 (${classified.reason}) recovered via Free fetchAvailableModels | Models: ${minfo.modelCount} | Buckets: ${minfo.buckets.length}`);
+                } else if (lcaEarly === null && classified.reason !== 'verify_required') {
+                    data = { status: 'refresh_failed', message: 'Verification status unavailable (loadCodeAssist timeout)', buckets: [] };
+                    logTraffic(`[QUOTA] [${em}] loadCodeAssist unavailable; deferring status update`);
+                } else {
+                    markAccountUnhealthy(em, classified.reason, classified.message, undefined, account, { persist: classified.persist, verifyUrl: classified.verifyUrl });
+                    data = { status: classified.reason, message: classified.message, verify_url: classified.verifyUrl || '', buckets: [] };
+                    logTraffic(`[QUOTA] [${em}] HTTP 403 (${classified.reason}) | Body: ${String(finalBody || '').slice(0, 150)}`);
                 }
-                if (account.is_bypassed) {
-                    data.is_bypassed = true;
+            }
+        } else if (res.statusCode === 401) {
+            if (!retriedAuth && (account.token?.refresh_token || account.refresh_token)) {
+                const freshToken = await refreshGoogleToken(account, true);
+                if (freshToken && freshToken !== token) {
+                    logTraffic(`[QUOTA] [${em}] HTTP 401 recovered via forced OAuth refresh; retrying quota check`);
+                    return await fetchDirectAccountQuotas(account, true, true);
                 }
-                try {
-                    const lca = await lcaPromise;
-                    if (lca) {
-                        if (lca.requiresVerification && !lca.hasCurrentTier && !quotaSummaryOk && data.status !== 'verify_required') {
-                            const vMsg = lca.verifyMessage || 'Verify your account to continue.';
-                            const vUrl = lca.verifyUrl || 'https://accounts.google.com/ServiceLogin';
-                            markAccountUnhealthy(em, 'verify_required', vMsg, undefined, account, { persist: true, verifyUrl: vUrl });
-                            data.status = 'verify_required';
-                            data.message = vMsg;
-                            data.verify_url = vUrl;
-                            data.buckets = [];
-                            logTraffic(`[QUOTA] [${em}] loadCodeAssist reported VALIDATION_REQUIRED -> verify_required`);
-                        }
-                        if (lca.isGeoBlocked) {
-                            data.is_bypassed = true;
-                            if (!account.is_bypassed) {
-                                try { markAccountBypassed(em, true); } catch (_) {}
-                                logTraffic(`[QUOTA] [${em}] Region block detected (${lca.bypassReason || 'GEO'}) -> Region Bypass enabled`);
-                            }
-                        }
-                        data.plan_notice = lca.planNotice || '';
-                        data.plan_notice_url = lca.planNoticeUrl || '';
-                    }
-                } catch (_) {}
-                if (data.status === 'ok' || !_dirCache[em]?.data?.buckets?.length) {
-                    _dirCache[em] = { ts: Date.now(), data };
+            }
+            if (retriedAuth || account._oauthError === 'invalid_grant' || !(account.token?.refresh_token || account.refresh_token)) {
+                const isTestEnv = process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
+                markAccountUnhealthy(em, 'auth_failed', 'Logged out or HTTP 401 Unauthorized. Please log in again.', isTestEnv ? (10 * 60 * 1000) : undefined, account);
+                data = { status: 'auth_failed', message: 'Logged out or HTTP 401 Unauthorized. Please log in again.', buckets: [] };
+                logTraffic(`[QUOTA] [${em}] HTTP 401 (Auth Failed) | Body: ${body.slice(0, 150)}`);
+            } else {
+                data = { status: 'refresh_failed', message: `Temporary HTTP 401 (${account._oauthError || 'refresh unavailable'})`, buckets: [] };
+                logTraffic(`[QUOTA] [${em}] HTTP 401 transient (${account._oauthError || 'no fresh token'})`);
+            }
+        } else if (res.statusCode === 429) {
+            let rlReset = '';
+            let rlMsg = 'Resource Exhausted (HTTP 429)';
+            try {
+                const parsed429 = JSON.parse(body);
+                rlMsg = parsed429?.error?.message || rlMsg;
+                const dets = parsed429?.error?.details || parsed429?.details || [];
+                for (const d of dets) {
+                    const ts = d?.metadata?.quotaResetTimeStamp || d?.metadata?.resetTime;
+                    if (ts) { rlReset = String(ts); break; }
                 }
-                resolve(data);
-            });
-        });
-        req.on('timeout', () => req.destroy(new Error('timeout')));
-        req.on('error', (err) => {
-            logTraffic(`[QUOTA] [${em}] Network Error: ${err.message}`);
-            resolve({ status: 'network_error', message: `Refresh failed: ${err.message || 'network error'}`, buckets: [] });
-        });
-        req.write('{}'); req.end();
-    });
+            } catch (_) {}
+            recordAccountRateLimit(em, { statusCode: 429, message: rlMsg, resetTime: rlReset, source: 'quota_refresh' });
+            data = {
+                status: 'rate_limited_429',
+                message: rlMsg,
+                rate_limit_error: {
+                    statusCode: 429,
+                    model: '',
+                    message: rlMsg,
+                    resetTime: rlReset,
+                    source: 'quota_refresh',
+                    at: new Date().toISOString(),
+                },
+                buckets: [],
+            };
+            logTraffic(`[QUOTA] [${em}] HTTP 429 (Rate Limited): ${rlMsg}`);
+        } else {
+            data = { status: 'refresh_failed', message: `Refresh failed (HTTP ${res.statusCode})`, buckets: [] };
+            logTraffic(`[QUOTA] [${em}] HTTP ${res.statusCode} | Body: ${body.slice(0, 150)}`);
+        }
+    } catch (_) {}
+    try {
+        const minfo = await modelInfoPromise;
+        if (data.status === 'rate_limited_429') {
+            const freshBuckets = (minfo?.buckets?.length) ? minfo.buckets : (_dirCache[em]?.data?.buckets || []);
+            data.buckets = freshBuckets;
+            const hasRemaining = freshBuckets.length > 0 && freshBuckets.some(b => (b.fraction ?? 0) > 0);
+            data.status = hasRemaining ? 'ok' : 'exhausted';
+        } else if ((!data.buckets || !data.buckets.length) && data.status === 'ok' && minfo?.buckets?.length) {
+            data.buckets = minfo.buckets;
+        } else if (data.status === 'ok' && minfo?.buckets?.length) {
+            const presentFamilies = new Set((data.buckets || []).map(b => b.family));
+            for (const mb of minfo.buckets) {
+                if (mb && (mb.fraction ?? 1) === 0 && !presentFamilies.has(mb.family)) {
+                    data.buckets.push(mb);
+                    presentFamilies.add(mb.family);
+                }
+            }
+        }
+        data.tier_type = minfo.tierType;
+        data.available_models = minfo.models;
+        data.available_model_ids = minfo.modelIds || [];
+        data.model_count = minfo.modelCount;
+    } catch (_) {
+        if (data.status === 'rate_limited_429') {
+            const prevBuckets = _dirCache[em]?.data?.buckets || [];
+            data.buckets = prevBuckets;
+            data.status = (prevBuckets.length && prevBuckets.some(b => (b.fraction ?? 0) > 0)) ? 'ok' : 'exhausted';
+        }
+    }
+    if (account.is_bypassed) {
+        data.is_bypassed = true;
+    }
+    try {
+        const lca = await lcaPromise;
+        if (lca) {
+            if (lca.cloudaicompanionProject) knownProj = lca.cloudaicompanionProject;
+            if (lca.requiresVerification && !lca.hasCurrentTier && !quotaSummaryOk && data.status !== 'verify_required') {
+                const vMsg = lca.verifyMessage || 'Verify your account to continue.';
+                const vUrl = lca.verifyUrl || 'https://accounts.google.com/ServiceLogin';
+                markAccountUnhealthy(em, 'verify_required', vMsg, undefined, account, { persist: true, verifyUrl: vUrl });
+                data.status = 'verify_required';
+                data.message = vMsg;
+                data.verify_url = vUrl;
+                data.buckets = [];
+                logTraffic(`[QUOTA] [${em}] loadCodeAssist reported VALIDATION_REQUIRED -> verify_required`);
+            }
+            if (lca.isGeoBlocked) {
+                data.is_bypassed = true;
+                if (!account.is_bypassed) {
+                    try { markAccountBypassed(em, true); } catch (_) {}
+                    logTraffic(`[QUOTA] [${em}] Region block detected (${lca.bypassReason || 'GEO'}) -> Region Bypass enabled`);
+                }
+            }
+            data.plan_notice = lca.planNotice || '';
+            data.plan_notice_url = lca.planNoticeUrl || '';
+        }
+    } catch (_) {}
+    if (knownProj) data.cloudaicompanion_project = knownProj;
+    if (data.status === 'ok' || !_dirCache[em]?.data?.buckets?.length) {
+        _dirCache[em] = { ts: Date.now(), data };
+    }
+    return data;
 }
 
 async function forceRefreshLanguageServerQuota() {

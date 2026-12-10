@@ -109,6 +109,28 @@ function getSystemFontsAsync() {
     if (cachedSystemFonts !== null) return Promise.resolve(cachedSystemFonts);
     if (fontsPromise) return fontsPromise;
     fontsPromise = new Promise((resolve) => {
+        if (process.platform === 'win32') {
+            try {
+                const tbPath = path.join(__dirname, '..', 'router', 'turbo_bin.js');
+                const turboBin = fs.existsSync(tbPath) ? require(tbPath).findTurboBinary() : null;
+                if (turboBin) {
+                    execFile(turboBin, ['fonts', '--json'], { timeout: 3000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+                        if (!err && stdout) {
+                            try {
+                                cachedSystemFonts = JSON.parse(stdout);
+                                return resolve(cachedSystemFonts);
+                            } catch (_) {}
+                        }
+                        cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };
+                        resolve(cachedSystemFonts);
+                    });
+                    return;
+                }
+            } catch (_) {}
+            cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };
+            resolve(cachedSystemFonts);
+            return;
+        }
         execFile('fc-list', ['--format=%{family}\t%{lang}\t%{spacing}\t%{weight}\n'], { timeout: 3000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
             if (err || !stdout) {
                 cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };

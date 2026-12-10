@@ -68,6 +68,34 @@ function getSystemFontsAsync() {
     if (cachedSystemFonts !== null) return Promise.resolve(cachedSystemFonts);
     if (fontsPromise) return fontsPromise;
     fontsPromise = new Promise((resolve) => {
+        if (process.platform === 'win32') {
+            try {
+                const rh = process.env.REAL_HOME || os.homedir();
+                const la = process.env.LOCALAPPDATA || path.join(rh, 'AppData', 'Local');
+                const cands = [
+                    process.env.ANTIGRAVITY_TURBO_BIN,
+                    path.join(rh, '.config', 'antigravity', 'bin', 'antigravity-turbo.exe'),
+                    path.join(la, 'antigravity-turbo', 'antigravity-turbo.exe'),
+                ];
+                const turboBin = cands.find((c) => c && fs.existsSync(c));
+                if (turboBin) {
+                    execFile(turboBin, ['fonts', '--json'], { timeout: 3000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
+                        if (!err && stdout) {
+                            try {
+                                cachedSystemFonts = JSON.parse(stdout);
+                                return resolve(cachedSystemFonts);
+                            } catch (_) {}
+                        }
+                        cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };
+                        resolve(cachedSystemFonts);
+                    });
+                    return;
+                }
+            } catch (_) {}
+            cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };
+            resolve(cachedSystemFonts);
+            return;
+        }
         execFile('fc-list', ['--format=%{family}\t%{lang}\t%{spacing}\t%{weight}\n'], { timeout: 3000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
             if (err || !stdout) {
                 cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };

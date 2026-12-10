@@ -185,7 +185,123 @@ try {
     assert.ok(domText.includes('HTTP 429 Rate Limited'), 'DOM flyout should render 429 notice');
     assert.ok(domText.includes('Switch VPN/TUN node'), 'DOM flyout should render VPN/TUN hint');
 
-    console.log('✓ All Proto3 zero-quota and HTTP 429 flyout tests passed');
+    // 5. ui/mount.js quota reconciliation: Proto3 omitted remainingFraction + future resetTime + min bucket per family
+    const mountSrc = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'ui', 'mount.js'), 'utf8');
+    let subscribedFn = null;
+    let storeState = {
+        userStatus: {
+            cascadeModelConfigData: {
+                clientModelConfigs: [
+                    {
+                        label: 'Gemini 4 Hydrogen (High)',
+                        modelOrAlias: { model: 'models/gemini-4-hydrogen-high' },
+                        // Proto3 omits remainingFraction when 0, leaving only future resetTime
+                        quotaInfo: { resetTime: futureIso },
+                    },
+                    {
+                        label: 'Claude Opus 4.6 (Thinking)',
+                        modelOrAlias: { model: 'models/claude-opus-4-6-thinking' },
+                        quotaInfo: { remainingFraction: 0.85 },
+                    },
+                ],
+            },
+        },
+    };
+    const dispatchedActions = [];
+    const mockStore = {
+        getState: () => storeState,
+        subscribe: (fn) => {
+            subscribedFn = fn;
+            return () => { subscribedFn = null; };
+        },
+        dispatch: (action) => {
+            dispatchedActions.push(action);
+            if (action && action.type === 'userStatus/setUserStatus' && action.payload) {
+                storeState = { ...storeState, userStatus: action.payload };
+            }
+        },
+    };
+    const mountSandbox = {
+        window: {
+            __antigravityStore: mockStore,
+            addEventListener: () => {},
+            dispatchEvent: () => {},
+        },
+        document: {
+            body: null,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            addEventListener: () => {},
+        },
+        localStorage: { getItem: () => null },
+        CustomEvent: function (type, init) { this.type = type; this.detail = init?.detail; },
+        MutationObserver: function () { this.observe = () => {}; },
+        setTimeout: () => 0,
+        clearTimeout: () => {},
+        setInterval: () => 0,
+        Date,
+        Map,
+        Set,
+        Math,
+        Number,
+        String,
+        Array,
+        Object,
+        JSON,
+    };
+    vm.runInNewContext(mountSrc, mountSandbox);
+
+    const healthyAcc = {
+        email: 'user2@example.com',
+        quotas: [
+            { family: 'gemini', window: '5h', fraction: 0.92, percent: 92 },
+            { family: 'gemini', window: 'weekly', fraction: 0.75, percent: 75 },
+            { family: 'claude', window: '5h', fraction: 0.9, percent: 90 },
+        ],
+    };
+
+    // 5a. Direct reconcile must pick minimum bucket (0.75 weekly < 0.92 5h) and strip future resetTime even when remainingFraction was Proto3-omitted
+    const clonedConfigs = JSON.parse(JSON.stringify(storeState.userStatus.cascadeModelConfigData.clientModelConfigs));
+    const reconciled = mountSandbox.window.__antigravityReconcileQuota(clonedConfigs, healthyAcc, []);
+    assert.ok(Array.isArray(reconciled) && reconciled.length === 2, 'Reconcile should return updated clientModelConfigs array');
+    assert.strictEqual(reconciled[0].quotaInfo.remainingFraction, 0.75, 'Must pick min Gemini family bucket (75% weekly)');
+    assert.strictEqual(reconciled[0].quotaInfo.resetTime, undefined, 'Must clear stale future resetTime on healthy account');
+    assert.strictEqual(reconciled[1].quotaInfo.remainingFraction, 0.9, 'Must sync Claude quota to 0.9');
+
+    // 5b. Sync store + guard against background userStatus/setUserStatus overwriting active healthy account with 0%
+    mountSandbox.window.__antigravitySyncQuotaToStore(healthyAcc);
+    assert.strictEqual(storeState.userStatus.cascadeModelConfigData.clientModelConfigs[0].quotaInfo.remainingFraction, 0.75);
+    assert.strictEqual(storeState.userStatus.cascadeModelConfigData.clientModelConfigs[0].quotaInfo.resetTime, undefined);
+    assert.ok(typeof subscribedFn === 'function', 'ensureUserStatusQuotaGuard should subscribe to Redux store');
+
+    // Simulate background GetUserStatus polling overwriting store with exhausted 0% (is_primary leak)
+    storeState = {
+        userStatus: {
+            cascadeModelConfigData: {
+                clientModelConfigs: [
+                    {
+                        label: 'Gemini 4 Hydrogen (High)',
+                        modelOrAlias: { model: 'models/gemini-4-hydrogen-high' },
+                        quotaInfo: { remainingFraction: 0, resetTime: futureIso },
+                    },
+                    {
+                        label: 'Claude Opus 4.6 (Thinking)',
+                        modelOrAlias: { model: 'models/claude-opus-4-6-thinking' },
+                        quotaInfo: { remainingFraction: 0, resetTime: futureIso },
+                    },
+                ],
+            },
+        },
+    };
+    subscribedFn();
+    const restoredGemini = storeState.userStatus.cascadeModelConfigData.clientModelConfigs[0];
+    const restoredClaude = storeState.userStatus.cascadeModelConfigData.clientModelConfigs[1];
+    assert.strictEqual(restoredGemini.quotaInfo.remainingFraction, 0.75, 'Guard must restore healthy Gemini 75% immediately');
+    assert.strictEqual(restoredGemini.quotaInfo.resetTime, undefined, 'Guard must strip exhausted resetTime');
+    assert.strictEqual(restoredClaude.quotaInfo.remainingFraction, 0.9, 'Guard must restore healthy Claude 90% immediately');
+    assert.strictEqual(restoredClaude.quotaInfo.resetTime, undefined, 'Guard must strip exhausted Claude resetTime');
+
+    console.log('✓ All Proto3 zero-quota, store-guard, and HTTP 429 flyout tests passed');
 } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
 }

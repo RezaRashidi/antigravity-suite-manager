@@ -489,51 +489,45 @@
         }
 
         function tryInsertStatusBar() {
-            if (document.getElementById('antigravity-flags-statusbar-btn')) return;
-            const bar =
-                document.querySelector('.part.statusbar .right-items') ||
-                document.querySelector('.part.statusbar .items-container.right-items') ||
-                document.querySelector('[id="workbench.parts.statusbar"] .right-items') ||
-                document.querySelector('.part.statusbar');
-            if (!bar) return;
-
-            const item = el('a', 'cursor:pointer !important;padding:0 8px !important;display:inline-flex !important;align-items:center !important;font-size:11px !important;height:100% !important;line-height:22px !important;text-decoration:none !important;white-space:nowrap !important;color:#38bdf8 !important;', '⚙ Flags', {
-                id: 'antigravity-flags-statusbar-btn',
-                className: 'statusbar-item right',
-                href: '#',
-                title: 'Experiment Flags & Context/Cost Settings',
-            });
-            item.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const panel = ensurePanel();
-                if (isOpen) closePanel();
-                else {
-                    syncUi();
-                    panel.style.display = 'block';
-                    isOpen = true;
-                }
-            });
-            const rtlBtn = document.getElementById('antigravity-rtl-statusbar-btn');
-            if (rtlBtn && rtlBtn.parentElement === bar) bar.insertBefore(item, rtlBtn);
-            else bar.prepend(item);
-
-            if (!document.getElementById('antigravity-usage-statusbar-btn')) {
-                const uBtn = el('a', 'cursor:pointer !important;padding:0 8px !important;display:inline-flex !important;align-items:center !important;font-size:11px !important;height:100% !important;line-height:22px !important;text-decoration:none !important;white-space:nowrap !important;color:#34d399 !important;', 'Usage', {
-                    id: 'antigravity-usage-statusbar-btn',
-                    className: 'statusbar-item right',
-                    href: '#',
-                    title: 'Multi-Account Usage & Spend Dashboard',
-                });
-                uBtn.addEventListener('click', (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    if (feat) feat.openUsageDashboardModal('all');
-                });
-                bar.insertBefore(uBtn, item);
-            }
+            // Consolidated Flags & Usage inside Turbo; LAN Share statusbar item lives in standalone share_ui.js.
             syncUi();
         }
+
+        root.__antigravityFlagsController = {
+            getCatalog: () => LIST.slice(),
+            getState: () => ({ flags: { ...state.flags }, config: { ...state.config }, pendingRestart: hasPendingRestart() }),
+            setFlag: (id, val) => {
+                state.flags[id] = Boolean(val);
+                saveConfig(true);
+                syncUi();
+                try { window.dispatchEvent(new CustomEvent('suite:flags-updated', { detail: { flags: state.flags, config: state.config, pendingRestart: hasPendingRestart() } })); } catch (_) {}
+                return { flags: { ...state.flags }, pendingRestart: hasPendingRestart() };
+            },
+            setConfig: (patch) => {
+                if (patch && typeof patch === 'object') Object.assign(state.config, patch);
+                saveConfig(true);
+                syncUi();
+                try { window.dispatchEvent(new CustomEvent('suite:flags-updated', { detail: { flags: state.flags, config: state.config, pendingRestart: hasPendingRestart() } })); } catch (_) {}
+                return { config: { ...state.config }, pendingRestart: hasPendingRestart() };
+            },
+            enableRecommended: () => {
+                for (const it of LIST) state.flags[it.id] = true;
+                saveConfig(true);
+                syncUi();
+                try { window.dispatchEvent(new CustomEvent('suite:flags-updated', { detail: { flags: state.flags, config: state.config, pendingRestart: hasPendingRestart() } })); } catch (_) {}
+                return { flags: { ...state.flags }, pendingRestart: hasPendingRestart() };
+            },
+            relaunch: () => triggerRestart(),
+            openUsage: (scope) => { if (feat && typeof feat.openUsageDashboardModal === 'function') feat.openUsageDashboardModal(scope || 'all'); },
+            openShare: () => {
+                if (root.__antigravityShareController && typeof root.__antigravityShareController.openShare === 'function') {
+                    root.__antigravityShareController.openShare();
+                }
+            },
+            isShareVisible: () => (root.__antigravityShareController && typeof root.__antigravityShareController.isShareVisible === 'function')
+                ? root.__antigravityShareController.isShareVisible()
+                : false,
+        };
 
         document.addEventListener('click', (e) => {
             if (!isOpen) return;
@@ -554,15 +548,6 @@
             }
         });
         tryInsertStatusBar();
-        if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
-            let sbMoTid = null;
-            const sbObs = new MutationObserver(() => {
-                if (document.hidden || sbMoTid || document.getElementById('antigravity-flags-statusbar-btn')) return;
-                sbMoTid = setTimeout(() => { sbMoTid = null; tryInsertStatusBar(); }, 350);
-            });
-            sbObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
-        }
-        setInterval(() => { if (!document.hidden && !document.getElementById('antigravity-flags-statusbar-btn')) tryInsertStatusBar(); }, 15000);
     }
 
     if (root) root.__antigravityMountIdeExperiments = mountIdeExperiments;

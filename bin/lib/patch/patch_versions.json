@@ -2,7 +2,10 @@
   "patches": {
     "rtl": {
       "label": "RTL Typography",
-      "version": "2.1.0",
+      "description": "Persian/Arabic RTL typography & Vazirmatn font injection",
+      "version": "2.1.2",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_RTL_PATCH_V1",
       "legacyAppMarker": "/* ANTIGRAVITY RTL PATCH */",
@@ -11,36 +14,89 @@
     },
     "selector": {
       "label": "Multi-Account & Router",
-      "version": "3.3.0",
+      "description": "Account switcher, proxy router, 403/429 failover & Error ID logging",
+      "version": "3.5.10",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_SELECTOR_PATCH_V1",
       "ideMarkerFile": "antigravity_ide_selector_patch.marker",
       "legacyIdeFile": "antigravity-multi-account-ide.js"
     },
     "experiments": {
-      "label": "Experiments, Fork & Cost",
-      "version": "2.5.0",
+      "label": "Experiment Flags & UI",
+      "description": "Experiment flags catalog, artifact width, search, speed telemetry & clean export",
+      "version": "3.0.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH_V1",
-      "legacyAppMarker": "ANTIGRAVITY_SUITE_FORK_PATCH",
       "ideMarkerFile": "antigravity_ide_experiments_patch.marker",
       "legacyIdeFile": "antigravity-experiments-main.js"
     },
+    "fork": {
+      "label": "Conversation Forking",
+      "description": "Unlock chat timeline branching, worktree fork & historical step fork",
+      "version": "1.2.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_FORK_PATCH_V1",
+      "ideMarkerFile": "antigravity_fork_patch.marker"
+    },
+    "open_ide": {
+      "label": "Open in IDE Button",
+      "description": "Enable native Open in IDE titlebar button & Linux /opt/antigravity-ide path",
+      "version": "1.1.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0" },
+      "targets": ["app"],
+      "appMarker": "ANTIGRAVITY_SUITE_OPEN_IDE_PATCH_V1"
+    },
+    "context_cost": {
+      "label": "Context, Cost & Defaults",
+      "description": "Context fill ring, real USD cost tracker, sidebar caps, no-project & auth bypass",
+      "version": "1.0.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH_V1",
+      "ideMarkerFile": "antigravity_context_cost_patch.marker"
+    },
+    "share": {
+      "label": "LAN Chat Share & Server",
+      "description": "Share active chats over LAN links, Nginx Server Mode & guest WS firewall",
+      "version": "1.0.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_SHARE_PATCH_V1",
+      "ideMarkerFile": "antigravity_share_patch.marker"
+    },
     "models": {
       "label": "Custom Models UI/Bridge",
-      "version": "1.4.0",
+      "description": "OpenAI/Anthropic custom model bridge & provider selector",
+      "version": "1.4.1",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "antigravity-model-patch"
     },
     "window_bounds": {
       "label": "X11 Window Bounds",
+      "description": "Fixes Electron X11 window position & maximize geometry",
       "version": "1.1.0",
+      "platforms": ["linux"],
+      "testedVersions": { "app": "2.39.0" },
       "targets": ["app"],
       "appMarker": "ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH_V1"
     },
     "auto_updater": {
-      "label": "In-App Auto-Updater",
-      "version": "1.0.0",
+      "label": "Antigravity Turbo UI",
+      "description": "In-app Turbo button, Material 3 settings sheet & auto-updater",
+      "version": "1.2.10",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_AUTO_UPDATER_PATCH_V1",
       "ideMarkerFile": "antigravity_auto_updater_patch.marker"

@@ -34,7 +34,8 @@ parse_config_flag() {
         -y|--yes) NON_INTERACTIVE=true; return 1 ;;
         -u) COMMAND="update"; SUB_COMMAND="all"; return 1 ;;
         --menu|--center|--control-center) COMMAND="center"; return 1 ;;
-        --classic-menu) COMMAND="classic-menu"; return 1 ;;
+        --tui|--terminal) export ANTIGRAVITY_TUI=1; COMMAND="center"; return 1 ;;
+        --classic-menu) export ANTIGRAVITY_TUI=1; COMMAND="classic-menu"; return 1 ;;
         --app-url) APP_URL="$2"; return 2 ;;
         --ide-url) IDE_URL="$2"; return 2 ;;
         --to|--target-version) TARGET_DOWNGRADE_VER="$2"; return 2 ;;
