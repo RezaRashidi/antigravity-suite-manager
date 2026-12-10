@@ -104,6 +104,7 @@ test('auto_updater_ui mounts plain borderless Turbo button cleanly in Light/Dark
     assert.ok(src.includes("'RTL & Reading'") && src.includes("'Flags & Usage'") && src.includes('failover-policy'));
     assert.ok(src.includes('tb-div-row') && src.includes('Use in App & IDE') && src.includes('Startup Default'));
     assert.ok(src.includes('openTurboModal'));
+    assert.ok(src.includes('markBadgeSeen') && src.includes('agy_turbo_seen_badge_sig'), 'Turbo blue update dot must clear once clicked');
 });
 
 test('bindings locks __active_account across transient 429/health issues on restart', () => {
@@ -298,7 +299,8 @@ test('bindings supports Shared App/IDE ON by default and Separate App vs IDE tar
         assert.ok(uiSrc.includes('Not Installed'));
         assert.ok(!uiSrc.includes('Cloud Push') && !uiSrc.includes('Setup Wizard'));
         const selSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
-        assert.ok(selSrc.includes('[btnEl, ddEl].filter(Boolean)'), 'Account pill must filter cleanly');
+        assert.ok(selSrc.includes('[btnEl].filter(Boolean)') || selSrc.includes('[btnEl, ddEl].filter(Boolean)'), 'Account pill must filter cleanly');
+        assert.ok(selSrc.includes('document.body.appendChild(ddEl)') && selSrc.includes('!dd.contains?.(e.target)'), 'Dropdown must portal to body above baseline quota cards');
         assert.ok(selSrc.includes('positionAbovePromptInput'), 'Switch toast and chip must position above prompt input box');
         assert.ok(selSrc.includes("ev.type === 'failover'") && selSrc.includes('showPromptSwitchNotice(ev.toAccount, true)'));
         assert.ok(!selSrc.includes('showPromptSwitchNotice(em, false)'), 'Manual dropdown switch must not display auto-switch chip');
@@ -306,6 +308,7 @@ test('bindings supports Shared App/IDE ON by default and Separate App vs IDE tar
         assert.ok(selSrc.includes('Switched to ') && selSrc.includes('agy-switch-chip'));
         const cssSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
         assert.ok(cssSrc.includes('.agy-switch-chip') && cssSrc.includes('var(--agy-dropdown-bg'));
+        assert.ok(cssSrc.includes('z-index: 2147483600') && cssSrc.includes('z-index: 2147483605'), 'Account dropdown and flyout must stack above baseline quota overlays');
         assert.ok(!cssSrc.includes('bottom: 68px;\n    right: 24px;'), 'Account toast must not stay anchored over bottom-right send button');
         assert.ok(uiSrc.includes('LAN Chat Share & Server Mode') && uiSrc.includes('Install Share Patch'));
         const shareUiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_ui.js'), 'utf8');

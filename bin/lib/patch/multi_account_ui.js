@@ -286,7 +286,7 @@
             const dd = document.getElementById("agy-acc-dd");
             const fly = document.getElementById("agy-flyout");
             if (!pill || !dd || !dd.classList.contains("open")) return;
-            pill.querySelectorAll(".agy-acc-item").forEach(item => {
+            (dd || pill).querySelectorAll(".agy-acc-item").forEach(item => {
                 const em = item.getAttribute("data-email");
                 const a = state.accounts?.find(x => x.email?.toLowerCase() === em?.toLowerCase());
                 if (!a) return;
@@ -507,7 +507,8 @@
                 (insertAfter?.nextSibling && insertAfter.parentElement === target) ? target.insertBefore(pill, insertAfter.nextSibling) : target.appendChild(pill);
             }
             pill.className = "agy-acc-pill-container" + (floating ? " floating" : "");
-            const handle = (active.email && active.email !== "Account") ? active.email.split("@")[0] : (state.accounts?.length ? "Account" : "Add Account"), ddOld = pill.querySelector("#agy-acc-dd");
+            const handle = (active.email && active.email !== "Account") ? active.email.split("@")[0] : (state.accounts?.length ? "Account" : "Add Account");
+            const ddOld = (typeof document.getElementById === 'function' ? document.getElementById("agy-acc-dd") : null) || pill.querySelector("#agy-acc-dd");
             if (ddOld?.classList.contains("open") && pill.dataset.email === active.email && pill.dataset.cid === cascadeId) return;
             const accountsSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}:${a.rate_limit_error?.at || ''}`).join('|');
             const renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${accountsSig}`;
@@ -535,7 +536,14 @@
                     ]),
                     uiEl('div', { id: 'agy-flyout', className: 'agy-usage-flyout' }),
                 ]);
-                pill.replaceChildren(...[btnEl, ddEl].filter(Boolean));
+                if (typeof document.body?.appendChild === 'function') {
+                    pill.replaceChildren(...[btnEl].filter(Boolean));
+                    const existingDd = typeof document.getElementById === 'function' ? document.getElementById('agy-acc-dd') : null;
+                    if (existingDd && typeof existingDd.replaceWith === 'function') existingDd.replaceWith(ddEl);
+                    else document.body.appendChild(ddEl);
+                } else {
+                    pill.replaceChildren(...[btnEl, ddEl].filter(Boolean));
+                }
                 if (_switchChipText && typeof document.body?.appendChild === 'function') {
                     let chip = document.getElementById('agy-switch-chip');
                     if (!chip) {
@@ -630,7 +638,7 @@
                 void persistAccountOrder((state.accounts || []).map(a => a.email).filter(Boolean));
             };
             const bindAccountItems = () => {
-                pill.querySelectorAll(".agy-acc-item").forEach(item => {
+                (dd || pill).querySelectorAll(".agy-acc-item").forEach(item => {
                     const em = item.getAttribute("data-email");
                     const showFly = (forceClick = false) => {
                         if (hTimer) clearTimeout(hTimer);
@@ -1046,7 +1054,7 @@
     document.addEventListener("click", (e) => {
         if (Date.now() - lastDragEndTs < 250) return;
         const dd = document.getElementById("agy-acc-dd"), pill = document.getElementById("antigravity-account-pill");
-        if (dd && pill && !pill.contains(e.target)) { dd.classList.remove("open"); document.getElementById("agy-flyout")?.classList.remove("visible"); }
+        if (dd && pill && !pill.contains(e.target) && !dd.contains?.(e.target)) { dd.classList.remove("open"); document.getElementById("agy-flyout")?.classList.remove("visible"); }
         const isNavClick = Boolean(e.target?.closest?.('[data-testid*="conversation"], [class*="sidebar"], [data-testid="new-conversation-button"], [aria-label*="New Chat" i], [title*="New Chat" i]'));
         if (isNavClick) {
             if (e.target.closest('[data-testid="new-conversation-button"], [aria-label*="New Chat" i], [title*="New Chat" i]')) {
@@ -1057,7 +1065,7 @@
             scheduleRender(); setTimeout(() => { scheduleRender(); void fetchState(false); }, 150);
             return;
         }
-        if (pill?.contains?.(e.target) || isTypingEl(e.target)) return;
+        if (pill?.contains?.(e.target) || dd?.contains?.(e.target) || isTypingEl(e.target)) return;
         const cidAtClick = cascadeId;
         setTimeout(() => {
             if (isRestoring || cascadeId !== cidAtClick) return;
@@ -1154,7 +1162,7 @@
                 const target = mutations[i].target;
                 if (!target) continue;
                 const el = target.nodeType === 1 ? target : target.parentElement;
-                if (el?.closest?.('textarea, input, [contenteditable], .monaco-editor, [data-lexical-editor], [data-testid*="input"], [role="textbox"], .agy-toast, .agy-usage-flyout, #antigravity-account-pill')) {
+                if (el?.closest?.('textarea, input, [contenteditable], .monaco-editor, [data-lexical-editor], [data-testid*="input"], [role="textbox"], .agy-toast, .agy-usage-flyout, .agy-acc-dropdown, #antigravity-account-pill')) {
                     continue;
                 }
                 isRelevant = true;

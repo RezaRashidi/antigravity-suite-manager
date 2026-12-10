@@ -45,6 +45,8 @@
     let toastMsg = '';
     let toastKind = 'info';
     let toastTimer = null;
+    let seenBadgeSig = '';
+    try { seenBadgeSig = (typeof localStorage !== 'undefined' && localStorage.getItem('agy_turbo_seen_badge_sig')) || ''; } catch (_) {}
 
     function getViewTarget() {
         return viewTarget || detectTarget();
@@ -271,6 +273,8 @@
             btn.addEventListener('click', (e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                markBadgeSeen();
+                updateButtonVisual();
                 openUpdaterModal();
             });
             wrap.appendChild(btn);
@@ -284,26 +288,42 @@
         return btn;
     }
 
+    function computeBadgeSignature() {
+        const info = lastInfo;
+        const upds = lastTurboState?.updaters;
+        const pendingRestart = Boolean(window.__antigravityFlagsController?.getState?.()?.pendingRestart);
+        const appUpd = Boolean(info?.updateAvailable || upds?.app?.updateAvailable);
+        const ideUpd = Boolean(upds?.ide?.updateAvailable);
+        const patchUpd = Boolean(info?.patchUpdateAvailable || upds?.app?.patchUpdateAvailable || upds?.ide?.patchUpdateAvailable);
+        if (!appUpd && !ideUpd && !patchUpd && !pendingRestart) return '';
+        const appV = appUpd ? String(upds?.app?.latestVersion || info?.latestVersion || '1') : '';
+        const ideV = ideUpd ? String(upds?.ide?.latestVersion || '1') : '';
+        return `a:${appV}|i:${ideV}|p:${patchUpd ? 1 : 0}|r:${pendingRestart ? 1 : 0}`;
+    }
+
+    function markBadgeSeen() {
+        const sig = computeBadgeSignature();
+        if (!sig) return;
+        seenBadgeSig = sig;
+        try {
+            if (typeof localStorage !== 'undefined') localStorage.setItem('agy_turbo_seen_badge_sig', sig);
+        } catch (_) {}
+    }
+
     function updateButtonVisual() {
         const btn = getOrMountButton();
         if (!btn) return;
         const info = lastInfo;
         const st = info && info.status;
-        const upds = lastTurboState?.updaters;
-        const anyUpd = Boolean(
-            info?.updateAvailable ||
-            info?.patchUpdateAvailable ||
-            upds?.app?.updateAvailable || upds?.app?.patchUpdateAvailable ||
-            upds?.ide?.updateAvailable || upds?.ide?.patchUpdateAvailable ||
-            window.__antigravityFlagsController?.getState?.()?.pendingRestart
-        );
+        const badgeSig = computeBadgeSignature();
+        const isUnseenUpdate = Boolean(badgeSig && badgeSig !== seenBadgeSig);
         btn.classList.remove('has-update', 'updating');
         if (st && st.updating) {
             btn.classList.add('updating');
             btn.title = st.message || 'Turbo update in progress...';
             return;
         }
-        if (anyUpd) {
+        if (isUnseenUpdate) {
             btn.classList.add('has-update');
             btn.title = 'Antigravity Turbo — Update or Restart pending';
             return;
@@ -1465,6 +1485,8 @@
     }
 
     function openUpdaterModal() {
+        markBadgeSeen();
+        updateButtonVisual();
         ensureStyles();
         if (document.getElementById('suite-turbo-modal-backdrop')) return;
         if (!viewTarget) viewTarget = detectTarget();
