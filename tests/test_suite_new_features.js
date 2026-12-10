@@ -542,12 +542,14 @@ test('Free starter accounts with 403 #3501 on retrieveUserQuotaSummary recover v
         assert.strictEqual(/[\u0600-\u06FF]/.test(maUiSrc + flyoutSrc + vpnSrc), false, 'Account & proxy UI files must remain strictly English');
         assert.ok(maUiSrc.includes("params.push('force=1')"));
 
-        // 7. Non-forced refresh within 30s skips network; forced refresh runs immediately
-        const hitsBeforeThrottle = httpsHitCount;
+        // 7. Non-forced refresh within 30s skips network per-account; forced refresh runs immediately; global __all__ does not block distinct unrefreshed account hover
+        await router.refreshQuotasAsync(false, null);
+        const hitsAfterAll = httpsHitCount;
         await router.refreshQuotasAsync(false, 'lca-verify@example.com');
-        assert.strictEqual(httpsHitCount, hitsBeforeThrottle, 'Non-forced hover refresh within 30s must be throttled');
+        assert.strictEqual(httpsHitCount, hitsAfterAll, 'Non-forced hover refresh within 30s must be throttled for same account');
+        const hitsBeforeForce = httpsHitCount;
         await router.refreshQuotasAsync(true, 'lca-verify@example.com');
-        assert.ok(httpsHitCount > hitsBeforeThrottle, 'Forced refresh (button click) must hit upstream immediately');
+        assert.ok(httpsHitCount > hitsBeforeForce, 'Forced refresh (button click) must hit upstream immediately');
 
         // 7b. OAuth 401 unauthorized_client on fallback client after network glitch must NOT trigger false invalid_grant/auth_failed
         const oauthMod = require(path.join(ROOT, 'bin/lib/patch/router/oauth.js'));

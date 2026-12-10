@@ -81,6 +81,29 @@ test('/api/turbo/state, /api/turbo/proxy, and /api/turbo/logs respond cleanly on
         const stateBody = JSON.parse(rState.out.body);
         assert.strictEqual(stateBody.ok, true);
         assert.strictEqual(stateBody.proxyConfig.url, 'http://127.0.0.1:2070');
+
+        // Remote patch_versions.json check must detect newer remote patch versions even when local manifest == local registry
+        const upd = require(path.join(ROOT, 'bin/lib/patch/router/updater.js'));
+        const remoteAppDir = path.join(tmp, 'remote-app');
+        fs.mkdirSync(path.join(remoteAppDir, 'resources'), { recursive: true });
+        fs.writeFileSync(path.join(remoteAppDir, 'resources', 'suite_patches.json'), JSON.stringify({
+            schema: 1,
+            target: 'app',
+            patches: { selector: { version: '3.5.0', label: 'Multi-Account & Router' } },
+        }));
+        const checkOut = await upd.checkForUpdates({
+            target: 'app',
+            installDir: remoteAppDir,
+            force: true,
+            fetchTextFn: async (u) => {
+                if (u.includes('patch_versions.json')) {
+                    return JSON.stringify({ patches: { selector: { version: '9.9.9', label: 'Multi-Account & Router', targets: ['app', 'ide'] } } });
+                }
+                return '';
+            },
+        });
+        assert.strictEqual(checkOut.patchUpdateAvailable, true);
+        assert.ok(checkOut.outdatedPatches.some((p) => p.id === 'selector' && p.latestVersion === '9.9.9'));
     } finally {
         if (prevHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevHome;
         if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
@@ -301,6 +324,7 @@ test('bindings supports Shared App/IDE ON by default and Separate App vs IDE tar
         const selSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
         assert.ok(selSrc.includes('[btnEl].filter(Boolean)') || selSrc.includes('[btnEl, ddEl].filter(Boolean)'), 'Account pill must filter cleanly');
         assert.ok(selSrc.includes('document.body.appendChild(ddEl)') && selSrc.includes('!dd.contains?.(e.target)'), 'Dropdown must portal to body above baseline quota cards');
+        assert.ok(!selSrc.includes('agy-acc-email-sub'), 'Account selector list rows must stay single-line without duplicate full-email line');
         assert.ok(selSrc.includes('positionAbovePromptInput'), 'Switch toast and chip must position above prompt input box');
         assert.ok(selSrc.includes("ev.type === 'failover'") && selSrc.includes('showPromptSwitchNotice(ev.toAccount, true)'));
         assert.ok(!selSrc.includes('showPromptSwitchNotice(em, false)'), 'Manual dropdown switch must not display auto-switch chip');
@@ -494,6 +518,221 @@ test('/api/multi-account/bind stays strictly per-chat and toast positions above 
             JSON.stringify({ cascadeId: 'draft_abc123', email: 'user2@example.com' })
         ), true);
         assert.strictEqual(bMod.getBindings().__active_account, 'user2@example.com');
+
+        // Explicit user click (rememberDefault: true) with separate App/IDE updates App default without changing IDE default
+        bMod.setSharedAppIde(false);
+        bMod.setActiveAccount('user1@example.com', 'both');
+        const rBindRem = mockRes();
+        assert.strictEqual(api.handleApiRequest(
+            { url: '/api/multi-account/bind', method: 'POST', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+            rBindRem,
+            JSON.stringify({ cascadeId: '99999999-aaaa-bbbb-cccc-111111111111', email: 'user2@example.com', rememberDefault: true })
+        ), true);
+        assert.strictEqual(rBindRem.out.statusCode, 200);
+        const remBody = JSON.parse(rBindRem.out.body);
+        assert.strictEqual(remBody.active_default, 'user2@example.com');
+        const b2 = bMod.getBindings();
+        assert.strictEqual(b2.__active_app_account, 'user2@example.com');
+        assert.strictEqual(b2.__active_ide_account, 'user1@example.com');
+    } finally {
+        if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
+        if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('selector preserves bound chat on boot, renders gray Paid Pro badge only, and exposes header refresh button', async () => {
+    const vm = require('node:vm');
+    const uiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+    const cssSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
+
+    assert.match(cssSrc, /\.agy-tier-badge-sm[\s\S]*border:\s*none/);
+    assert.match(cssSrc, /\.agy-status-badge-sm[\s\S]*border:\s*none/);
+    assert.match(cssSrc, /\.agy-acc-header-refresh-btn/);
+    assert.match(cssSrc, /\.agy-usage-flyout-header\s*>\s*div:first-child\s*\{[\s\S]*min-width:\s*0/);
+
+    let currentCid = 'default';
+    const elementsById = new Map();
+    const fetchCalls = [];
+
+    function makeEl(tag) {
+        const el = {
+            tagName: tag.toUpperCase(),
+            children: [],
+            childElementCount: 0,
+            dataset: {},
+            attrs: {},
+            listeners: {},
+            style: { cssText: '' },
+            classList: {
+                set: new Set(),
+                add(...c) { c.forEach(x => this.set.add(x)); el.className = [...this.set].join(' '); },
+                remove(...c) { c.forEach(x => this.set.delete(x)); el.className = [...this.set].join(' '); },
+                toggle(c, f) { const on = f !== undefined ? !!f : !this.set.has(c); if (on) this.set.add(c); else this.set.delete(c); el.className = [...this.set].join(' '); return on; },
+                contains(c) { return this.set.has(c); },
+            },
+            set id(v) { this._id = v; if (v) elementsById.set(v, this); },
+            get id() { return this._id || ''; },
+            set className(v) { this._cls = String(v || ''); this.classList.set = new Set(this._cls.split(/\s+/).filter(Boolean)); },
+            get className() { return this._cls || ''; },
+            appendChild(c) { if (c && typeof c === 'object') { c.parentElement = this; this.children.push(c); this.childElementCount = this.children.length; } return c; },
+            replaceChildren(...nodes) { this.children = []; for (const n of nodes) this.appendChild(n); this.childElementCount = this.children.length; },
+            setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'id') this.id = String(v); },
+            getAttribute(k) { return this.attrs[k] ?? null; },
+            addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+            remove() { if (this._id) elementsById.delete(this._id); this.parentElement = null; },
+            replaceWith(next) { next.parentElement = this.parentElement; if (next.id) elementsById.set(next.id, next); },
+            closest() { return null; },
+            getBoundingClientRect() { return { left: 100, right: 200, top: 300, bottom: 324, width: 100, height: 24 }; },
+            querySelector(sel) {
+                const walk = (node) => {
+                    for (const ch of (node.children || [])) {
+                        if (sel.startsWith('#') && ch.id === sel.slice(1)) return ch;
+                        if (sel.startsWith('.') && ch.classList?.contains(sel.slice(1))) return ch;
+                        const found = walk(ch);
+                        if (found) return found;
+                    }
+                    return null;
+                };
+                return walk(this);
+            },
+            querySelectorAll(sel) {
+                const res = [];
+                const walk = (node) => {
+                    for (const ch of (node.children || [])) {
+                        if (sel.startsWith('.') && ch.classList?.contains(sel.slice(1))) res.push(ch);
+                        walk(ch);
+                    }
+                };
+                walk(this);
+                return res;
+            },
+        };
+        return el;
+    }
+
+    const composerTarget = makeEl('div');
+    const bodyEl = makeEl('body');
+    const doc = {
+        body: bodyEl,
+        hidden: false,
+        hasFocus: () => true,
+        contains: () => true,
+        getElementById: (id) => elementsById.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: (t) => makeEl(t),
+        createElementNS: (_ns, t) => makeEl(t),
+        createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+        addEventListener() {},
+        removeEventListener() {},
+    };
+    const statePayload = {
+        accounts: [
+            { email: 'user1@example.com', tier_type: 'Paid Pro', license_status: 'ok', is_bypassed: true },
+            { email: 'user2@example.com', tier_type: 'Free', license_status: 'ok' },
+            { email: 'user3@example.com', tier_type: 'Free Pro', license_status: 'verify_required' },
+        ],
+        bindings: {
+            default: { cascade_id: 'default', email: 'user1@example.com' },
+            'chat-bound-restart': { email: 'user2@example.com', model: 'gemini-4' },
+            __active_account: 'user1@example.com',
+        },
+        active_default: 'user1@example.com',
+    };
+    const sandbox = {
+        window: null,
+        document: doc,
+        navigator: { clipboard: { writeText: async () => {} } },
+        localStorage: { getItem: () => null, setItem: () => {} },
+        history: {},
+        location: { protocol: 'http:', hostname: '127.0.0.1' },
+        innerWidth: 1200,
+        innerHeight: 800,
+        fetch: async (url, opts) => {
+            fetchCalls.push({ url, body: opts?.body ? JSON.parse(opts.body) : null });
+            return { ok: true, json: async () => statePayload };
+        },
+        CustomEvent: class { constructor(t, d) { this.type = t; this.detail = d?.detail; } },
+        MutationObserver: class { observe() {} },
+        AbortController: class { abort() {} },
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        clearInterval() {},
+        console,
+        JSON,
+    };
+    sandbox.window = sandbox;
+    sandbox.window.addEventListener = () => {};
+    sandbox.window.removeEventListener = () => {};
+    sandbox.window.dispatchEvent = () => {};
+    sandbox.window.__AGY_INITIAL_STATE__ = JSON.parse(JSON.stringify(statePayload));
+    sandbox.window.__antigravityFindTarget = () => ({ target: composerTarget, insertAfter: null, floating: false });
+    sandbox.window.__antigravityDetectCascadeId = () => currentCid;
+    sandbox.window.__antigravityGetSelectedModel = () => 'gemini-4';
+
+    vm.runInNewContext(uiSrc, sandbox);
+    await new Promise(r => setTimeout(r, 40));
+
+    // Switch from initial "default" to already-bound UUID chat (boot hydration) -> must keep user2@example.com!
+    currentCid = 'chat-bound-restart';
+    sandbox.window.__antigravityRenderSelector();
+    await new Promise(r => setTimeout(r, 120));
+
+    const pill = elementsById.get('antigravity-account-pill');
+    assert.strictEqual(pill.dataset.email, 'user2@example.com', 'Boot hydration must keep chat bound account instead of switching back to active_default');
+
+    // Tier badges: Paid Pro only, Free and Free Pro omitted
+    const dd = elementsById.get('agy-acc-dd');
+    const items = dd.querySelectorAll('.agy-acc-item');
+    assert.strictEqual(items.length, 3);
+    const tier0 = items[0].querySelector('.agy-tier-badge-sm');
+    const tier1 = items[1].querySelector('.agy-tier-badge-sm');
+    const tier2 = items[2].querySelector('.agy-tier-badge-sm');
+    assert.ok(tier0 && tier0.textContent === 'Paid Pro', 'Paid Pro account must show Paid Pro badge');
+    assert.strictEqual(tier1, null, 'Free account must not render tier badge');
+    assert.strictEqual(tier2, null, 'Free Pro account must not render tier badge');
+
+    // Bypass and status badges use borderless .agy-status-badge-sm classes (no inline borders)
+    const status0 = items[0].querySelector('.agy-status-badge-sm');
+    assert.ok(status0 && status0.textContent === 'Bypass', 'Bypass account must use .agy-status-badge-sm');
+    assert.strictEqual(status0.style.cssText, '', 'Status badge must not inject inline borders');
+    const status2 = items[2].querySelector('.agy-status-badge-sm');
+    assert.ok(status2 && status2.textContent === 'VERIFY', 'Verify badge must use .agy-status-badge-sm');
+    assert.strictEqual(status2.style.cssText, '', 'Verify badge must not inject inline borders');
+
+    // Header icon-only refresh button exists and triggers live force refresh
+    const refreshBtn = elementsById.get('agy-acc-refresh-all');
+    assert.ok(refreshBtn, 'Account selector header must expose icon-only #agy-acc-refresh-all button');
+    assert.ok(Array.isArray(refreshBtn.listeners.click) && refreshBtn.listeners.click.length > 0);
+    await refreshBtn.listeners.click[0]({ stopPropagation() {}, preventDefault() {} });
+    assert.ok(
+        fetchCalls.some(c => c.url.includes('/api/multi-account/state?refresh=1&wait=1&force=1')),
+        'Clicking #agy-acc-refresh-all must trigger live refresh'
+    );
+});
+
+test('bindings strips stale default entries and never persists default as chat binding', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bind-clean-'));
+    const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    const prevTest = process.env.ANTIGRAVITY_TEST;
+    process.env.ANTIGRAVITY_ACCOUNTS_DIR = tmp;
+    process.env.ANTIGRAVITY_TEST = '1';
+    try {
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/bindings.js'))];
+        fs.writeFileSync(path.join(tmp, 'bindings.json'), JSON.stringify({
+            default: { cascade_id: 'default', email: 'user1@example.com' },
+            'chat-keep': { cascade_id: 'chat-keep', email: 'user2@example.com' },
+            __active_account: 'user2@example.com',
+        }));
+        const bMod = require(path.join(ROOT, 'bin/lib/patch/router/bindings.js'));
+        assert.strictEqual(bMod.getBindings().default, undefined, 'getBindings must omit stale default key');
+        bMod.setBinding('default', 'user1@example.com');
+        bMod.setBinding('chat-keep', 'user2@example.com', 'gemini-4');
+        const saved = JSON.parse(fs.readFileSync(path.join(tmp, 'bindings.json'), 'utf8'));
+        assert.strictEqual(saved.default, undefined, 'setBinding must strip default key from disk');
+        assert.strictEqual(saved['chat-keep']?.email, 'user2@example.com');
     } finally {
         if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
         if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;

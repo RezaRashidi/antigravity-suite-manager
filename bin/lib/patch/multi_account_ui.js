@@ -3,7 +3,14 @@
     if (window.__antigravityRenderSelector) { window.__antigravityRenderSelector(); return; }
     let state = { accounts: [], bindings: {} }, cascadeId = "default", rTimer = null, lastF = 0, lastActiveEmail = null, lastSavedModels = {}, isRestoring = false, restoreSeq = 0, lastUserModelClickTs = 0, lastUserModelClickCid = null, lastTypingTs = 0, lastDragEndTs = 0, inFlightRefresh = null, inFlightByEmail = {}, lastAccRefresh = {}, hasBootHydrated = false, bootLockedEmail = null, bootLockedCid = null;
     const HOVER_REFRESH_COOLDOWN_MS = 30 * 1000;
-    const isDraftId = (id) => !id || id === "default" || id.startsWith("chat_") || id.startsWith("draft_");
+    const isDraftId = (id) => !id || id === "default" || id === "__default__" || id.startsWith("chat_") || id.startsWith("draft_");
+    const isRealDraftId = (id) => Boolean(id && (id.startsWith("chat_") || id.startsWith("draft_")));
+    const hasBoundEmailForCid = (cid) => {
+        if (!cid || !state.bindings) return false;
+        const entry = state.bindings[cid];
+        const em = typeof entry === "object" ? entry?.email : entry;
+        return Boolean(em && em !== "Account");
+    };
     const isTypingEl = (el) => Boolean(el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable || el.closest?.('[contenteditable], .monaco-editor, [data-lexical-editor], [role="textbox"]')));
     function notifyAccountSwitch(em, cid, reason) {
         if (!em || em === "Account") return;
@@ -35,6 +42,7 @@
                 if (shouldPersist) {
                     const boundEm = (typeof b === "object" ? b?.email : b);
                     const curEmail = (boundEm && boundEm !== "Account") ? boundEm : getActive()?.email;
+                    if (!curEmail || curEmail === "Account" || !(state.accounts?.length > 0)) return;
                     if (!state.bindings) state.bindings = {};
                     if (typeof state.bindings[cid] === "object") {
                         state.bindings[cid].model = restored;
@@ -234,10 +242,10 @@
         const isBad = a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
         if (isBad) return null;
         const tt = String(a.tier_type || a.tier || '');
-        if (tt === 'Paid Pro') return uiEl('span', { className: 'agy-tier-badge-sm paid', text: 'PAID PRO' });
-        if (tt === 'Free Pro') return uiEl('span', { className: 'agy-tier-badge-sm free', text: 'FREE PRO' });
-        if (tt === 'PRO' || tt === 'TEAMS_TIER_PRO') return uiEl('span', { className: 'agy-tier-badge-sm free', text: 'PRO' });
-        if (tt.toLowerCase() === 'free') return uiEl('span', { className: 'agy-tier-badge-sm free', text: 'FREE' });
+        const plan = String(a.plan || '').toLowerCase();
+        if (tt === 'Paid Pro') return uiEl('span', { className: 'agy-tier-badge-sm paid', text: 'Paid Pro' });
+        if (tt === 'Free Pro' || tt.toLowerCase() === 'free' || plan.includes('free')) return null;
+        if (tt === 'PRO' || tt === 'TEAMS_TIER_PRO') return uiEl('span', { className: 'agy-tier-badge-sm paid', text: 'Paid Pro' });
         return null;
     }
     function buildRefreshSvgEl(spinning, sm, title) {
@@ -264,19 +272,19 @@
     function buildStatusBadgeEl(a) {
         if (!a) return null;
         const tip = String(a.license_message || a.refresh_error || '');
-        if (a.license_status === 'verify_required') return uiEl('span', { style: 'font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'VERIFY', attrs: { title: tip || 'Verification Required' } });
-        if (a.license_status === 'auth_failed') return uiEl('span', { style: 'font-size:9px;color:#ef4444;border:1px solid rgba(239,68,68,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'LOGGED OUT', attrs: { title: tip || 'Logged Out / Session Expired' } });
-        if (a.license_status === 'no_license') return uiEl('span', { style: 'font-size:9px;color:#f59e0b;border:1px solid rgba(245,158,11,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'NO LIC', attrs: { title: tip || 'No License' } });
-        if (a.license_status === 'exhausted') return uiEl('span', { style: 'font-size:9px;color:#f59e0b;border:1px solid rgba(245,158,11,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'LIMIT', attrs: { title: tip || 'Resource Exhausted' } });
+        if (a.license_status === 'verify_required') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'VERIFY', attrs: { title: tip || 'Verification Required' } });
+        if (a.license_status === 'auth_failed') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'LOGGED OUT', attrs: { title: tip || 'Logged Out / Session Expired' } });
+        if (a.license_status === 'no_license') return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: 'NO LIC', attrs: { title: tip || 'No License' } });
+        if (a.license_status === 'exhausted') return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: 'LIMIT', attrs: { title: tip || 'Resource Exhausted' } });
         if (a.rate_limit_error) {
             const rlTip = `${a.rate_limit_error.model ? a.rate_limit_error.model + ': ' : ''}${a.rate_limit_error.message || 'HTTP 429 Rate Limited'}`;
-            return uiEl('span', { style: 'font-size:9px;color:#f97316;border:1px solid rgba(249,115,22,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: '429', attrs: { title: rlTip } });
+            return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: '429', attrs: { title: rlTip } });
         }
         if (a.license_status === 'refresh_failed' || a.license_status === 'network_error' || a.license_status === 'forbidden_transient' || a.refresh_error) {
-            return uiEl('span', { style: 'font-size:9px;color:#f97316;border:1px solid rgba(249,115,22,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'ERR', attrs: { title: tip || 'Refresh Failed' } });
+            return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: 'ERR', attrs: { title: tip || 'Refresh Failed' } });
         }
         if (a.is_bypassed) {
-            return uiEl('span', { style: 'font-size:9px;color:#10b981;border:1px solid rgba(16,185,129,0.4);padding:0 4px;border-radius:3px;font-weight:600;', text: 'BYPASS', attrs: { title: 'Region Bypass Active' } });
+            return uiEl('span', { className: 'agy-status-badge-sm tone-muted', text: 'Bypass', attrs: { title: 'Region Bypass Active' } });
         }
         return null;
     }
@@ -286,6 +294,13 @@
             const dd = document.getElementById("agy-acc-dd");
             const fly = document.getElementById("agy-flyout");
             if (!pill || !dd || !dd.classList.contains("open")) return;
+            const hdrRef = dd.querySelector?.("#agy-acc-refresh-all");
+            if (hdrRef && typeof hdrRef.replaceChildren === 'function') {
+                const isRef = Boolean(inFlightRefresh);
+                hdrRef.classList?.toggle?.("is-spinning", isRef);
+                hdrRef.setAttribute?.("title", isRef ? "Refreshing accounts..." : "Refresh all accounts quota & status");
+                hdrRef.replaceChildren(buildRefreshSvgEl(isRef, true));
+            }
             (dd || pill).querySelectorAll(".agy-acc-item").forEach(item => {
                 const em = item.getAttribute("data-email");
                 const a = state.accounts?.find(x => x.email?.toLowerCase() === em?.toLowerCase());
@@ -364,19 +379,16 @@
             return uiEl('div', {
                 className: `agy-acc-item ${isSel ? 'selected' : ''}`,
                 style: isBad ? 'opacity:0.65;' : '',
-                attrs: { 'data-email': em },
+                attrs: { 'data-email': em, title: em },
             }, [
-                uiEl('div', { className: 'agy-acc-item-left', style: 'display:flex;align-items:center;gap:6px;min-width:0;flex:1;' }, [
+                uiEl('div', { className: 'agy-acc-item-left' }, [
                     uiEl('span', { className: 'agy-drag-handle', text: '⋮⋮', attrs: { title: 'Drag to reorder' } }),
                     uiEl('div', { className: 'agy-acc-avatar-sm', text: (em || 'G')[0].toUpperCase() }),
-                    uiEl('div', { className: 'agy-acc-text-col', style: 'display:flex;flex-direction:column;min-width:0;flex:1;' }, [
-                        uiEl('div', { style: 'display:flex;align-items:center;gap:4px;overflow:hidden;' }, [
-                            uiEl('span', { className: 'agy-acc-email-text', text: em.split('@')[0] }),
-                            isPrim ? uiEl('span', { style: 'color:#eab308;font-size:11px;', text: '★', attrs: { title: 'Primary Account' } }) : null,
-                            uiEl('span', { className: 'agy-tier-slot' }, tierEl ? [tierEl] : []),
-                            uiEl('span', { className: 'agy-status-slot' }, statusEl ? [statusEl] : []),
-                        ]),
-                        uiEl('span', { className: 'agy-acc-email-sub', text: em }),
+                    uiEl('div', { className: 'agy-acc-text-col' }, [
+                        uiEl('span', { className: 'agy-acc-email-text', text: em.split('@')[0] }),
+                        isPrim ? uiEl('span', { style: 'color:#eab308;font-size:11px;flex-shrink:0;', text: '★', attrs: { title: 'Primary Account' } }) : null,
+                        uiEl('span', { className: 'agy-tier-slot' }, tierEl ? [tierEl] : []),
+                        uiEl('span', { className: 'agy-status-slot' }, statusEl ? [statusEl] : []),
                     ]),
                 ]),
                 uiEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-shrink:0;' }, [
@@ -420,13 +432,15 @@
             const targetInfo = window.__antigravityFindTarget ? window.__antigravityFindTarget() : null; if (!targetInfo?.target) return;
             const newCid = window.__antigravityDetectCascadeId ? window.__antigravityDetectCascadeId(targetInfo.target) : "default";
             let switchedChatAccount = false;
-            if (cascadeId !== newCid) {
+            const hasAccountsLoaded = Array.isArray(state.accounts) && state.accounts.length > 0;
+            const needsInitialBoot = Boolean(!hasBootHydrated && hasAccountsLoaded);
+            if (cascadeId !== newCid || needsInitialBoot) {
                 isRestoring = true;
                 const prevCid = cascadeId;
                 cascadeId = newCid;
-                const isBootHydration = (prevCid === "default" && !hasBootHydrated);
-                hasBootHydrated = true;
-                if (prevCid && isDraftId(prevCid) && newCid && !isDraftId(newCid) && state.bindings?.[prevCid]) {
+                const isBootHydration = !hasBootHydrated && hasAccountsLoaded;
+                if (hasAccountsLoaded) hasBootHydrated = true;
+                if (isRealDraftId(prevCid) && newCid && !isDraftId(newCid) && state.bindings?.[prevCid] && !hasBoundEmailForCid(newCid)) {
                     const em = typeof state.bindings[prevCid] === "object" ? state.bindings[prevCid].email : state.bindings[prevCid];
                     const mod = (typeof state.bindings[prevCid] === "object" ? state.bindings[prevCid].model : null) || lastSavedModels[prevCid] || '';
                     delete state.bindings[prevCid];
@@ -442,13 +456,16 @@
                     const activeAccObj = activeDef ? state.accounts?.find(a => a.email && a.email.toLowerCase() === activeDef.toLowerCase()) : null;
                     const boundAccObj = chatBoundEmail ? state.accounts?.find(a => a.email && a.email.toLowerCase() === chatBoundEmail.toLowerCase()) : null;
                     const isBadAcc = (a) => Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
-                    const em = (isBootHydration && activeAccObj && !isBadAcc(activeAccObj) && (!boundAccObj || isBadAcc(boundAccObj) || activeAccObj.email.toLowerCase() !== boundAccObj.email.toLowerCase()))
-                        ? activeAccObj.email
-                        : ((chatBoundEmail && chatBoundEmail !== "Account" && !isBadAcc(boundAccObj)) ? chatBoundEmail : getActive()?.email);
-                    if (isBootHydration && em && activeAccObj && em.toLowerCase() === activeAccObj.email.toLowerCase()) {
+                    const hasHealthyBound = Boolean(!isDraftId(newCid) && chatBoundEmail && chatBoundEmail !== "Account" && boundAccObj && !isBadAcc(boundAccObj));
+                    const em = hasHealthyBound
+                        ? boundAccObj.email
+                        : ((isBootHydration && activeAccObj && !isBadAcc(activeAccObj))
+                            ? activeAccObj.email
+                            : getActive()?.email);
+                    if (isBootHydration && !hasHealthyBound && em && activeAccObj && em.toLowerCase() === activeAccObj.email.toLowerCase()) {
                         bootLockedEmail = em;
                         bootLockedCid = newCid;
-                    } else if (!isBootHydration) {
+                    } else {
                         bootLockedEmail = null;
                         bootLockedCid = null;
                     }
@@ -524,7 +541,18 @@
                     buildChevronSvg(),
                 ]);
                 const ddEl = uiEl('div', { id: 'agy-acc-dd', className: 'agy-acc-dropdown' }, [
-                    uiEl('div', { className: 'agy-acc-header', text: 'Google Accounts' }),
+                    uiEl('div', { className: 'agy-acc-header' }, [
+                        uiEl('span', { text: 'Google Accounts' }),
+                        uiEl('button', {
+                            id: 'agy-acc-refresh-all',
+                            className: `agy-acc-header-refresh-btn${inFlightRefresh ? ' is-spinning' : ''}`,
+                            attrs: {
+                                type: 'button',
+                                title: inFlightRefresh ? 'Refreshing accounts...' : 'Refresh all accounts quota & status',
+                                'aria-label': 'Refresh all accounts',
+                            },
+                        }, [buildRefreshSvgEl(Boolean(inFlightRefresh), true)]),
+                    ]),
                     uiEl('div', { className: 'agy-acc-list' }, buildAccItemNodes(state.accounts, active.email)),
                     uiEl('div', { className: 'agy-acc-footer' }, [
                         uiEl('button', { id: 'agy-acc-add', className: 'agy-acc-btn-action', text: '+ Add Account', attrs: { type: 'button', title: 'Add another Google account' } }),
@@ -667,7 +695,7 @@
                         let insertAbove = true;
                         const listEl = dd?.querySelector(".agy-acc-list");
                         const clearDropMarks = () => {
-                            pill.querySelectorAll(".agy-acc-item").forEach(el => el.classList.remove("agy-dragging", "agy-drop-above", "agy-drop-below"));
+                            (dd || pill).querySelectorAll(".agy-acc-item").forEach(el => el.classList.remove("agy-dragging", "agy-drop-above", "agy-drop-below"));
                             listEl?.classList.remove("agy-list-dragging");
                         };
                         const onMove = (mv) => {
@@ -682,7 +710,7 @@
                             }
                             mv.preventDefault();
                             mv.stopPropagation();
-                            const rows = Array.from(pill.querySelectorAll(".agy-acc-item"));
+                            const rows = Array.from((dd || pill).querySelectorAll(".agy-acc-item"));
                             targetEm = null;
                             rows.forEach(el => el.classList.remove("agy-drop-above", "agy-drop-below"));
                             for (const row of rows) {
@@ -747,7 +775,7 @@
                             const isDraftTarget = isDraftId(cascadeId);
                             const runningNow = isPromptCurrentlyRunning();
                             try {
-                                const payload = { cascadeId, email: em, model: curMod };
+                                const payload = { cascadeId, email: em, model: curMod, rememberDefault: true };
                                 if (isDraftTarget) payload.active = true;
                                 const r = await fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
                                 bindRes = await r.json();
@@ -759,9 +787,10 @@
                                 try { if (window.antigravityMultiAccount) await Promise.race([window.antigravityMultiAccount.bindCascade?.(cascadeId, em), new Promise(r => setTimeout(r, 200))]); } catch (_) {}
                                 if (!state.bindings) state.bindings = {};
                                 state.bindings[cascadeId] = { email: em, model: curMod };
-                                if (isDraftTarget) {
-                                    state.active_default = em;
-                                    state.bindings.__active_account = em;
+                                if (isDraftTarget || (bindRes?.active_default && !bindRes?.active_default_skipped)) {
+                                    const nextDef = bindRes?.active_default || em;
+                                    state.active_default = nextDef;
+                                    state.bindings.__active_account = nextDef;
                                 }
                                 bootLockedEmail = null; bootLockedCid = null;
                                 lastActiveEmail = em;
@@ -1021,6 +1050,14 @@
                 dd?.classList.remove("open");
                 fly?.classList.remove("visible");
                 try { window.__antigravityOpenProxySettings?.(); } catch (_) {}
+            });
+            document.getElementById("agy-acc-refresh-all")?.addEventListener("click", async (e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                if (inFlightRefresh) return;
+                lastAccRefresh = {};
+                await fetchState(true, true, null, true);
+                toast("✓ Refreshed accounts");
             });
         } catch (_) {}
     }

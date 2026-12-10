@@ -1,7 +1,6 @@
 package gui
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -30,7 +29,6 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/features"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
@@ -100,6 +98,9 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 	}
 	if s.toastCloseBtn.Clicked(gtx) {
 		s.dismissBanner()
+	}
+	if s.guiUpdateBtn.Clicked(gtx) {
+		s.UpdateAndRestartGUI()
 	}
 	if s.checkAllUpdBtn.Clicked(gtx) {
 		s.FetchRemoteChecksAsync()
@@ -399,13 +400,7 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 
 	// Updates, Wizard & Repo
 	if s.selfUpdateBtn.Clicked(gtx) {
-		s.runAsync("Self-updating Antigravity Turbo", func() (string, error) {
-			res, err := updater.ApplySelf(context.Background())
-			if err != nil {
-				return "", err
-			}
-			return fmt.Sprintf("Turbo v%s (latest v%s)", res.CurrentVersion, res.LatestVersion), nil
-		})
+		s.UpdateAndRestartGUI()
 	}
 	if s.checkReleasesBtn.Clicked(gtx) {
 		s.FetchRemoteChecksAsync()
@@ -934,24 +929,76 @@ func (s *AppState) layoutMain(gtx layout.Context, th *material.Theme, pal AppleP
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
 					return layout.UniformInset(unit.Dp(20)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return material.List(th, &s.list).Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
-							switch s.section {
-							case 0:
-								return s.layoutControlCenter(gtx, th, pal)
-							case 1:
-								return s.layoutAccountsAndQuotas(gtx, th, pal)
-							case 2:
-								return s.layoutPatchesAndUpdates(gtx, th, pal)
-							case 3:
-								return s.layoutRtlAndReading(gtx, th, pal)
-							case 4:
-								return s.layoutFlagsAndUsage(gtx, th, pal)
-							case 5:
-								return s.layoutBackupsAndData(gtx, th, pal)
-							case 6:
-								return s.layoutNetworkAndUsage(gtx, th, pal)
-							default:
-								return s.layoutErrorsAndTraffic(gtx, th, pal)
+							content := func(gtx layout.Context) layout.Dimensions {
+								switch s.section {
+								case 0:
+									return s.layoutControlCenter(gtx, th, pal)
+								case 1:
+									return s.layoutAccountsAndQuotas(gtx, th, pal)
+								case 2:
+									return s.layoutPatchesAndUpdates(gtx, th, pal)
+								case 3:
+									return s.layoutRtlAndReading(gtx, th, pal)
+								case 4:
+									return s.layoutFlagsAndUsage(gtx, th, pal)
+								case 5:
+									return s.layoutBackupsAndData(gtx, th, pal)
+								case 6:
+									return s.layoutNetworkAndUsage(gtx, th, pal)
+								default:
+									return s.layoutErrorsAndTraffic(gtx, th, pal)
+								}
 							}
+							if !s.selfCheck.UpdateAvailable {
+								return content(gtx)
+							}
+							latV := fallbackDash(s.selfCheck.LatestVersion)
+							reason := s.selfCheck.Reason
+							if reason == "" {
+								reason = fmt.Sprintf("Antigravity Turbo GUI is outdated (installed v%s -> v%s available).", version.Current(), latV)
+							}
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+										macro := op.Record(gtx.Ops)
+										dims := layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+											gtx.Constraints.Min.X = gtx.Constraints.Max.X
+											txtCol := func(gtx layout.Context) layout.Dimensions {
+												return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+														h := m3BodyBold(th, pal, fmt.Sprintf("GUI Outdated — Update Available (v%s -> v%s)", version.Current(), latV))
+														h.Color = pal.Amber
+														return h.Layout(gtx)
+													}),
+													layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+														sub := m3Sub(th, pal, reason)
+														sub.Color = pal.Text
+														return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, sub.Layout)
+													}),
+												)
+											}
+											updBtn := appleButton(th, pal, &s.guiUpdateBtn, "Update & Restart GUI", true)
+											if gtx.Constraints.Max.X < gtx.Dp(540) {
+												return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+													layout.Rigid(txtCol),
+													layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+													layout.Rigid(updBtn.Layout),
+												)
+											}
+											return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+												layout.Flexed(1, txtCol),
+												layout.Rigid(layout.Spacer{Width: unit.Dp(10)}.Layout),
+												layout.Rigid(updBtn.Layout),
+											)
+										})
+										call := macro.Stop()
+										fillRectStroke(gtx, dims.Size, unit.Dp(12), pal.WarnBg, pal.Amber, 1.2)
+										call.Add(gtx.Ops)
+										return dims
+									})
+								}),
+								layout.Rigid(content),
+							)
 						})
 					})
 				}),

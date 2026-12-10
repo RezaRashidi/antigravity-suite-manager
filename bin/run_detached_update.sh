@@ -69,6 +69,10 @@ if [ -d "${SUITE_DIR}/.git" ] && command -v git >/dev/null 2>&1; then
         timeout 8 git -C "$SUITE_DIR" -c core.fileMode=false pull --ff-only --quiet origin "$(git -C "$SUITE_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)" >>"$LOG_FILE" 2>&1 || true
     fi
 fi
+if [ -f "${SUITE_DIR}/bin/lib/sh/turbo_install.sh" ]; then
+    source "${SUITE_DIR}/bin/lib/sh/turbo_install.sh" 2>/dev/null || true
+    declare -f migrate_legacy_suite_to_turbo >/dev/null 2>&1 && migrate_legacy_suite_to_turbo "$SUITE_DIR" "${REAL_HOME}/.local/bin" "${REAL_HOME}/.config/antigravity" 1 >>"$LOG_FILE" 2>&1 || true
+fi
 
 if [ "$MODE" = "patches" ]; then
     write_status "true" "patching" "Applying latest suite patches..." "45" ""

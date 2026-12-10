@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -124,8 +125,37 @@ func WriteManifestFile(mp string, m Manifest) error {
 	return nil
 }
 
+// CompareVersions compares two dotted version strings numerically (>0 if a > b).
+func CompareVersions(a, b string) int {
+	parseParts := func(v string) []int {
+		core := strings.SplitN(strings.TrimPrefix(strings.TrimSpace(v), "v"), "-", 2)[0]
+		segs := strings.Split(core, ".")
+		out := make([]int, 3)
+		for i := 0; i < len(segs) && i < 3; i++ {
+			n, _ := strconv.Atoi(segs[i])
+			out[i] = n
+		}
+		return out
+	}
+	pa, pb := parseParts(a), parseParts(b)
+	for i := 0; i < 3; i++ {
+		if pa[i] > pb[i] {
+			return 1
+		}
+		if pa[i] < pb[i] {
+			return -1
+		}
+	}
+	return 0
+}
+
 // InspectTarget compares installed patches on App or IDE against embedded patch_versions.json.
 func InspectTarget(targetKind, installDir string) []TargetPatchStatus {
+	return InspectTargetWithRemote(targetKind, installDir, nil)
+}
+
+// InspectTargetWithRemote compares installed patches against embedded + optional remote GitHub patch metadata.
+func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string]version.PatchMeta) []TargetPatchStatus {
 	reg, _ := version.LoadPatchRegistry()
 	var m Manifest
 	m.Patches = map[string]AppliedPatch{}
@@ -154,7 +184,20 @@ func InspectTarget(targetKind, installDir string) []TargetPatchStatus {
 	for _, id := range order {
 		meta, ok := reg[id]
 		if !ok {
-			continue
+			if rm, rok := remoteReg[id]; rok {
+				meta = rm
+				ok = true
+			} else {
+				continue
+			}
+		} else if rm, rok := remoteReg[id]; rok && rm.Version != "" && CompareVersions(rm.Version, meta.Version) > 0 {
+			meta.Version = rm.Version
+			if rm.Label != "" {
+				meta.Label = rm.Label
+			}
+			if rm.Description != "" {
+				meta.Description = rm.Description
+			}
 		}
 		applies := false
 		for _, t := range meta.Targets {
@@ -167,7 +210,7 @@ func InspectTarget(targetKind, installDir string) []TargetPatchStatus {
 			continue
 		}
 		rec, installed := m.Patches[id]
-		outdated := installed && rec.Version != "" && rec.Version != meta.Version
+		outdated := installed && rec.Version != "" && (CompareVersions(meta.Version, rec.Version) > 0 || rec.Version != meta.Version)
 		plats := meta.Platforms
 		if len(plats) == 0 {
 			plats = []string{"linux", "windows"}

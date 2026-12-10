@@ -224,6 +224,24 @@ function handleTurboApiRequest(req, res, bodyStr) {
             updater.checkForUpdates({ target: 'ide', force }).catch(() => ({ ok: false, target: 'ide' })),
             turboBin ? execTurboJson(['status', '--json'], 3500).catch(() => null) : Promise.resolve(null),
         ]).then(([appUpd, ideUpd, turboStatus]) => {
+            const mergeRemoteOutdated = (list, upd) => {
+                if (!Array.isArray(list)) return list;
+                const map = new Map((upd?.outdatedPatches || []).map((o) => [o.id, o]));
+                return list.map((p) => {
+                    const m = map.get(p.id);
+                    if (!m) return p;
+                    return {
+                        ...p,
+                        latestVersion: m.latestVersion || p.latestVersion,
+                        outdated: true,
+                        remoteNewer: Boolean(m.remoteNewer),
+                    };
+                });
+            };
+            const mergedPatches = turboStatus?.patches ? {
+                app: mergeRemoteOutdated(turboStatus.patches.app, appUpd),
+                ide: mergeRemoteOutdated(turboStatus.patches.ide, ideUpd),
+            } : null;
             const proxyCfg = proxyAgent.readProxyConfig ? proxyAgent.readProxyConfig() : { mode: 'auto', url: '' };
             const netCandidates = proxyDiscovery.discoverProxyCandidates ? proxyDiscovery.discoverProxyCandidates() : [];
             let usageSummary = null;
@@ -236,7 +254,7 @@ function handleTurboApiRequest(req, res, bodyStr) {
                 turbo: turboStatus?.turbo || null,
                 app: turboStatus?.app || null,
                 ide: turboStatus?.ide || null,
-                patches: turboStatus?.patches || null,
+                patches: mergedPatches,
                 net: turboStatus?.net || { tunActive: false, tunNames: [], candidates: [] },
                 updater: target === 'ide' ? ideUpd : appUpd,
                 updaters: { app: appUpd, ide: ideUpd },

@@ -66,6 +66,7 @@ function getBindings() {
         }
         const parsed = JSON.parse(fs.readFileSync(bindingsFile, 'utf8'));
         const clean = (parsed && typeof parsed === 'object') ? parsed : {};
+        if ('default' in clean) delete clean.default;
         _bindingsCache = { file: bindingsFile, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, data: clean };
         return { ...clean };
     } catch (_) {}
@@ -206,8 +207,14 @@ function getActiveAccountEmail(accountsMap = {}, target = 'auto') {
 
 function setBinding(cascadeId, email = null, model = null) {
     if (!cascadeId) return;
+    if (cascadeId === 'default' || cascadeId === '__default__') {
+        if (email && email !== 'Primary (Native)') setActiveAccount(email, 'both');
+        return;
+    }
     ensureAccountsDir();
     const b = getBindings();
+    delete b.default;
+    delete b.__default__;
     const existing = b[cascadeId] || {};
     const existingEmail = typeof existing === 'object' ? existing.email : existing;
     const existingModel = typeof existing === 'object' ? existing.model : '';
@@ -216,10 +223,6 @@ function setBinding(cascadeId, email = null, model = null) {
         : ((existingEmail && existingEmail !== 'Primary (Native)') ? existingEmail : (email || ''));
     const finalModel = (model !== null && model !== undefined && model !== '') ? model : (existingModel || '');
     b[cascadeId] = { cascade_id: cascadeId, email: finalEmail, model: finalModel, updated_at: new Date().toISOString() };
-    if ((cascadeId === '__default__' || cascadeId === 'default') && finalEmail && finalEmail !== 'Primary (Native)') {
-        b.__active_account = finalEmail;
-        _activeAccountEmail = finalEmail;
-    }
     try {
         const bindingsFile = getBindingsFile();
         const tmp = `${bindingsFile}.tmp.${process.pid}.${Date.now()}`;

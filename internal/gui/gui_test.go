@@ -14,6 +14,9 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
 func TestPaletteAndErrorRecordLookup(t *testing.T) {
@@ -166,5 +169,50 @@ func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
 	)
 	if gridDims.Size.X != 320 || gridDims.Size.Y <= 0 {
 		t.Fatalf("unexpected responsive grid dims: %+v", gridDims.Size)
+	}
+
+	// Verify remote patch_versions.json update detection flags outdated local patches
+	regSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"patches":{"selector":{"label":"Multi-Account & Router","version":"9.9.9","targets":["app","ide"]}}}`))
+	}))
+	defer regSrv.Close()
+	t.Setenv("ANTIGRAVITY_PATCH_REGISTRY_URL", regSrv.URL)
+	remMap, err := updater.FetchRemotePatchRegistry(t.Context())
+	if err != nil || remMap["selector"].Version != "9.9.9" {
+		t.Fatalf("FetchRemotePatchRegistry failed: err=%v map=%+v", err, remMap)
+	}
+	fakeApp := filepath.Join(tmp, "app-remote-check")
+	_ = os.MkdirAll(filepath.Join(fakeApp, "resources"), 0o755)
+	_ = patcher.RecordManifestApplied("app", filepath.Join(fakeApp, "resources"), "selector", "3.5.0")
+	statuses := patcher.InspectTargetWithRemote("app", fakeApp, remMap)
+	foundOutdated := false
+	for _, ps := range statuses {
+		if ps.ID == "selector" && ps.Installed && ps.Outdated && ps.LatestVersion == "9.9.9" {
+			foundOutdated = true
+		}
+	}
+	if !foundOutdated {
+		t.Fatalf("expected InspectTargetWithRemote to mark selector 3.5.0 outdated vs remote 9.9.9: %+v", statuses)
+	}
+
+	// Verify CheckSelf flags GUI binary outdated when remote main/VERSION OR remote patch_versions is ahead
+	verSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("9.9.9\n"))
+	}))
+	defer verSrv.Close()
+	t.Setenv("ANTIGRAVITY_REMOTE_VERSION_URL", verSrv.URL)
+	sc := updater.CheckSelf(t.Context())
+	if !sc.UpdateAvailable || sc.LatestVersion != "9.9.9" || sc.Reason == "" {
+		t.Fatalf("expected CheckSelf to flag outdated GUI against remote VERSION 9.9.9, got %+v", sc)
+	}
+
+	sameVerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(version.Current() + "\n"))
+	}))
+	defer sameVerSrv.Close()
+	t.Setenv("ANTIGRAVITY_REMOTE_VERSION_URL", sameVerSrv.URL)
+	scPatch := updater.CheckSelf(t.Context())
+	if !scPatch.UpdateAvailable || scPatch.Reason == "" {
+		t.Fatalf("expected CheckSelf to flag outdated GUI when remote patch_versions is ahead, got %+v", scPatch)
 	}
 }

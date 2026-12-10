@@ -28,8 +28,7 @@ async function runWithBoundedConcurrency(items, concurrency, delayMsFn, worker) 
 async function refreshQuotasAsync(force = false, targetEmail = null) {
     const scopeKey = targetEmail ? String(targetEmail).toLowerCase() : '__all__';
     const lastScopeTs = _lastRefreshByScope.get(scopeKey) || 0;
-    const lastAllTs = _lastRefreshByScope.get('__all__') || 0;
-    if (!force && ((Date.now() - lastScopeTs < NON_FORCED_REFRESH_MIN_INTERVAL_MS) || (Date.now() - lastAllTs < NON_FORCED_REFRESH_MIN_INTERVAL_MS))) {
+    if (!force && (Date.now() - lastScopeTs < NON_FORCED_REFRESH_MIN_INTERVAL_MS)) {
         return;
     }
     const existing = _refreshPromises.get(scopeKey);

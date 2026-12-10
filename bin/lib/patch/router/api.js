@@ -535,6 +535,7 @@ function handleApiRequest(req, res, bodyStr) {
         try {
             const data = JSON.parse(bodyStr);
             let switchedAccount = null;
+            let otherStreaming = false;
             if (data.cascadeId && data.email) {
                 const accounts = loadAllAccounts();
                 const acc = accounts[data.email.toLowerCase()];
@@ -555,17 +556,27 @@ function handleApiRequest(req, res, bodyStr) {
                 setBinding(data.cascadeId, data.email, data.model || null);
                 const s = require('./server.js');
                 const isDraftTarget = !data.cascadeId || data.cascadeId === 'default' || data.cascadeId === '__default__' || String(data.cascadeId).startsWith('draft_') || String(data.cascadeId).startsWith('chat_');
+                otherStreaming = Boolean(s.hasOtherActiveGenStream && s.hasOtherActiveGenStream(data.cascadeId));
                 if (isDraftTarget || data.setGlobalActive === true) {
                     setActiveAccount(data.email);
+                } else if (data.rememberDefault === true && !otherStreaming) {
+                    setActiveAccount(data.email, 'app');
                 }
-                if (s.setLastCascadeId && (!s.hasOtherActiveGenStream || !s.hasOtherActiveGenStream(data.cascadeId))) {
+                if (s.setLastCascadeId && !otherStreaming) {
                     s.setLastCascadeId(data.cascadeId, data.email);
                 }
                 try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
                 switchedAccount = getSwitchedAccountSummary(data.email);
             }
+            const accountsAfter = loadAllAccounts();
+            const activeDefAfter = getActiveAccountEmail(accountsAfter, 'app');
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: true, account: switchedAccount }));
+            res.end(JSON.stringify({
+                ok: true,
+                account: switchedAccount,
+                active_default: activeDefAfter,
+                active_default_skipped: Boolean(data.rememberDefault && otherStreaming),
+            }));
         } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
         return true;
     }

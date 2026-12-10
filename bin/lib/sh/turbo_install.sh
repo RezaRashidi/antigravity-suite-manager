@@ -80,6 +80,7 @@ turbo_stage_binary() {
     mv -f "$tmp_main" "$dest_main"
 
     if [ "$conf_bin" != "$target_bin" ]; then
+        rm -f "${conf_bin}/antigravity-turbo" 2>/dev/null || true
         ln -sfn "$dest_main" "${conf_bin}/antigravity-turbo" 2>/dev/null || cp -f "$dest_main" "${conf_bin}/antigravity-turbo" 2>/dev/null || true
         chmod 0755 "${conf_bin}/antigravity-turbo" 2>/dev/null || true
     fi
@@ -129,10 +130,15 @@ ensure_antigravity_turbo_installed() {
     rel_base="$(turbo_release_base_url)"
 
     local existing="${target_bin}/antigravity-turbo"
+    local repo_commit="" recorded_commit=""
+    if [ -n "$repo_dir" ] && [ -d "${repo_dir}/.git" ] && command -v git >/dev/null 2>&1; then
+        repo_commit="$(git -C "$repo_dir" rev-parse HEAD 2>/dev/null || true)"
+        recorded_commit="$(cat "${conf_dir}/.turbo_installed_commit" 2>/dev/null || true)"
+    fi
     if [ "$force" != "1" ] && [ -x "$existing" ]; then
         local cur_ver
         cur_ver="$(turbo_installed_version "$existing" || true)"
-        if [ -n "$cur_ver" ] && [ "$cur_ver" = "$desired_ver" ]; then
+        if [ -n "$cur_ver" ] && [ "$cur_ver" = "$desired_ver" ] && { [ -z "$repo_commit" ] || [ "$repo_commit" = "$recorded_commit" ]; }; then
             turbo_stage_binary "$existing" "$target_bin" "$conf_dir" >/dev/null
             echo "$existing"
             return 0
@@ -143,8 +149,8 @@ ensure_antigravity_turbo_installed() {
     tmp_bin="${tmp_dir}/${asset}"
     local acquired=false
 
-    # 1. Check local prebuilt dist artifact (same version if built or shipped locally)
-    if [ -x "${repo_dir}/dist/${asset}" ]; then
+    # 1. Local prebuilt dist artifact (only when same commit or no git repo)
+    if [ -x "${repo_dir}/dist/${asset}" ] && { [ -z "$repo_commit" ] || [ "$repo_commit" = "$recorded_commit" ] || [ "$force" != "1" ]; }; then
         local dist_ver
         dist_ver="$(turbo_installed_version "${repo_dir}/dist/${asset}" || true)"
         if [ "$dist_ver" = "$desired_ver" ] || [ "$desired_ver" = "0.0.0" ]; then
@@ -153,28 +159,25 @@ ensure_antigravity_turbo_installed() {
         fi
     fi
 
-    # 2. Download from GitHub Releases (pinned vVERSION first, then latest)
-    if [ "$acquired" != true ] && command -v curl >/dev/null 2>&1; then
+    # 2. Download pinned vVERSION release from GitHub Releases
+    if [ "$acquired" != true ] && [ "$desired_ver" != "0.0.0" ] && command -v curl >/dev/null 2>&1; then
         local url sums_url sums_file url_cand
         sums_file="${tmp_dir}/SHA256SUMS.txt"
-        for url_cand in \
-            "${rel_base}/download/v${desired_ver}" \
-            "${rel_base}/latest/download"; do
-            url="${url_cand}/${asset}"
-            sums_url="${url_cand}/SHA256SUMS.txt"
-            if curl -fsSL --connect-timeout 8 --max-time 90 "$url" -o "$tmp_bin" 2>/dev/null; then
-                chmod 0755 "$tmp_bin"
-                curl -fsSL --connect-timeout 6 --max-time 20 "$sums_url" -o "$sums_file" 2>/dev/null || rm -f "$sums_file"
-                if turbo_verify_sha256 "$tmp_bin" "$asset" "$sums_file" && "$tmp_bin" version >/dev/null 2>&1; then
-                    acquired=true
-                    break
-                fi
+        url_cand="${rel_base}/download/v${desired_ver}"
+        url="${url_cand}/${asset}"
+        sums_url="${url_cand}/SHA256SUMS.txt"
+        if curl -fsSL --connect-timeout 8 --max-time 90 "$url" -o "$tmp_bin" 2>/dev/null; then
+            chmod 0755 "$tmp_bin"
+            curl -fsSL --connect-timeout 6 --max-time 20 "$sums_url" -o "$sums_file" 2>/dev/null || rm -f "$sums_file"
+            if turbo_verify_sha256 "$tmp_bin" "$asset" "$sums_file" && "$tmp_bin" version >/dev/null 2>&1; then
+                acquired=true
+            else
                 rm -f "$tmp_bin" "$sums_file"
             fi
-        done
+        fi
     fi
 
-    # 3. Fallback: build locally from Go source if Go toolchain is present
+    # 3. Build locally from updated Go source if Go toolchain is present
     if [ "$acquired" != true ] && [ -n "$repo_dir" ] && [ -d "${repo_dir}/cmd/antigravity-turbo" ] && command -v go >/dev/null 2>&1; then
         echo "[INFO] Building antigravity-turbo from local Go source..." >&2
         if (cd "$repo_dir" && CGO_ENABLED=1 go build -mod=mod -ldflags="-s -w -X 'gioui.org/app.ID=antigravity-turbo'" -o "$tmp_bin" ./cmd/antigravity-turbo 2>/dev/null); then
@@ -185,9 +188,28 @@ ensure_antigravity_turbo_installed() {
         fi
     fi
 
+    # 4. Fallback: GitHub latest/download release
+    if [ "$acquired" != true ] && command -v curl >/dev/null 2>&1; then
+        local url sums_url sums_file url_cand
+        sums_file="${tmp_dir}/SHA256SUMS.txt"
+        url_cand="${rel_base}/latest/download"
+        url="${url_cand}/${asset}"
+        sums_url="${url_cand}/SHA256SUMS.txt"
+        if curl -fsSL --connect-timeout 8 --max-time 90 "$url" -o "$tmp_bin" 2>/dev/null; then
+            chmod 0755 "$tmp_bin"
+            curl -fsSL --connect-timeout 6 --max-time 20 "$sums_url" -o "$sums_file" 2>/dev/null || rm -f "$sums_file"
+            if turbo_verify_sha256 "$tmp_bin" "$asset" "$sums_file" && "$tmp_bin" version >/dev/null 2>&1; then
+                acquired=true
+            else
+                rm -f "$tmp_bin" "$sums_file"
+            fi
+        fi
+    fi
+
     if [ "$acquired" = true ] && [ -x "$tmp_bin" ]; then
         local installed_path
         installed_path="$(turbo_stage_binary "$tmp_bin" "$target_bin" "$conf_dir")"
+        [ -n "$repo_commit" ] && printf '%s\n' "$repo_commit" > "${conf_dir}/.turbo_installed_commit" 2>/dev/null || true
         rm -rf "$tmp_dir"
         echo "$installed_path"
         return 0

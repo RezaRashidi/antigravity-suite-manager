@@ -271,11 +271,7 @@
         const { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl } = computeFlyoutModel(acc);
         const nodes = [];
 
-        const badgeStyle = badgeText === 'PAID PRO'
-            ? 'background:rgba(168,85,247,0.2);color:#c084fc;border:1px solid rgba(168,85,247,0.4);'
-            : (badgeText === 'FREE PRO'
-                ? 'background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);'
-                : (badgeText === 'FREE' ? 'background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.35);' : ''));
+        const badgeStyle = 'background:rgba(128,128,128,0.10);color:var(--agy-dropdown-subtext,#9ca3af);border:none;opacity:0.78;';
 
         nodes.push(domEl('div', { className: 'agy-usage-flyout-header' }, [
             domEl('div', null, [
@@ -294,7 +290,7 @@
                     ? domEl('div', { style: 'font-size:11px;color:#eab308;font-weight:600;margin-top:2px;', text: '★ Primary Account (Native Session)' })
                     : domEl('div', { style: 'font-size:11px;opacity:0.6;margin-top:2px;', text: 'Secondary Account' }),
                 acc.is_bypassed
-                    ? domEl('div', { className: 'agy-bypass-badge', style: 'display:inline-block;font-size:10px;color:#10b981;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.3);padding:1px 6px;border-radius:3px;font-weight:600;margin-top:3px;', text: 'Region Bypass' })
+                    ? domEl('div', { className: 'agy-bypass-badge', style: 'display:inline-block;font-size:10px;color:var(--agy-dropdown-subtext,#9ca3af);background:rgba(128,128,128,0.10);border:none;opacity:0.78;padding:1px 6px;border-radius:4px;font-weight:500;margin-top:3px;', text: 'Region Bypass' })
                     : null,
             ]),
             domEl('div', { className: 'agy-flyout-header-right' }, [

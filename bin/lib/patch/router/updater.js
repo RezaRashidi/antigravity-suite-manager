@@ -16,12 +16,14 @@ const { getProxyAgent } = require('./proxy_agent.js');
 
 const APP_RELEASES_URL = 'https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases';
 const IDE_DOWNLOAD_URL = 'https://antigravity.google/download';
+const REMOTE_PATCH_REGISTRY_URL = 'https://raw.githubusercontent.com/RezaRashidi/antigravity-suite-manager/main/bin/lib/patch/patch_versions.json';
 const CACHE_TTL_MS = 30 * 60 * 1000;
 
 let _discoveryCache = {
     app: { at: 0, data: null },
     ide: { at: 0, data: null },
 };
+let _remotePatchCache = { at: 0, patches: null, error: null };
 
 function getRealHome() {
     return process.env.REAL_HOME || os.homedir();
@@ -266,7 +268,33 @@ async function discoverLatestRelease(target, options = {}) {
     return out;
 }
 
-function loadRegistryAndPatches(target, installDir) {
+async function discoverRemotePatchRegistry(options = {}) {
+    const now = Date.now();
+    if (!options.force && _remotePatchCache.patches && (now - _remotePatchCache.at) < CACHE_TTL_MS) {
+        return { patches: _remotePatchCache.patches, error: null };
+    }
+    const url = String(options.patchRegistryUrl || process.env.ANTIGRAVITY_PATCH_REGISTRY_URL || REMOTE_PATCH_REGISTRY_URL).trim();
+    const isTest = (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT);
+    if (isTest && !options.fetchTextFn && !options.patchRegistryUrl && !process.env.ANTIGRAVITY_PATCH_REGISTRY_URL) {
+        return { patches: null, error: null };
+    }
+    const fetchText = options.fetchTextFn || defaultFetchText;
+    try {
+        const raw = await fetchText(url);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed.patches === 'object' && parsed.patches) {
+                _remotePatchCache = { at: now, patches: parsed.patches, error: null };
+                return { patches: parsed.patches, error: null };
+            }
+        }
+        return { patches: _remotePatchCache.patches || null, error: 'Empty patch registry' };
+    } catch (err) {
+        return { patches: _remotePatchCache.patches || null, error: err && err.message ? err.message : 'Remote patch check failed' };
+    }
+}
+
+function loadRegistryAndPatches(target, installDir, remoteRegistry = null) {
     const suiteDir = getSuiteDir();
     const regCands = [
         path.join(__dirname, '..', 'patch_versions.json'),
@@ -280,6 +308,19 @@ function loadRegistryAndPatches(target, installDir) {
                 break;
             }
         } catch (_) {}
+    }
+
+    const mergedReg = { ...reg };
+    if (remoteRegistry && typeof remoteRegistry === 'object') {
+        for (const [id, rInfo] of Object.entries(remoteRegistry)) {
+            if (!rInfo || typeof rInfo !== 'object') continue;
+            const localInfo = mergedReg[id];
+            if (!localInfo) {
+                mergedReg[id] = rInfo;
+            } else if (rInfo.version && compareVersions(rInfo.version, localInfo.version) > 0) {
+                mergedReg[id] = { ...localInfo, ...rInfo, version: rInfo.version };
+            }
+        }
     }
 
     let manifestPatches = {};
@@ -304,19 +345,22 @@ function loadRegistryAndPatches(target, installDir) {
     }
 
     const outdatedPatches = [];
-    for (const [id, info] of Object.entries(reg)) {
+    for (const [id, info] of Object.entries(mergedReg)) {
         if (!Array.isArray(info.targets) || !info.targets.includes(target)) continue;
         const rec = manifestPatches[id];
-        if (rec && rec.version && rec.version !== info.version) {
+        const localVer = reg[id]?.version || '';
+        const needsUpdate = Boolean(rec && rec.version && (compareVersions(info.version, rec.version) > 0 || (localVer && rec.version !== info.version)));
+        if (needsUpdate) {
             outdatedPatches.push({
                 id,
                 label: info.label || id,
                 installedVersion: rec.version,
                 latestVersion: info.version,
+                remoteNewer: Boolean(localVer && compareVersions(info.version, localVer) > 0),
             });
         }
     }
-    return { registry: reg, manifestPatches, outdatedPatches };
+    return { registry: mergedReg, manifestPatches, outdatedPatches };
 }
 
 function getStatusFilePath(target) {
@@ -341,10 +385,13 @@ async function checkForUpdates(options = {}) {
     const target = options.target === 'ide' ? 'ide' : 'app';
     const installDir = resolveInstallDir(target, options.installDir);
     const currentVersion = readInstalledVersion(target, installDir);
-    const release = await discoverLatestRelease(target, options);
+    const [release, remotePatchRes] = await Promise.all([
+        discoverLatestRelease(target, options),
+        discoverRemotePatchRegistry(options),
+    ]);
     const latestVersion = release.version || currentVersion;
     const updateAvailable = Boolean(currentVersion && release.version && compareVersions(release.version, currentVersion) > 0);
-    const { outdatedPatches } = loadRegistryAndPatches(target, installDir);
+    const { outdatedPatches } = loadRegistryAndPatches(target, installDir, remotePatchRes.patches);
     const status = readUpdaterStatus(target);
     return {
         ok: true,
@@ -356,6 +403,7 @@ async function checkForUpdates(options = {}) {
         updateAvailable,
         patchUpdateAvailable: outdatedPatches.length > 0,
         outdatedPatches,
+        remotePatchError: remotePatchRes.error || null,
         discoveryError: release.error || null,
         status,
     };

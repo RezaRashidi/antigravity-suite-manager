@@ -116,6 +116,8 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
     flex-direction: column;
     z-index: 2147483600 !important;
     color: var(--agy-dropdown-text);
+    direction: ltr;
+    text-align: left;
 }
 .agy-acc-dropdown.open {
     display: flex;
@@ -130,21 +132,53 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
     border-radius: 3px;
     letter-spacing: 0.2px;
 }
-.agy-tier-badge-sm {
+.agy-tier-badge-sm,
+.agy-status-badge-sm {
     font-size: 9px;
-    font-weight: 600;
-    padding: 1px 4px;
-    border-radius: 3px;
+    font-weight: 500;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: none;
+    flex-shrink: 0;
+    line-height: 1.3;
+    color: var(--agy-dropdown-subtext, #9ca3af);
+    background: rgba(128, 128, 128, 0.08);
+    opacity: 0.65;
+    letter-spacing: 0.1px;
 }
-.agy-tier-badge-sm.paid {
-    color: #c084fc;
-    background: rgba(168, 85, 247, 0.15);
-    border: 1px solid rgba(168, 85, 247, 0.35);
+.agy-tier-badge-sm.paid,
+.agy-tier-badge-sm.free,
+.agy-status-badge-sm.tone-muted {
+    color: var(--agy-dropdown-subtext, #9ca3af);
+    background: rgba(128, 128, 128, 0.08);
+    border: none;
+    opacity: 0.65;
 }
-.agy-tier-badge-sm.free {
-    color: #60a5fa;
-    background: rgba(59, 130, 246, 0.15);
-    border: 1px solid rgba(59, 130, 246, 0.35);
+.agy-status-badge-sm.tone-warn {
+    color: #d97706;
+    background: rgba(245, 158, 11, 0.08);
+    border: none;
+    opacity: 0.72;
+}
+.agy-status-badge-sm.tone-err {
+    color: #dc2626;
+    background: rgba(239, 68, 68, 0.08);
+    border: none;
+    opacity: 0.75;
+}
+html.dark .agy-status-badge-sm.tone-warn,
+body.dark .agy-status-badge-sm.tone-warn,
+[data-theme="dark"] .agy-status-badge-sm.tone-warn,
+.dark .agy-status-badge-sm.tone-warn {
+    color: #eab308;
+    opacity: 0.68;
+}
+html.dark .agy-status-badge-sm.tone-err,
+body.dark .agy-status-badge-sm.tone-err,
+[data-theme="dark"] .agy-status-badge-sm.tone-err,
+.dark .agy-status-badge-sm.tone-err {
+    color: #f87171;
+    opacity: 0.72;
 }
 .agy-set-prim-btn {
     font-size: 9px;
@@ -165,13 +199,42 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
 .agy-acc-dropdown.downward {}
 .agy-acc-dropdown.upward {}
 .agy-acc-header {
-    padding: 6px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px 6px 12px;
     font-size: 11px;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: 0.5px;
     color: var(--agy-dropdown-header);
     border-bottom: 1px solid var(--agy-dropdown-border);
+}
+.agy-acc-header-refresh-btn {
+    border: none;
+    background: transparent;
+    color: var(--agy-dropdown-subtext);
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    opacity: 0.82;
+    transition: background 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+.agy-acc-header-refresh-btn:hover {
+    background: var(--agy-dropdown-hover);
+    color: var(--agy-dropdown-text);
+    opacity: 1;
+}
+.agy-acc-header-refresh-btn.is-spinning {
+    color: #38bdf8;
+    opacity: 1;
 }
 .agy-acc-list {
     max-height: 220px;
@@ -181,13 +244,16 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 7px 12px;
+    padding: 4px 10px;
+    min-height: 28px;
+    line-height: 1.25;
     cursor: pointer;
     transition: background 0.12s ease;
     position: relative;
     user-select: none;
     -webkit-user-drag: none;
     touch-action: none;
+    text-align: left;
 }
 .agy-acc-item:hover {
     background: var(--agy-dropdown-hover);
@@ -198,42 +264,53 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
 .agy-acc-item-left {
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: flex-start;
+    gap: 6px;
     min-width: 0;
     flex: 1;
+    text-align: left;
 }
 .agy-acc-avatar-sm {
-    width: 20px;
-    height: 20px;
+    width: 18px;
+    height: 18px;
     border-radius: 50%;
     background: linear-gradient(135deg, #4285f4, #34a853);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 700;
     color: #ffffff;
     flex-shrink: 0;
 }
 .agy-acc-text-col {
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 5px;
+    flex: 1;
     min-width: 0;
+    overflow: hidden;
+    text-align: left;
 }
 .agy-acc-email-text {
     font-size: 12px;
     font-weight: 500;
+    line-height: 1.2;
     color: var(--agy-dropdown-text);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    flex: 0 1 auto;
+    min-width: 0;
+    text-align: left;
 }
-.agy-acc-email-sub {
-    font-size: 10px;
-    color: var(--agy-dropdown-subtext);
+.agy-tier-slot, .agy-status-slot {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 .agy-view-usage-link {
     font-size: 11px;
@@ -329,8 +406,13 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
+    gap: 8px;
     border-bottom: 1px solid var(--agy-dropdown-border);
     padding-bottom: 8px;
+}
+.agy-usage-flyout-header > div:first-child {
+    min-width: 0;
+    flex: 1;
 }
 .agy-usage-title {
     font-size: 13px;
@@ -344,6 +426,16 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
     align-items: center;
     gap: 4px;
     flex-wrap: wrap;
+}
+.agy-usage-email-sub > span:first-child {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+.agy-flyout-refresh-btn svg {
+    display: block;
+    width: 13px;
+    height: 13px;
+    pointer-events: none;
 }
 .agy-flyout-copy-email,
 .agy-flyout-refresh-btn {
@@ -380,11 +472,13 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
 }
 .agy-tier-badge {
     font-size: 10px;
-    font-weight: 600;
+    font-weight: 500;
     padding: 2px 6px;
     border-radius: 4px;
-    background: rgba(59, 130, 246, 0.12);
-    color: #3b82f6;
+    border: none;
+    background: rgba(128, 128, 128, 0.10);
+    color: var(--agy-dropdown-subtext, #9ca3af);
+    opacity: 0.8;
     white-space: nowrap;
 }
 .agy-usage-group {

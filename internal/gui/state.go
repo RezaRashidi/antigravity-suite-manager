@@ -27,6 +27,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
 // ErrorRecord mirrors entries written to ~/.config/antigravity/logs/errors.jsonl.
@@ -152,6 +153,8 @@ type AppState struct {
 	failoverPolicy string
 	rtlCfg         RtlConfig
 	selfCheck      updater.SelfCheckResult
+	remotePatches  map[string]version.PatchMeta
+	remotePatchErr string
 	appReleases    []installer.Release
 	ideReleases    []installer.Release
 	accSnapshot    accounts.Snapshot
@@ -184,6 +187,7 @@ type AppState struct {
 	toastCloseBtn widget.Clickable
 
 	// Control Center & Per-Instance widgets
+	guiUpdateBtn     widget.Clickable
 	checkAllUpdBtn   widget.Clickable
 	updAllPatchesBtn widget.Clickable
 	instBtns         []*instanceRowBtn
@@ -506,10 +510,13 @@ func (s *AppState) runAsync(label string, fn func() (string, error)) {
 
 // RefreshSync refreshes local filesystem state + fast loopback checks.
 func (s *AppState) RefreshSync() {
+	s.mu.Lock()
+	remoteMap := s.remotePatches
+	s.mu.Unlock()
 	appInfo := paths.DetectApp(s.appOv)
 	ideInfo := paths.DetectIDE(s.ideOv)
-	appPatches := patcher.InspectTarget("app", appInfo.Dir)
-	idePatches := patcher.InspectTarget("ide", ideInfo.Dir)
+	appPatches := patcher.InspectTargetWithRemote("app", appInfo.Dir, remoteMap)
+	idePatches := patcher.InspectTargetWithRemote("ide", ideInfo.Dir, remoteMap)
 	insts := detectAllInstances(appInfo, ideInfo)
 	netRep := netprobe.Discover()
 	pCfg := readProxyConfigFile()
@@ -625,13 +632,32 @@ func (s *AppState) FetchRemoteChecksAsync() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		sc := updater.CheckSelf(ctx)
-		appRels, _ := installer.FetchReleases(ctx, "app")
-		ideRels, _ := installer.FetchReleases(ctx, "ide")
+		var (
+			sc        updater.SelfCheckResult
+			appRels   []installer.Release
+			ideRels   []installer.Release
+			remoteReg map[string]version.PatchMeta
+			remoteErr error
+			wg        sync.WaitGroup
+		)
+		wg.Add(4)
+		go func() { defer wg.Done(); sc = updater.CheckSelf(ctx) }()
+		go func() { defer wg.Done(); appRels, _ = installer.FetchReleases(ctx, "app") }()
+		go func() { defer wg.Done(); ideRels, _ = installer.FetchReleases(ctx, "ide") }()
+		go func() { defer wg.Done(); remoteReg, remoteErr = updater.FetchRemotePatchRegistry(ctx) }()
+		wg.Wait()
 
 		s.mu.Lock()
 		s.remoteCheckRunning = false
 		s.selfCheck = sc
+		if len(remoteReg) > 0 {
+			s.remotePatches = remoteReg
+		}
+		if remoteErr != nil {
+			s.remotePatchErr = remoteErr.Error()
+		} else {
+			s.remotePatchErr = ""
+		}
 		s.appReleases = appRels
 		s.ideReleases = ideRels
 		s.appRelBtns = make([]*releaseBtn, 0, len(appRels))
@@ -643,8 +669,58 @@ func (s *AppState) FetchRemoteChecksAsync() {
 			s.ideRelBtns = append(s.ideRelBtns, &releaseBtn{rel: r})
 		}
 		s.mu.Unlock()
-		s.setToast("success", fmt.Sprintf("Checked Turbo v%s • App releases: %d • IDE releases: %d", sc.LatestVersion, len(appRels), len(ideRels)), "", false)
+		s.RefreshSync()
+
+		s.mu.Lock()
+		outdatedCnt := 0
+		for _, p := range s.appPatches {
+			if p.Installed && p.Outdated {
+				outdatedCnt++
+			}
+		}
+		for _, p := range s.idePatches {
+			if p.Installed && p.Outdated {
+				outdatedCnt++
+			}
+		}
+		s.mu.Unlock()
+		latV := sc.LatestVersion
+		if latV == "" {
+			latV = version.Current()
+		}
+		if sc.UpdateAvailable {
+			s.setToast("warn", fmt.Sprintf("GUI Outdated: v%s -> v%s — Click 'Update & Restart GUI'", version.Current(), latV), "", false)
+		} else {
+			s.setToast("success", fmt.Sprintf("Checked Turbo v%s • Outdated patches: %d • Releases: App %d / IDE %d", latV, outdatedCnt, len(appRels), len(ideRels)), "", false)
+		}
 	}()
+}
+
+// UpdateAndRestartGUI updates the antigravity-turbo binary + repo and relaunches the new GUI window cleanly.
+func (s *AppState) UpdateAndRestartGUI() {
+	s.runAsync("Updating & restarting Antigravity Turbo GUI", func() (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		res, err := updater.ApplySelf(ctx)
+		if err != nil {
+			return "", err
+		}
+		exe, eErr := os.Executable()
+		if eErr == nil && exe != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+			if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil && resolved != "" {
+				exe = resolved
+			}
+			cmd := exec.Command(exe, "gui")
+			cmd.Env = append(os.Environ(), "ANTIGRAVITY_RELAUNCHED=1")
+			if sErr := cmd.Start(); sErr == nil {
+				go func() {
+					time.Sleep(250 * time.Millisecond)
+					os.Exit(0)
+				}()
+			}
+		}
+		return fmt.Sprintf("Updated GUI binary v%s -> v%s", res.CurrentVersion, res.LatestVersion), nil
+	})
 }
 
 // UpdateTargetPatches updates and re-patches App, IDE, or both in-place without redownloading installers.
@@ -654,6 +730,42 @@ func (s *AppState) UpdateTargetPatches(scope string) {
 		label = "Updating & re-patching App + IDE patches"
 	}
 	s.runAsync(label, func() (string, error) {
+		// If remote patches are newer than our embedded registry, sync local git repo AND binary before applying patches!
+		embeddedReg, _ := version.LoadPatchRegistry()
+		s.mu.Lock()
+		remoteMap := s.remotePatches
+		hasNewBinary := s.selfCheck.UpdateAvailable
+		s.mu.Unlock()
+		remoteAhead := false
+		for id, rm := range remoteMap {
+			em, ok := embeddedReg[id]
+			if !ok || patcher.CompareVersions(rm.Version, em.Version) > 0 {
+				remoteAhead = true
+				break
+			}
+		}
+		if remoteAhead || hasNewBinary {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			_, _ = updater.ApplySelf(ctx)
+			cancel()
+
+			repoDir := updater.FindSuiteRepoDir()
+			if repoDir == "" {
+				repoDir = filepath.Join(paths.HomeDir(), ".antigravity-suite-manager")
+			}
+			manageSh := filepath.Join(repoDir, "bin", "manage-antigravity.sh")
+			if st, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil && st.IsDir() {
+				if _, err := os.Stat(manageSh); err == nil {
+					_ = exec.Command("git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
+					if out, err := exec.Command("bash", manageSh, "--no-auto-update", "patch-all", scope, "--force").CombinedOutput(); err == nil {
+						return fmt.Sprintf("Synced remote repo, binary & applied patches (%s)", strings.ToUpper(scope)), nil
+					} else {
+						_ = out
+					}
+				}
+			}
+		}
+
 		var msgs []string
 		if (scope == "all" || scope == "app") && s.appInfo.Dir != "" {
 			applied, err := patcher.PatchApp(s.appInfo.Dir, nil, true)

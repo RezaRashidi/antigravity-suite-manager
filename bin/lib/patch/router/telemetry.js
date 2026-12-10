@@ -354,8 +354,7 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
     if (!account?.token) return { status: 'no_token', buckets: [] };
     const em = account.email;
     const cached = _dirCache[em];
-    const cacheComplete = Boolean(cached && cached.data?.status === 'ok' && cached.data?.buckets?.length > 0 && cached.data?.tier_type && cached.data?.model_count > 0);
-    if (!force && cached && account.license_status === 'ok' && (Date.now() - cached.ts < (cacheComplete ? 60000 : 30000))) return cached.data;
+    if (!force && cached && account.license_status === 'ok' && (Date.now() - cached.ts < 28000)) return cached.data;
     const token = await refreshGoogleToken(account);
     if (!token) {
         const oauthErr = account._oauthError;
