@@ -56,17 +56,20 @@ func logStartupEvent(msg string) {
 		_, _ = fmt.Fprintf(f, "[%s] %s\n", time.Now().Format(time.RFC3339), msg)
 		_ = f.Close()
 	}
+	platformLogStartupMirror(msg)
 }
 
-// RunNativeWindow opens the desktop GUI window powered by OS default fonts and Apple HIG styling.
+// RunNativeWindow opens the desktop GUI window powered by OS default fonts and Material Design 3 styling.
 func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 	logStartupEvent("RunNativeWindow start v" + version.Current() + " os=" + runtime.GOOS + " arch=" + runtime.GOARCH)
 	errCh := make(chan error, 1)
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				logStartupEvent(fmt.Sprintf("PANIC in window goroutine: %v", r))
-				errCh <- fmt.Errorf("gui panic: %v", r)
+				pErr := fmt.Errorf("gui panic: %v", r)
+				ReportStartupError("Antigravity Turbo Crash", pErr)
+				errCh <- pErr
+				os.Exit(1)
 			}
 		}()
 		w := new(app.Window)
@@ -75,9 +78,11 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 			app.Size(unit.Dp(1080), unit.Dp(760)),
 			app.MinSize(unit.Dp(520), unit.Dp(480)),
 		)
+		logStartupEvent("Window created; initializing AppState")
 		st := newShellAppState(w, appDirOverride, ideDirOverride)
 		st.setBanner("Loading installed instances & accounts...", "", true)
 		err := runWindowLoop(w, st, func() {
+			logStartupEvent("First frame rendered")
 			startWindowIconEnforcer()
 			go func() {
 				defer func() {
@@ -94,9 +99,11 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 			}()
 		})
 		if err != nil {
-			logStartupEvent("runWindowLoop exit err: " + err.Error())
+			ReportStartupError("Antigravity Turbo Startup Error", err)
+			errCh <- err
+			os.Exit(1)
 		}
-		errCh <- err
+		errCh <- nil
 		os.Exit(0)
 	}()
 	app.Main()
@@ -2090,6 +2097,36 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 	var children []layout.FlexChild
 	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Patches, App/IDE Updates & Releases")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			macro := op.Record(gtx.Ops)
+			dims := layout.UniformInset(unit.Dp(14)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				if gtx.Constraints.Max.X > 0 {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+				}
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(4),
+							m3TonalPillWidget(th, pal.Accent, pal.PrimaryTxt, "GUIDE"),
+							withSel(m3Title(th, pal, "What Are Turbo Patches & How They Work"), pal, s.sel("pu:guide:hdr")).Layout,
+						)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						body := withSel(m3Body(th, pal, "Turbo patches inject modular upgrades into Antigravity App (app.asar) and Antigravity IDE (resources/app/out) — including Multi-Account Routing, RTL Typography, Context/Cost Tracking, Conversation Forking, LAN Share, and Custom Models."), pal, s.sel("pu:guide:b1"))
+						return layout.Inset{Top: unit.Dp(6)}.Layout(gtx, body.Layout)
+					}),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						sub := withSel(m3Sub(th, pal, "Safe & Reversible: Before modifying App, Turbo preserves an untouched app.asar.orig backup, records applied patch versions in suite_patches.json, and keeps IDE product.json checksums synced. Toggle any individual patch, update outdated modules one-by-one, or click Unpatch All anytime without touching chats or accounts."), pal, s.sel("pu:guide:b2"))
+						return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, sub.Layout)
+					}),
+				)
+			})
+			call := macro.Stop()
+			fillRectStroke(gtx, dims.Size, unit.Dp(14), pal.SelectedBg, pal.Accent, 1.1)
+			call.Add(gtx.Ops)
+			return dims
+		})
+	}))
+	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return appleCard(gtx, pal, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
 			var acts []layout.Widget
 			acts = append(acts,
@@ -2237,12 +2274,20 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 									layout.Rigid(withSel(m3BodyBold(th, pal, item.Label), pal, s.sel("patch:"+key+":lbl")).Layout),
 									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+										if strings.TrimSpace(item.Description) == "" {
+											return layout.Dimensions{}
+										}
+										desc := withSel(m3Sub(th, pal, item.Description), pal, s.sel("patch:"+key+":desc"))
+										desc.Color = pal.Text
+										return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, desc.Layout)
+									}),
+									layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 										sub := withSel(m3Sub(th, pal, metaLine), pal, s.sel("patch:"+key+":meta"))
 										if item.Installed && item.Outdated {
 											sub.Color = pal.Amber
 											sub.Font.Weight = font.SemiBold
 										}
-										return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, sub.Layout)
+										return layout.Inset{Top: unit.Dp(3)}.Layout(gtx, sub.Layout)
 									}),
 								)
 							}),

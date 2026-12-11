@@ -247,6 +247,9 @@ func findAccountFiles() []string {
 // LoadSnapshot queries live router if online, else falls back cleanly to disk accounts + bindings.
 func LoadSnapshot() Snapshot {
 	snap := Snapshot{Bindings: map[string]any{}, SharedAppIde: true}
+	if imp, err := SyncNativeAccounts(); err == nil && imp > 0 {
+		snap.ImportedCount = imp
+	}
 	if resp, err := httpClient(1800 * time.Millisecond).Get(RouterBaseURL() + "/api/multi-account/state"); err == nil {
 		defer resp.Body.Close()
 		if resp.StatusCode == 200 {

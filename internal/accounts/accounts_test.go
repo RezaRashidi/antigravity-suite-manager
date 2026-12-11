@@ -143,4 +143,28 @@ db.close()`
 	if _, err := os.Stat(filepath.Join(tmp, ".config", "antigravity", "accounts", "winuser@example.com.json")); err != nil {
 		t.Fatalf("expected persisted account json on disk: %v", err)
 	}
+
+	// 3. Antigravity App .gemini/antigravity/jetski-standalone-oauth-token with UTF-8 BOM & RFC3339 expiry
+	agAppTokDir := filepath.Join(tmp, ".gemini", "antigravity")
+	if err := os.MkdirAll(agAppTokDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bomTok := "\xef\xbb\xbf" + `{"email":"appnative@example.com","auth_method":"consumer","token":{"access_token":"ya29.app-native","refresh_token":"1//0capp-native","token_type":"Bearer","expiry":"2027-01-01T00:00:00Z"}}`
+	if err := os.WriteFile(filepath.Join(agAppTokDir, "jetski-standalone-oauth-token"), []byte(bomTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncNativeAccounts(); err != nil {
+		t.Fatalf("SyncNativeAccounts(.gemini/antigravity) failed: %v", err)
+	}
+	snapApp := LoadSnapshot()
+	foundAppNative := false
+	for _, a := range snapApp.Accounts {
+		if a.Email == "appnative@example.com" {
+			foundAppNative = true
+			break
+		}
+	}
+	if !foundAppNative {
+		t.Fatalf("expected appnative@example.com from .gemini/antigravity/jetski-standalone-oauth-token; got %+v", snapApp.Accounts)
+	}
 }

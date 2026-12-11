@@ -1159,3 +1159,57 @@ test('TOS_VIOLATION classification, burst 429 cooldown, failover dedup, and appe
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 });
+
+test('App native .gemini/antigravity token discovery & single Custom Model starter with setup guide', () => {
+    const os = require('node:os');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-models-'));
+    const prevHome = process.env.HOME;
+    const prevRealHome = process.env.REAL_HOME;
+    const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    const prevTest = process.env.ANTIGRAVITY_TEST;
+    try {
+        process.env.HOME = tmp;
+        process.env.REAL_HOME = tmp;
+        process.env.ANTIGRAVITY_ACCOUNTS_DIR = path.join(tmp, '.config', 'antigravity', 'accounts');
+        delete process.env.ANTIGRAVITY_TEST;
+
+        // 1. Native App login under ~/.gemini/antigravity/jetski-standalone-oauth-token with BOM & RFC3339 expiry
+        const appTokDir = path.join(tmp, '.gemini', 'antigravity');
+        fs.mkdirSync(appTokDir, { recursive: true });
+        fs.writeFileSync(path.join(appTokDir, 'jetski-standalone-oauth-token'), '\uFEFF' + JSON.stringify({
+            email: 'appnative@example.com',
+            auth_method: 'consumer',
+            token: { access_token: 'ya29.app', refresh_token: '1//0capp', token_type: 'Bearer', expiry: '2027-01-01T00:00:00Z' },
+        }));
+
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/bindings.js'))];
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/accounts.js'))];
+        const accMod = require(path.join(ROOT, 'bin/lib/patch/router/accounts.js'));
+        const loaded = accMod.loadAllAccounts();
+        const found = loaded['appnative@example.com'];
+        assert.ok(found, 'Expected router loadAllAccounts to detect ~/.gemini/antigravity/jetski-standalone-oauth-token');
+        assert.strictEqual(found.is_primary, true);
+        assert.ok(found.token.expiry_timestamp > 1700000000);
+
+        // 2. Custom Models defaults to 1 single Custom Model starter (no gpt-4o/claude/llama3) & passes schemaValidator
+        delete require.cache[require.resolve(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/proxy.js'))];
+        const proxyMod = require(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/proxy.js'));
+        const { validateCustomModel } = require(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/schemaValidator.js'));
+        const seeded = proxyMod.loadCustomModels();
+        assert.strictEqual(seeded.length, 1);
+        assert.strictEqual(seeded[0].name, 'models/custom-model');
+        assert.strictEqual(seeded[0].displayName, 'Custom Model');
+        assert.strictEqual(validateCustomModel(seeded[0]).valid, true);
+
+        // 3. Custom Models UI includes Quick Setup Guide
+        const preloadSrc = fs.readFileSync(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/customPreload.js'), 'utf8');
+        assert.ok(preloadSrc.includes('Setup Guide'));
+        assert.ok(preloadSrc.includes('Sync to Chat'));
+    } finally {
+        if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+        if (prevRealHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevRealHome;
+        if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
+        if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});

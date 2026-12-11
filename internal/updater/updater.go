@@ -334,24 +334,21 @@ func EnsureSelfInstalled(appOv, ideOv string) (installedPath string, freshlyInst
 		}
 	}
 
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(targetExe + ".old")
+	}
 	if needCopy {
 		if copyFileAtomic(srcExe, targetExe) == nil {
 			freshlyInstalled = true
-			if runtime.GOOS == "windows" {
-				_ = os.Remove(targetExe + ":Zone.Identifier")
-			}
 		}
-	}
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(targetExe + ":Zone.Identifier")
 	}
 	SyncSiblingBinaries(targetExe)
 
-	// Always ensure Desktop & Start Menu / Application shortcuts point to the canonical installed binary.
+	// Ensure Desktop & Start Menu shortcuts exist without repeatedly invoking WScript.Shell COM on every launch.
 	if _, err := os.Stat(targetExe); err == nil {
-		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: targetExe, AppDir: appOv, IDEDir: ideOv})
+		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, SkipExisting: true, TurboExe: targetExe, AppDir: appOv, IDEDir: ideOv})
 	} else {
-		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: srcExe, AppDir: appOv, IDEDir: ideOv})
+		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, SkipExisting: true, TurboExe: srcExe, AppDir: appOv, IDEDir: ideOv})
 	}
 	return targetExe, freshlyInstalled
 }

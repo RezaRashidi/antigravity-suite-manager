@@ -12,12 +12,13 @@ import (
 
 // Options controls which shortcuts to create or remove.
 type Options struct {
-	AppDir   string
-	IDEDir   string
-	TurboExe string
-	Desktop  bool
-	Menu     bool
-	Remove   bool
+	AppDir       string
+	IDEDir       string
+	TurboExe     string
+	Desktop      bool
+	Menu         bool
+	Remove       bool
+	SkipExisting bool
 }
 
 func writeICOFromImage(destICO string, img image.Image, overwrite bool) error {

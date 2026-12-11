@@ -44,7 +44,11 @@ func main() {
 		os.Args = append(os.Args, "gui")
 	}
 	if err := root.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		if len(os.Args) >= 2 && os.Args[1] == "gui" {
+			gui.ReportStartupError("Antigravity Turbo Startup Error", err)
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+		}
 		os.Exit(1)
 	}
 }

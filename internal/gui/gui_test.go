@@ -333,3 +333,31 @@ func TestAccountAppealURLRowMapping(t *testing.T) {
 		t.Fatalf("expected appeal_url mapped into accountRowBtns.verifyURL, got %+v", st.accRows)
 	}
 }
+
+func TestPatchesAndUpdatesGuideAndPerPatchDescriptionsRender(t *testing.T) {
+	reg, err := version.LoadPatchRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, meta := range reg {
+		if strings.TrimSpace(meta.Description) == "" {
+			t.Fatalf("expected non-empty patch description for %q", id)
+		}
+	}
+
+	st := NewAppState(nil, "", "")
+	st.section = 2
+	th, pal := NewAppleTheme(true)
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops: &ops,
+		Constraints: layout.Constraints{
+			Min: image.Pt(800, 600),
+			Max: image.Pt(800, 600),
+		},
+	}
+	dims := st.layoutPatchesAndUpdates(gtx, th, pal)
+	if dims.Size.X <= 0 || dims.Size.Y <= 0 {
+		t.Fatalf("expected positive dimensions rendering Patches & Updates view, got %+v", dims)
+	}
+}

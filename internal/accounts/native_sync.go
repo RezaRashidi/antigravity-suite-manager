@@ -1,6 +1,7 @@
 package accounts
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
@@ -287,12 +289,23 @@ func discoverNativeTokenFiles() []string {
 
 	for _, h := range nativeHomes() {
 		addIfExists(filepath.Join(h, ".gemini", "jetski-standalone-oauth-token"))
+		addIfExists(filepath.Join(h, ".gemini", "antigravity", "jetski-standalone-oauth-token"))
+		addIfExists(filepath.Join(h, ".gemini", "antigravity-ide", "jetski-standalone-oauth-token"))
+		addIfExists(filepath.Join(h, ".gemini", "antigravity-dev", "jetski-standalone-oauth-token"))
 		addIfExists(filepath.Join(h, ".gemide", "jetski-standalone-oauth-token"))
+		if gemEnts, gErr := os.ReadDir(filepath.Join(h, ".gemini")); gErr == nil {
+			for _, ent := range gemEnts {
+				if ent.IsDir() {
+					addIfExists(filepath.Join(h, ".gemini", ent.Name(), "jetski-standalone-oauth-token"))
+				}
+			}
+		}
 		if ents, err := os.ReadDir(h); err == nil {
 			for _, ent := range ents {
 				if ent.IsDir() && strings.HasPrefix(ent.Name(), ".") {
 					addIfExists(filepath.Join(h, ent.Name(), "jetski-standalone-oauth-token"))
 					addIfExists(filepath.Join(h, ent.Name(), ".gemini", "jetski-standalone-oauth-token"))
+					addIfExists(filepath.Join(h, ent.Name(), ".gemini", "antigravity", "jetski-standalone-oauth-token"))
 				}
 			}
 		}
@@ -300,6 +313,7 @@ func discoverNativeTokenFiles() []string {
 	for _, root := range nativeConfigRoots() {
 		for _, appName := range []string{"antigravity", "Antigravity", "Antigravity IDE", "antigravity-ide"} {
 			addIfExists(filepath.Join(root, appName, "jetski-standalone-oauth-token"))
+			addIfExists(filepath.Join(root, appName, "User", "jetski-standalone-oauth-token"))
 		}
 	}
 	return files
@@ -347,11 +361,39 @@ func discoverNativeVscdbFiles() []string {
 	return files
 }
 
+func parseAnyExpiryTimestamp(v any) int64 {
+	switch tv := v.(type) {
+	case float64:
+		if tv > 1e12 {
+			return int64(tv / 1000)
+		}
+		return int64(tv)
+	case int64:
+		if tv > 1e12 {
+			return tv / 1000
+		}
+		return tv
+	case string:
+		s := strings.TrimSpace(tv)
+		if s == "" {
+			return 0
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			return t.Unix()
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			return t.Unix()
+		}
+	}
+	return 0
+}
+
 func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 	raw, err := os.ReadFile(fp)
 	if err != nil {
 		return nativeAccountCandidate{}, false
 	}
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	var obj struct {
 		Email        string `json:"email"`
 		IDTokenEmail string `json:"id_token_email"`
@@ -361,12 +403,15 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		TokenType    string `json:"token_type"`
-		Expiry       int64  `json:"expiry_timestamp"`
+		ExpiryTS     int64  `json:"expiry_timestamp"`
+		ExpiryAny    any    `json:"expiry"`
 		Token        *struct {
+			Email        string `json:"email"`
 			AccessToken  string `json:"access_token"`
 			RefreshToken string `json:"refresh_token"`
 			TokenType    string `json:"token_type"`
-			Expiry       int64  `json:"expiry_timestamp"`
+			ExpiryTS     int64  `json:"expiry_timestamp"`
+			ExpiryAny    any    `json:"expiry"`
 		} `json:"token"`
 	}
 	if json.Unmarshal(raw, &obj) != nil {
@@ -376,13 +421,19 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 	if em == "" {
 		em = strings.TrimSpace(obj.IDTokenEmail)
 	}
+	if em == "" && obj.Token != nil {
+		em = strings.TrimSpace(obj.Token.Email)
+	}
 	if em == "" && obj.IDToken != "" {
 		em = extractEmailFromJWT(obj.IDToken)
 	}
 	if em == "" {
 		return nativeAccountCandidate{}, false
 	}
-	accTok, refTok, tokType, exp := obj.AccessToken, obj.RefreshToken, obj.TokenType, obj.Expiry
+	accTok, refTok, tokType, exp := obj.AccessToken, obj.RefreshToken, obj.TokenType, obj.ExpiryTS
+	if exp == 0 && obj.ExpiryAny != nil {
+		exp = parseAnyExpiryTimestamp(obj.ExpiryAny)
+	}
 	if obj.Token != nil {
 		if obj.Token.AccessToken != "" {
 			accTok = obj.Token.AccessToken
@@ -393,8 +444,12 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 		if obj.Token.TokenType != "" {
 			tokType = obj.Token.TokenType
 		}
-		if obj.Token.Expiry > 0 {
-			exp = obj.Token.Expiry
+		if obj.Token.ExpiryTS > 0 {
+			exp = obj.Token.ExpiryTS
+		} else if obj.Token.ExpiryAny != nil {
+			if e := parseAnyExpiryTimestamp(obj.Token.ExpiryAny); e > 0 {
+				exp = e
+			}
 		}
 	}
 	if accTok == "" && refTok == "" {

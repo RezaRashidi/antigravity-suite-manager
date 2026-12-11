@@ -2,7 +2,7 @@
   "patches": {
     "rtl": {
       "label": "RTL Typography",
-      "description": "Persian/Arabic RTL typography & Vazirmatn font injection",
+      "description": "Adds Persian/Arabic right-to-left (RTL) direction, clean Vazirmatn/Tahoma typography, and readable code block alignment in chats and artifacts.",
       "version": "2.1.2",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
@@ -14,8 +14,8 @@
     },
     "selector": {
       "label": "Multi-Account & Router",
-      "description": "Account switcher, proxy router, 403/429 failover & Error ID logging",
-      "version": "3.5.22",
+      "description": "Adds in-chat Account Switcher, live per-model quota monitor, native App/IDE login sync, Smart Quota Failover on HTTP 403/429/TOS, bypass proxy discovery, and Error ID logging.",
+      "version": "3.5.23",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -25,7 +25,7 @@
     },
     "experiments": {
       "label": "Experiment Flags & UI",
-      "description": "Experiment flags catalog, artifact width, search, speed telemetry & clean export",
+      "description": "Unlocks configurable artifact width, full-text transcript search, live response speed telemetry, auto-recover on thinking stalls, clean Markdown/PDF export, and custom UI flags.",
       "version": "3.0.4",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
@@ -36,7 +36,7 @@
     },
     "fork": {
       "label": "Conversation Forking",
-      "description": "Unlock chat timeline branching, worktree fork & historical step fork",
+      "description": "Enables conversation timeline branching, git worktree fork creation, and fork-from-message actions on previous turns.",
       "version": "1.2.0",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
@@ -46,7 +46,7 @@
     },
     "open_ide": {
       "label": "Open in IDE Button",
-      "description": "Enable native Open in IDE titlebar button & Linux /opt/antigravity-ide path",
+      "description": "Activates the native Open in IDE titlebar shortcut inside Antigravity App and maps installed Linux/Windows IDE binaries.",
       "version": "1.1.0",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0" },
@@ -55,7 +55,7 @@
     },
     "context_cost": {
       "label": "Context, Cost & Defaults",
-      "description": "Context fill ring, real USD cost tracker, sidebar caps, no-project & auth bypass",
+      "description": "Displays live context-window fill ring, real USD token cost tracker, sidebar caps, No-Project new-chat default, and onboarding sign-in bypass.",
       "version": "1.0.0",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
@@ -65,7 +65,7 @@
     },
     "share": {
       "label": "LAN Chat Share & Server",
-      "description": "Share active chats over LAN links, Nginx Server Mode & guest WS firewall",
+      "description": "Lets you share read-only or interactive chats over LAN/Nginx links with a built-in guest WebSocket security firewall.",
       "version": "1.0.0",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
@@ -75,8 +75,8 @@
     },
     "models": {
       "label": "Custom Models UI/Bridge",
-      "description": "OpenAI/Anthropic custom model bridge & provider selector",
-      "version": "1.4.1",
+      "description": "Adds OpenAI, Anthropic, Gemini, Ollama, and custom gateway bridge plus a Settings UI with starter template and quick configuration guide.",
+      "version": "1.4.2",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -84,7 +84,7 @@
     },
     "window_bounds": {
       "label": "X11 Window Bounds",
-      "description": "Fixes Electron X11 window position & maximize geometry",
+      "description": "Linux X11 fix for Electron multi-monitor window bounds, maximize geometry, and taskbar icon consistency.",
       "version": "1.1.0",
       "platforms": ["linux"],
       "testedVersions": { "app": "2.39.0" },
@@ -93,7 +93,7 @@
     },
     "auto_updater": {
       "label": "Antigravity Turbo UI",
-      "description": "In-app Turbo button, Material 3 settings sheet & auto-updater",
+      "description": "Integrates the in-app Turbo Control Center panel, live usage analytics modal, and automatic App/IDE/patch update checker.",
       "version": "1.2.18",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },

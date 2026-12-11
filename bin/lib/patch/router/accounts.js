@@ -811,6 +811,9 @@ function findPrimaryTokenFiles() {
     for (const home of homes) {
         for (const p of [
             path.join(home, '.gemini', 'jetski-standalone-oauth-token'),
+            path.join(home, '.gemini', 'antigravity', 'jetski-standalone-oauth-token'),
+            path.join(home, '.gemini', 'antigravity-ide', 'jetski-standalone-oauth-token'),
+            path.join(home, '.gemini', 'antigravity-dev', 'jetski-standalone-oauth-token'),
             path.join(home, '.gemide', 'jetski-standalone-oauth-token'),
             path.join(home, '.config', 'antigravity', 'jetski-standalone-oauth-token'),
             path.join(home, '.config', 'Antigravity', 'jetski-standalone-oauth-token'),
@@ -823,10 +826,22 @@ function findPrimaryTokenFiles() {
             addFile(p);
         }
         try {
+            const gemSubEntries = fs.readdirSync(path.join(home, '.gemini'), { withFileTypes: true });
+            for (const ent of gemSubEntries) {
+                if (ent.isDirectory()) {
+                    addFile(path.join(home, '.gemini', ent.name, 'jetski-standalone-oauth-token'));
+                }
+            }
+        } catch (_) {}
+        try {
             const entries = fs.readdirSync(home, { withFileTypes: true });
             for (const ent of entries) {
                 if (ent.isDirectory() && ent.name.startsWith('.')) {
-                    for (const sub of ['jetski-standalone-oauth-token', path.join('.gemini', 'jetski-standalone-oauth-token')]) {
+                    for (const sub of [
+                        'jetski-standalone-oauth-token',
+                        path.join('.gemini', 'jetski-standalone-oauth-token'),
+                        path.join('.gemini', 'antigravity', 'jetski-standalone-oauth-token'),
+                    ]) {
                         addFile(path.join(home, ent.name, sub));
                     }
                 }
@@ -835,8 +850,9 @@ function findPrimaryTokenFiles() {
     }
     if (!isolatedAccounts && !process.env.ANTIGRAVITY_TEST) {
         for (const envRoot of [process.env.APPDATA, process.env.LOCALAPPDATA].filter(Boolean)) {
-            for (const appName of ['Antigravity', 'Antigravity IDE', 'antigravity']) {
+            for (const appName of ['Antigravity', 'Antigravity IDE', 'antigravity', 'antigravity-ide']) {
                 addFile(path.join(envRoot, appName, 'jetski-standalone-oauth-token'));
+                addFile(path.join(envRoot, appName, 'User', 'jetski-standalone-oauth-token'));
             }
         }
     }
@@ -1103,30 +1119,42 @@ function loadAllAccounts() {
     } catch (_) {}
     for (const f of findPrimaryTokenFiles()) {
         try {
-            const d = JSON.parse(fs.readFileSync(f, 'utf8'));
-            let em = d.email || d.id_token_email;
+            const rawTxt = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '');
+            const d = JSON.parse(rawTxt);
+            let em = d.email || d.id_token_email || d.token?.email;
             if (!em && d.id_token) {
                 const parts = d.id_token.split('.');
-                if (parts[1]) em = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8')).email;
+                if (parts[1]) {
+                    try { em = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')).email; } catch (_) {
+                        em = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8')).email;
+                    }
+                }
+            }
+            if (d.token && !d.token.expiry_timestamp && d.token.expiry) {
+                const ms = typeof d.token.expiry === 'number' ? (d.token.expiry > 1e12 ? d.token.expiry : d.token.expiry * 1000) : Date.parse(String(d.token.expiry));
+                if (!Number.isNaN(ms) && ms > 0) d.token.expiry_timestamp = Math.floor(ms / 1000);
             }
             if (em) {
-                const k = em.toLowerCase(), isPrim = (f === primary);
+                const k = em.toLowerCase(), isPrim = (f === primary) || !Object.values(accounts).some(a => a && a.is_primary);
                 d.email = em; d.is_primary = isPrim;
                 if (!accounts[k]) {
                     accounts[k] = d;
                     try {
                         writeJsonAtomic(path.join(ACCOUNTS_DIR, `${em}.json`), accounts[k]);
                     } catch (_) {}
-                } else if (isPrim) {
+                } else {
                     const hadPrim = Boolean(accounts[k].is_primary);
+                    const curTok = accounts[k].token || {};
+                    const newTok = d.token || {};
+                    const missingTok = (!curTok.refresh_token && newTok.refresh_token) || (!curTok.access_token && newTok.access_token);
                     const prevTokStr = d.token ? JSON.stringify(accounts[k].token) : null;
                     const newTokStr = d.token ? JSON.stringify(d.token) : null;
-                    const tokenChanged = Boolean(d.token && prevTokStr !== newTokStr);
+                    const tokenChanged = Boolean(d.token && (isPrim ? prevTokStr !== newTokStr : missingTok));
                     const authChanged = Boolean(d.auth_method && accounts[k].auth_method !== d.auth_method);
-                    accounts[k].is_primary = true;
-                    if (d.token) accounts[k].token = d.token;
-                    if (d.auth_method) accounts[k].auth_method = d.auth_method;
-                    if (!hadPrim || tokenChanged || authChanged) {
+                    if (isPrim) accounts[k].is_primary = true;
+                    if (tokenChanged) accounts[k].token = { ...curTok, ...newTok };
+                    if (d.auth_method && isPrim) accounts[k].auth_method = d.auth_method;
+                    if ((isPrim && !hadPrim) || tokenChanged || (isPrim && authChanged)) {
                         try {
                             writeJsonAtomic(path.join(ACCOUNTS_DIR, `${em}.json`), accounts[k]);
                         } catch (_) {}

@@ -72,9 +72,9 @@ func Apply(opts Options) ([]string, error) {
 	icoAppPath := filepath.Join(paths.BinDir(), "antigravity-app.ico")
 	icoIDEPath := filepath.Join(paths.BinDir(), "antigravity-ide.ico")
 	if !opts.Remove {
-		_ = EnsureTurboICO(icoTurboPath, true)
-		_ = EnsurePlainICO(icoAppPath, false)
-		_ = EnsurePlainICO(icoIDEPath, false)
+		_ = EnsureTurboICO(icoTurboPath, !opts.SkipExisting)
+		_ = EnsurePlainICO(icoAppPath, !opts.SkipExisting)
+		_ = EnsurePlainICO(icoIDEPath, !opts.SkipExisting)
 	}
 
 	var dirs []string
@@ -149,6 +149,11 @@ func Apply(opts Options) ([]string, error) {
 					changed = append(changed, dst)
 				}
 				continue
+			}
+			if opts.SkipExisting {
+				if st, sErr := os.Stat(dst); sErr == nil && !st.IsDir() {
+					continue
+				}
 			}
 			if err := createWindowsLnk(dst, ent.target, ent.args, filepath.Dir(ent.target), ent.icon, ent.desc); err != nil {
 				return changed, err

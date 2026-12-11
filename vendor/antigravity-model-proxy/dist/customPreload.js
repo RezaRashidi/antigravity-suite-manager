@@ -256,6 +256,11 @@ window.addEventListener('DOMContentLoaded', () => {
       body.vscode-dark .agy-proxy-pill.active{color:#86efac;background:#052e1666}
       .agy-proxy-pill.direct{border-color:var(--agy-border);color:var(--agy-muted);background:var(--agy-row-bg)}
       .agy-dot{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block}
+      .agy-guide{border:1px solid var(--agy-border);border-radius:10px;background:var(--agy-row-bg);padding:10px 14px;margin:10px 0 12px}
+      .agy-guide summary{cursor:pointer;font-weight:600;color:var(--agy-heading);font-size:12.5px;user-select:none;unicode-bidi:plaintext;text-align:start}
+      .agy-guide-steps{margin:8px 0 2px;padding-inline-start:18px;font-size:12px;line-height:1.6;color:var(--agy-muted);unicode-bidi:plaintext;text-align:start}
+      .agy-guide-steps li{margin:3px 0}
+      .agy-guide-steps code{font-family:ui-monospace,Menlo,Monaco,monospace;font-size:11.5px;padding:1px 5px;border-radius:4px;background:var(--agy-card-bg);border:1px solid var(--agy-border);color:var(--agy-fg)}
       @media(max-width:600px){.agy-grid{grid-template-columns:1fr}#agy-modal-card{padding:16px}.agy-row .agy-actions{width:100%}}
     `;
         document.head.append(style);
@@ -1764,7 +1769,22 @@ window.addEventListener('DOMContentLoaded', () => {
         content.id = 'agy-custom-models-content';
         const status = statusNode();
         status.id = 'agy-main-status';
-        section.prepend(header, element('p', 'agy-muted', 'Provider connections, local models and remote gateways.'), actions);
+        const guide = element('details', 'agy-guide');
+        guide.open = true;
+        guide.append(element('summary', '', 'Setup Guide · How to Configure a Custom Model or Gateway'));
+        const steps = element('ol', 'agy-guide-steps');
+        const stepHtml = [
+            '<strong>Starter Model or New Provider:</strong> Click <strong>Edit</strong> on the starter <code>Custom Model</code> below, click <strong>Add model</strong>, or click <strong>+ Add gateway</strong> to connect OpenAI, Anthropic, DeepSeek, OpenRouter, LiteLLM, or local Ollama/LM Studio.',
+            '<strong>Base URL &amp; Format:</strong> Enter only the base URL (e.g. <code>https://api.example.com/v1/</code> or <code>http://localhost:11434/v1/</code> — without <code>/chat/completions</code>), pick the matching API format (OpenAI, Anthropic, or Gemini), add your API key (optional for local Ollama), and enter the exact <strong>Model ID</strong>.',
+            '<strong>Test &amp; Sync:</strong> Click <strong>Test</strong> to verify connectivity, click <strong>Enable</strong> if disabled, then click <strong>🔄 Sync to Chat</strong> so the model appears in your chat model selector.',
+        ];
+        for (const html of stepHtml) {
+            const li = document.createElement('li');
+            li.innerHTML = html;
+            steps.append(li);
+        }
+        guide.append(steps);
+        section.prepend(header, element('p', 'agy-muted', 'Connect external AI APIs, local LLM servers (Ollama/LM Studio/vLLM), or remote gateways through the local Turbo model bridge.'), guide, actions);
         section.append(status, content);
         mount.append(section);
         void renderCustomModelsList();
