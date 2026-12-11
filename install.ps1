@@ -93,6 +93,7 @@ try {
     }
 
     Move-Item -Path $TempExe -Destination $ExePath -Force
+    try { Unblock-File -Path $ExePath -ErrorAction SilentlyContinue } catch {}
     Write-Host "[OK] Installed $ExePath" -ForegroundColor Green
 } finally {
     Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue

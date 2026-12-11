@@ -273,7 +273,8 @@
         if (!a) return null;
         const tip = String(a.license_message || a.refresh_error || '');
         if (a.license_status === 'verify_required') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'VERIFY', attrs: { title: tip || 'Verification Required' } });
-        if (a.license_status === 'tos_violation') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'DISABLED', attrs: { title: tip || 'TOS Violation — Submit Appeal' } });
+        if (a.license_status === 'tos_violation') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'TOS DISABLED', attrs: { title: tip || 'TOS Violation — Submit Appeal' } });
+        if (a.license_status === 'google_blocked') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: a.error_badge || 'BLOCKED', attrs: { title: tip || a.reason_code || 'Google Account Restricted' } });
         if (a.license_status === 'auth_failed') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'LOGGED OUT', attrs: { title: tip || 'Logged Out / Session Expired' } });
         if (a.license_status === 'no_license') return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: 'NO LIC', attrs: { title: tip || 'No License' } });
         if (a.license_status === 'exhausted') return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: 'LIMIT', attrs: { title: tip || 'Resource Exhausted' } });
@@ -282,7 +283,10 @@
             return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: '429', attrs: { title: rlTip } });
         }
         if (a.license_status === 'refresh_failed' || a.license_status === 'network_error' || a.license_status === 'forbidden_transient' || a.refresh_error) {
-            return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: 'ERR', attrs: { title: tip || 'Refresh Failed' } });
+            return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: a.error_badge || 'ERR', attrs: { title: tip || 'Refresh Failed' } });
+        }
+        if (a.error_badge && a.license_status && a.license_status !== 'ok') {
+            return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: a.error_badge, attrs: { title: tip || a.reason_code || a.license_status } });
         }
         if (a.is_bypassed) {
             return uiEl('span', { className: 'agy-status-badge-sm tone-muted', text: 'Bypass', attrs: { title: 'Region Bypass Active' } });
@@ -306,7 +310,7 @@
                 const em = item.getAttribute("data-email");
                 const a = state.accounts?.find(x => x.email?.toLowerCase() === em?.toLowerCase());
                 if (!a) return;
-                const isBad = a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
+                const isBad = a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'google_blocked' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
                 item.style.opacity = isBad ? '0.65' : '';
                 const badgeSlot = item.querySelector(".agy-tier-slot");
                 if (badgeSlot && typeof badgeSlot.replaceChildren === 'function') {
@@ -338,7 +342,7 @@
         } catch (_) {}
     }
     function isAccBadForUi(a) {
-        return Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
+        return Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'google_blocked' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
     }
     function getActive() {
         if (bootLockedEmail && bootLockedCid === cascadeId) {
@@ -374,7 +378,7 @@
             const em = String(a?.email || '');
             const isSel = em.toLowerCase() === String(activeEmail || '').toLowerCase();
             const isPrim = !!a?.is_primary;
-            const isBad = a?.license_status === 'verify_required' || a?.license_status === 'tos_violation' || a?.license_status === 'no_license' || a?.license_status === 'auth_failed';
+            const isBad = a?.license_status === 'verify_required' || a?.license_status === 'tos_violation' || a?.license_status === 'google_blocked' || a?.license_status === 'no_license' || a?.license_status === 'auth_failed';
             const tierEl = buildTierBadgeEl(a);
             const statusEl = buildStatusBadgeEl(a);
             return uiEl('div', {
@@ -456,7 +460,7 @@
                     const activeDef = state.active_default || state.bindings?.__active_account || '';
                     const activeAccObj = activeDef ? state.accounts?.find(a => a.email && a.email.toLowerCase() === activeDef.toLowerCase()) : null;
                     const boundAccObj = chatBoundEmail ? state.accounts?.find(a => a.email && a.email.toLowerCase() === chatBoundEmail.toLowerCase()) : null;
-                    const isBadAcc = (a) => Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
+                    const isBadAcc = (a) => Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'google_blocked' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
                     const hasHealthyBound = Boolean(!isDraftId(newCid) && chatBoundEmail && chatBoundEmail !== "Account" && boundAccObj && !isBadAcc(boundAccObj));
                     const em = hasHealthyBound
                         ? boundAccObj.email
@@ -528,7 +532,7 @@
             const handle = (active.email && active.email !== "Account") ? active.email.split("@")[0] : (state.accounts?.length ? "Account" : "Add Account");
             const ddOld = (typeof document.getElementById === 'function' ? document.getElementById("agy-acc-dd") : null) || pill.querySelector("#agy-acc-dd");
             if (ddOld?.classList.contains("open") && pill.dataset.email === active.email && pill.dataset.cid === cascadeId) return;
-            const accountsSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}:${a.rate_limit_error?.at || ''}`).join('|');
+            const accountsSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.error_badge || ''}:${a.tier_type || a.tier || ''}:${a.rate_limit_error?.at || ''}`).join('|');
             const renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${accountsSig}`;
             if (pill.dataset.renderSig === renderSig && (pill.childElementCount > 0 || pill.dataset.rendered === '1')) return;
             pill.dataset.email = active.email; pill.dataset.cid = cascadeId; pill.dataset.renderSig = renderSig; pill.dataset.rendered = '1';

@@ -107,7 +107,6 @@ func buildRootCmd() *cobra.Command {
 				<-sig
 				return nil
 			}
-			updater.EnsureSelfInstalled(appDirOv, ideDirOv)
 			return gui.RunNativeWindow(appDirOv, ideDirOv)
 		},
 	}

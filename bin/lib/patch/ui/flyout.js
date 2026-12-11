@@ -68,6 +68,7 @@
         else if (acc.tier === 'TOS Disabled' || acc.license_status === 'tos_violation') badgeText = 'TOS DISABLED';
         else if (acc.tier === 'Auth Required' || acc.license_status === 'auth_failed') badgeText = 'LOGGED OUT';
         else if (acc.tier === 'No License' || acc.license_status === 'no_license') badgeText = 'NO LICENSE';
+        else if (acc.license_status === 'google_blocked') badgeText = acc.error_badge || acc.tier || 'BLOCKED';
         else if (acc.tier === 'Resource Exhausted' || acc.license_status === 'exhausted') badgeText = 'EXHAUSTED';
         else if (acc.license_status === 'refresh_failed' || acc.license_status === 'network_error') badgeText = 'REFRESH ERR';
         else if (acc.tier_type === 'Paid Pro' || acc.tier === 'Paid Pro') badgeText = 'PAID PRO';
@@ -76,8 +77,9 @@
         else if (rawPlanName.toLowerCase().includes('pro') || acc.tier === 'PRO' || acc.tier === 'TEAMS_TIER_PRO') badgeText = 'PRO';
         const modelCount = Number((acc.available_models && acc.available_models.length) || acc.model_count || 0) || 0;
         const errDetail = String(acc.license_message || acc.refresh_error || '');
-        const safeUrl = sanitizeHttpsUrl(acc.appeal_url || acc.verify_url || (acc.license_status === 'tos_violation' ? 'https://antigravity.google.com/appeal' : ''));
-        return { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl };
+        const safeUrl = sanitizeHttpsUrl(acc.action_url || acc.appeal_url || acc.verify_url || (acc.license_status === 'tos_violation' ? 'https://antigravity.google.com/appeal' : ''));
+        const actionLabel = String(acc.action_label || (acc.license_status === 'tos_violation' ? 'Submit Appeal' : (acc.license_status === 'verify_required' ? 'Verify Account' : 'Open Link')));
+        return { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel };
     }
 
     function dedupeQuotas(quotas) {
@@ -112,7 +114,7 @@
 
     window.__antigravityBuildFlyout = function(acc) {
         if (!acc) return '<div style="padding:10px;font-size:12px;">No account selected</div>';
-        const { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl } = computeFlyoutModel(acc);
+        const { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel } = computeFlyoutModel(acc);
         const email = escHtml(rawEmail);
         const planName = escHtml(rawPlanName);
         const errEsc = escHtml(errDetail);
@@ -127,6 +129,12 @@
             body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:3px;">Service Disabled (TOS Violation)</div><div>${errEsc || 'This service has been disabled in this account for violation of Terms of Service. Submit an appeal to continue.'}</div><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><a class="agy-flyout-verify-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer" data-url="${urlEsc}" style="display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;">Submit Appeal ↗</a><button type="button" class="agy-flyout-copy-url" data-url="${urlEsc}" style="background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;">Copy Appeal Link</button></div></div>`;
         } else if (acc.license_status === 'verify_required' || acc.tier === 'Verify Required') {
             body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:3px;">Verification Required</div><div>${errEsc || 'Google requires account verification (HTTP 403). Excluded from automatic routing until verified.'}</div><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><a class="agy-flyout-verify-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer" data-url="${urlEsc}" style="display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;">Verify Account ↗</a><button type="button" class="agy-flyout-copy-url" data-url="${urlEsc}" style="background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;">Copy Link</button></div></div>`;
+        } else if (acc.license_status === 'google_blocked' || acc.tier === 'Google Blocked') {
+            const titleTxt = escHtml(acc.reason_code ? `Google Error (${acc.reason_code})` : (acc.error_badge || 'Account Restricted'));
+            const actBtns = urlEsc
+                ? `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><a class="agy-flyout-verify-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer" data-url="${urlEsc}" style="display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;">${escHtml(actionLabel)} ↗</a><button type="button" class="agy-flyout-copy-url" data-url="${urlEsc}" style="background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;">Copy Link</button></div>`
+                : '';
+            body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:3px;">${titleTxt}</div><div>${errEsc || 'Upstream Google service error prevented access.'}</div>${actBtns}</div>`;
         } else if (acc.license_status === 'auth_failed' || acc.tier === 'Auth Required') {
             body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:2px;">Logged Out / Session Expired</div><div>${errEsc || 'Token refresh failed or account was signed out. Click "+ Add Account" to sign in again.'}</div></div>`;
         } else if (acc.license_status === 'no_license' || acc.tier === 'No License') {
@@ -271,7 +279,7 @@
             flyout.replaceChildren(domEl('div', { style: 'padding:10px;font-size:12px;', text: 'No account selected' }));
             return;
         }
-        const { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl } = computeFlyoutModel(acc);
+        const { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel } = computeFlyoutModel(acc);
         const nodes = [];
 
         const badgeStyle = 'background:rgba(128,128,128,0.10);color:var(--agy-dropdown-subtext,#9ca3af);border:none;opacity:0.78;';
@@ -369,6 +377,25 @@
                     ]),
                 ]
             ));
+        } else if (acc.license_status === 'google_blocked' || acc.tier === 'Google Blocked') {
+            const titleTxt = acc.reason_code ? `Google Error (${acc.reason_code})` : (acc.error_badge || 'Account Restricted');
+            const extras = safeUrl ? [
+                domEl('div', { style: 'margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;' }, [
+                    domEl('a', {
+                        className: 'agy-flyout-verify-link',
+                        style: 'display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;',
+                        text: `${actionLabel} ↗`,
+                        attrs: { href: safeUrl, target: '_blank', rel: 'noopener noreferrer', 'data-url': safeUrl },
+                    }),
+                    domEl('button', {
+                        className: 'agy-flyout-copy-url',
+                        style: 'background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;',
+                        text: 'Copy Link',
+                        attrs: { type: 'button', 'data-url': safeUrl },
+                    }),
+                ]),
+            ] : [];
+            nodes.push(buildAlertEl('alert-error', titleTxt, errDetail || 'Upstream Google service error prevented access.', extras));
         } else if (acc.license_status === 'auth_failed' || acc.tier === 'Auth Required') {
             nodes.push(buildAlertEl('alert-error', 'Logged Out / Session Expired', errDetail || 'Token refresh failed or account was signed out. Click "+ Add Account" to sign in again.'));
         } else if (acc.license_status === 'no_license' || acc.tier === 'No License') {

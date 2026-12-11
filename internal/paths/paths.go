@@ -62,7 +62,7 @@ func DefaultTurboExecutablePath() string {
 		if la == "" {
 			la = filepath.Join(HomeDir(), "AppData", "Local")
 		}
-		return filepath.Join(la, "Programs", "Antigravity Turbo", "antigravity-turbo.exe")
+		return filepath.Join(la, "antigravity-turbo", "antigravity-turbo.exe")
 	}
 	return filepath.Join(HomeDir(), ".local", "bin", "antigravity-turbo")
 }

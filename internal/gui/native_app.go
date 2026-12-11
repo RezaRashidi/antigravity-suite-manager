@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"gioui.org/app"
@@ -28,7 +29,9 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/features"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
@@ -43,20 +46,56 @@ var navLabels = [8]string{
 	"Errors & Traffic",
 }
 
+func logStartupEvent(msg string) {
+	p := filepath.Join(paths.CacheDir(), "turbo_startup.log")
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	if st, err := os.Stat(p); err == nil && st.Size() > 256*1024 {
+		_ = os.WriteFile(p, nil, 0o644)
+	}
+	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+		_, _ = fmt.Fprintf(f, "[%s] %s\n", time.Now().Format(time.RFC3339), msg)
+		_ = f.Close()
+	}
+}
+
 // RunNativeWindow opens the desktop GUI window powered by OS default fonts and Apple HIG styling.
 func RunNativeWindow(appDirOverride, ideDirOverride string) error {
+	logStartupEvent("RunNativeWindow start v" + version.Current() + " os=" + runtime.GOOS + " arch=" + runtime.GOARCH)
 	errCh := make(chan error, 1)
 	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				logStartupEvent(fmt.Sprintf("PANIC in window goroutine: %v", r))
+				errCh <- fmt.Errorf("gui panic: %v", r)
+			}
+		}()
 		w := new(app.Window)
 		w.Option(
 			app.Title("Antigravity Turbo v"+version.Current()),
 			app.Size(unit.Dp(1080), unit.Dp(760)),
 			app.MinSize(unit.Dp(520), unit.Dp(480)),
 		)
-		startWindowIconEnforcer()
-		st := NewAppState(w, appDirOverride, ideDirOverride)
-		st.FetchRemoteChecksAsync()
-		err := runWindowLoop(w, st)
+		st := newShellAppState(w, appDirOverride, ideDirOverride)
+		st.setBanner("Loading installed instances & accounts...", "", true)
+		err := runWindowLoop(w, st, func() {
+			startWindowIconEnforcer()
+			go func() {
+				defer func() {
+					if r := recover(); r != nil {
+						logStartupEvent(fmt.Sprintf("PANIC in background init: %v", r))
+						st.setBanner("", fmt.Sprintf("Init warning: %v", r), false)
+					}
+				}()
+				updater.EnsureSelfInstalled(appDirOverride, ideDirOverride)
+				st.RefreshSync()
+				st.FetchRemoteChecksAsync()
+				st.setBanner("", "", false)
+				logStartupEvent("Background init & RefreshSync complete")
+			}()
+		})
+		if err != nil {
+			logStartupEvent("runWindowLoop exit err: " + err.Error())
+		}
 		errCh <- err
 		os.Exit(0)
 	}()
@@ -64,13 +103,17 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 	return <-errCh
 }
 
-func runWindowLoop(w *app.Window, s *AppState) error {
+func runWindowLoop(w *app.Window, s *AppState, onFirstFrame func()) error {
 	var ops op.Ops
+	var once sync.Once
 	for {
 		switch ev := w.Event().(type) {
 		case app.DestroyEvent:
 			return ev.Err
 		case app.FrameEvent:
+			if onFirstFrame != nil {
+				once.Do(onFirstFrame)
+			}
 			gtx := app.NewContext(&ops, ev)
 			s.handleEvents(gtx)
 			s.layoutRoot(gtx)
@@ -1842,6 +1885,15 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 					statusBadge, statusBg, statusColor = "VERIFY REQUIRED", pal.ErrorBg, pal.Red
 				case "tos_violation":
 					statusBadge, statusBg, statusColor = "TOS DISABLED", pal.ErrorBg, pal.Red
+				case "google_blocked":
+					lbl := strings.TrimSpace(a.ErrorBadge)
+					if lbl == "" {
+						lbl = strings.TrimSpace(a.ReasonCode)
+					}
+					if lbl == "" {
+						lbl = "RESTRICTED"
+					}
+					statusBadge, statusBg, statusColor = lbl, pal.ErrorBg, pal.Red
 				case "auth_failed":
 					statusBadge, statusBg, statusColor = "LOGGED OUT", pal.ErrorBg, pal.Red
 				case "no_license":
@@ -1976,10 +2028,14 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 							appleButton(th, pal, &row.moveUp, "↑", false).Layout,
 							appleButton(th, pal, &row.moveDown, "↓", false).Layout,
 						)
-						if a.AppealURL != "" || a.VerifyURL != "" {
-							urlLbl := "Copy Verify URL"
-							if a.LicenseStatus == "tos_violation" || a.AppealURL != "" {
+						if a.ActionURL != "" || a.AppealURL != "" || a.VerifyURL != "" {
+							urlLbl := "Copy Action URL"
+							if a.ActionLabel != "" {
+								urlLbl = "Copy " + a.ActionLabel + " URL"
+							} else if a.LicenseStatus == "tos_violation" || a.AppealURL != "" {
 								urlLbl = "Copy Appeal URL"
+							} else if a.VerifyURL != "" {
+								urlLbl = "Copy Verify URL"
 							}
 							btns = append(btns, appleButton(th, pal, &row.copyVerify, urlLbl, false).Layout)
 						}

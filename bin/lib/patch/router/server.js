@@ -1151,12 +1151,23 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                 try {
                                     const parsedQuota = JSON.parse(rawBody);
                                     if (Array.isArray(parsedQuota.groups) && parsedQuota.groups.length > 0) {
-                                        clearAccountUnhealthy(effectiveEligEmail);
+                                        clearAccountUnhealthy(effectiveEligEmail, { onlySource: 'quota' });
                                     }
                                 } catch (_) {}
-                            } else if (upRes.statusCode === 403 && /verify your account|VALIDATION_REQUIRED/i.test(rawBody) && effectiveEligEmail) {
-                                const cls = classifyHttpError(403, rawBody);
-                                markAccountUnhealthy(effectiveEligEmail, cls.reason, cls.message, undefined, eligAccounts[effectiveEligEmail.toLowerCase()], { persist: cls.persist, verifyUrl: cls.verifyUrl });
+                            } else if ((upRes.statusCode === 403 || upRes.statusCode === 401 || upRes.statusCode === 400) && effectiveEligEmail) {
+                                const cls = classifyHttpError(upRes.statusCode, rawBody);
+                                if (cls.persist) {
+                                    markAccountUnhealthy(effectiveEligEmail, cls.reason, cls.message, undefined, eligAccounts[effectiveEligEmail.toLowerCase()], {
+                                        persist: true,
+                                        verifyUrl: cls.verifyUrl,
+                                        appealUrl: cls.appealUrl,
+                                        actionUrl: cls.actionUrl,
+                                        actionLabel: cls.actionLabel,
+                                        errorBadge: cls.errorBadge,
+                                        reasonCode: cls.reasonCode,
+                                        source: 'quota',
+                                    });
+                                }
                             }
                             const isEligFailStatus = upRes.statusCode === 401 || upRes.statusCode === 403 || upRes.statusCode === 429;
                             if (isEligFailStatus && !reqAborted && !res.headersSent && !attemptOpts.eligFallbackRetried) {
@@ -1201,12 +1212,12 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         return;
                     }
 
-                    // Intercept account-level 403/401/404/429 before piping headers to client and seamlessly fail over to quota-rich account
+                    // Intercept account-level 403/401/404/429 (and Google 400 FAILED_PRECONDITION/ErrorInfo) before piping headers
                     const isCandidateError = isAccountRpc && (
                         upRes.statusCode === 403 ||
                         upRes.statusCode === 401 ||
                         upRes.statusCode === 429 ||
-                        (upRes.statusCode === 404 && isGen)
+                        ((upRes.statusCode === 404 || upRes.statusCode === 400) && isGen)
                     );
                     if (isCandidateError) {
                         const errChunks = [];
@@ -1308,10 +1319,28 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                 const prim = Object.values(freshAccounts).find(a => a && a.is_primary);
                                 if (prim?.email) {
                                     triedEmails.add(prim.email.toLowerCase());
-                                    markAccountUnhealthy(prim.email, cls.reason, cls.message, undefined, prim, { persist: cls.persist, verifyUrl: cls.verifyUrl, appealUrl: cls.appealUrl });
+                                    markAccountUnhealthy(prim.email, cls.reason, cls.message, undefined, prim, {
+                                        persist: cls.persist,
+                                        verifyUrl: cls.verifyUrl,
+                                        appealUrl: cls.appealUrl,
+                                        actionUrl: cls.actionUrl,
+                                        actionLabel: cls.actionLabel,
+                                        errorBadge: cls.errorBadge,
+                                        reasonCode: cls.reasonCode,
+                                        source: isGen ? 'generation' : 'rpc',
+                                    });
                                 }
                             } else {
-                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, freshAccounts[currentEmail.toLowerCase()], { persist: cls.persist, verifyUrl: cls.verifyUrl, appealUrl: cls.appealUrl });
+                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, freshAccounts[currentEmail.toLowerCase()], {
+                                    persist: cls.persist,
+                                    verifyUrl: cls.verifyUrl,
+                                    appealUrl: cls.appealUrl,
+                                    actionUrl: cls.actionUrl,
+                                    actionLabel: cls.actionLabel,
+                                    errorBadge: cls.errorBadge,
+                                    reasonCode: cls.reasonCode,
+                                    source: isGen ? 'generation' : 'rpc',
+                                });
                             }
 
                             if (getRouterFailoverPolicy() === 'smart' && !reqAborted && !res.headersSent && attemptNum < maxAttempts) {
@@ -1492,6 +1521,14 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     delete resHeaders['keep-alive'];
 
                     if (isGenOk) {
+                        if (currentEmail && currentEmail !== 'Primary (Native)') {
+                            try { clearAccountUnhealthy(currentEmail, { force: true }); } catch (_) {}
+                        } else {
+                            try {
+                                const prim = Object.values(loadAllAccounts()).find(a => a && a.is_primary);
+                                if (prim?.email) clearAccountUnhealthy(prim.email, { force: true });
+                            } catch (_) {}
+                        }
                         let hasVisibleAnswer = false;
                         let hasMeaningfulChunk = false;
                         let sawAnyThought = false;

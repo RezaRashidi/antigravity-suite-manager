@@ -424,7 +424,7 @@ var expDefaultsCatalog = []struct {
 	{"enable-open-in-ide-button", "Open in IDE Button"},
 }
 
-func NewAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
+func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 	isDark := DetectSystemDarkTheme()
 	st := &AppState{
 		win:              w,
@@ -435,17 +435,17 @@ func NewAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 		activeTarget:     "app",
 		usageRange:       "7d",
 		selectedUsageDay: -1,
-		instNewHist:   "shared",
-		instNewType:   "app",
-		iconAcc1Theme: "black",
-		iconAcc2Theme: "black",
-		iconIdeTheme:  "white",
-		featureMap:     features.ByID(),
-		backupManifest: backups.CategoryManifest(),
-		confirmKeys:    map[string]time.Time{},
-		patchToggles:   map[string]*patchClickSet{},
-		modelsOnline:   map[int]bool{},
-		expFlags:       map[string]bool{},
+		instNewHist:      "shared",
+		instNewType:      "app",
+		iconAcc1Theme:    "black",
+		iconAcc2Theme:    "black",
+		iconIdeTheme:     "white",
+		featureMap:       features.ByID(),
+		backupManifest:   backups.CategoryManifest(),
+		confirmKeys:      map[string]time.Time{},
+		patchToggles:     map[string]*patchClickSet{},
+		modelsOnline:     map[int]bool{},
+		expFlags:         map[string]bool{},
 	}
 	st.list.Axis = 1
 	for _, ed := range []*widget.Editor{
@@ -461,6 +461,11 @@ func NewAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 	for _, item := range expDefaultsCatalog {
 		st.expToggles = append(st.expToggles, &expFlagSet{id: item.id, label: item.label})
 	}
+	return st
+}
+
+func NewAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
+	st := newShellAppState(w, appDirOv, ideDirOv)
 	st.RefreshSync()
 	return st
 }
@@ -719,9 +724,12 @@ func (s *AppState) RefreshSync() {
 
 	s.accRows = make([]*accountRowBtns, 0, len(accSnap.Accounts))
 	for _, a := range accSnap.Accounts {
-		actionURL := a.VerifyURL
+		actionURL := a.ActionURL
 		if actionURL == "" {
 			actionURL = a.AppealURL
+		}
+		if actionURL == "" {
+			actionURL = a.VerifyURL
 		}
 		s.accRows = append(s.accRows, &accountRowBtns{email: a.Email, verifyURL: actionURL})
 	}

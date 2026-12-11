@@ -607,23 +607,40 @@ func parseProtoFields(b []byte) []pbField {
 	return out
 }
 
-// readSQLiteItemTableKeys extracts specific keys from VS Code/Electron state.vscdb without CGo or external binaries.
-func readSQLiteItemTableKeys(dbPath string, wanted []string) (map[string]string, error) {
-	data, err := os.ReadFile(dbPath)
+// readSQLiteItemTableKeys extracts specific keys from VS Code/Electron state.vscdb lazily via ReadAt
+// without CGo, external binaries, or reading giant multi-MB DBs completely into memory.
+func readSQLiteItemTableKeys(dbPath string, wanted []string) (out map[string]string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = nil
+			err = fmt.Errorf("sqlite panic recovered: %v", r)
+		}
+	}()
+	f, err := os.Open(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	if len(data) < 100 || string(data[:16]) != "SQLite format 3\x00" {
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	fileSize := fi.Size()
+	if fileSize < 512 {
 		return nil, fmt.Errorf("not sqlite3 file")
 	}
-	pageSize := int(binary.BigEndian.Uint16(data[16:18]))
+	hdr := make([]byte, 100)
+	if _, err := f.ReadAt(hdr, 0); err != nil || string(hdr[:16]) != "SQLite format 3\x00" {
+		return nil, fmt.Errorf("not sqlite3 file")
+	}
+	pageSize := int(binary.BigEndian.Uint16(hdr[16:18]))
 	if pageSize == 1 {
 		pageSize = 65536
 	}
-	if pageSize < 512 || len(data) < pageSize {
+	if pageSize < 512 || fileSize < int64(pageSize) {
 		return nil, fmt.Errorf("invalid sqlite page size")
 	}
-	usable := pageSize - int(data[20])
+	usable := pageSize - int(hdr[20])
 	if usable < 480 {
 		usable = pageSize
 	}
@@ -632,26 +649,28 @@ func readSQLiteItemTableKeys(dbPath string, wanted []string) (map[string]string,
 		if pageNo == 0 {
 			return nil, 0
 		}
-		start := int(pageNo-1) * pageSize
-		end := start + pageSize
-		if start < 0 || end > len(data) {
+		start := int64(pageNo-1) * int64(pageSize)
+		if start < 0 || start+int64(pageSize) > fileSize {
+			return nil, 0
+		}
+		pg := make([]byte, pageSize)
+		if _, rErr := f.ReadAt(pg, start); rErr != nil {
 			return nil, 0
 		}
 		hdrOff := 0
 		if pageNo == 1 {
 			hdrOff = 100
 		}
-		return data[start:end], hdrOff
+		return pg, hdrOff
 	}
 
-	var readOverflowPayload func(page []byte, cellPayloadStart int, payloadSize int) []byte
-	readOverflowPayload = func(page []byte, cellPayloadStart int, payloadSize int) []byte {
+	readCellPrefixAndOverflow := func(page []byte, cellPayloadStart int, payloadSize int) (inlinePrefix []byte, ovPage uint32, isComplete bool) {
 		x := usable - 35
 		if payloadSize <= x {
 			if cellPayloadStart+payloadSize > len(page) {
-				return nil
+				return nil, 0, false
 			}
-			return page[cellPayloadStart : cellPayloadStart+payloadSize]
+			return page[cellPayloadStart : cellPayloadStart+payloadSize], 0, true
 		}
 		m := ((usable - 12) * 32 / 255) - 23
 		k := m + ((payloadSize - m) % (usable - 4))
@@ -660,11 +679,18 @@ func readSQLiteItemTableKeys(dbPath string, wanted []string) (map[string]string,
 			inLen = k
 		}
 		if cellPayloadStart+inLen+4 > len(page) {
-			return nil
+			return nil, 0, false
+		}
+		firstOv := binary.BigEndian.Uint32(page[cellPayloadStart+inLen : cellPayloadStart+inLen+4])
+		return page[cellPayloadStart : cellPayloadStart+inLen], firstOv, false
+	}
+
+	assembleFullPayload := func(inlinePrefix []byte, ovPage uint32, payloadSize int) []byte {
+		if ovPage == 0 || len(inlinePrefix) >= payloadSize {
+			return inlinePrefix
 		}
 		buf := make([]byte, 0, payloadSize)
-		buf = append(buf, page[cellPayloadStart:cellPayloadStart+inLen]...)
-		ovPage := binary.BigEndian.Uint32(page[cellPayloadStart+inLen : cellPayloadStart+inLen+4])
+		buf = append(buf, inlinePrefix...)
 		visitedOv := map[uint32]bool{}
 		for ovPage != 0 && len(buf) < payloadSize && !visitedOv[ovPage] {
 			visitedOv[ovPage] = true
@@ -684,7 +710,7 @@ func readSQLiteItemTableKeys(dbPath string, wanted []string) (map[string]string,
 		return buf
 	}
 
-	walkTable := func(rootPage uint32, fn func(payload []byte)) {
+	walkTable := func(rootPage uint32, wantKeySet map[string]bool, fn func(payload []byte)) {
 		visited := map[uint32]bool{}
 		var dfs func(uint32)
 		dfs = func(pno uint32) {
@@ -725,10 +751,21 @@ func readSQLiteItemTableKeys(dbPath string, wanted []string) (map[string]string,
 						continue
 					}
 					_, p2, ok2 := readSQLiteVarint(pg, p1)
-					if !ok2 || psize <= 0 || psize > 4*1024*1024 {
+					if !ok2 || psize <= 0 || psize > 16*1024*1024 {
 						continue
 					}
-					if pl := readOverflowPayload(pg, p2, int(psize)); len(pl) > 0 {
+					prefix, ovPage, _ := readCellPrefixAndOverflow(pg, p2, int(psize))
+					if len(prefix) == 0 {
+						continue
+					}
+					// If filtering by ItemTable keys, inspect inline key (col 0) BEFORE reading overflow pages!
+					if wantKeySet != nil {
+						kCols := parseSQLiteRecordPrefixKey(prefix)
+						if len(kCols) == 0 || !wantKeySet[kCols] {
+							continue
+						}
+					}
+					if pl := assembleFullPayload(prefix, ovPage, int(psize)); len(pl) > 0 {
 						fn(pl)
 					}
 				}
@@ -738,7 +775,7 @@ func readSQLiteItemTableKeys(dbPath string, wanted []string) (map[string]string,
 	}
 
 	var itemRoot uint32
-	walkTable(1, func(pl []byte) {
+	walkTable(1, nil, func(pl []byte) {
 		if itemRoot != 0 {
 			return
 		}
@@ -755,8 +792,8 @@ func readSQLiteItemTableKeys(dbPath string, wanted []string) (map[string]string,
 	for _, k := range wanted {
 		wantSet[k] = true
 	}
-	out := map[string]string{}
-	walkTable(itemRoot, func(pl []byte) {
+	out = map[string]string{}
+	walkTable(itemRoot, wantSet, func(pl []byte) {
 		if len(out) == len(wantSet) {
 			return
 		}
@@ -769,6 +806,23 @@ func readSQLiteItemTableKeys(dbPath string, wanted []string) (map[string]string,
 		}
 	})
 	return out, nil
+}
+
+func parseSQLiteRecordPrefixKey(prefix []byte) string {
+	hdrSize, pos, ok := readSQLiteVarint(prefix, 0)
+	if !ok || hdrSize <= 0 || int(hdrSize) > len(prefix) {
+		return ""
+	}
+	st0, _, ok2 := readSQLiteVarint(prefix, pos)
+	if !ok2 {
+		return ""
+	}
+	sz0 := sqliteSerialLen(uint64(st0))
+	start := int(hdrSize)
+	if sz0 <= 0 || start+sz0 > len(prefix) {
+		return ""
+	}
+	return string(prefix[start : start+sz0])
 }
 
 type sqliteCol struct {

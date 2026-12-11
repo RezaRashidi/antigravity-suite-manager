@@ -19,7 +19,7 @@ func TestDefaultTurboExecutableAndAtomicInstallCopy(t *testing.T) {
 
 	wantPath := paths.DefaultTurboExecutablePath()
 	if runtime.GOOS == "windows" {
-		if !strings.HasSuffix(strings.ToLower(wantPath), filepath.Join("programs", "antigravity turbo", "antigravity-turbo.exe")) {
+		if !strings.HasSuffix(strings.ToLower(wantPath), filepath.Join("antigravity-turbo", "antigravity-turbo.exe")) {
 			t.Fatalf("unexpected Windows default turbo path: %q", wantPath)
 		}
 	} else {

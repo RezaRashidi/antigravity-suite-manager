@@ -5,7 +5,7 @@ const os = require('os');
 const { spawnSync } = require('child_process');
 const { ACCOUNTS_DIR, ensureAccountsDir, logTraffic } = require('./bindings.js');
 
-const UNHEALTHY_STATUSES = new Set(['verify_required', 'tos_violation', 'no_license', 'auth_failed']);
+const UNHEALTHY_STATUSES = new Set(['verify_required', 'tos_violation', 'no_license', 'auth_failed', 'google_blocked']);
 const DEFAULT_UNHEALTHY_COOLDOWN_MS = 30 * 60 * 1000;
 const TRANSIENT_COOLDOWN_MS = 60 * 1000;
 const _unhealthyAccounts = new Map();
@@ -177,39 +177,186 @@ function extractAppealUrl(bodyStr = '') {
     return m ? m[0] : '';
 }
 
-function classifyHttpError(statusCode, bodyStr = '') {
+function deriveShortErrorBadge(reason, reasonCode = '') {
+    if (reason === 'verify_required') return 'VERIFY';
+    if (reason === 'tos_violation') return 'TOS DISABLED';
+    if (reason === 'no_license') return 'NO LIC';
+    if (reason === 'auth_failed') return 'LOGGED OUT';
+    const rc = String(reasonCode || '').trim().toUpperCase();
+    if (!rc) return reason === 'google_blocked' ? 'BLOCKED' : 'ERR';
+    if (rc.includes('TOS')) return 'TOS DISABLED';
+    if (rc.includes('VALIDATION') || rc.includes('VERIFY')) return 'VERIFY';
+    if (rc.includes('SUBSCRIPTION') || rc.includes('LICENSE')) return 'NO LIC';
+    if (rc.includes('BILLING')) return 'BILLING';
+    if (rc.includes('AGE')) return 'AGE VERIFY';
+    if (rc.includes('REGION') || rc.includes('COUNTRY')) return 'REGION';
+    if (rc.includes('DISABLED')) return 'DISABLED';
+    const compact = rc.replace(/_(REQUIRED|VIOLATION|ERROR)$/g, '').replace(/_/g, ' ').trim();
+    return compact.length > 14 ? compact.slice(0, 14) : compact;
+}
+
+function parseGoogleApiError(statusCode, bodyStr = '') {
     const body = String(bodyStr || '');
-    if (/TOS_VIOLATION|violation of Terms of Service|service has been disabled in this account|appeal_url/i.test(body)) {
-        const appealUrl = extractAppealUrl(body) || 'https://antigravity.google.com/appeal';
+    let errMsg = '';
+    let errStatus = '';
+    let reasonCode = '';
+    let actionUrl = '';
+    let actionLabel = '';
+    let verifyUrl = '';
+    let appealUrl = '';
+
+    try {
+        const parsed = JSON.parse(body);
+        const errObj = parsed?.error || parsed || {};
+        if (typeof errObj.message === 'string' && errObj.message.trim()) errMsg = errObj.message.trim();
+        if (typeof errObj.status === 'string' && errObj.status.trim()) errStatus = errObj.status.trim();
+        const details = Array.isArray(errObj.details) ? errObj.details : (Array.isArray(parsed?.details) ? parsed.details : []);
+        for (const d of details) {
+            if (!d || typeof d !== 'object') continue;
+            if (!reasonCode && typeof d.reason === 'string' && d.reason.trim()) reasonCode = d.reason.trim();
+            const md = d.metadata;
+            if (md && typeof md === 'object') {
+                if (typeof md.appeal_url === 'string' && /^https?:\/\//i.test(md.appeal_url)) {
+                    appealUrl = md.appeal_url;
+                    if (!actionUrl) {
+                        actionUrl = md.appeal_url;
+                        actionLabel = md.appeal_url_link_text || 'Submit Appeal';
+                    }
+                }
+                const vCand = md.validation_url || md.verification_url;
+                if (typeof vCand === 'string' && /^https?:\/\//i.test(vCand)) {
+                    verifyUrl = vCand;
+                    if (!actionUrl) {
+                        actionUrl = vCand;
+                        actionLabel = md.validation_url_link_text || md.verification_url_link_text || 'Verify Account';
+                    }
+                }
+                for (const [k, v] of Object.entries(md)) {
+                    if (!actionUrl && typeof v === 'string' && /url$/i.test(k) && /^https?:\/\//i.test(v)) {
+                        actionUrl = v;
+                        const txtKey = `${k}_link_text`;
+                        actionLabel = typeof md[txtKey] === 'string' && md[txtKey].trim() ? md[txtKey].trim() : 'Open Link';
+                    }
+                }
+            }
+            if (Array.isArray(d.links)) {
+                for (const l of d.links) {
+                    if (l?.url && /^https?:\/\//i.test(l.url)) {
+                        if (!actionUrl) {
+                            actionUrl = l.url;
+                            actionLabel = (typeof l.description === 'string' && l.description.trim() && l.description.length <= 36) ? l.description.trim() : 'Open Link';
+                        }
+                        if (/appeal/i.test(l.url) && !appealUrl) appealUrl = l.url;
+                    }
+                }
+            }
+        }
+    } catch (_) {}
+
+    if (!actionUrl) {
+        const m = body.match(/https:\/\/(?:antigravity\.google\.com|accounts\.google\.com|myaccount\.google\.com|console\.cloud\.google\.com|support\.google\.com|g\.co)[^\s"'<>\\)]+/i);
+        if (m) actionUrl = m[0];
+    }
+
+    const rc = reasonCode || errStatus || '';
+    if (/TOS_VIOLATION|violation of Terms of Service|service has been disabled in this account|appeal_url/i.test(body) || /TOS_VIOLATION/i.test(rc)) {
+        const finalUrl = appealUrl || actionUrl || extractAppealUrl(body) || 'https://antigravity.google.com/appeal';
         return {
             reason: 'tos_violation',
-            message: 'Service disabled for Terms of Service violation. Submit an appeal to continue.',
-            appealUrl,
-            verifyUrl: appealUrl,
-            persist: true
+            reasonCode: rc || 'TOS_VIOLATION',
+            errorBadge: 'TOS DISABLED',
+            message: errMsg || 'Service disabled for Terms of Service violation. Submit an appeal to continue.',
+            actionUrl: finalUrl,
+            actionLabel: actionLabel || 'Submit Appeal',
+            appealUrl: finalUrl,
+            verifyUrl: finalUrl,
+            persist: true,
         };
     }
-    if (/verify your account|VALIDATION_REQUIRED/i.test(body)) {
+    if (/verify your account|VALIDATION_REQUIRED/i.test(body) || /VALIDATION_REQUIRED/i.test(rc)) {
+        const finalUrl = verifyUrl || actionUrl || extractVerifyUrl(body) || 'https://accounts.google.com/ServiceLogin';
         return {
             reason: 'verify_required',
-            message: 'Verify your account to continue.',
-            verifyUrl: extractVerifyUrl(body) || 'https://accounts.google.com/ServiceLogin',
-            persist: true
+            reasonCode: rc || 'VALIDATION_REQUIRED',
+            errorBadge: 'VERIFY',
+            message: errMsg || 'Verify your account to continue.',
+            actionUrl: finalUrl,
+            actionLabel: actionLabel || 'Verify Account',
+            verifyUrl: finalUrl,
+            persist: true,
         };
     }
-    if (/valid license|SUBSCRIPTION_REQUIRED|UNSUPPORTED_CLIENT/i.test(body)) {
-        return { reason: 'no_license', message: 'Subscription Required', persist: true };
+    if (/valid license|SUBSCRIPTION_REQUIRED|UNSUPPORTED_CLIENT/i.test(body) || /SUBSCRIPTION_REQUIRED/i.test(rc)) {
+        return {
+            reason: 'no_license',
+            reasonCode: rc || 'SUBSCRIPTION_REQUIRED',
+            errorBadge: 'NO LIC',
+            message: errMsg || 'Subscription Required',
+            actionUrl: actionUrl || '',
+            actionLabel: actionLabel || '',
+            persist: true,
+        };
     }
     if (statusCode === 401 || /UNAUTHENTICATED|invalid_grant/i.test(body)) {
-        return { reason: 'auth_failed', message: 'Logged out or authentication expired/revoked', persist: true };
+        return {
+            reason: 'auth_failed',
+            reasonCode: rc || 'UNAUTHENTICATED',
+            errorBadge: 'LOGGED OUT',
+            message: errMsg || 'Logged out or authentication expired/revoked',
+            actionUrl: actionUrl || '',
+            actionLabel: actionLabel || '',
+            persist: true,
+        };
     }
     if (statusCode === 404 && /Requested entity was not found|NOT_FOUND/i.test(body)) {
-        return { reason: 'model_not_found', message: 'Requested entity was not found (model or tier unavailable)', persist: false };
+        return {
+            reason: 'model_not_found',
+            reasonCode: rc || 'NOT_FOUND',
+            errorBadge: '',
+            message: errMsg || 'Requested entity was not found (model or tier unavailable)',
+            actionUrl: '',
+            actionLabel: '',
+            persist: false,
+        };
     }
-    if (statusCode === 403) {
-        return { reason: 'forbidden_transient', message: 'Upstream HTTP 403 Forbidden (temporary cooldown)', persist: false };
+    if (statusCode === 403 || (statusCode === 400 && (reasonCode || errStatus === 'FAILED_PRECONDITION'))) {
+        const hasStructuredBlock = Boolean(reasonCode || actionUrl || /PERMISSION_DENIED|FAILED_PRECONDITION|disabled|suspended|restricted|blocked|ineligible|appeal/i.test(errStatus + ' ' + errMsg));
+        if (hasStructuredBlock) {
+            return {
+                reason: 'google_blocked',
+                reasonCode: rc || `HTTP_${statusCode}`,
+                errorBadge: deriveShortErrorBadge('google_blocked', rc),
+                message: errMsg || `Upstream Google Error (${rc || 'HTTP ' + statusCode})`,
+                actionUrl: actionUrl || '',
+                actionLabel: actionLabel || (actionUrl ? 'Open Action Link' : ''),
+                verifyUrl: verifyUrl || actionUrl || '',
+                appealUrl: appealUrl || '',
+                persist: true,
+            };
+        }
+        return {
+            reason: 'forbidden_transient',
+            reasonCode: rc || 'HTTP_403',
+            errorBadge: 'ERR 403',
+            message: errMsg || 'Upstream HTTP 403 Forbidden (temporary cooldown)',
+            actionUrl: '',
+            actionLabel: '',
+            persist: false,
+        };
     }
-    return { reason: 'unknown', message: `Upstream HTTP ${statusCode}`, persist: false };
+    return {
+        reason: 'unknown',
+        reasonCode: rc || `HTTP_${statusCode}`,
+        errorBadge: '',
+        message: errMsg || `Upstream HTTP ${statusCode}`,
+        actionUrl: actionUrl || '',
+        actionLabel: actionLabel || '',
+        persist: false,
+    };
+}
+
+function classifyHttpError(statusCode, bodyStr = '') {
+    return parseGoogleApiError(statusCode, bodyStr);
 }
 
 function findAccountJsonPath(email) {
@@ -236,11 +383,16 @@ function scrubAccountHealthFields(acc) {
     delete acc.license_message;
     delete acc.verify_url;
     delete acc.appeal_url;
+    delete acc.action_url;
+    delete acc.action_label;
+    delete acc.error_badge;
+    delete acc.reason_code;
+    delete acc.unhealthy_source;
     delete acc.refresh_error;
     delete acc.unhealthy_at;
     delete acc.unhealthy_until;
     delete acc.unhealthy_token_fp;
-    if (acc.tier === 'Verify Required' || acc.tier === 'TOS Disabled' || acc.tier === 'No License' || acc.tier === 'Auth Required') {
+    if (acc.tier === 'Verify Required' || acc.tier === 'TOS Disabled' || acc.tier === 'No License' || acc.tier === 'Auth Required' || acc.tier === 'Google Blocked') {
         acc.tier = acc.tier_type || 'PRO';
     }
     return acc;
@@ -278,6 +430,11 @@ function markAccountUnhealthy(email, reason = 'verify_required', message = '', c
                 cur.license_message = message || reason;
                 if (options.verifyUrl) cur.verify_url = options.verifyUrl;
                 if (options.appealUrl) cur.appeal_url = options.appealUrl;
+                if (options.actionUrl) cur.action_url = options.actionUrl;
+                if (options.actionLabel) cur.action_label = options.actionLabel;
+                if (options.errorBadge) cur.error_badge = options.errorBadge;
+                if (options.reasonCode) cur.reason_code = options.reasonCode;
+                if (options.source) cur.unhealthy_source = options.source;
                 cur.unhealthy_at = new Date(now).toISOString();
                 if (Number.isFinite(effectiveCooldownMs)) {
                     cur.unhealthy_until = new Date(now + effectiveCooldownMs).toISOString();
@@ -289,30 +446,37 @@ function markAccountUnhealthy(email, reason = 'verify_required', message = '', c
                 else if (reason === 'tos_violation') cur.tier = 'TOS Disabled';
                 else if (reason === 'no_license') cur.tier = 'No License';
                 else if (reason === 'auth_failed') cur.tier = 'Auth Required';
+                else if (reason === 'google_blocked') cur.tier = options.errorBadge || 'Google Blocked';
                 writeJsonAtomic(fpJson, cur);
             }
         } catch (_) {}
     }
-    try { logTraffic(`[HEALTH] Marked [${email}] unhealthy (${reason}, persist=${shouldPersist}): ${message || reason}`); } catch (_) {}
+    try { logTraffic(`[HEALTH] Marked [${email}] unhealthy (${reason}, src=${options.source || 'quota'}, persist=${shouldPersist}): ${message || reason}`); } catch (_) {}
     return true;
 }
 
-function clearAccountUnhealthy(email) {
+function clearAccountUnhealthy(email, options = {}) {
     if (!email || email === 'Primary (Native)') return false;
     const key = email.toLowerCase();
-    const hadMem = _unhealthyAccounts.delete(key);
+    const force = Boolean(options && options.force);
+    const onlySource = options && options.onlySource ? String(options.onlySource) : '';
     try {
         const fpJson = findAccountJsonPath(email);
         if (fpJson) {
             const cur = JSON.parse(fs.readFileSync(fpJson, 'utf8'));
-            if (UNHEALTHY_STATUSES.has(cur.license_status) || cur.license_message || cur.unhealthy_at || cur.unhealthy_until || cur.unhealthy_token_fp) {
+            if (!force && onlySource === 'quota' && UNHEALTHY_STATUSES.has(cur.license_status) && cur.unhealthy_source === 'generation') {
+                return false;
+            }
+            const hadMem = _unhealthyAccounts.delete(key);
+            if (UNHEALTHY_STATUSES.has(cur.license_status) || cur.license_message || cur.unhealthy_at || cur.unhealthy_until || cur.unhealthy_token_fp || cur.action_url || cur.error_badge) {
                 scrubAccountHealthFields(cur);
                 writeJsonAtomic(fpJson, cur);
                 return true;
             }
+            return hadMem;
         }
     } catch (_) {}
-    return hadMem;
+    return _unhealthyAccounts.delete(key);
 }
 
 function isRateLimitEntryFresh(entry, now = Date.now()) {
@@ -575,7 +739,7 @@ function isAccountHealthy(accOrEmail, accountsMap = null) {
             }
         }
         if (UNHEALTHY_STATUSES.has(acc.license_status)) return false;
-        if (acc.tier === 'Verify Required' || acc.tier === 'TOS Disabled' || acc.tier === 'No License' || acc.tier === 'Auth Required') return false;
+        if (acc.tier === 'Verify Required' || acc.tier === 'TOS Disabled' || acc.tier === 'No License' || acc.tier === 'Auth Required' || acc.tier === 'Google Blocked') return false;
         if (acc.token !== undefined) {
             const hasAccess = typeof acc.token === 'string' ? !!acc.token : !!(acc.token && (acc.token.access_token || acc.token.refresh_token));
             if (!hasAccess && !acc.access_token && !acc.refresh_token) return false;
@@ -1194,6 +1358,7 @@ module.exports = {
     setAccountOrder,
     sortAccountsList,
     UNHEALTHY_STATUSES,
+    parseGoogleApiError,
     classifyHttpError,
     markAccountUnhealthy,
     clearAccountUnhealthy,

@@ -407,21 +407,37 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
     let quotaSummaryOk = false;
     const mapQuota403Reason = (status, rawText) => {
         const classified = classifyHttpError(status, rawText);
-        if (classified.reason === 'verify_required' || classified.reason === 'tos_violation' || classified.reason === 'no_license' || classified.reason === 'auth_failed') {
+        if (classified.reason === 'verify_required' || classified.reason === 'tos_violation' || classified.reason === 'no_license' || classified.reason === 'auth_failed' || classified.reason === 'google_blocked') {
             return classified;
         }
         if (/PERMISSION_DENIED|"error"\s*:/i.test(String(rawText || ''))) {
-            return { reason: 'no_license', message: 'Subscription Required', persist: true };
+            return { reason: 'no_license', message: 'Subscription Required', errorBadge: 'NO LIC', persist: true };
         }
         return classified;
     };
     try {
         if (res.statusCode === 200) {
-            clearAccountUnhealthy(em);
+            const cleared = clearAccountUnhealthy(em, { onlySource: 'quota' });
             if (force) clearAccountRateLimit(em);
-            data = { status: 'ok', buckets: parseGroupsToBuckets(JSON.parse(body).groups || []) };
-            quotaSummaryOk = data.buckets.length > 0;
-            logTraffic(`[QUOTA] [${em}] HTTP 200 | Buckets: ${data.buckets.length}`);
+            const buckets = parseGroupsToBuckets(JSON.parse(body).groups || []);
+            quotaSummaryOk = buckets.length > 0;
+            if (!cleared && account.unhealthy_source === 'generation' && account.license_status && account.license_status !== 'ok') {
+                data = {
+                    status: account.license_status,
+                    message: account.license_message || '',
+                    error_badge: account.error_badge || '',
+                    reason_code: account.reason_code || '',
+                    verify_url: account.verify_url || '',
+                    appeal_url: account.appeal_url || '',
+                    action_url: account.action_url || '',
+                    action_label: account.action_label || '',
+                    buckets,
+                };
+                logTraffic(`[QUOTA] [${em}] HTTP 200 | Preserving generation block (${account.license_status}) alongside ${buckets.length} quota buckets`);
+            } else {
+                data = { status: 'ok', buckets };
+                logTraffic(`[QUOTA] [${em}] HTTP 200 | Buckets: ${buckets.length}`);
+            }
         } else if (res.statusCode === 403) {
             const preClassified = classifyHttpError(403, body);
             const needsWarmup = preClassified.reason === 'forbidden_transient';
@@ -445,10 +461,25 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
                         body: retryBody,
                     });
                     if (retryRes.ok && retryRes.statusCode === 200) {
-                        clearAccountUnhealthy(em);
-                        data = { status: 'ok', buckets: parseGroupsToBuckets(JSON.parse(retryRes.text).groups || []) };
-                        quotaSummaryOk = data.buckets.length > 0;
-                        logTraffic(`[QUOTA] [${em}] Recovered 403 via loadCodeAssist warmup | Buckets: ${data.buckets.length}`);
+                        const cleared = clearAccountUnhealthy(em, { onlySource: 'quota' });
+                        const buckets = parseGroupsToBuckets(JSON.parse(retryRes.text).groups || []);
+                        quotaSummaryOk = buckets.length > 0;
+                        if (!cleared && account.unhealthy_source === 'generation' && account.license_status && account.license_status !== 'ok') {
+                            data = {
+                                status: account.license_status,
+                                message: account.license_message || '',
+                                error_badge: account.error_badge || '',
+                                reason_code: account.reason_code || '',
+                                verify_url: account.verify_url || '',
+                                appeal_url: account.appeal_url || '',
+                                action_url: account.action_url || '',
+                                action_label: account.action_label || '',
+                                buckets,
+                            };
+                        } else {
+                            data = { status: 'ok', buckets };
+                        }
+                        logTraffic(`[QUOTA] [${em}] Recovered 403 via loadCodeAssist warmup | Buckets: ${buckets.length}`);
                         recovered200 = true;
                     } else if (retryRes.ok && retryRes.statusCode > 0) {
                         finalStatus = retryRes.statusCode;
@@ -477,16 +508,48 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
                         buckets: [],
                     };
                     logTraffic(`[QUOTA] [${em}] loadCodeAssist timed out; preserving existing verify_required status`);
-                } else if (classified.reason !== 'verify_required' && minfo && minfo.modelCount > 0 && Array.isArray(minfo.buckets) && minfo.buckets.length > 0 && (lcaEarly !== null || account.license_status === 'ok')) {
-                    clearAccountUnhealthy(em);
-                    data = { status: 'ok', buckets: minfo.buckets, quota_source: 'fetchAvailableModels' };
-                    logTraffic(`[QUOTA] [${em}] HTTP 403 (${classified.reason}) recovered via Free fetchAvailableModels | Models: ${minfo.modelCount} | Buckets: ${minfo.buckets.length}`);
-                } else if (lcaEarly === null && classified.reason !== 'verify_required') {
+                } else if (classified.reason !== 'verify_required' && classified.reason !== 'tos_violation' && classified.reason !== 'google_blocked' && minfo && minfo.modelCount > 0 && Array.isArray(minfo.buckets) && minfo.buckets.length > 0 && (lcaEarly !== null || account.license_status === 'ok')) {
+                    if (clearAccountUnhealthy(em, { onlySource: 'quota' }) || account.unhealthy_source !== 'generation') {
+                        data = { status: 'ok', buckets: minfo.buckets, quota_source: 'fetchAvailableModels' };
+                        logTraffic(`[QUOTA] [${em}] HTTP 403 (${classified.reason}) recovered via Free fetchAvailableModels | Models: ${minfo.modelCount} | Buckets: ${minfo.buckets.length}`);
+                    } else {
+                        data = {
+                            status: account.license_status,
+                            message: account.license_message || '',
+                            error_badge: account.error_badge || '',
+                            reason_code: account.reason_code || '',
+                            verify_url: account.verify_url || '',
+                            appeal_url: account.appeal_url || '',
+                            action_url: account.action_url || '',
+                            action_label: account.action_label || '',
+                            buckets: minfo.buckets,
+                        };
+                    }
+                } else if (lcaEarly === null && classified.reason !== 'verify_required' && classified.reason !== 'tos_violation' && classified.reason !== 'google_blocked') {
                     data = { status: 'refresh_failed', message: 'Verification status unavailable (loadCodeAssist timeout)', buckets: [] };
                     logTraffic(`[QUOTA] [${em}] loadCodeAssist unavailable; deferring status update`);
                 } else {
-                    markAccountUnhealthy(em, classified.reason, classified.message, undefined, account, { persist: classified.persist, verifyUrl: classified.verifyUrl, appealUrl: classified.appealUrl });
-                    data = { status: classified.reason, message: classified.message, verify_url: classified.verifyUrl || '', appeal_url: classified.appealUrl || '', buckets: [] };
+                    markAccountUnhealthy(em, classified.reason, classified.message, undefined, account, {
+                        persist: classified.persist,
+                        verifyUrl: classified.verifyUrl,
+                        appealUrl: classified.appealUrl,
+                        actionUrl: classified.actionUrl,
+                        actionLabel: classified.actionLabel,
+                        errorBadge: classified.errorBadge,
+                        reasonCode: classified.reasonCode,
+                        source: 'quota',
+                    });
+                    data = {
+                        status: classified.reason,
+                        message: classified.message,
+                        error_badge: classified.errorBadge || '',
+                        reason_code: classified.reasonCode || '',
+                        verify_url: classified.verifyUrl || '',
+                        appeal_url: classified.appealUrl || '',
+                        action_url: classified.actionUrl || '',
+                        action_label: classified.actionLabel || '',
+                        buckets: [],
+                    };
                     logTraffic(`[QUOTA] [${em}] HTTP 403 (${classified.reason}) | Body: ${String(finalBody || '').slice(0, 150)}`);
                 }
             }

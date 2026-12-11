@@ -139,12 +139,12 @@ function getActiveAccountEmail(accountsMap = {}, target = 'auto') {
         ? Object.fromEntries(accountsMap.filter(a => a && a.email).map(a => [a.email.toLowerCase(), a]))
         : (accountsMap || {});
     const hasAccounts = Object.keys(normalizedMap).length > 0;
-    const HARD_BLOCKED = new Set(['verify_required', 'tos_violation', 'auth_failed', 'no_license']);
+    const HARD_BLOCKED = new Set(['verify_required', 'tos_violation', 'auth_failed', 'no_license', 'google_blocked']);
     let health = null;
     const isHardBlocked = (acc) => {
         if (!acc) return false;
         if (HARD_BLOCKED.has(acc.license_status)) return true;
-        if (acc.tier === 'Verify Required' || acc.tier === 'TOS Disabled' || acc.tier === 'No License' || acc.tier === 'Auth Required') return true;
+        if (acc.tier === 'Verify Required' || acc.tier === 'TOS Disabled' || acc.tier === 'No License' || acc.tier === 'Auth Required' || acc.tier === 'Google Blocked') return true;
         return false;
     };
     const isHealthy = (email) => {

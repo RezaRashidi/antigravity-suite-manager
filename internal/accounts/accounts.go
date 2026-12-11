@@ -52,6 +52,10 @@ type Account struct {
 	LicenseMessage string          `json:"license_message"`
 	VerifyURL      string          `json:"verify_url"`
 	AppealURL      string          `json:"appeal_url"`
+	ActionURL      string          `json:"action_url"`
+	ActionLabel    string          `json:"action_label"`
+	ErrorBadge     string          `json:"error_badge"`
+	ReasonCode     string          `json:"reason_code"`
 	RefreshError   string          `json:"refresh_error"`
 	ModelCount     int             `json:"model_count"`
 	Quotas         []QuotaBucket   `json:"quotas"`

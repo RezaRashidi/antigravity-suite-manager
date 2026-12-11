@@ -1114,6 +1114,45 @@ test('TOS_VIOLATION classification, burst 429 cooldown, failover dedup, and appe
         const uiSelSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
         assert.ok(flySrc.includes('Submit Appeal') && flySrc.includes('TOS DISABLED'));
         assert.ok(uiSelSrc.includes('bootLockedEmail = ev.toAccount') && uiSelSrc.includes('_lastFailoverToastAt'));
+
+        // Generic Google ErrorInfo parser handles arbitrary structured 403/400 errors dynamically
+        const billingBody = JSON.stringify({
+            error: {
+                code: 403,
+                status: 'PERMISSION_DENIED',
+                message: 'Project billing must be enabled to access this service.',
+                details: [{
+                    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                    reason: 'BILLING_DISABLED',
+                    metadata: { billing_url: 'https://console.cloud.google.com/billing', billing_url_link_text: 'Enable Billing' },
+                }],
+            },
+        });
+        const gCls = acc.parseGoogleApiError(403, billingBody);
+        assert.strictEqual(gCls.reason, 'google_blocked');
+        assert.strictEqual(gCls.reasonCode, 'BILLING_DISABLED');
+        assert.strictEqual(gCls.errorBadge, 'BILLING');
+        assert.strictEqual(gCls.actionUrl, 'https://console.cloud.google.com/billing');
+        assert.strictEqual(gCls.actionLabel, 'Enable Billing');
+        assert.strictEqual(gCls.persist, true);
+
+        // Passive quota refresh (onlySource: 'quota') must NOT clear generation-time TOS/google blocks
+        const emGen = 'genlock@example.com';
+        fs.writeFileSync(path.join(tmp, `${emGen}.json`), JSON.stringify({ email: emGen, token: { refresh_token: '1//0cgen' } }));
+        acc.markAccountUnhealthy(emGen, cls.reason, cls.message, undefined, { email: emGen }, {
+            persist: true,
+            appealUrl: cls.appealUrl,
+            actionUrl: cls.actionUrl,
+            actionLabel: cls.actionLabel,
+            errorBadge: cls.errorBadge,
+            reasonCode: cls.reasonCode,
+            source: 'generation',
+        });
+        assert.strictEqual(acc.clearAccountUnhealthy(emGen, { onlySource: 'quota' }), false, 'Quota 200 check must not clear generation block');
+        const stillBlocked = JSON.parse(fs.readFileSync(path.join(tmp, `${emGen}.json`), 'utf8'));
+        assert.strictEqual(stillBlocked.license_status, 'tos_violation');
+        assert.strictEqual(stillBlocked.error_badge, 'TOS DISABLED');
+        assert.strictEqual(acc.clearAccountUnhealthy(emGen, { force: true }), true, 'Actual generation 200 (force) clears generation block');
     } finally {
         if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
         if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;

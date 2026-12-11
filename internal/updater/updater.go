@@ -337,7 +337,13 @@ func EnsureSelfInstalled(appOv, ideOv string) (installedPath string, freshlyInst
 	if needCopy {
 		if copyFileAtomic(srcExe, targetExe) == nil {
 			freshlyInstalled = true
+			if runtime.GOOS == "windows" {
+				_ = os.Remove(targetExe + ":Zone.Identifier")
+			}
 		}
+	}
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(targetExe + ":Zone.Identifier")
 	}
 	SyncSiblingBinaries(targetExe)
 

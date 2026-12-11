@@ -58,6 +58,11 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     if (!acc.model_count && prev.model_count) acc.model_count = prev.model_count;
                     if (prev.verify_url && !acc.verify_url) acc.verify_url = prev.verify_url;
                     if (prev.appeal_url && !acc.appeal_url) acc.appeal_url = prev.appeal_url;
+                    if (prev.action_url && !acc.action_url) acc.action_url = prev.action_url;
+                    if (prev.action_label && !acc.action_label) acc.action_label = prev.action_label;
+                    if (prev.error_badge && !acc.error_badge) acc.error_badge = prev.error_badge;
+                    if (prev.reason_code && !acc.reason_code) acc.reason_code = prev.reason_code;
+                    if (prev.unhealthy_source && !acc.unhealthy_source) acc.unhealthy_source = prev.unhealthy_source;
                     if (prev.license_message && !acc.license_message) acc.license_message = prev.license_message;
                     if (prev.refresh_error && !acc.refresh_error) acc.refresh_error = prev.refresh_error;
                     if (prev.plan_notice && !acc.plan_notice) acc.plan_notice = prev.plan_notice;
@@ -74,7 +79,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                 : accountsList;
             if (!targets.length) return;
 
-            const SKIP_BG_UNHEALTHY = new Set(['verify_required', 'auth_failed', 'no_license']);
+            const SKIP_BG_UNHEALTHY = new Set(['verify_required', 'tos_violation', 'auth_failed', 'no_license', 'google_blocked']);
             const refreshTargets = (!targetEmail && !force && targets.length > 1)
                 ? targets.filter(a => !SKIP_BG_UNHEALTHY.has(a.license_status))
                 : targets;
@@ -96,7 +101,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                         fetchDirectAccountQuotas(acc, force),
                         new Promise(r => setTimeout(() => r(null), 8000))
                     ]);
-                    const directFailed = direct && (direct.status === 'verify_required' || direct.status === 'no_license' || direct.status === 'auth_failed' || direct.status === 'forbidden_transient');
+                    const directFailed = direct && (direct.status === 'verify_required' || direct.status === 'tos_violation' || direct.status === 'no_license' || direct.status === 'auth_failed' || direct.status === 'google_blocked' || direct.status === 'forbidden_transient');
                     const hasFreshModels = Boolean(direct && ((direct.available_models && direct.available_models.length > 0) || direct.model_count > 0));
                     if (direct?.tier_type && !directFailed && hasFreshModels) {
                         acc.tier_type = direct.tier_type;
@@ -166,14 +171,30 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                                 cur.available_models = acc.available_models;
                                 cur.available_model_ids = acc.available_model_ids;
                             }
-                            if (direct.status === 'ok') {
+                            if (direct.status === 'ok' && cur.unhealthy_source !== 'generation') {
                                 cur.license_status = 'ok';
                                 delete cur.license_message;
                                 delete cur.verify_url;
+                                delete cur.appeal_url;
+                                delete cur.action_url;
+                                delete cur.action_label;
+                                delete cur.error_badge;
+                                delete cur.reason_code;
+                                delete cur.unhealthy_source;
                                 delete cur.refresh_error;
                                 delete cur.unhealthy_at;
                                 delete cur.unhealthy_until;
                                 delete cur.unhealthy_token_fp;
+                            } else if (cur.unhealthy_source === 'generation' && cur.license_status && cur.license_status !== 'ok') {
+                                acc.license_status = cur.license_status;
+                                acc.license_message = cur.license_message || '';
+                                acc.error_badge = cur.error_badge || '';
+                                acc.reason_code = cur.reason_code || '';
+                                if (cur.verify_url) acc.verify_url = cur.verify_url;
+                                if (cur.appeal_url) acc.appeal_url = cur.appeal_url;
+                                if (cur.action_url) acc.action_url = cur.action_url;
+                                if (cur.action_label) acc.action_label = cur.action_label;
+                                acc.tier = cur.tier || acc.tier;
                             }
                             if (direct.rate_limit_error) {
                                 cur.rate_limit_error = direct.rate_limit_error;
@@ -209,12 +230,17 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     acc.license_message = direct.message || '';
                     if (direct.verify_url) acc.verify_url = direct.verify_url;
                     if (direct.appeal_url) acc.appeal_url = direct.appeal_url;
+                    if (direct.action_url) acc.action_url = direct.action_url;
+                    if (direct.action_label) acc.action_label = direct.action_label;
+                    if (direct.error_badge) acc.error_badge = direct.error_badge;
+                    if (direct.reason_code) acc.reason_code = direct.reason_code;
                     acc.refresh_error = direct.message || direct.status;
                     acc.quotas = [];
                     acc.tier = direct.status === 'verify_required' ? 'Verify Required'
                         : (direct.status === 'tos_violation' ? 'TOS Disabled'
                             : (direct.status === 'auth_failed' ? 'Auth Required'
-                                : (direct.status === 'no_license' ? 'No License' : (acc.tier_type || 'PRO'))));
+                                : (direct.status === 'no_license' ? 'No License'
+                                    : (direct.status === 'google_blocked' ? (direct.error_badge || 'Google Blocked') : (acc.tier_type || 'PRO')))));
                     return;
                 }
                 if (direct?.status === 'exhausted') {
@@ -292,7 +318,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
 function loadAllAccountsWithQuotasSync() {
     const rawMap = loadAllAccounts();
     const rawList = Object.values(rawMap);
-    const UNHEALTHY_SET = new Set(['verify_required', 'tos_violation', 'no_license', 'auth_failed']);
+    const UNHEALTHY_SET = new Set(['verify_required', 'tos_violation', 'no_license', 'auth_failed', 'google_blocked']);
     if (!_quotaCache.accounts || _quotaCache.accounts.length === 0) {
         _quotaCache.accounts = rawList;
     } else {
@@ -317,19 +343,29 @@ function loadAllAccountsWithQuotasSync() {
                     if (acc.license_message) cachedAcc.license_message = acc.license_message;
                     if (acc.verify_url) cachedAcc.verify_url = acc.verify_url;
                     if (acc.appeal_url) cachedAcc.appeal_url = acc.appeal_url;
+                    if (acc.action_url) cachedAcc.action_url = acc.action_url;
+                    if (acc.action_label) cachedAcc.action_label = acc.action_label;
+                    if (acc.error_badge) cachedAcc.error_badge = acc.error_badge;
+                    if (acc.reason_code) cachedAcc.reason_code = acc.reason_code;
+                    if (acc.unhealthy_source) cachedAcc.unhealthy_source = acc.unhealthy_source;
                     if (acc.unhealthy_at) cachedAcc.unhealthy_at = acc.unhealthy_at;
                     if (acc.unhealthy_until) cachedAcc.unhealthy_until = acc.unhealthy_until;
                     else delete cachedAcc.unhealthy_until;
-                    cachedAcc.quotas = [];
+                    cachedAcc.quotas = (acc.unhealthy_source === 'generation' && Array.isArray(acc.quotas)) ? acc.quotas : [];
                 } else if (cacheUnhealthy && acc.license_status === 'ok') {
                     cachedAcc.license_status = 'ok';
                     delete cachedAcc.license_message;
                     delete cachedAcc.verify_url;
                     delete cachedAcc.appeal_url;
+                    delete cachedAcc.action_url;
+                    delete cachedAcc.action_label;
+                    delete cachedAcc.error_badge;
+                    delete cachedAcc.reason_code;
+                    delete cachedAcc.unhealthy_source;
                     delete cachedAcc.refresh_error;
                     delete cachedAcc.unhealthy_at;
                     delete cachedAcc.unhealthy_until;
-                    if (cachedAcc.tier === 'Verify Required' || cachedAcc.tier === 'TOS Disabled' || cachedAcc.tier === 'No License' || cachedAcc.tier === 'Auth Required') {
+                    if (cachedAcc.tier === 'Verify Required' || cachedAcc.tier === 'TOS Disabled' || cachedAcc.tier === 'No License' || cachedAcc.tier === 'Auth Required' || cachedAcc.tier === 'Google Blocked') {
                         cachedAcc.tier = acc.tier_type || acc.tier || 'PRO';
                     }
                 }

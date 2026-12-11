@@ -15,7 +15,7 @@
     "selector": {
       "label": "Multi-Account & Router",
       "description": "Account switcher, proxy router, 403/429 failover & Error ID logging",
-      "version": "3.5.21",
+      "version": "3.5.22",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
