@@ -15,7 +15,7 @@
     "selector": {
       "label": "Multi-Account & Router",
       "description": "Account switcher, proxy router, 403/429 failover & Error ID logging",
-      "version": "3.5.19",
+      "version": "3.5.21",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -94,7 +94,7 @@
     "auto_updater": {
       "label": "Antigravity Turbo UI",
       "description": "In-app Turbo button, Material 3 settings sheet & auto-updater",
-      "version": "1.2.17",
+      "version": "1.2.18",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],

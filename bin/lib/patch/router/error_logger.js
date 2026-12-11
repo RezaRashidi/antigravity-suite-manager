@@ -26,10 +26,28 @@ function generateErrorId(nowMs = Date.now()) {
 }
 
 function recordRouterUiEvent(ev = {}) {
+    const nowMs = Date.now();
+    const typeStr = String(ev.type || 'info');
+    if (typeStr === 'failover') {
+        const fromA = String(ev.fromAccount || '').toLowerCase();
+        const toA = String(ev.toAccount || '').toLowerCase();
+        const cid = String(ev.cascadeId || 'general').toLowerCase();
+        for (let i = _uiEvents.length - 1; i >= 0; i--) {
+            const prev = _uiEvents[i];
+            const prevMs = Date.parse(prev.ts || '');
+            if (Number.isFinite(prevMs) && (nowMs - prevMs) > 6000) break;
+            if (prev.type === 'failover' &&
+                String(prev.toAccount || '').toLowerCase() === toA &&
+                String(prev.fromAccount || '').toLowerCase() === fromA &&
+                String(prev.cascadeId || 'general').toLowerCase() === cid) {
+                return prev;
+            }
+        }
+    }
     _uiEventSeq += 1;
     const item = {
         seq: _uiEventSeq,
-        ts: new Date().toISOString(),
+        ts: new Date(nowMs).toISOString(),
         type: String(ev.type || 'info'),
         fromAccount: ev.fromAccount || '',
         toAccount: ev.toAccount || '',

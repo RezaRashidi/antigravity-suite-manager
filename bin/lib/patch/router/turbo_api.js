@@ -335,33 +335,56 @@ function handleTurboApiRequest(req, res, bodyStr) {
         const mode = payload?.mode === 'patches' ? 'patches' : 'full';
         const ver = String(payload?.version || '').trim();
         const dlUrl = String(payload?.url || '').trim();
-        const bin = findTurboBinary();
-
-        if (bin && (ver || dlUrl || process.platform === 'win32')) {
-            const args = ['detached-update', '--target', tgt, '--mode', mode, '--pid', String(process.pid)];
-            if (payload?.installDir) args.push('--dir', String(payload.installDir));
-            if (ver) args.push('--version', ver);
-            if (dlUrl) args.push('--url', dlUrl);
-            try {
-                const child = spawn(bin, args, {
-                    detached: true,
-                    stdio: 'ignore',
-                    windowsHide: true,
-                    env: { ...process.env, REAL_HOME: getRealHome() },
-                });
-                child.unref();
-                sendJson(res, 200, { ok: true, target: tgt, mode, via: 'turbo' });
-            } catch (err) {
-                sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'spawn failed' });
+        const force = Boolean(payload?.force);
+        const updaterMod = require('./updater.js');
+        (async () => {
+            if (mode === 'patches' && !force && !ver && !dlUrl) {
+                try {
+                    const checkRes = await updaterMod.checkForUpdates({ target: tgt, force: true });
+                    if (checkRes && checkRes.patchedCount > 0 && checkRes.outdatedPatches?.length === 0 && checkRes.missingPatches?.length === 0) {
+                        sendJson(res, 200, {
+                            ok: true,
+                            alreadyUpToDate: true,
+                            target: tgt,
+                            mode,
+                            message: `Already up to date (${tgt.toUpperCase()} ${checkRes.patchedCount}/${checkRes.totalSupported} patches active). Use Force Re-Patch in Patches tab to re-apply.`,
+                        });
+                        return;
+                    }
+                } catch (_) {}
             }
-            return true;
-        }
-        const out = require('./updater.js').triggerDetachedUpdate({
-            target: tgt,
-            mode,
-            installDir: payload?.installDir || '',
+            const bin = findTurboBinary();
+
+            if (bin && (ver || dlUrl || process.platform === 'win32')) {
+                const args = ['detached-update', '--target', tgt, '--mode', mode, '--pid', String(process.pid)];
+                if (payload?.installDir) args.push('--dir', String(payload.installDir));
+                if (ver) args.push('--version', ver);
+                if (dlUrl) args.push('--url', dlUrl);
+                if (force) args.push('--force');
+                try {
+                    const child = spawn(bin, args, {
+                        detached: true,
+                        stdio: 'ignore',
+                        windowsHide: true,
+                        env: { ...process.env, REAL_HOME: getRealHome() },
+                    });
+                    child.unref();
+                    sendJson(res, 200, { ok: true, target: tgt, mode, via: 'turbo' });
+                } catch (err) {
+                    sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'spawn failed' });
+                }
+                return;
+            }
+            const out = updaterMod.triggerDetachedUpdate({
+                target: tgt,
+                mode,
+                installDir: payload?.installDir || '',
+                force,
+            });
+            sendJson(res, out.ok ? 200 : 409, out);
+        })().catch((err) => {
+            sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'apply failed' });
         });
-        sendJson(res, out.ok ? 200 : 409, out);
         return true;
     }
 
@@ -478,6 +501,14 @@ function handleTurboApiRequest(req, res, bodyStr) {
             if (action === 'net-probe') {
                 const rep = await execTurboJson(['net-probe', '--json'], 8000);
                 return { ok: true, action, data: rep };
+            }
+            if (action === 'accounts') {
+                if (findTurboBinary()) {
+                    const snap = await execTurboJson(['accounts', '--json'], 5000);
+                    return { ok: true, action, data: snap };
+                }
+                const { loadAllAccounts } = require('./accounts.js');
+                return { ok: true, action, data: { accounts: Object.values(loadAllAccounts()) } };
             }
             if (action === 'set-shared') {
                 const { setSharedAppIde, getActiveAccountEmail } = require('./bindings.js');

@@ -107,6 +107,7 @@ func buildRootCmd() *cobra.Command {
 				<-sig
 				return nil
 			}
+			updater.EnsureSelfInstalled(appDirOv, ideDirOv)
 			return gui.RunNativeWindow(appDirOv, ideDirOv)
 		},
 	}
@@ -401,10 +402,14 @@ func buildRootCmd() *cobra.Command {
 
 	// shortcut
 	var scDesktop, scMenu, scRemove bool
+	var scExportICO string
 	scCmd := &cobra.Command{
 		Use:   "shortcut",
 		Short: "Create or remove Desktop and Start Menu shortcuts",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if scExportICO != "" {
+				return shortcut.EnsureTurboICO(scExportICO, true)
+			}
 			changed, err := shortcut.Apply(shortcut.Options{
 				Desktop: scDesktop,
 				Menu:    scMenu,
@@ -424,6 +429,7 @@ func buildRootCmd() *cobra.Command {
 	scCmd.Flags().BoolVar(&scDesktop, "desktop", true, "Manage Desktop shortcut")
 	scCmd.Flags().BoolVar(&scMenu, "menu", true, "Manage Start Menu / Applications shortcut")
 	scCmd.Flags().BoolVar(&scRemove, "remove", false, "Remove shortcuts instead of creating")
+	scCmd.Flags().StringVar(&scExportICO, "export-ico", "", "Export embedded Antigravity Turbo .ico icon to path")
 	root.AddCommand(scCmd)
 
 	// fonts
@@ -480,6 +486,7 @@ func buildRootCmd() *cobra.Command {
 	// detached-update
 	var duTarget, duMode, duDir, duVer, duURL, duExec string
 	var duPid int
+	var duForce bool
 	duCmd := &cobra.Command{
 		Use:   "detached-update",
 		Short: "Run background self/target update + re-patch after Electron process exits",
@@ -533,10 +540,26 @@ func buildRootCmd() *cobra.Command {
 					writeStatus(false, "error", "", err.Error(), 0)
 					return err
 				}
-				writeStatus(true, "installing", "Extracting/installing "+rel.Version+"...", "", 75)
-				if err := installer.InstallPackage(ctx, t, arch, duDir, nil); err != nil {
+				writeStatus(true, "installing", "Extracting/installing "+rel.Version+"...", "", 72)
+				if err := installer.InstallPackage(ctx, t, arch, duDir, func(ph string, pct int, msg string) {
+					scaled := 72 + (pct * 13 / 100)
+					writeStatus(true, ph, msg, "", scaled)
+				}); err != nil {
 					writeStatus(false, "error", "", err.Error(), 0)
 					return err
+				}
+			}
+
+			if duMode == "patches" && !duForce {
+				writeStatus(true, "checking", "Checking installed "+strings.ToUpper(t)+" patches...", "", 25)
+				remReg, _ := updater.FetchRemotePatchRegistry(ctx)
+				_, patched, out, miss, _, _ := patcher.SummarizeTargetPatches(patcher.InspectTargetWithRemote(t, duDir, remReg))
+				if patched > 0 && out == 0 && miss == 0 {
+					writeStatus(false, "done", fmt.Sprintf("All %s patches are already applied & up to date", strings.ToUpper(t)), "", 100)
+					if duExec != "" {
+						_ = proc.Relaunch(0, duExec, nil)
+					}
+					return nil
 				}
 			}
 
@@ -565,6 +588,7 @@ func buildRootCmd() *cobra.Command {
 	duCmd.Flags().StringVar(&duURL, "url", "", "Custom download URL")
 	duCmd.Flags().StringVar(&duExec, "exec", "", "Executable to relaunch after update")
 	duCmd.Flags().IntVar(&duPid, "pid", 0, "PID to wait on")
+	duCmd.Flags().BoolVar(&duForce, "force", false, "Force re-apply all patches even when up to date")
 	root.AddCommand(duCmd)
 
 	// logs

@@ -345,9 +345,21 @@ function loadRegistryAndPatches(target, installDir, remoteRegistry = null) {
     }
 
     const outdatedPatches = [];
+    const missingPatches = [];
+    let patchedCount = 0;
+    let totalSupported = 0;
+    const curPlatform = process.platform === 'win32' ? 'windows' : (process.platform === 'darwin' ? 'darwin' : 'linux');
     for (const [id, info] of Object.entries(mergedReg)) {
         if (!Array.isArray(info.targets) || !info.targets.includes(target)) continue;
+        const plats = Array.isArray(info.platforms) && info.platforms.length ? info.platforms : ['linux', 'windows'];
+        if (!plats.includes(curPlatform)) continue;
+        totalSupported++;
         const rec = manifestPatches[id];
+        if (!rec || !rec.version) {
+            missingPatches.push({ id, label: info.label || id, latestVersion: info.version });
+            continue;
+        }
+        patchedCount++;
         const localVer = reg[id]?.version || '';
         const needsUpdate = Boolean(rec && rec.version && (compareVersions(info.version, rec.version) > 0 || (localVer && rec.version !== info.version)));
         if (needsUpdate) {
@@ -360,7 +372,7 @@ function loadRegistryAndPatches(target, installDir, remoteRegistry = null) {
             });
         }
     }
-    return { registry: mergedReg, manifestPatches, outdatedPatches };
+    return { registry: mergedReg, manifestPatches, outdatedPatches, missingPatches, patchedCount, totalSupported };
 }
 
 function getStatusFilePath(target) {
@@ -391,7 +403,7 @@ async function checkForUpdates(options = {}) {
     ]);
     const latestVersion = release.version || currentVersion;
     const updateAvailable = Boolean(currentVersion && release.version && compareVersions(release.version, currentVersion) > 0);
-    const { outdatedPatches } = loadRegistryAndPatches(target, installDir, remotePatchRes.patches);
+    const { outdatedPatches, missingPatches, patchedCount, totalSupported } = loadRegistryAndPatches(target, installDir, remotePatchRes.patches);
     const status = readUpdaterStatus(target);
     return {
         ok: true,
@@ -401,6 +413,9 @@ async function checkForUpdates(options = {}) {
         latestVersion: latestVersion || 'Unknown',
         downloadUrl: release.url || '',
         updateAvailable,
+        patchedCount,
+        totalSupported,
+        missingPatches,
         patchUpdateAvailable: outdatedPatches.length > 0,
         outdatedPatches,
         remotePatchError: remotePatchRes.error || null,
@@ -412,11 +427,19 @@ async function checkForUpdates(options = {}) {
 function triggerDetachedUpdate(options = {}) {
     const target = options.target === 'ide' ? 'ide' : 'app';
     const mode = options.mode === 'patches' ? 'patches' : 'full';
+    const force = Boolean(options.force);
     const curStatus = readUpdaterStatus(target);
     if (curStatus.updating && curStatus.updatedAt && (Date.now() - Date.parse(curStatus.updatedAt)) < 15 * 60 * 1000) {
         return { ok: false, error: 'Update already in progress', status: curStatus };
     }
     const installDir = resolveInstallDir(target, options.installDir);
+    if (mode === 'patches' && !force && installDir && fs.existsSync(installDir)) {
+        const regCheck = loadRegistryAndPatches(target, installDir, _remotePatchCache.patches || null);
+        if (regCheck.patchedCount > 0 && regCheck.outdatedPatches.length === 0 && regCheck.missingPatches.length === 0) {
+            const upToDateMsg = `Already up to date (${target.toUpperCase()} ${regCheck.patchedCount}/${regCheck.totalSupported} patches active). Use Force Re-Patch in Patches tab to re-apply.`;
+            return { ok: true, alreadyUpToDate: true, target, mode, installDir, message: upToDateMsg, status: readUpdaterStatus(target) };
+        }
+    }
     const suiteDir = getSuiteDir();
     const scriptCands = [
         path.join(suiteDir, 'bin', 'run_detached_update.sh'),
@@ -454,8 +477,10 @@ function triggerDetachedUpdate(options = {}) {
         ANTIGRAVITY_CACHE_DIR: path.dirname(statusFile),
         [target === 'ide' ? 'ANTIGRAVITY_IDE_DIR' : 'ANTIGRAVITY_APP_DIR']: installDir,
     };
+    const args = ['detached-update', '--target', target, '--mode', mode, '--dir', installDir, '--pid', String(process.pid)];
+    if (force) args.push('--force');
     const child = useTurbo
-        ? runSpawn(turboBin, ['detached-update', '--target', target, '--mode', mode, '--dir', installDir, '--pid', String(process.pid)], {
+        ? runSpawn(turboBin, args, {
             detached: true,
             stdio: 'ignore',
             env,

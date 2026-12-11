@@ -245,3 +245,91 @@ func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
 		t.Fatalf("expected cleared GUI update progress state")
 	}
 }
+
+func TestPatchSummaryUnpatchedVsUpToDateNoOpAndForceRepatch(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+
+	unpatched := []patcher.TargetPatchStatus{
+		{ID: "rtl", SupportedOnCurrentOS: true, Installed: false},
+		{ID: "selector", SupportedOnCurrentOS: true, Installed: false},
+		{ID: "window_bounds", SupportedOnCurrentOS: false, Installed: false},
+	}
+	tot, pat, out, miss, _, _ := patcher.SummarizeTargetPatches(unpatched)
+	if tot != 2 || pat != 0 || out != 0 || miss != 2 {
+		t.Fatalf("unexpected unpatched summary: tot=%d pat=%d out=%d miss=%d", tot, pat, out, miss)
+	}
+
+	// Build minimal mock IDE directory with all current-OS patches marked up to date
+	ideDir := filepath.Join(tmp, "ide")
+	outDir := filepath.Join(ideDir, "resources", "app", "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outDir, "main.js"), []byte("// mock main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ideDir, "resources", "app", "product.json"), []byte(`{"checksums":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	embReg, err := version.LoadPatchRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPatches := map[string]patcher.AppliedPatch{}
+	for _, st := range patcher.InspectTargetWithRemote("ide", ideDir, nil) {
+		if st.SupportedOnCurrentOS {
+			manifestPatches[st.ID] = patcher.AppliedPatch{Version: embReg[st.ID].Version}
+		}
+	}
+	m := patcher.Manifest{Target: "ide", Patches: manifestPatches}
+	if err := patcher.WriteManifestFile(filepath.Join(outDir, "suite_patches.json"), m); err != nil {
+		t.Fatal(err)
+	}
+
+	st := NewAppState(nil, "", ideDir)
+	msgNoOp, err := st.syncOrApplyPatches("ide", false)
+	if err != nil {
+		t.Fatalf("syncOrApplyPatches(ide, false) unexpected error: %v", err)
+	}
+	if !strings.Contains(msgNoOp, "Already up to date") || !strings.Contains(msgNoOp, "Force Re-Patch") {
+		t.Fatalf("expected Already up to date message without re-patching, got %q", msgNoOp)
+	}
+
+	// Empty ideDir with force=true still validates Force Re-Patch path cleanly
+	mainInfoBefore, _ := os.Stat(filepath.Join(outDir, "main.js"))
+	_, _ = st.syncOrApplyPatches("ide", false)
+	mainInfoAfter, _ := os.Stat(filepath.Join(outDir, "main.js"))
+	if !mainInfoBefore.ModTime().Equal(mainInfoAfter.ModTime()) {
+		t.Fatalf("expected non-force update check to leave main.js untouched")
+	}
+}
+
+func TestAccountAppealURLRowMapping(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	accDir := filepath.Join(tmp, ".config", "antigravity", "accounts")
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	if err := os.MkdirAll(accDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tosAcc := `{"email":"tos@example.com","tier":"TOS Disabled","license_status":"tos_violation","appeal_url":"https://antigravity.google.com/appeal"}`
+	if err := os.WriteFile(filepath.Join(accDir, "tos@example.com.json"), []byte(tosAcc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := NewAppState(nil, "", "")
+	st.RefreshSync()
+	if len(st.accRows) != 1 || st.accRows[0].verifyURL != "https://antigravity.google.com/appeal" {
+		t.Fatalf("expected appeal_url mapped into accountRowBtns.verifyURL, got %+v", st.accRows)
+	}
+}

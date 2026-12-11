@@ -273,6 +273,7 @@
         if (!a) return null;
         const tip = String(a.license_message || a.refresh_error || '');
         if (a.license_status === 'verify_required') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'VERIFY', attrs: { title: tip || 'Verification Required' } });
+        if (a.license_status === 'tos_violation') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'DISABLED', attrs: { title: tip || 'TOS Violation — Submit Appeal' } });
         if (a.license_status === 'auth_failed') return uiEl('span', { className: 'agy-status-badge-sm tone-err', text: 'LOGGED OUT', attrs: { title: tip || 'Logged Out / Session Expired' } });
         if (a.license_status === 'no_license') return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: 'NO LIC', attrs: { title: tip || 'No License' } });
         if (a.license_status === 'exhausted') return uiEl('span', { className: 'agy-status-badge-sm tone-warn', text: 'LIMIT', attrs: { title: tip || 'Resource Exhausted' } });
@@ -305,7 +306,7 @@
                 const em = item.getAttribute("data-email");
                 const a = state.accounts?.find(x => x.email?.toLowerCase() === em?.toLowerCase());
                 if (!a) return;
-                const isBad = a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
+                const isBad = a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'no_license' || a.license_status === 'auth_failed';
                 item.style.opacity = isBad ? '0.65' : '';
                 const badgeSlot = item.querySelector(".agy-tier-slot");
                 if (badgeSlot && typeof badgeSlot.replaceChildren === 'function') {
@@ -337,7 +338,7 @@
         } catch (_) {}
     }
     function isAccBadForUi(a) {
-        return Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
+        return Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
     }
     function getActive() {
         if (bootLockedEmail && bootLockedCid === cascadeId) {
@@ -373,7 +374,7 @@
             const em = String(a?.email || '');
             const isSel = em.toLowerCase() === String(activeEmail || '').toLowerCase();
             const isPrim = !!a?.is_primary;
-            const isBad = a?.license_status === 'verify_required' || a?.license_status === 'no_license' || a?.license_status === 'auth_failed';
+            const isBad = a?.license_status === 'verify_required' || a?.license_status === 'tos_violation' || a?.license_status === 'no_license' || a?.license_status === 'auth_failed';
             const tierEl = buildTierBadgeEl(a);
             const statusEl = buildStatusBadgeEl(a);
             return uiEl('div', {
@@ -455,7 +456,7 @@
                     const activeDef = state.active_default || state.bindings?.__active_account || '';
                     const activeAccObj = activeDef ? state.accounts?.find(a => a.email && a.email.toLowerCase() === activeDef.toLowerCase()) : null;
                     const boundAccObj = chatBoundEmail ? state.accounts?.find(a => a.email && a.email.toLowerCase() === chatBoundEmail.toLowerCase()) : null;
-                    const isBadAcc = (a) => Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
+                    const isBadAcc = (a) => Boolean(a && (a.license_status === 'verify_required' || a.license_status === 'tos_violation' || a.license_status === 'no_license' || a.license_status === 'auth_failed' || a.license_status === 'exhausted'));
                     const hasHealthyBound = Boolean(!isDraftId(newCid) && chatBoundEmail && chatBoundEmail !== "Account" && boundAccObj && !isBadAcc(boundAccObj));
                     const em = hasHealthyBound
                         ? boundAccObj.email
@@ -1119,6 +1120,8 @@
     });
     let _lastUiEventSeq = -1;
     let _eventsPollInFlight = false;
+    let _lastFailoverToastAt = 0;
+    let _lastFailoverToastTo = '';
     async function pollRouterEvents() {
         if (document.hidden || _eventsPollInFlight) return;
         _eventsPollInFlight = true;
@@ -1133,12 +1136,34 @@
                 return;
             }
             if (Array.isArray(data.events) && data.events.length > 0) {
+                let failoverTarget = '';
                 for (const ev of data.events) {
                     if (ev.type === 'failover' && ev.fromAccount && ev.toAccount) {
-                        const why = ev.reason ? `${ev.reason}` : `HTTP ${ev.statusCode || 403}`;
-                        const errSuffix = ev.errorId ? ` (${ev.errorId})` : '';
-                        showPromptSwitchNotice(ev.toAccount, true);
-                        toast(`Switched to ${ev.toAccount} (${why})${errSuffix}`, 5200);
+                        const toLow = String(ev.toAccount).toLowerCase();
+                        const nowMs = Date.now();
+                        const sameRecent = toLow === _lastFailoverToastTo && (nowMs - _lastFailoverToastAt) < 6000;
+                        failoverTarget = ev.toAccount;
+                        if (!sameRecent) {
+                            _lastFailoverToastAt = nowMs;
+                            _lastFailoverToastTo = toLow;
+                            const why = ev.reason ? `${ev.reason}` : `HTTP ${ev.statusCode || 403}`;
+                            const errSuffix = ev.errorId ? ` (${ev.errorId})` : '';
+                            showPromptSwitchNotice(ev.toAccount, true);
+                            toast(`Switched to ${ev.toAccount} (${why})${errSuffix}`, 5200);
+                        }
+                        if (!state.bindings) state.bindings = {};
+                        if (ev.cascadeId && ev.cascadeId !== 'general') {
+                            const prevB = state.bindings[ev.cascadeId];
+                            state.bindings[ev.cascadeId] = typeof prevB === 'object' ? { ...prevB, email: ev.toAccount } : { email: ev.toAccount, model: '' };
+                        }
+                        if (!state.active_default || state.active_default.toLowerCase() === String(ev.fromAccount).toLowerCase()) {
+                            state.active_default = ev.toAccount;
+                            state.bindings.__active_account = ev.toAccount;
+                        }
+                        if (bootLockedEmail && bootLockedEmail.toLowerCase() === String(ev.fromAccount).toLowerCase()) {
+                            bootLockedEmail = ev.toAccount;
+                        }
+                        lastActiveEmail = ev.toAccount;
                     } else if (ev.type === 'model_error' && ev.statusCode === 429) {
                         const acc = ev.account || 'unknown';
                         const fromPart = (ev.requestedAccount && ev.requestedAccount !== acc) ? ` [failover from ${ev.requestedAccount}]` : '';
@@ -1146,7 +1171,8 @@
                         toast(`Quota 429 on ${acc}${fromPart}${idPart}`, 6000);
                     }
                 }
-                void fetchState(false);
+                if (failoverTarget) render();
+                await fetchState(false);
             }
             if (nextSeq > _lastUiEventSeq) _lastUiEventSeq = nextSeq;
         } catch (_) {

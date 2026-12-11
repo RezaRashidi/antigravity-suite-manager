@@ -51,6 +51,7 @@ type Account struct {
 	LicenseStatus  string          `json:"license_status"`
 	LicenseMessage string          `json:"license_message"`
 	VerifyURL      string          `json:"verify_url"`
+	AppealURL      string          `json:"appeal_url"`
 	RefreshError   string          `json:"refresh_error"`
 	ModelCount     int             `json:"model_count"`
 	Quotas         []QuotaBucket   `json:"quotas"`
@@ -66,6 +67,7 @@ type Snapshot struct {
 	ActiveApp     string         `json:"active_app"`
 	ActiveIde     string         `json:"active_ide"`
 	RouterOnline  bool           `json:"router_online"`
+	ImportedCount int            `json:"imported_count,omitempty"`
 	Order         []string       `json:"order"`
 }
 
@@ -286,6 +288,9 @@ func LoadSnapshot() Snapshot {
 	}
 
 	// Disk fallback (when App/IDE/Router is closed)
+	if imp, err := SyncNativeAccounts(); err == nil && imp > 0 {
+		snap.ImportedCount = imp
+	}
 	snap.Bindings = readBindingsFile()
 	if sh, ok := snap.Bindings["__shared_app_ide"].(bool); ok {
 		snap.SharedAppIde = sh
@@ -372,6 +377,7 @@ func RefreshAll(force bool) (Snapshot, error) {
 
 // RefreshAccount refreshes quotas & verification/license status for a single account (or all if email=="") matching Account Selector logic.
 func RefreshAccount(email string, force bool) (Snapshot, error) {
+	imported, _ := SyncNativeAccounts()
 	u := RouterBaseURL() + "/api/multi-account/state?refresh=1&wait=1"
 	if force {
 		u += "&force=1"
@@ -381,7 +387,14 @@ func RefreshAccount(email string, force bool) (Snapshot, error) {
 	}
 	resp, err := httpClient(9 * time.Second).Get(u)
 	if err != nil {
-		return LoadSnapshot(), fmt.Errorf("router offline (start Antigravity App or IDE to live-refresh quotas): %w", err)
+		snap := LoadSnapshot()
+		if imported > snap.ImportedCount {
+			snap.ImportedCount = imported
+		}
+		if strings.TrimSpace(email) == "" {
+			return snap, nil
+		}
+		return snap, fmt.Errorf("router offline (start Antigravity App or IDE to live-refresh quotas): %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
@@ -393,6 +406,7 @@ func RefreshAccount(email string, force bool) (Snapshot, error) {
 		return LoadSnapshot(), err
 	}
 	snap.RouterOnline = true
+	snap.ImportedCount = imported
 	snap.Order = readOrderFile()
 	diskB := readBindingsFile()
 	if _, hasTopShared := snap.Bindings["__shared_app_ide"]; !hasTopShared && snap.SharedAppIde {

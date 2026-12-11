@@ -238,6 +238,27 @@ func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string
 	return out
 }
 
+// SummarizeTargetPatches returns OS-supported total, installed, outdated, and missing counts plus IDs.
+func SummarizeTargetPatches(statuses []TargetPatchStatus) (total, patched, outdated, missing int, missingIDs, outdatedIDs []string) {
+	for _, st := range statuses {
+		if !st.SupportedOnCurrentOS {
+			continue
+		}
+		total++
+		if st.Installed {
+			patched++
+			if st.Outdated {
+				outdated++
+				outdatedIDs = append(outdatedIDs, st.ID)
+			}
+		} else {
+			missing++
+			missingIDs = append(missingIDs, st.ID)
+		}
+	}
+	return
+}
+
 func copyEmbeddedFile(embedPath, dstPath string, perm fs.FileMode) error {
 	raw, err := suiteassets.PatchFS.ReadFile(embedPath)
 	if err != nil {

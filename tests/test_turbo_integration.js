@@ -317,7 +317,7 @@ test('bindings supports Shared App/IDE ON by default and Separate App vs IDE tar
         const uiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
         assert.ok(uiSrc.includes('Latency Bench (Proxy vs Direct)'));
         assert.ok(uiSrc.includes('Shared App & IDE: ON'));
-        assert.ok(uiSrc.includes('Update Outdated Patches') && uiSrc.includes('Update Patches'));
+        assert.ok(uiSrc.includes('Update Patches (') && uiSrc.includes('Check Patch Updates') && uiSrc.includes('Apply Patches'));
         assert.ok(uiSrc.includes('Smart Switch Best') && uiSrc.includes('tb-toast-tag') && uiSrc.includes('Dismiss'));
         assert.ok(uiSrc.includes('Not Installed'));
         assert.ok(!uiSrc.includes('Cloud Push') && !uiSrc.includes('Setup Wizard'));
@@ -977,5 +977,146 @@ test('sticky failover binding, agy-fast audit parsing, cache drop separation, an
         assert.deepStrictEqual(audit.commands.map((c) => c.command).sort(), ['go test ./...', 'npm test']);
     } finally {
         fs.rmSync(tmpFile, { force: true });
+    }
+});
+
+test('Windows AppData token discovery persists into accounts dir and updater skips redundant re-patch without force', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-win-sync-'));
+    const prevHome = process.env.REAL_HOME;
+    const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    const prevTest = process.env.ANTIGRAVITY_TEST;
+    process.env.REAL_HOME = tmp;
+    process.env.ANTIGRAVITY_ACCOUNTS_DIR = path.join(tmp, '.config', 'antigravity', 'accounts');
+    process.env.ANTIGRAVITY_TEST = '1';
+    try {
+        const winTokDir = path.join(tmp, 'AppData', 'Roaming', 'Antigravity');
+        fs.mkdirSync(winTokDir, { recursive: true });
+        fs.writeFileSync(path.join(winTokDir, 'jetski-standalone-oauth-token'), JSON.stringify({
+            email: 'winapp@example.com',
+            auth_method: 'oauth',
+            token: { access_token: 'ya29.mock', refresh_token: '1//0cmock', token_type: 'Bearer' },
+        }));
+
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/bindings.js'))];
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/accounts.js'))];
+        const accMod = require(path.join(ROOT, 'bin/lib/patch/router/accounts.js'));
+        const loaded = accMod.loadAllAccounts();
+        assert.ok(loaded['winapp@example.com'], 'Expected Windows AppData token account to be discovered');
+        assert.ok(fs.existsSync(path.join(process.env.ANTIGRAVITY_ACCOUNTS_DIR, 'winapp@example.com.json')), 'Expected discovered native login persisted to ACCOUNTS_DIR');
+
+        // Verify updater skips redundant patch re-apply unless force=true
+        const ideDir = path.join(tmp, 'ide');
+        const outDir = path.join(ideDir, 'resources', 'app', 'out');
+        fs.mkdirSync(outDir, { recursive: true });
+        const patchVersions = JSON.parse(fs.readFileSync(path.join(ROOT, 'bin/lib/patch/patch_versions.json'), 'utf8')).patches;
+        const manifest = { target: 'ide', patches: {} };
+        const curPlat = process.platform === 'win32' ? 'windows' : 'linux';
+        for (const [id, meta] of Object.entries(patchVersions)) {
+            if (Array.isArray(meta.targets) && meta.targets.includes('ide') && (!meta.platforms || meta.platforms.includes(curPlat))) {
+                manifest.patches[id] = { version: meta.version };
+            }
+        }
+        fs.writeFileSync(path.join(outDir, 'suite_patches.json'), JSON.stringify(manifest));
+
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/updater.js'))];
+        const updaterMod = require(path.join(ROOT, 'bin/lib/patch/router/updater.js'));
+        updaterMod.clearUpdaterCacheForTest();
+        let spawned = false;
+        const noOpRes = updaterMod.triggerDetachedUpdate({
+            target: 'ide',
+            mode: 'patches',
+            installDir: ideDir,
+            force: false,
+            spawnFn: () => { spawned = true; return { unref() {} }; },
+        });
+        assert.strictEqual(noOpRes.ok, true);
+        assert.strictEqual(noOpRes.alreadyUpToDate, true);
+        assert.strictEqual(spawned, false, 'Expected non-force patch check to avoid re-patching when up to date');
+
+        const forcedRes = updaterMod.triggerDetachedUpdate({
+            target: 'ide',
+            mode: 'patches',
+            installDir: ideDir,
+            force: true,
+            spawnFn: () => { spawned = true; return { unref() {} }; },
+        });
+        assert.strictEqual(forcedRes.ok, true);
+        assert.strictEqual(spawned, true, 'Expected force=true to execute Force Re-Patch');
+
+        const uiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
+        assert.ok(uiSrc.includes("'Apply Patches'") && uiSrc.includes("'Force Re-Patch'") && uiSrc.includes("'Unpatched'") && uiSrc.includes('Refresh & Sync Quotas'));
+    } finally {
+        if (prevHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevHome;
+        if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
+        if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('TOS_VIOLATION classification, burst 429 cooldown, failover dedup, and appeal URL rendering', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-tos-'));
+    const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    const prevTest = process.env.ANTIGRAVITY_TEST;
+    process.env.ANTIGRAVITY_ACCOUNTS_DIR = tmp;
+    process.env.ANTIGRAVITY_TEST = '1';
+    try {
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/bindings.js'))];
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/accounts.js'))];
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/error_logger.js'))];
+        const acc = require(path.join(ROOT, 'bin/lib/patch/router/accounts.js'));
+        const el = require(path.join(ROOT, 'bin/lib/patch/router/error_logger.js'));
+
+        const tosBody = JSON.stringify({
+            error: {
+                code: 403,
+                message: 'This service has been disabled in this account for violation of Terms of Service.',
+                status: 'PERMISSION_DENIED',
+                details: [{
+                    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                    reason: 'TOS_VIOLATION',
+                    metadata: { appeal_url: 'https://antigravity.google.com/appeal', appeal_url_link_text: 'Submit Appeal' },
+                }],
+            },
+        });
+        const cls = acc.classifyHttpError(403, tosBody);
+        assert.strictEqual(cls.reason, 'tos_violation');
+        assert.strictEqual(cls.appealUrl, 'https://antigravity.google.com/appeal');
+        assert.strictEqual(cls.persist, true);
+
+        const em = 'tosuser@example.com';
+        fs.writeFileSync(path.join(tmp, `${em}.json`), JSON.stringify({ email: em, is_primary: false, token: { refresh_token: '1//0ctest' } }));
+        acc.markAccountUnhealthy(em, cls.reason, cls.message, undefined, { email: em }, { persist: true, verifyUrl: cls.verifyUrl, appealUrl: cls.appealUrl });
+        const saved = JSON.parse(fs.readFileSync(path.join(tmp, `${em}.json`), 'utf8'));
+        assert.strictEqual(saved.license_status, 'tos_violation');
+        assert.strictEqual(saved.appeal_url, 'https://antigravity.google.com/appeal');
+        assert.strictEqual(saved.tier, 'TOS Disabled');
+        assert.strictEqual(acc.isAccountHealthy(saved), false);
+
+        acc.clearAccountUnhealthy(em);
+        const restored = JSON.parse(fs.readFileSync(path.join(tmp, `${em}.json`), 'utf8'));
+        assert.strictEqual(restored.license_status, 'ok');
+        assert.strictEqual(restored.appeal_url, undefined);
+
+        // Short RPM 429 burst without quota text or resetTime uses short cooldown (< 2m), not 30m lockout
+        const em2 = 'burst429@example.com';
+        fs.writeFileSync(path.join(tmp, `${em2}.json`), JSON.stringify({ email: em2, token: { refresh_token: '1//0ctest2' } }));
+        acc.recordAccountRateLimit(em2, { statusCode: 429, model: 'gemini-4-hydrogen-high', message: 'Too many requests, slow down' });
+        const rlSaved = JSON.parse(fs.readFileSync(path.join(tmp, `${em2}.json`), 'utf8')).rate_limit_error;
+        assert.ok(rlSaved.expiresAtMs - rlSaved.atMs <= 60 * 1000, 'Expected short RPM cooldown for non-quota 429');
+
+        // Failover UI event deduplication prevents parallel request toast floods
+        el.resetErrorLoggerStateForTest();
+        const ev1 = el.recordRouterUiEvent({ type: 'failover', fromAccount: em, toAccount: em2, cascadeId: 'cid-1', reason: 'tos_violation' });
+        const ev2 = el.recordRouterUiEvent({ type: 'failover', fromAccount: em, toAccount: em2, cascadeId: 'cid-1', reason: 'tos_violation' });
+        assert.strictEqual(ev1.seq, ev2.seq, 'Duplicate failover event within dedup window must reuse seq');
+
+        const flySrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8');
+        const uiSelSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+        assert.ok(flySrc.includes('Submit Appeal') && flySrc.includes('TOS DISABLED'));
+        assert.ok(uiSelSrc.includes('bootLockedEmail = ev.toAccount') && uiSelSrc.includes('_lastFailoverToastAt'));
+    } finally {
+        if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
+        if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
+        fs.rmSync(tmp, { recursive: true, force: true });
     }
 });

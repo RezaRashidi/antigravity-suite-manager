@@ -407,7 +407,7 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
     let quotaSummaryOk = false;
     const mapQuota403Reason = (status, rawText) => {
         const classified = classifyHttpError(status, rawText);
-        if (classified.reason === 'verify_required' || classified.reason === 'no_license' || classified.reason === 'auth_failed') {
+        if (classified.reason === 'verify_required' || classified.reason === 'tos_violation' || classified.reason === 'no_license' || classified.reason === 'auth_failed') {
             return classified;
         }
         if (/PERMISSION_DENIED|"error"\s*:/i.test(String(rawText || ''))) {
@@ -485,8 +485,8 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
                     data = { status: 'refresh_failed', message: 'Verification status unavailable (loadCodeAssist timeout)', buckets: [] };
                     logTraffic(`[QUOTA] [${em}] loadCodeAssist unavailable; deferring status update`);
                 } else {
-                    markAccountUnhealthy(em, classified.reason, classified.message, undefined, account, { persist: classified.persist, verifyUrl: classified.verifyUrl });
-                    data = { status: classified.reason, message: classified.message, verify_url: classified.verifyUrl || '', buckets: [] };
+                    markAccountUnhealthy(em, classified.reason, classified.message, undefined, account, { persist: classified.persist, verifyUrl: classified.verifyUrl, appealUrl: classified.appealUrl });
+                    data = { status: classified.reason, message: classified.message, verify_url: classified.verifyUrl || '', appeal_url: classified.appealUrl || '', buckets: [] };
                     logTraffic(`[QUOTA] [${em}] HTTP 403 (${classified.reason}) | Body: ${String(finalBody || '').slice(0, 150)}`);
                 }
             }

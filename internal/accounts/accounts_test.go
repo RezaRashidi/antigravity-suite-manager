@@ -1,7 +1,10 @@
 package accounts
 
 import (
+	"encoding/base64"
+	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -43,5 +46,101 @@ func TestAccountsLoadSetPrimarySetActiveAndMoveOrder(t *testing.T) {
 	}
 	if snapAfter.Accounts[1].IsPrimary {
 		t.Fatalf("expected previous primary demoted, got %+v", snapAfter.Accounts[1])
+	}
+}
+
+func appendPbBytes(dst []byte, fn uint64, val []byte) []byte {
+	dst = binary.AppendUvarint(dst, (fn<<3)|2)
+	dst = binary.AppendUvarint(dst, uint64(len(val)))
+	return append(dst, val...)
+}
+
+func appendPbVarint(dst []byte, fn, val uint64) []byte {
+	dst = binary.AppendUvarint(dst, (fn<<3)|0)
+	return binary.AppendUvarint(dst, val)
+}
+
+func TestSyncNativeAccountsWindowsAndVscdb(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "59998")
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_SYNC_NATIVE_IN_TEST", "1")
+
+	// 1. Native Windows AppData jetski-standalone-oauth-token login
+	winTokDir := filepath.Join(tmp, "AppData", "Roaming", "Antigravity")
+	if err := os.MkdirAll(winTokDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	winTokJSON := `{"email":"winuser@example.com","auth_method":"oauth","token":{"access_token":"ya29.test-win-access","refresh_token":"1//0ctest-win-refresh","token_type":"Bearer"}}`
+	if err := os.WriteFile(filepath.Join(winTokDir, "jetski-standalone-oauth-token"), []byte(winTokJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Test decodeUnifiedOAuthProtobuf directly + state.vscdb SQLite login discovery (if python3 sqlite3 available)
+	var tsMsg, innerPb, valSub, entryMsg, outerPb []byte
+	tsMsg = appendPbVarint(tsMsg, 1, 1799999999)
+	innerPb = appendPbBytes(innerPb, 1, []byte("ya29.test-vscdb-access"))
+	innerPb = appendPbBytes(innerPb, 2, []byte("Bearer"))
+	innerPb = appendPbBytes(innerPb, 3, []byte("1//0ctest-vscdb-refresh"))
+	innerPb = appendPbBytes(innerPb, 4, tsMsg)
+	innerB64 := base64.StdEncoding.EncodeToString(innerPb)
+	valSub = appendPbBytes(valSub, 1, []byte(innerB64))
+	entryMsg = appendPbBytes(entryMsg, 1, []byte("oauthTokenInfoSentinelKey"))
+	entryMsg = appendPbBytes(entryMsg, 2, valSub)
+	outerPb = appendPbBytes(outerPb, 1, entryMsg)
+	outerB64 := base64.StdEncoding.EncodeToString(outerPb)
+
+	acc, tokType, ref, exp := decodeUnifiedOAuthProtobuf(outerB64)
+	if acc != "ya29.test-vscdb-access" || tokType != "Bearer" || ref != "1//0ctest-vscdb-refresh" || exp != 1799999999 {
+		t.Fatalf("unexpected decoded protobuf values: acc=%q tok=%q ref=%q exp=%d", acc, tokType, ref, exp)
+	}
+
+	if py, err := exec.LookPath("python3"); err == nil {
+		vscdbDir := filepath.Join(tmp, "AppData", "Roaming", "Antigravity IDE", "User", "globalStorage")
+		if err := os.MkdirAll(vscdbDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dbPath := filepath.Join(vscdbDir, "state.vscdb")
+		pyScript := `import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+db.execute("INSERT INTO ItemTable VALUES (?, ?)", ("antigravityAuthStatus", '{"name":"Test IDE User","email":"ideuser@example.com","apiKey":"ya29.test-vscdb-access"}'))
+db.execute("INSERT INTO ItemTable VALUES (?, ?)", ("antigravityUnifiedStateSync.oauthToken", sys.argv[2]))
+db.commit()
+db.close()`
+		if out, err := exec.Command(py, "-c", pyScript, dbPath, outerB64).CombinedOutput(); err != nil {
+			t.Fatalf("python3 sqlite3 setup failed: %v (%s)", err, string(out))
+		}
+	}
+
+	snap, err := RefreshAll(true)
+	if err != nil {
+		t.Fatalf("offline RefreshAll failed: %v", err)
+	}
+	if snap.RouterOnline {
+		t.Fatalf("expected RouterOnline=false on unreachable test port")
+	}
+	foundWin := false
+	foundVscdb := false
+	for _, a := range snap.Accounts {
+		if a.Email == "winuser@example.com" {
+			foundWin = true
+		}
+		if a.Email == "ideuser@example.com" {
+			foundVscdb = true
+		}
+	}
+	if !foundWin {
+		t.Fatalf("expected winuser@example.com persisted from AppData jetski token; got %+v", snap.Accounts)
+	}
+	if _, err := exec.LookPath("python3"); err == nil && !foundVscdb {
+		t.Fatalf("expected ideuser@example.com persisted from state.vscdb; got %+v", snap.Accounts)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, ".config", "antigravity", "accounts", "winuser@example.com.json")); err != nil {
+		t.Fatalf("expected persisted account json on disk: %v", err)
 	}
 }

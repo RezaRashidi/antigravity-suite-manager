@@ -321,12 +321,21 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 		})
 	}
 	if s.accRefreshAllBtn.Clicked(gtx) {
-		s.runAsync("Refreshing account quotas & health", func() (string, error) {
+		s.runAsync("Syncing App/IDE logins & refreshing quotas", func() (string, error) {
 			snap, err := accounts.RefreshAll(true)
 			if err != nil {
 				return "", err
 			}
-			return fmt.Sprintf("Refreshed %d account(s)", len(snap.Accounts)), nil
+			if !snap.RouterOnline {
+				if snap.ImportedCount > 0 {
+					return fmt.Sprintf("Imported %d new account(s) from App/IDE (%d total; start App/IDE for live quotas)", snap.ImportedCount, len(snap.Accounts)), nil
+				}
+				return fmt.Sprintf("Synced %d local account(s) (Router offline — start App/IDE for live quotas)", len(snap.Accounts)), nil
+			}
+			if snap.ImportedCount > 0 {
+				return fmt.Sprintf("Imported %d new account(s) & refreshed %d account(s)", snap.ImportedCount, len(snap.Accounts)), nil
+			}
+			return fmt.Sprintf("Refreshed %d account(s) & live quotas", len(snap.Accounts)), nil
 		})
 	}
 	if s.smartSwitchBtn.Clicked(gtx) {
@@ -391,15 +400,10 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 
 	// Patches, Checksums & Experiments
 	if s.patchAllBtn.Clicked(gtx) {
-		tgt := s.activeTarget
-		s.runAsync("Applying all "+strings.ToUpper(tgt)+" patches", func() (string, error) {
-			if tgt == "ide" {
-				ap, err := patcher.PatchIDE(s.ideInfo.Dir, nil, true)
-				return "IDE patched: " + strings.Join(ap, ", "), err
-			}
-			ap, err := patcher.PatchApp(s.appInfo.Dir, nil, true)
-			return "App patched: " + strings.Join(ap, ", "), err
-		})
+		s.UpdateTargetPatchesWithForce(s.activeTarget, false)
+	}
+	if s.forceRepatchBtn.Clicked(gtx) {
+		s.UpdateTargetPatchesWithForce(s.activeTarget, true)
 	}
 	if s.unpatchAllBtn.Clicked(gtx) {
 		tgt := s.activeTarget
@@ -1206,26 +1210,8 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 	var children []layout.FlexChild
 	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Control Center — Apps, Updates & Instances")))
 
-	appPatched := 0
-	appOutdated := 0
-	for _, p := range s.appPatches {
-		if p.Installed {
-			appPatched++
-		}
-		if p.Installed && p.Outdated {
-			appOutdated++
-		}
-	}
-	idePatched := 0
-	ideOutdated := 0
-	for _, p := range s.idePatches {
-		if p.Installed {
-			idePatched++
-		}
-		if p.Installed && p.Outdated {
-			ideOutdated++
-		}
-	}
+	appTotal, appPatched, appOutdated, appMissing, _, _ := patcher.SummarizeTargetPatches(s.appPatches)
+	ideTotal, idePatched, ideOutdated, ideMissing, _, _ := patcher.SummarizeTargetPatches(s.idePatches)
 	appLat := "?"
 	if len(s.appReleases) > 0 {
 		appLat = s.appReleases[0].Version
@@ -1277,28 +1263,59 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 			routerTone = pal.Green
 		}
 		appTone := pal.Green
-		if appOutdated > 0 || appPatched < len(s.appPatches) {
+		if appPatched == 0 {
+			appTone = pal.Red
+		} else if appOutdated > 0 || appMissing > 0 {
 			appTone = pal.Amber
 		}
 		ideTone := pal.Green
-		if ideOutdated > 0 || idePatched < len(s.idePatches) {
+		if idePatched == 0 {
+			ideTone = pal.Red
+		} else if ideOutdated > 0 || ideMissing > 0 {
 			ideTone = pal.Amber
 		}
-		updPatchLbl := "Update & Re-Patch All"
-		if appOutdated+ideOutdated > 0 {
-			updPatchLbl = fmt.Sprintf("Update Outdated Patches (%d)", appOutdated+ideOutdated)
+		totalOutdated := appOutdated + ideOutdated
+		totalMissing := appMissing + ideMissing
+		anyUnpatched := (s.appInfo.Installed && appPatched == 0) || (s.ideInfo.Installed && idePatched == 0)
+		updPatchLbl := "Check Patch Updates"
+		updPatchAccent := false
+		if anyUnpatched {
+			updPatchLbl = "Apply All Patches"
+			updPatchAccent = true
+		} else if totalOutdated > 0 {
+			updPatchLbl = fmt.Sprintf("Update Patches (%d)", totalOutdated)
+			updPatchAccent = true
+		} else if totalMissing > 0 {
+			updPatchLbl = fmt.Sprintf("Apply Missing (%d)", totalMissing)
+			updPatchAccent = true
 		}
 
 		appVal, appSub, appBadgeTone := "Not Installed", "Ready to install v"+appLat, pal.Red
 		if s.appInfo.Installed {
 			appVal = "v" + fallbackDash(s.appInfo.Version)
-			appSub = fmt.Sprintf("Patches %d/%d • Latest v%s", appPatched, len(s.appPatches), appLat)
+			if appPatched == 0 {
+				appSub = fmt.Sprintf("Unpatched (0/%d) • Latest v%s", appTotal, appLat)
+			} else if appOutdated > 0 {
+				appSub = fmt.Sprintf("%d Outdated (%d/%d Patched) • Latest v%s", appOutdated, appPatched, appTotal, appLat)
+			} else if appMissing > 0 {
+				appSub = fmt.Sprintf("Partial (%d/%d Patched) • Latest v%s", appPatched, appTotal, appLat)
+			} else {
+				appSub = fmt.Sprintf("Patched %d/%d • Up to Date", appPatched, appTotal)
+			}
 			appBadgeTone = appTone
 		}
 		ideVal, ideSub, ideBadgeTone := "Not Installed", "Ready to install v"+ideLat, pal.Red
 		if s.ideInfo.Installed {
 			ideVal = "v" + fallbackDash(s.ideInfo.Version)
-			ideSub = fmt.Sprintf("Patches %d/%d • Latest v%s", idePatched, len(s.idePatches), ideLat)
+			if idePatched == 0 {
+				ideSub = fmt.Sprintf("Unpatched (0/%d) • Latest v%s", ideTotal, ideLat)
+			} else if ideOutdated > 0 {
+				ideSub = fmt.Sprintf("%d Outdated (%d/%d Patched) • Latest v%s", ideOutdated, idePatched, ideTotal, ideLat)
+			} else if ideMissing > 0 {
+				ideSub = fmt.Sprintf("Partial (%d/%d Patched) • Latest v%s", idePatched, ideTotal, ideLat)
+			} else {
+				ideSub = fmt.Sprintf("Patched %d/%d • Up to Date", idePatched, ideTotal)
+			}
 			ideBadgeTone = ideTone
 		}
 
@@ -1309,8 +1326,8 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 						func(gtx layout.Context) layout.Dimensions {
 							return withSel(m3Title(th, pal, "System & Updates Overview"), pal, s.sel("cc:hdr")).Layout(gtx)
 						},
-						appleButton(th, pal, &s.updAllPatchesBtn, updPatchLbl, appOutdated+ideOutdated > 0).Layout,
-						appleButton(th, pal, &s.checkAllUpdBtn, "Check All Updates", appOutdated+ideOutdated == 0).Layout,
+						appleButton(th, pal, &s.updAllPatchesBtn, updPatchLbl, updPatchAccent).Layout,
+						appleButton(th, pal, &s.checkAllUpdBtn, "Check All Updates", !updPatchAccent).Layout,
 						appleButton(th, pal, &s.shortcutBtn, "Repair Shortcuts", false).Layout,
 					)
 				}),
@@ -1487,15 +1504,32 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 											if !item.Installed {
 												return m3TonalPill(gtx, th, pal.ErrorBg, pal.Red, "Not Installed")
 											}
-											if selected {
-												return m3TonalPill(gtx, th, pal.PrimaryBtn, pal.PrimaryTxt, "✓ Selected")
+											pCnt, tCnt, oCnt, mCnt := appPatched, appTotal, appOutdated, appMissing
+											if item.Kind == "ide" {
+												pCnt, tCnt, oCnt, mCnt = idePatched, ideTotal, ideOutdated, ideMissing
 											}
-											return m3TonalPill(gtx, th, pal.CardAlt, pal.Muted, "Configure ->")
+											if pCnt == 0 {
+												return m3TonalPill(gtx, th, pal.ErrorBg, pal.Red, "Unpatched")
+											}
+											if oCnt > 0 {
+												return m3TonalPill(gtx, th, pal.WarnBg, pal.Amber, fmt.Sprintf("%d Outdated", oCnt))
+											}
+											if mCnt > 0 {
+												return m3TonalPill(gtx, th, pal.WarnBg, pal.Amber, fmt.Sprintf("Partial %d/%d", pCnt, tCnt))
+											}
+											if selected {
+												return m3TonalPill(gtx, th, pal.PrimaryBtn, pal.PrimaryTxt, fmt.Sprintf("✓ Patched %d/%d", pCnt, tCnt))
+											}
+											return m3TonalPill(gtx, th, pal.SuccessBg, pal.Green, fmt.Sprintf("Patched %d/%d", pCnt, tCnt))
 										},
 									)
 								}),
 								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									sub := m3Sub(th, pal, fmt.Sprintf("Engine: %s   •   History: %s   •   Keyring: %s", engTxt, item.HistoryMode, item.KeyringMode))
+									metaTxt := "Engine: " + engTxt
+									if s.isFeatureVisible("keyring") {
+										metaTxt = fmt.Sprintf("Engine: %s   •   History: %s   •   Keyring: %s", engTxt, item.HistoryMode, item.KeyringMode)
+									}
+									sub := m3Sub(th, pal, metaTxt)
 									return layout.Inset{Top: unit.Dp(4)}.Layout(gtx, sub.Layout)
 								}),
 							)
@@ -1504,18 +1538,26 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 							if !item.Installed {
 								return appleButton(th, pal, &btnSet.installBtn, installLbl, true).Layout(gtx)
 							}
-							patchCntOutdated := appOutdated
+							pCnt, oCnt, mCnt := appPatched, appOutdated, appMissing
 							if item.Kind == "ide" {
-								patchCntOutdated = ideOutdated
+								pCnt, oCnt, mCnt = idePatched, ideOutdated, ideMissing
 							}
-							patchBtnTxt := "Update Patches"
-							if patchCntOutdated > 0 {
-								patchBtnTxt = fmt.Sprintf("Update Patches (%d)", patchCntOutdated)
+							patchBtnTxt := "Check Updates"
+							patchAccent := false
+							if pCnt == 0 {
+								patchBtnTxt = "Apply Patches"
+								patchAccent = true
+							} else if oCnt > 0 {
+								patchBtnTxt = fmt.Sprintf("Update Patches (%d)", oCnt)
+								patchAccent = true
+							} else if mCnt > 0 {
+								patchBtnTxt = fmt.Sprintf("Apply Missing (%d)", mCnt)
+								patchAccent = true
 							}
 							var acts []layout.Widget
-							acts = append(acts, appleButton(th, pal, &btnSet.patchBtn, patchBtnTxt, patchCntOutdated > 0).Layout)
+							acts = append(acts, appleButton(th, pal, &btnSet.patchBtn, patchBtnTxt, patchAccent).Layout)
 							if item.Executable != "" {
-								acts = append(acts, appleButton(th, pal, &btnSet.launchBtn, launchLbl, selected && patchCntOutdated == 0).Layout)
+								acts = append(acts, appleButton(th, pal, &btnSet.launchBtn, launchLbl, selected && !patchAccent).Layout)
 							}
 							return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), acts...)
 						}
@@ -1594,21 +1636,29 @@ func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, p
 
 	// Custom Paths Override
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		pathTitle := "Installation Paths Override"
+		pathSub := "Set custom App/IDE directories if installed outside standard Windows Programs folders."
+		if runtime.GOOS != "windows" {
+			pathSub = "Set custom App/IDE directories if installed outside /opt or standard folders."
+		}
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(m3Title(th, pal, "Installation Paths Override (Linux & Windows)").Layout),
+				layout.Rigid(m3Title(th, pal, pathTitle).Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(8)}.Layout(gtx, m3Sub(th, pal, "Set custom App/IDE directories if installed outside /opt or standard Windows paths.").Layout)
+					return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(8)}.Layout(gtx, m3Sub(th, pal, pathSub).Layout)
 				}),
 				layout.Rigid(s.layoutEditor(th, pal, &s.appDirIn, "App Directory")),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(6)}.Layout),
 				layout.Rigid(s.layoutEditor(th, pal, &s.ideDirIn, "IDE Directory")),
 				layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
+					pActs := []layout.Widget{
 						appleButton(th, pal, &s.applyDirBtn, "Save & Scan Paths", false).Layout,
-						appleButton(th, pal, &s.detectRelocBtn, "Relocate Diagnostics (Linux)", false).Layout,
-					)
+					}
+					if s.isFeatureVisible("instances_isolation") {
+						pActs = append(pActs, appleButton(th, pal, &s.detectRelocBtn, "Relocate Diagnostics (Linux)", false).Layout)
+					}
+					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6), pActs...)
 				}),
 			)
 		})
@@ -1752,7 +1802,7 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 						appleButton(th, pal, &s.policyManualBtn, "Strict Manual", s.failoverPolicy == "manual").Layout,
 						appleButton(th, pal, &s.smartSwitchBtn, "Smart Switch Best", false).Layout,
 						appleButton(th, pal, &s.accAddOAuthBtn, "+ Add Account", true).Layout,
-						appleButton(th, pal, &s.accRefreshAllBtn, "Refresh Quotas", false).Layout,
+						appleButton(th, pal, &s.accRefreshAllBtn, "↻ Refresh & Sync", false).Layout,
 					)
 				}),
 			)
@@ -1790,6 +1840,8 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 				switch a.LicenseStatus {
 				case "verify_required":
 					statusBadge, statusBg, statusColor = "VERIFY REQUIRED", pal.ErrorBg, pal.Red
+				case "tos_violation":
+					statusBadge, statusBg, statusColor = "TOS DISABLED", pal.ErrorBg, pal.Red
 				case "auth_failed":
 					statusBadge, statusBg, statusColor = "LOGGED OUT", pal.ErrorBg, pal.Red
 				case "no_license":
@@ -1924,8 +1976,12 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 							appleButton(th, pal, &row.moveUp, "↑", false).Layout,
 							appleButton(th, pal, &row.moveDown, "↓", false).Layout,
 						)
-						if a.VerifyURL != "" {
-							btns = append(btns, appleButton(th, pal, &row.copyVerify, "Copy Verify URL", false).Layout)
+						if a.AppealURL != "" || a.VerifyURL != "" {
+							urlLbl := "Copy Verify URL"
+							if a.LicenseStatus == "tos_violation" || a.AppealURL != "" {
+								urlLbl = "Copy Appeal URL"
+							}
+							btns = append(btns, appleButton(th, pal, &row.copyVerify, urlLbl, false).Layout)
 						}
 						btns = append(btns, appleDangerButton(th, pal, &row.remove, "Remove").Layout)
 						return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), btns...)
@@ -2074,13 +2130,28 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 		}))
 	}
 
+	_, tgtPatched, tgtOutdated, tgtMissing, _, _ := patcher.SummarizeTargetPatches(patches)
+	mainPatchLbl := "Check Patch Updates"
+	mainPatchAccent := false
+	if tgtPatched == 0 {
+		mainPatchLbl = "Apply All Patches"
+		mainPatchAccent = true
+	} else if tgtOutdated > 0 {
+		mainPatchLbl = fmt.Sprintf("Update Patches (%d)", tgtOutdated)
+		mainPatchAccent = true
+	} else if tgtMissing > 0 {
+		mainPatchLbl = fmt.Sprintf("Apply Missing (%d)", tgtMissing)
+		mainPatchAccent = true
+	}
+
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			var pRows []layout.FlexChild
 			pRows = append(pRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
 					m3Title(th, pal, strings.ToUpper(s.activeTarget)+" Patches & Checksums").Layout,
-					appleButton(th, pal, &s.patchAllBtn, "Apply All Patches", len(outdatedNames) == 0).Layout,
+					appleButton(th, pal, &s.patchAllBtn, mainPatchLbl, mainPatchAccent).Layout,
+					appleButton(th, pal, &s.forceRepatchBtn, "Force Re-Patch", false).Layout,
 					appleDangerButton(th, pal, &s.unpatchAllBtn, "Unpatch All").Layout,
 					appleButton(th, pal, &s.syncChecksumsBtn, "Sync IDE Checksums", false).Layout,
 				)

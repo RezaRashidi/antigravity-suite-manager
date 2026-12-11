@@ -16,6 +16,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
@@ -296,6 +297,104 @@ func SyncSiblingBinaries(srcExe string) {
 			}
 		}
 	}
+}
+
+// EnsureSelfInstalled copies the running antigravity-turbo binary into the OS standard install path
+// when launched from another location (e.g. Downloads), syncs sibling helpers, and ensures shortcuts exist.
+func EnsureSelfInstalled(appOv, ideOv string) (installedPath string, freshlyInstalled bool) {
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" || os.Getenv("ANTIGRAVITY_NO_SELF_INSTALL") == "1" {
+		return "", false
+	}
+	targetExe := paths.DefaultTurboExecutablePath()
+	installedPath = targetExe
+
+	srcExe := ResolveExecutablePath()
+	if srcExe == "" {
+		if ex, err := os.Executable(); err == nil {
+			srcExe = CleanExecutablePath(ex)
+		}
+	}
+	if srcExe == "" {
+		return targetExe, false
+	}
+
+	needCopy := true
+	if srcInfo, sErr := os.Stat(srcExe); sErr == nil {
+		if dstInfo, dErr := os.Stat(targetExe); dErr == nil {
+			if os.SameFile(srcInfo, dstInfo) {
+				needCopy = false
+			} else if rSrc, e1 := filepath.EvalSymlinks(srcExe); e1 == nil {
+				if rDst, e2 := filepath.EvalSymlinks(targetExe); e2 == nil && strings.EqualFold(filepath.Clean(rSrc), filepath.Clean(rDst)) {
+					needCopy = false
+				}
+			}
+			if needCopy && srcInfo.Size() == dstInfo.Size() && filesEqualFast(srcExe, targetExe) {
+				needCopy = false
+			}
+		}
+	}
+
+	if needCopy {
+		if copyFileAtomic(srcExe, targetExe) == nil {
+			freshlyInstalled = true
+		}
+	}
+	SyncSiblingBinaries(targetExe)
+
+	// Always ensure Desktop & Start Menu / Application shortcuts point to the canonical installed binary.
+	if _, err := os.Stat(targetExe); err == nil {
+		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: targetExe, AppDir: appOv, IDEDir: ideOv})
+	} else {
+		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: srcExe, AppDir: appOv, IDEDir: ideOv})
+	}
+	return targetExe, freshlyInstalled
+}
+
+func filesEqualFast(aPath, bPath string) bool {
+	a, err1 := os.ReadFile(aPath)
+	if err1 != nil {
+		return false
+	}
+	b, err2 := os.ReadFile(bPath)
+	if err2 != nil || len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func copyFileAtomic(srcPath, dstPath string) error {
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	tmp := fmt.Sprintf("%s.tmp.%d", dstPath, os.Getpid())
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := replaceExeFile(tmp, dstPath); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func replaceExeFile(srcTmp, exePath string) error {

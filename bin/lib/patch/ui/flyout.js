@@ -65,6 +65,7 @@
         const rawPlanName = String(acc.plan || (acc.userTier?.name) || (acc.tier === 'FREE' || acc.tier_type === 'Free' ? 'Free' : (acc.tier === 'PRO' ? 'Google AI Pro' : (acc.tier || 'Free'))));
         let badgeText = 'PRO';
         if (acc.tier === 'Verify Required' || acc.license_status === 'verify_required') badgeText = 'VERIFY';
+        else if (acc.tier === 'TOS Disabled' || acc.license_status === 'tos_violation') badgeText = 'TOS DISABLED';
         else if (acc.tier === 'Auth Required' || acc.license_status === 'auth_failed') badgeText = 'LOGGED OUT';
         else if (acc.tier === 'No License' || acc.license_status === 'no_license') badgeText = 'NO LICENSE';
         else if (acc.tier === 'Resource Exhausted' || acc.license_status === 'exhausted') badgeText = 'EXHAUSTED';
@@ -75,7 +76,7 @@
         else if (rawPlanName.toLowerCase().includes('pro') || acc.tier === 'PRO' || acc.tier === 'TEAMS_TIER_PRO') badgeText = 'PRO';
         const modelCount = Number((acc.available_models && acc.available_models.length) || acc.model_count || 0) || 0;
         const errDetail = String(acc.license_message || acc.refresh_error || '');
-        const safeUrl = sanitizeHttpsUrl(acc.verify_url);
+        const safeUrl = sanitizeHttpsUrl(acc.appeal_url || acc.verify_url || (acc.license_status === 'tos_violation' ? 'https://antigravity.google.com/appeal' : ''));
         return { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl };
     }
 
@@ -122,7 +123,9 @@
             : '';
         let body = '';
 
-        if (acc.license_status === 'verify_required' || acc.tier === 'Verify Required') {
+        if (acc.license_status === 'tos_violation' || acc.tier === 'TOS Disabled') {
+            body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:3px;">Service Disabled (TOS Violation)</div><div>${errEsc || 'This service has been disabled in this account for violation of Terms of Service. Submit an appeal to continue.'}</div><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><a class="agy-flyout-verify-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer" data-url="${urlEsc}" style="display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;">Submit Appeal ↗</a><button type="button" class="agy-flyout-copy-url" data-url="${urlEsc}" style="background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;">Copy Appeal Link</button></div></div>`;
+        } else if (acc.license_status === 'verify_required' || acc.tier === 'Verify Required') {
             body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:3px;">Verification Required</div><div>${errEsc || 'Google requires account verification (HTTP 403). Excluded from automatic routing until verified.'}</div><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><a class="agy-flyout-verify-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer" data-url="${urlEsc}" style="display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;">Verify Account ↗</a><button type="button" class="agy-flyout-copy-url" data-url="${urlEsc}" style="background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;">Copy Link</button></div></div>`;
         } else if (acc.license_status === 'auth_failed' || acc.tier === 'Auth Required') {
             body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:2px;">Logged Out / Session Expired</div><div>${errEsc || 'Token refresh failed or account was signed out. Click "+ Add Account" to sign in again.'}</div></div>`;
@@ -322,7 +325,29 @@
             nodes.push(rlEl);
         };
 
-        if (acc.license_status === 'verify_required' || acc.tier === 'Verify Required') {
+        if (acc.license_status === 'tos_violation' || acc.tier === 'TOS Disabled') {
+            nodes.push(buildAlertEl(
+                'alert-error',
+                'Service Disabled (TOS Violation)',
+                errDetail || 'This service has been disabled in this account for violation of Terms of Service. Submit an appeal to continue.',
+                [
+                    domEl('div', { style: 'margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;' }, [
+                        domEl('a', {
+                            className: 'agy-flyout-verify-link',
+                            style: 'display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;',
+                            text: 'Submit Appeal ↗',
+                            attrs: { href: safeUrl, target: '_blank', rel: 'noopener noreferrer', 'data-url': safeUrl },
+                        }),
+                        domEl('button', {
+                            className: 'agy-flyout-copy-url',
+                            style: 'background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;',
+                            text: 'Copy Appeal Link',
+                            attrs: { type: 'button', 'data-url': safeUrl },
+                        }),
+                    ]),
+                ]
+            ));
+        } else if (acc.license_status === 'verify_required' || acc.tier === 'Verify Required') {
             nodes.push(buildAlertEl(
                 'alert-error',
                 'Verification Required',

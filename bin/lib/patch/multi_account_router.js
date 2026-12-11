@@ -57,6 +57,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     if (!acc.available_model_ids?.length && prev.available_model_ids?.length) acc.available_model_ids = prev.available_model_ids;
                     if (!acc.model_count && prev.model_count) acc.model_count = prev.model_count;
                     if (prev.verify_url && !acc.verify_url) acc.verify_url = prev.verify_url;
+                    if (prev.appeal_url && !acc.appeal_url) acc.appeal_url = prev.appeal_url;
                     if (prev.license_message && !acc.license_message) acc.license_message = prev.license_message;
                     if (prev.refresh_error && !acc.refresh_error) acc.refresh_error = prev.refresh_error;
                     if (prev.plan_notice && !acc.plan_notice) acc.plan_notice = prev.plan_notice;
@@ -207,11 +208,13 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     acc.license_status = direct.status;
                     acc.license_message = direct.message || '';
                     if (direct.verify_url) acc.verify_url = direct.verify_url;
+                    if (direct.appeal_url) acc.appeal_url = direct.appeal_url;
                     acc.refresh_error = direct.message || direct.status;
                     acc.quotas = [];
                     acc.tier = direct.status === 'verify_required' ? 'Verify Required'
-                        : (direct.status === 'auth_failed' ? 'Auth Required'
-                            : (direct.status === 'no_license' ? 'No License' : (acc.tier_type || 'PRO')));
+                        : (direct.status === 'tos_violation' ? 'TOS Disabled'
+                            : (direct.status === 'auth_failed' ? 'Auth Required'
+                                : (direct.status === 'no_license' ? 'No License' : (acc.tier_type || 'PRO'))));
                     return;
                 }
                 if (direct?.status === 'exhausted') {
@@ -289,7 +292,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
 function loadAllAccountsWithQuotasSync() {
     const rawMap = loadAllAccounts();
     const rawList = Object.values(rawMap);
-    const UNHEALTHY_SET = new Set(['verify_required', 'no_license', 'auth_failed']);
+    const UNHEALTHY_SET = new Set(['verify_required', 'tos_violation', 'no_license', 'auth_failed']);
     if (!_quotaCache.accounts || _quotaCache.accounts.length === 0) {
         _quotaCache.accounts = rawList;
     } else {
@@ -313,6 +316,7 @@ function loadAllAccountsWithQuotasSync() {
                     cachedAcc.tier = acc.tier || cachedAcc.tier;
                     if (acc.license_message) cachedAcc.license_message = acc.license_message;
                     if (acc.verify_url) cachedAcc.verify_url = acc.verify_url;
+                    if (acc.appeal_url) cachedAcc.appeal_url = acc.appeal_url;
                     if (acc.unhealthy_at) cachedAcc.unhealthy_at = acc.unhealthy_at;
                     if (acc.unhealthy_until) cachedAcc.unhealthy_until = acc.unhealthy_until;
                     else delete cachedAcc.unhealthy_until;
@@ -321,10 +325,11 @@ function loadAllAccountsWithQuotasSync() {
                     cachedAcc.license_status = 'ok';
                     delete cachedAcc.license_message;
                     delete cachedAcc.verify_url;
+                    delete cachedAcc.appeal_url;
                     delete cachedAcc.refresh_error;
                     delete cachedAcc.unhealthy_at;
                     delete cachedAcc.unhealthy_until;
-                    if (cachedAcc.tier === 'Verify Required' || cachedAcc.tier === 'No License' || cachedAcc.tier === 'Auth Required') {
+                    if (cachedAcc.tier === 'Verify Required' || cachedAcc.tier === 'TOS Disabled' || cachedAcc.tier === 'No License' || cachedAcc.tier === 'Auth Required') {
                         cachedAcc.tier = acc.tier_type || acc.tier || 'PRO';
                     }
                 }

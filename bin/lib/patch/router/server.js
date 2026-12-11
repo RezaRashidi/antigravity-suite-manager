@@ -2,7 +2,7 @@
 const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
-const { getBindings, setBinding, getActiveAccountEmail, logTraffic } = require('./bindings.js');
+const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, logTraffic } = require('./bindings.js');
 const {
     loadAllAccounts,
     classifyHttpError,
@@ -804,6 +804,8 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
             // loadCodeAssist stays native: hijacking it breaks login onboarding (401).
             let token = null, boundEmail = 'Primary (Native)', isSub = false, parentEmail = null, parentModel = null;
             let initialRequestedEmail = 'Primary (Native)';
+            let activeDefault = null;
+            let reqClientTarget = 'app';
             const failoverChain = [];
             let accountsSnapshot = {};
             const triedEmails = new Set();
@@ -812,8 +814,8 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                 accountsSnapshot = loadAllAccounts();
                 const uaHdr = String(req.headers['user-agent'] || '').toLowerCase();
                 const clientHdr = String(req.headers['x-antigravity-client'] || '').toLowerCase();
-                const reqClientTarget = (clientHdr === 'ide' || uaHdr.includes('antigravity-ide') || uaHdr.includes('agy/') || bodyStr.includes('"ideType":"JETBRAINS"') || bodyStr.includes('"ideType": "JETBRAINS"')) ? 'ide' : 'app';
-                const activeDefault = getActiveAccountEmail(accountsSnapshot, reqClientTarget);
+                reqClientTarget = (clientHdr === 'ide' || uaHdr.includes('antigravity-ide') || uaHdr.includes('agy/') || bodyStr.includes('"ideType":"JETBRAINS"') || bodyStr.includes('"ideType": "JETBRAINS"')) ? 'ide' : 'app';
+                activeDefault = getActiveAccountEmail(accountsSnapshot, reqClientTarget);
                 const shareAcctOverride = cascadeId ? getShareAccountOverride(cascadeId) : null;
                 const existingChatEmail = cascadeId && bindings[cascadeId]
                     ? (typeof bindings[cascadeId] === 'object' ? bindings[cascadeId].email : bindings[cascadeId])
@@ -853,9 +855,24 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     }
                 }
 
+                const persistFailoverBinding = (targetEmail, failReason = _proactiveReason) => {
+                    if (!isGen || shareAcctOverride || !targetEmail || targetEmail === 'Primary (Native)') return;
+                    if (isInternalBackgroundModel(requestedModel)) return;
+                    if (cascadeId && cascadeId !== 'general') {
+                        try { setBinding(cascadeId, targetEmail); } catch (_) {}
+                    }
+                    const persistentReasons = new Set(['verify_required', 'tos_violation', 'auth_failed', 'no_license', 'exhausted', 'quota_zero', 'rate_limit_429', 'http_429']);
+                    if ((persistentReasons.has(failReason) || (activeDefault && initialRequestedEmail && initialRequestedEmail.toLowerCase() === activeDefault.toLowerCase())) &&
+                        activeDefault && targetEmail.toLowerCase() !== activeDefault.toLowerCase()) {
+                        try { setActiveAccount(targetEmail, reqClientTarget); } catch (_) {}
+                    }
+                };
+                let _proactiveReason = '';
+
                 if (getRouterFailoverPolicy() === 'smart' && targetAcc && (!isAccountHealthy(targetAcc, accountsSnapshot) || (isGen && !doesAccountHaveQuota(targetAcc, requestedModel).ok))) {
                     const quotaCheck = isAccountHealthy(targetAcc, accountsSnapshot) ? doesAccountHaveQuota(targetAcc, requestedModel) : null;
                     const reason = quotaCheck ? quotaCheck.reason : (targetAcc.license_status || 'unhealthy');
+                    _proactiveReason = reason;
                     const exclude = [boundEmail, targetAcc.email];
                     const healthyFallback = pickHealthyFallbackAccount(accountsSnapshot, exclude, activeDefault, requestedModel, parentAcc, parentModel);
                     if (healthyFallback) {
@@ -864,7 +881,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         triedEmails.add(boundEmail.toLowerCase());
                         if (targetAcc.email) triedEmails.add(targetAcc.email.toLowerCase());
                         failoverChain.push({ from: boundEmail, to: healthyFallback, statusCode: quotaCheck ? 429 : 403, reason });
-                        if (isGen) {
+                        if (isGen && !isInternalBackgroundModel(requestedModel)) {
                             recordRouterUiEvent({
                                 type: 'failover',
                                 fromAccount: boundEmail,
@@ -878,12 +895,6 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                         boundEmail = healthyFallback;
                     }
                 }
-
-                const persistFailoverBinding = (targetEmail) => {
-                    if (!isGen || !cascadeId || cascadeId === 'general' || shareAcctOverride || !targetEmail || targetEmail === 'Primary (Native)') return;
-                    if (isInternalBackgroundModel(requestedModel)) return;
-                    try { setBinding(cascadeId, targetEmail); } catch (_) {}
-                };
 
                 token = await resolveTokenForAccount(boundEmail);
                 if (token && boundEmail !== initialRequestedEmail) {
@@ -904,30 +915,25 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     triedEmails.add(boundEmail.toLowerCase());
                     const nextAcc = pickHealthyFallbackAccount(accountsSnapshot, Array.from(triedEmails), null, requestedModel, parentAcc, parentModel);
                     if (nextAcc) {
+                        const skipReason = isRevoked ? 'auth_failed' : 'missing_token';
                         logTraffic(`[HEALTH_SKIP] Missing token for [${boundEmail}]; failing over [${cascadeId || 'general'}] to [${nextAcc}]`);
-                        failoverChain.push({ from: boundEmail, to: nextAcc, statusCode: 401, reason: isRevoked ? 'auth_failed' : 'missing_token' });
-                        if (isGen) {
+                        failoverChain.push({ from: boundEmail, to: nextAcc, statusCode: 401, reason: skipReason });
+                        if (isGen && !isInternalBackgroundModel(requestedModel)) {
                             recordRouterUiEvent({
                                 type: 'failover',
                                 fromAccount: boundEmail,
                                 toAccount: nextAcc,
                                 statusCode: 401,
-                                reason: isRevoked ? 'auth_failed' : 'missing_token',
+                                reason: skipReason,
                                 model: requestedModel,
                                 cascadeId,
                             });
                         }
                         boundEmail = nextAcc;
-                        const persistFailoverBinding = (targetEmail) => {
-                    if (!isGen || !cascadeId || cascadeId === 'general' || shareAcctOverride || !targetEmail || targetEmail === 'Primary (Native)') return;
-                    if (isInternalBackgroundModel(requestedModel)) return;
-                    try { setBinding(cascadeId, targetEmail); } catch (_) {}
-                };
-
-                token = await resolveTokenForAccount(boundEmail);
-                if (token && boundEmail !== initialRequestedEmail) {
-                    persistFailoverBinding(boundEmail);
-                }
+                        token = await resolveTokenForAccount(boundEmail);
+                        if (token && boundEmail !== initialRequestedEmail) {
+                            persistFailoverBinding(boundEmail, skipReason);
+                        }
                     }
                 }
             } else {
@@ -1246,7 +1252,7 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             const cls = upRes.statusCode === 429
                                 ? { reason: 'http_429', message: extractHttpErrorMessage(errText, 429), persist: false }
                                 : classifyHttpError(upRes.statusCode, errText);
-                            if (upRes.statusCode === 429 && currentEmail) {
+                            if (upRes.statusCode === 429 && currentEmail && !isInternalBackgroundModel(effectiveModel) && (isGen || /quota|exhaust|resets in|RESOURCE_EXHAUSTED/i.test(errText))) {
                                 recordAccountRateLimit(currentEmail, {
                                     statusCode: 429,
                                     model: effectiveModel,
@@ -1302,10 +1308,10 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                 const prim = Object.values(freshAccounts).find(a => a && a.is_primary);
                                 if (prim?.email) {
                                     triedEmails.add(prim.email.toLowerCase());
-                                    markAccountUnhealthy(prim.email, cls.reason, cls.message, undefined, prim, { persist: cls.persist, verifyUrl: cls.verifyUrl });
+                                    markAccountUnhealthy(prim.email, cls.reason, cls.message, undefined, prim, { persist: cls.persist, verifyUrl: cls.verifyUrl, appealUrl: cls.appealUrl });
                                 }
                             } else {
-                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, freshAccounts[currentEmail.toLowerCase()], { persist: cls.persist, verifyUrl: cls.verifyUrl });
+                                markAccountUnhealthy(currentEmail, cls.reason, cls.message, undefined, freshAccounts[currentEmail.toLowerCase()], { persist: cls.persist, verifyUrl: cls.verifyUrl, appealUrl: cls.appealUrl });
                             }
 
                             if (getRouterFailoverPolicy() === 'smart' && !reqAborted && !res.headersSent && attemptNum < maxAttempts) {
@@ -1318,20 +1324,27 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                                     if (reqAborted) return;
                                     if (nextToken) {
                                         logTraffic(`[FAILOVER] [${cascadeId || 'general'}] Account [${currentEmail}] returned HTTP ${upRes.statusCode} (${cls.reason}); retrying with [${nextEmail}]${errId ? ` [${errId}]` : ''}`);
-                                        if (getRouterFailoverPolicy() === 'smart' && isGen && cascadeId && cascadeId !== 'general' && nextEmail !== 'Primary (Native)' && !isInternalBackgroundModel(effectiveModel)) {
-                                            try { setBinding(cascadeId, nextEmail); } catch (_) {}
+                                        if (getRouterFailoverPolicy() === 'smart' && isGen && nextEmail !== 'Primary (Native)' && !isInternalBackgroundModel(effectiveModel)) {
+                                            if (cascadeId && cascadeId !== 'general') {
+                                                try { setBinding(cascadeId, nextEmail); } catch (_) {}
+                                            }
+                                            if (activeDefault && currentEmail.toLowerCase() === activeDefault.toLowerCase() && (cls.persist || upRes.statusCode === 429)) {
+                                                try { setActiveAccount(nextEmail, reqClientTarget); } catch (_) {}
+                                            }
                                         }
                                         failoverChain.push({ from: currentEmail, to: nextEmail, statusCode: upRes.statusCode, reason: cls.reason, errorId: errId });
-                                        recordRouterUiEvent({
-                                            type: 'failover',
-                                            fromAccount: currentEmail,
-                                            toAccount: nextEmail,
-                                            statusCode: upRes.statusCode,
-                                            reason: cls.reason,
-                                            model: effectiveModel,
-                                            cascadeId,
-                                            errorId: errId,
-                                        });
+                                        if (isGen && !isInternalBackgroundModel(effectiveModel)) {
+                                            recordRouterUiEvent({
+                                                type: 'failover',
+                                                fromAccount: currentEmail,
+                                                toAccount: nextEmail,
+                                                statusCode: upRes.statusCode,
+                                                reason: cls.reason,
+                                                model: effectiveModel,
+                                                cascadeId,
+                                                errorId: errId,
+                                            });
+                                        }
                                         sendAttempt(nextEmail, nextToken, attemptNum + 1);
                                         return;
                                     }

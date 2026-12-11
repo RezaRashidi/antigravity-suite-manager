@@ -2,12 +2,15 @@ package installer
 
 import (
 	"archive/tar"
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,9 +18,12 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
@@ -63,10 +69,57 @@ func buildDownloadURL(target, ver, eid string) (dlURL, filename string) {
 		fmt.Sprintf("Antigravity-App-%s.tar.gz", ver)
 }
 
+func resolveInstallerProxyFunc() func(*http.Request) (*url.URL, error) {
+	cfgPath := filepath.Join(paths.ConfigDir(), "proxy_config.json")
+	var cfg struct {
+		Mode string `json:"mode"`
+		URL  string `json:"url"`
+	}
+	if raw, err := os.ReadFile(cfgPath); err == nil {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	rawURL := strings.TrimSpace(cfg.URL)
+	if mode == "direct" || mode == "tun" {
+		return nil
+	}
+	if rawURL != "" && (mode == "manual" || mode == "auto" || mode == "") {
+		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" {
+			return http.ProxyURL(u)
+		}
+	}
+	if mode == "auto" || mode == "" {
+		envSet := os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" || os.Getenv("HTTP_PROXY") != "" || os.Getenv("http_proxy") != ""
+		if envSet {
+			return http.ProxyFromEnvironment
+		}
+		if os.Getenv("ANTIGRAVITY_TEST") != "1" {
+			rep := netprobe.Discover()
+			if !rep.TunActive && len(rep.Candidates) > 0 {
+				for _, c := range rep.Candidates {
+					if c.Running && c.URL != "" {
+						if u, err := url.Parse(c.URL); err == nil && u.Scheme != "" {
+							return http.ProxyURL(u)
+						}
+					}
+				}
+			}
+		}
+	}
+	return http.ProxyFromEnvironment
+}
+
 func httpClient(timeout time.Duration) *http.Client {
 	tr := &http.Transport{
-		Proxy:             http.ProxyFromEnvironment,
-		ForceAttemptHTTP2: true,
+		Proxy:               resolveInstallerProxyFunc(),
+		ForceAttemptHTTP2:   true,
+		DisableCompression:  true,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		MaxConnsPerHost:     16,
+		IdleConnTimeout:     60 * time.Second,
+		WriteBufferSize:     256 * 1024,
+		ReadBufferSize:      256 * 1024,
 	}
 	return &http.Client{Transport: tr, Timeout: timeout}
 }
@@ -240,58 +293,32 @@ func Download(ctx context.Context, rel *Release, force bool, cb ProgressCallback
 	_ = os.Remove(part)
 
 	if cb != nil {
-		cb("download", 0, "Downloading "+rel.URL)
+		cb("download", 0, "Probing "+rel.URL)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rel.URL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "Antigravity-Turbo")
-	resp, err := httpClient(20 * time.Minute).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("download HTTP %d for %s", resp.StatusCode, rel.URL)
-	}
+	cl := httpClient(20 * time.Minute)
+	probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
+	totalLen, supportsRange := probeDownloadMeta(probeCtx, cl, rel.URL)
+	probeCancel()
 
-	out, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-	if err != nil {
-		return "", err
-	}
-
-	total := resp.ContentLength
-	var written int64
-	buf := make([]byte, 64*1024)
-	lastPct := -1
-	for {
-		n, rErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, wErr := out.Write(buf[:n]); wErr != nil {
-				_ = out.Close()
+	if supportsRange && totalLen >= 8*1024*1024 {
+		workers := 6
+		if totalLen < 32*1024*1024 {
+			workers = 4
+		}
+		if err := downloadSegmented(ctx, cl, rel.URL, part, totalLen, workers, cb); err == nil {
+			if err := os.Rename(part, dest); err != nil {
 				_ = os.Remove(part)
-				return "", wErr
+				return "", err
 			}
-			written += int64(n)
-			if cb != nil && total > 0 {
-				pct := int((written * 100) / total)
-				if pct != lastPct && (pct%5 == 0 || pct == 100) {
-					lastPct = pct
-					cb("download", pct, fmt.Sprintf("Downloaded %d / %d MB", written/(1024*1024), total/(1024*1024)))
-				}
+			if cb != nil {
+				cb("download", 100, "Saved "+dest)
 			}
+			return dest, nil
 		}
-		if rErr == io.EOF {
-			break
-		}
-		if rErr != nil {
-			_ = out.Close()
-			_ = os.Remove(part)
-			return "", rErr
-		}
+		_ = os.Remove(part)
 	}
-	if err := out.Close(); err != nil {
+
+	if err := downloadSingleStream(ctx, cl, rel.URL, part, cb); err != nil {
 		_ = os.Remove(part)
 		return "", err
 	}
@@ -303,6 +330,211 @@ func Download(ctx context.Context, rel *Release, force bool, cb ProgressCallback
 		cb("download", 100, "Saved "+dest)
 	}
 	return dest, nil
+}
+
+func probeDownloadMeta(ctx context.Context, cl *http.Client, rawURL string) (int64, bool) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, nil)
+	if err != nil {
+		return 0, false
+	}
+	req.Header.Set("User-Agent", "Antigravity-Turbo")
+	resp, err := cl.Do(req)
+	if err != nil || resp == nil {
+		return 0, false
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, false
+	}
+	acceptRanges := strings.ToLower(resp.Header.Get("Accept-Ranges"))
+	return resp.ContentLength, resp.ContentLength > 0 && strings.Contains(acceptRanges, "bytes")
+}
+
+func downloadSegmented(ctx context.Context, cl *http.Client, rawURL, partPath string, total int64, workers int, cb ProgressCallback) error {
+	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if err := out.Truncate(total); err != nil {
+		_ = out.Close()
+		return err
+	}
+
+	var written atomic.Int64
+	started := time.Now()
+	segCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var tickerDone chan struct{}
+	if cb != nil {
+		tickerDone = make(chan struct{})
+		go func() {
+			t := time.NewTicker(250 * time.Millisecond)
+			defer t.Stop()
+			for {
+				select {
+				case <-tickerDone:
+					return
+				case <-segCtx.Done():
+					return
+				case <-t.C:
+					w := written.Load()
+					pct := int((w * 100) / total)
+					if pct > 99 {
+						pct = 99
+					}
+					el := time.Since(started).Seconds()
+					speed := ""
+					if el > 0.3 && w > 0 {
+						speed = fmt.Sprintf(" • %.1f MB/s", (float64(w)/(1024*1024))/el)
+					}
+					cb("download", pct, fmt.Sprintf("Downloaded %d / %d MB (%d workers)%s", w/(1024*1024), total/(1024*1024), workers, speed))
+				}
+			}
+		}()
+	}
+
+	chunk := total / int64(workers)
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		start := int64(i) * chunk
+		end := start + chunk - 1
+		if i == workers-1 {
+			end = total - 1
+		}
+		wg.Add(1)
+		go func(s, e int64) {
+			defer wg.Done()
+			req, err := http.NewRequestWithContext(segCtx, http.MethodGet, rawURL, nil)
+			if err != nil {
+				errCh <- err
+				cancel()
+				return
+			}
+			req.Header.Set("User-Agent", "Antigravity-Turbo")
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", s, e))
+			resp, err := cl.Do(req)
+			if err != nil {
+				errCh <- err
+				cancel()
+				return
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusPartialContent {
+				errCh <- fmt.Errorf("expected HTTP 206, got %d", resp.StatusCode)
+				cancel()
+				return
+			}
+			buf := make([]byte, 512*1024)
+			off := s
+			for {
+				n, rErr := resp.Body.Read(buf)
+				if n > 0 {
+					if _, wErr := out.WriteAt(buf[:n], off); wErr != nil {
+						errCh <- wErr
+						cancel()
+						return
+					}
+					off += int64(n)
+					written.Add(int64(n))
+				}
+				if rErr == io.EOF {
+					break
+				}
+				if rErr != nil {
+					errCh <- rErr
+					cancel()
+					return
+				}
+			}
+		}(start, end)
+	}
+	wg.Wait()
+	if tickerDone != nil {
+		close(tickerDone)
+	}
+	close(errCh)
+	if closeErr := out.Close(); closeErr != nil {
+		return closeErr
+	}
+	for err := range errCh {
+		if err != nil {
+			return err
+		}
+	}
+	if written.Load() != total {
+		return fmt.Errorf("incomplete segmented download (%d / %d bytes)", written.Load(), total)
+	}
+	return nil
+}
+
+func downloadSingleStream(ctx context.Context, cl *http.Client, rawURL, partPath string, cb ProgressCallback) error {
+	if cb != nil {
+		cb("download", 0, "Downloading "+rawURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "Antigravity-Turbo")
+	resp, err := cl.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("download HTTP %d for %s", resp.StatusCode, rawURL)
+	}
+
+	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+
+	total := resp.ContentLength
+	var written int64
+	buf := make([]byte, 512*1024)
+	started := time.Now()
+	lastReport := started.Add(-time.Second)
+	for {
+		n, rErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, wErr := out.Write(buf[:n]); wErr != nil {
+				_ = out.Close()
+				return wErr
+			}
+			written += int64(n)
+			if cb != nil && time.Since(lastReport) >= 300*time.Millisecond {
+				lastReport = time.Now()
+				pct := 0
+				if total > 0 {
+					pct = int((written * 100) / total)
+					if pct > 99 {
+						pct = 99
+					}
+				}
+				el := time.Since(started).Seconds()
+				speed := ""
+				if el > 0.3 {
+					speed = fmt.Sprintf(" • %.1f MB/s", (float64(written)/(1024*1024))/el)
+				}
+				if total > 0 {
+					cb("download", pct, fmt.Sprintf("Downloaded %d / %d MB%s", written/(1024*1024), total/(1024*1024), speed))
+				} else {
+					cb("download", pct, fmt.Sprintf("Downloaded %d MB%s", written/(1024*1024), speed))
+				}
+			}
+		}
+		if rErr == io.EOF {
+			break
+		}
+		if rErr != nil {
+			_ = out.Close()
+			return rErr
+		}
+	}
+	return out.Close()
 }
 
 // InstallPackage extracts a .tar.gz (Linux) or runs silent installer .exe (Windows) into destDir.
@@ -319,9 +551,36 @@ func InstallPackage(ctx context.Context, target, archivePath, destDir string, cb
 			// NSIS silent install (/D= must be last arg without quotes around the arg value)
 			cmd = exec.CommandContext(ctx, archivePath, "/S", "/D="+destDir)
 		}
-		out, err := cmd.CombinedOutput()
+		var outBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &outBuf
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("failed to start installer: %w", err)
+		}
+		waitCh := make(chan error, 1)
+		go func() { waitCh <- cmd.Wait() }()
+		started := time.Now()
+		tick := time.NewTicker(800 * time.Millisecond)
+		pct := 8
+		var err error
+	waitLoop:
+		for {
+			select {
+			case err = <-waitCh:
+				break waitLoop
+			case <-tick.C:
+				if cb != nil {
+					if pct < 92 {
+						pct += 4
+					}
+					el := int(time.Since(started).Seconds())
+					cb("extract", pct, fmt.Sprintf("Running silent installer into %s (%ds elapsed)...", destDir, el))
+				}
+			}
+		}
+		tick.Stop()
 		if err != nil {
-			return fmt.Errorf("installer failed: %w (%s)", err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("installer failed: %w (%s)", err, strings.TrimSpace(outBuf.String()))
 		}
 		if cb != nil {
 			cb("extract", 100, "Installed "+destDir)
@@ -338,13 +597,14 @@ func InstallPackage(ctx context.Context, target, archivePath, destDir string, cb
 	}
 	defer f.Close()
 
-	gz, err := gzip.NewReader(f)
+	gz, err := gzip.NewReader(bufio.NewReaderSize(f, 512*1024))
 	if err != nil {
 		return err
 	}
 	defer gz.Close()
 
 	tr := tar.NewReader(gz)
+	copyBuf := make([]byte, 256*1024)
 	cleanDest := filepath.Clean(destDir)
 	for {
 		hdr, err := tr.Next()
@@ -388,7 +648,7 @@ func InstallPackage(ctx context.Context, target, archivePath, destDir string, cb
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(w, tr); err != nil {
+			if _, err := io.CopyBuffer(w, tr, copyBuf); err != nil {
 				_ = w.Close()
 				return err
 			}

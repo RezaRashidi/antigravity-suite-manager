@@ -80,6 +80,7 @@ function handleApiRequest(req, res, bodyStr) {
                     target: payload?.target === 'ide' ? 'ide' : 'app',
                     mode: payload?.mode === 'patches' ? 'patches' : 'full',
                     installDir: payload?.installDir || '',
+                    force: Boolean(payload?.force),
                 });
                 res.writeHead(out.ok ? 200 : 409, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(out));

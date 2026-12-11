@@ -5,12 +5,13 @@ const os = require('os');
 const { spawnSync } = require('child_process');
 const { ACCOUNTS_DIR, ensureAccountsDir, logTraffic } = require('./bindings.js');
 
-const UNHEALTHY_STATUSES = new Set(['verify_required', 'no_license', 'auth_failed']);
+const UNHEALTHY_STATUSES = new Set(['verify_required', 'tos_violation', 'no_license', 'auth_failed']);
 const DEFAULT_UNHEALTHY_COOLDOWN_MS = 30 * 60 * 1000;
 const TRANSIENT_COOLDOWN_MS = 60 * 1000;
 const _unhealthyAccounts = new Map();
 const _unsupportedModels = new Map();
 const RATE_LIMIT_TTL_MS = 30 * 60 * 1000;
+const TRANSIENT_RATE_LIMIT_MS = 45 * 1000;
 const _rateLimitedAccounts = new Map();
 const _MODEL_FAMILY_TOKENS = ['carbon', 'hydrogen', 'argon', 'opus', 'sonnet', 'flash'];
 
@@ -157,8 +158,37 @@ function extractVerifyUrl(bodyStr = '') {
     return m ? m[0] : '';
 }
 
+function extractAppealUrl(bodyStr = '') {
+    const body = String(bodyStr || '');
+    try {
+        const parsed = JSON.parse(body);
+        const details = parsed?.error?.details || parsed?.details || [];
+        for (const d of details) {
+            const metaUrl = d?.metadata?.appeal_url || d?.metadata?.url;
+            if (metaUrl && /^https?:\/\//i.test(metaUrl)) return metaUrl;
+            if (Array.isArray(d?.links)) {
+                for (const l of d.links) {
+                    if (l?.url && /appeal/i.test(l.url) && /^https?:\/\//i.test(l.url)) return l.url;
+                }
+            }
+        }
+    } catch (_) {}
+    const m = body.match(/https:\/\/(?:antigravity\.google\.com\/appeal|support\.google\.com)[^\s"'<>\\)]*/i);
+    return m ? m[0] : '';
+}
+
 function classifyHttpError(statusCode, bodyStr = '') {
     const body = String(bodyStr || '');
+    if (/TOS_VIOLATION|violation of Terms of Service|service has been disabled in this account|appeal_url/i.test(body)) {
+        const appealUrl = extractAppealUrl(body) || 'https://antigravity.google.com/appeal';
+        return {
+            reason: 'tos_violation',
+            message: 'Service disabled for Terms of Service violation. Submit an appeal to continue.',
+            appealUrl,
+            verifyUrl: appealUrl,
+            persist: true
+        };
+    }
     if (/verify your account|VALIDATION_REQUIRED/i.test(body)) {
         return {
             reason: 'verify_required',
@@ -205,11 +235,12 @@ function scrubAccountHealthFields(acc) {
     acc.license_status = 'ok';
     delete acc.license_message;
     delete acc.verify_url;
+    delete acc.appeal_url;
     delete acc.refresh_error;
     delete acc.unhealthy_at;
     delete acc.unhealthy_until;
     delete acc.unhealthy_token_fp;
-    if (acc.tier === 'Verify Required' || acc.tier === 'No License' || acc.tier === 'Auth Required') {
+    if (acc.tier === 'Verify Required' || acc.tier === 'TOS Disabled' || acc.tier === 'No License' || acc.tier === 'Auth Required') {
         acc.tier = acc.tier_type || 'PRO';
     }
     return acc;
@@ -246,6 +277,7 @@ function markAccountUnhealthy(email, reason = 'verify_required', message = '', c
                 cur.license_status = reason;
                 cur.license_message = message || reason;
                 if (options.verifyUrl) cur.verify_url = options.verifyUrl;
+                if (options.appealUrl) cur.appeal_url = options.appealUrl;
                 cur.unhealthy_at = new Date(now).toISOString();
                 if (Number.isFinite(effectiveCooldownMs)) {
                     cur.unhealthy_until = new Date(now + effectiveCooldownMs).toISOString();
@@ -254,6 +286,7 @@ function markAccountUnhealthy(email, reason = 'verify_required', message = '', c
                 }
                 if (refreshFp) cur.unhealthy_token_fp = refreshFp;
                 if (reason === 'verify_required') cur.tier = 'Verify Required';
+                else if (reason === 'tos_violation') cur.tier = 'TOS Disabled';
                 else if (reason === 'no_license') cur.tier = 'No License';
                 else if (reason === 'auth_failed') cur.tier = 'Auth Required';
                 writeJsonAtomic(fpJson, cur);
@@ -286,7 +319,11 @@ function isRateLimitEntryFresh(entry, now = Date.now()) {
     if (!entry || typeof entry !== 'object') return false;
     const ts = typeof entry.atMs === 'number' ? entry.atMs : Date.parse(entry.at || '');
     if (!Number.isFinite(ts) || ts <= 0) return false;
-    if ((now - ts) > RATE_LIMIT_TTL_MS) return false;
+    if (typeof entry.expiresAtMs === 'number' && Number.isFinite(entry.expiresAtMs) && entry.expiresAtMs > 0) {
+        if (now >= entry.expiresAtMs) return false;
+    } else if ((now - ts) > RATE_LIMIT_TTL_MS) {
+        return false;
+    }
     if (entry.resetTime) {
         const resetMs = Date.parse(entry.resetTime);
         if (Number.isFinite(resetMs) && now >= (resetMs + 5000)) return false;
@@ -427,14 +464,22 @@ function recordAccountRateLimit(email, info = {}) {
     if (!resolved) return false;
     const key = resolved.toLowerCase();
     const now = Date.now();
+    const rawMsg = String(info.message || 'Resource Exhausted (HTTP 429)').slice(0, 260);
+    const resetStr = String(info.resetTime || '').slice(0, 64);
+    const hasReset = Boolean(resetStr && Number.isFinite(Date.parse(resetStr)));
+    const explicitQuotaText = /quota|exhaust|resets in|limit reached/i.test(rawMsg);
+    const ttlMs = (typeof info.cooldownMs === 'number' && info.cooldownMs > 0)
+        ? info.cooldownMs
+        : ((hasReset || explicitQuotaText) ? RATE_LIMIT_TTL_MS : TRANSIENT_RATE_LIMIT_MS);
     const entry = {
         statusCode: 429,
         model: String(info.model || '').slice(0, 120),
-        message: String(info.message || 'Resource Exhausted (HTTP 429)').slice(0, 260),
-        resetTime: String(info.resetTime || '').slice(0, 64),
+        message: rawMsg,
+        resetTime: resetStr,
         source: String(info.source || 'chat').slice(0, 32),
         at: new Date(now).toISOString(),
         atMs: now,
+        expiresAtMs: now + ttlMs,
     };
     _rateLimitedAccounts.set(key, entry);
     try {
@@ -530,7 +575,7 @@ function isAccountHealthy(accOrEmail, accountsMap = null) {
             }
         }
         if (UNHEALTHY_STATUSES.has(acc.license_status)) return false;
-        if (acc.tier === 'Verify Required' || acc.tier === 'No License' || acc.tier === 'Auth Required') return false;
+        if (acc.tier === 'Verify Required' || acc.tier === 'TOS Disabled' || acc.tier === 'No License' || acc.tier === 'Auth Required') return false;
         if (acc.token !== undefined) {
             const hasAccess = typeof acc.token === 'string' ? !!acc.token : !!(acc.token && (acc.token.access_token || acc.token.refresh_token));
             if (!hasAccess && !acc.access_token && !acc.refresh_token) return false;
@@ -596,29 +641,182 @@ function findPrimaryTokenFiles() {
         : (process.env.ANTIGRAVITY_TEST ? [process.env.REAL_HOME || os.homedir()] : [os.homedir()]);
     if (!isolatedAccounts && !process.env.ANTIGRAVITY_TEST && process.env.REAL_HOME && process.env.REAL_HOME !== os.homedir()) homes.push(process.env.REAL_HOME);
     const files = [];
+    const addFile = (p) => {
+        if (p && fs.existsSync(p) && !files.includes(p)) files.push(p);
+    };
     for (const home of homes) {
-        const direct = [
+        for (const p of [
             path.join(home, '.gemini', 'jetski-standalone-oauth-token'),
             path.join(home, '.gemide', 'jetski-standalone-oauth-token'),
             path.join(home, '.config', 'antigravity', 'jetski-standalone-oauth-token'),
             path.join(home, '.config', 'Antigravity', 'jetski-standalone-oauth-token'),
-        ];
-        for (const p of direct) {
-            if (fs.existsSync(p) && !files.includes(p)) files.push(p);
+            path.join(home, '.config', 'Antigravity IDE', 'jetski-standalone-oauth-token'),
+            path.join(home, 'AppData', 'Roaming', 'Antigravity', 'jetski-standalone-oauth-token'),
+            path.join(home, 'AppData', 'Roaming', 'Antigravity IDE', 'jetski-standalone-oauth-token'),
+            path.join(home, 'AppData', 'Local', 'Antigravity', 'jetski-standalone-oauth-token'),
+            path.join(home, 'AppData', 'Local', 'Antigravity IDE', 'jetski-standalone-oauth-token'),
+        ]) {
+            addFile(p);
         }
         try {
             const entries = fs.readdirSync(home, { withFileTypes: true });
             for (const ent of entries) {
                 if (ent.isDirectory() && ent.name.startsWith('.')) {
                     for (const sub of ['jetski-standalone-oauth-token', path.join('.gemini', 'jetski-standalone-oauth-token')]) {
-                        const p = path.join(home, ent.name, sub);
-                        if (fs.existsSync(p) && !files.includes(p)) files.push(p);
+                        addFile(path.join(home, ent.name, sub));
                     }
                 }
             }
         } catch (_) {}
     }
+    if (!isolatedAccounts && !process.env.ANTIGRAVITY_TEST) {
+        for (const envRoot of [process.env.APPDATA, process.env.LOCALAPPDATA].filter(Boolean)) {
+            for (const appName of ['Antigravity', 'Antigravity IDE', 'antigravity']) {
+                addFile(path.join(envRoot, appName, 'jetski-standalone-oauth-token'));
+            }
+        }
+    }
     return files;
+}
+
+function _readPbVarint(buf, pos) {
+    let val = 0n, shift = 0n;
+    while (pos < buf.length && shift < 64n) {
+        const b = buf[pos++];
+        val |= BigInt(b & 0x7f) << shift;
+        if ((b & 0x80) === 0) return [val, pos, true];
+        shift += 7n;
+    }
+    return [0n, pos, false];
+}
+
+function _parsePbFields(buf) {
+    const out = [];
+    let pos = 0;
+    while (pos < buf.length) {
+        const [tag, next, ok] = _readPbVarint(buf, pos);
+        if (!ok) break;
+        pos = next;
+        const fn = Number(tag >> 3n), wt = Number(tag & 7n);
+        if (wt === 0) {
+            const [val, next2, ok2] = _readPbVarint(buf, pos);
+            if (!ok2) break;
+            pos = next2;
+            out.push({ fn, wt, val });
+        } else if (wt === 2) {
+            const [lnBig, next2, ok2] = _readPbVarint(buf, pos);
+            const ln = Number(lnBig);
+            if (!ok2 || next2 + ln > buf.length) break;
+            out.push({ fn, wt, data: buf.subarray(next2, next2 + ln) });
+            pos = next2 + ln;
+        } else if (wt === 1) {
+            if (pos + 8 > buf.length) break;
+            pos += 8;
+        } else if (wt === 5) {
+            if (pos + 4 > buf.length) break;
+            pos += 4;
+        } else {
+            break;
+        }
+    }
+    return out;
+}
+
+function decodeUnifiedOAuthProtobuf(outerB64) {
+    try {
+        const raw = Buffer.from(String(outerB64 || '').trim(), 'base64');
+        for (const entry of _parsePbFields(raw)) {
+            if (entry.wt !== 2) continue;
+            const subs = _parsePbFields(entry.data);
+            let key = '', valB64 = '';
+            for (const sub of subs) {
+                if (sub.fn === 1 && sub.wt === 2) key = sub.data.toString('utf8');
+                else if (sub.fn === 2 && sub.wt === 2) {
+                    for (const inSub of _parsePbFields(sub.data)) {
+                        if (inSub.fn === 1 && inSub.wt === 2) valB64 = inSub.data.toString('utf8');
+                    }
+                }
+            }
+            if (key !== 'oauthTokenInfoSentinelKey' || !valB64) continue;
+            const inner = Buffer.from(valB64, 'base64');
+            let accessToken = '', tokenType = 'Bearer', refreshToken = '', expiryTimestamp = 0;
+            for (const f of _parsePbFields(inner)) {
+                if (f.fn === 1 && f.wt === 2) accessToken = f.data.toString('utf8');
+                else if (f.fn === 2 && f.wt === 2) tokenType = f.data.toString('utf8');
+                else if (f.fn === 3 && f.wt === 2) refreshToken = f.data.toString('utf8');
+                else if (f.fn === 4 && f.wt === 2) {
+                    for (const ts of _parsePbFields(f.data)) {
+                        if (ts.fn === 1 && ts.wt === 0) expiryTimestamp = Number(ts.val);
+                    }
+                }
+            }
+            if (accessToken || refreshToken) {
+                return { access_token: accessToken, token_type: tokenType || 'Bearer', refresh_token: refreshToken, expiry_timestamp: expiryTimestamp };
+            }
+        }
+    } catch (_) {}
+    return null;
+}
+
+function findNativeVscdbFiles() {
+    const isolatedAccounts = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1';
+    const homes = isolatedAccounts
+        ? [os.homedir()]
+        : (process.env.ANTIGRAVITY_TEST ? [process.env.REAL_HOME || os.homedir()] : [os.homedir()]);
+    if (!isolatedAccounts && !process.env.ANTIGRAVITY_TEST && process.env.REAL_HOME && process.env.REAL_HOME !== os.homedir()) homes.push(process.env.REAL_HOME);
+    const roots = [];
+    const addRoot = (r) => { if (r && !roots.includes(r)) roots.push(r); };
+    for (const h of homes) {
+        addRoot(path.join(h, '.config'));
+        addRoot(path.join(h, 'AppData', 'Roaming'));
+        addRoot(path.join(h, 'AppData', 'Local'));
+        if (process.platform === 'darwin') addRoot(path.join(h, 'Library', 'Application Support'));
+    }
+    if (!isolatedAccounts && !process.env.ANTIGRAVITY_TEST) {
+        if (process.env.APPDATA) addRoot(process.env.APPDATA);
+        if (process.env.LOCALAPPDATA) addRoot(process.env.LOCALAPPDATA);
+    }
+    const out = [];
+    const addDb = (p) => { if (p && fs.existsSync(p) && !out.includes(p)) out.push(p); };
+    for (const root of roots) {
+        for (const appName of ['Antigravity', 'Antigravity IDE', 'antigravity', 'antigravity-ide']) {
+            addDb(path.join(root, appName, 'User', 'globalStorage', 'state.vscdb'));
+        }
+    }
+    return out;
+}
+
+function readAccountsFromVscdb(dbPath) {
+    try {
+        const { DatabaseSync } = require('node:sqlite');
+        const db = new DatabaseSync(dbPath, { readOnly: true });
+        try {
+            const authRow = db.prepare("SELECT value FROM ItemTable WHERE key = 'antigravityAuthStatus'").get();
+            const tokRow = db.prepare("SELECT value FROM ItemTable WHERE key = 'antigravityUnifiedStateSync.oauthToken'").get();
+            const authObj = authRow?.value ? JSON.parse(String(authRow.value)) : null;
+            const em = String(authObj?.email || '').trim();
+            if (!em || !em.includes('@')) return null;
+            const pbTok = tokRow?.value ? decodeUnifiedOAuthProtobuf(tokRow.value) : null;
+            const accessTok = pbTok?.access_token || (String(authObj?.apiKey || '').startsWith('ya29.') ? authObj.apiKey : '');
+            const refreshTok = pbTok?.refresh_token || '';
+            if (!accessTok && !refreshTok) return null;
+            return {
+                email: em,
+                name: String(authObj?.name || '').trim() || undefined,
+                auth_method: 'oauth',
+                token: {
+                    access_token: accessTok,
+                    refresh_token: refreshTok,
+                    token_type: pbTok?.token_type || 'Bearer',
+                    ...(pbTok?.expiry_timestamp ? { expiry_timestamp: pbTok.expiry_timestamp } : {}),
+                },
+            };
+        } finally {
+            try { db.close(); } catch (_) {}
+        }
+    } catch (_) {
+        return null;
+    }
 }
 
 function readTokenFromKeyring() {
@@ -752,6 +950,9 @@ function loadAllAccounts() {
                 d.email = em; d.is_primary = isPrim;
                 if (!accounts[k]) {
                     accounts[k] = d;
+                    try {
+                        writeJsonAtomic(path.join(ACCOUNTS_DIR, `${em}.json`), accounts[k]);
+                    } catch (_) {}
                 } else if (isPrim) {
                     const hadPrim = Boolean(accounts[k].is_primary);
                     const prevTokStr = d.token ? JSON.stringify(accounts[k].token) : null;
@@ -769,6 +970,25 @@ function loadAllAccounts() {
                 }
             }
         } catch (_) {}
+    }
+    for (const dbPath of findNativeVscdbFiles()) {
+        const d = readAccountsFromVscdb(dbPath);
+        if (!d || !d.email) continue;
+        const em = d.email;
+        const k = em.toLowerCase();
+        if (!accounts[k]) {
+            d.is_primary = !Object.values(accounts).some((a) => a && a.is_primary);
+            accounts[k] = d;
+            try {
+                writeJsonAtomic(path.join(ACCOUNTS_DIR, `${em}.json`), accounts[k]);
+            } catch (_) {}
+        } else if (d.token && ((d.token.refresh_token && !accounts[k].token?.refresh_token) || (d.token.access_token && !accounts[k].token?.access_token))) {
+            accounts[k].token = { ...(accounts[k].token || {}), ...d.token };
+            if (d.name && !accounts[k].name) accounts[k].name = d.name;
+            try {
+                writeJsonAtomic(path.join(ACCOUNTS_DIR, `${em}.json`), accounts[k]);
+            } catch (_) {}
+        }
     }
     const hasPrimary = Object.values(accounts).some(a => a.is_primary);
     if (!hasPrimary) {

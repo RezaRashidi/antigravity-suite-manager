@@ -479,6 +479,12 @@
                 body: JSON.stringify({ target, mode, ...(extra || {}) }),
             });
             const out = await res.json();
+            if (out && out.alreadyUpToDate) {
+                showToast(out.message || `${target.toUpperCase()} patches are already up to date`, 'ok');
+                void fetchStatusOnly();
+                renderModalBody();
+                return out;
+            }
             if (out && out.status) {
                 if (!lastInfo) lastInfo = { target };
                 lastInfo.status = out.status;
@@ -545,27 +551,37 @@
     function renderControlCenterTab(info, turboState, nodes) {
         const appU = turboState?.updaters?.app || {};
         const ideU = turboState?.updaters?.ide || {};
-        const appPatches = turboState?.patches?.app || [];
-        const idePatches = turboState?.patches?.ide || [];
+        const appPatches = (turboState?.patches?.app || []).filter((p) => p.supportedOnCurrentOS !== false);
+        const idePatches = (turboState?.patches?.ide || []).filter((p) => p.supportedOnCurrentOS !== false);
+        const appTotalCnt = appPatches.length;
+        const ideTotalCnt = idePatches.length;
         const appPatchedCnt = appPatches.filter((p) => p.installed).length;
         const idePatchedCnt = idePatches.filter((p) => p.installed).length;
         const appOutdatedCnt = appPatches.filter((p) => p.installed && p.outdated).length;
         const ideOutdatedCnt = idePatches.filter((p) => p.installed && p.outdated).length;
+        const appMissingCnt = appPatches.filter((p) => !p.installed).length;
+        const ideMissingCnt = idePatches.filter((p) => !p.installed).length;
         const totalOutdatedCnt = appOutdatedCnt + ideOutdatedCnt;
+        const totalMissingCnt = appMissingCnt + ideMissingCnt;
+        const anyUnpatchedCC = (turboState?.app?.installed && appPatchedCnt === 0) || (turboState?.ide?.installed && idePatchedCnt === 0);
         const isWin = String(turboState?.turbo?.os || '').toLowerCase() === 'windows';
 
+        const updAllLabel = anyUnpatchedCC
+            ? 'Apply All Patches'
+            : (totalOutdatedCnt > 0 ? `Update Patches (${totalOutdatedCnt})` : (totalMissingCnt > 0 ? `Apply Missing (${totalMissingCnt})` : 'Check Patch Updates'));
+        const updAllAccent = anyUnpatchedCC || totalOutdatedCnt > 0 || totalMissingCnt > 0;
         const updAllPatchesBtn = domEl('button', {
-            className: totalOutdatedCnt > 0 ? 'tb-btn' : 'tb-btn sec',
+            className: updAllAccent ? 'tb-btn' : 'tb-btn sec',
             type: 'button',
-            text: totalOutdatedCnt > 0 ? `Update Outdated Patches (${totalOutdatedCnt})` : 'Update & Re-Patch All',
+            text: updAllLabel,
         });
         updAllPatchesBtn.addEventListener('click', async () => {
             updAllPatchesBtn.disabled = true;
-            if (turboState?.app?.installed) await triggerApply('patches', { target: 'app' });
-            if (turboState?.ide?.installed) await triggerApply('patches', { target: 'ide' });
+            if (turboState?.app?.installed) await triggerApply('patches', { target: 'app', force: false });
+            if (turboState?.ide?.installed) await triggerApply('patches', { target: 'ide', force: false });
             updAllPatchesBtn.disabled = false;
         });
-        const checkAllBtn = domEl('button', { className: totalOutdatedCnt > 0 ? 'tb-btn sec' : 'tb-btn', type: 'button', text: '↻ Check All Updates' });
+        const checkAllBtn = domEl('button', { className: updAllAccent ? 'tb-btn sec' : 'tb-btn', type: 'button', text: '↻ Check All Updates' });
         checkAllBtn.addEventListener('click', async () => {
             checkAllBtn.disabled = true;
             await fetchCheck(true);
@@ -713,23 +729,37 @@
             const isInst = installedFlag !== false && Boolean(verStr || dirPath);
             const selected = curTgt === kind;
             const outCnt = kind === 'ide' ? ideOutdatedCnt : appOutdatedCnt;
+            const patCnt = kind === 'ide' ? idePatchedCnt : appPatchedCnt;
+            const totCnt = kind === 'ide' ? ideTotalCnt : appTotalCnt;
+            const missCnt = kind === 'ide' ? ideMissingCnt : appMissingCnt;
+            const needAction = patCnt === 0 || outCnt > 0 || missCnt > 0;
+            const btnTxt = patCnt === 0
+                ? 'Apply Patches'
+                : (outCnt > 0 ? `Update Patches (${outCnt})` : (missCnt > 0 ? `Apply Missing (${missCnt})` : 'Check Updates'));
             const actionBtn = isInst
-                ? domEl('button', { className: outCnt > 0 ? 'tb-btn' : 'tb-btn sec', type: 'button', text: outCnt > 0 ? `Update Patches (${outCnt})` : 'Update Patches' })
+                ? domEl('button', { className: needAction ? 'tb-btn' : 'tb-btn sec', type: 'button', text: btnTxt })
                 : domEl('button', { className: 'tb-btn', type: 'button', text: `Install ${kind.toUpperCase()}` });
-            actionBtn.addEventListener('click', (e) => { e.stopPropagation(); triggerApply(isInst ? 'patches' : 'full', { target: kind }); });
+            actionBtn.addEventListener('click', (e) => { e.stopPropagation(); triggerApply(isInst ? 'patches' : 'full', { target: kind, force: false }); });
             const pBtn = isInst
-                ? domEl('button', { className: selected && outCnt === 0 ? 'tb-btn' : 'tb-btn sec', type: 'button', text: 'Configure Patches' })
+                ? domEl('button', { className: selected && !needAction ? 'tb-btn' : 'tb-btn sec', type: 'button', text: 'Configure Patches' })
                 : null;
             if (pBtn) pBtn.addEventListener('click', (e) => { e.stopPropagation(); viewTarget = kind; activeTab = 'patches'; renderModalBody(); });
+            const instStatusPill = !isInst
+                ? domEl('span', { className: 'tb-badge', text: 'Not Installed', style: 'color:var(--tb-red);' })
+                : (patCnt === 0
+                    ? domEl('span', { className: 'tb-badge', text: 'Unpatched', style: 'color:var(--tb-red);' })
+                    : (outCnt > 0
+                        ? domEl('span', { className: 'tb-badge', text: `${outCnt} Outdated`, style: 'color:var(--tb-amber);' })
+                        : (missCnt > 0
+                            ? domEl('span', { className: 'tb-badge', text: `Partial ${patCnt}/${totCnt}`, style: 'color:var(--tb-amber);' })
+                            : domEl('span', { className: selected ? 'tb-badge sel' : 'tb-badge', text: selected ? `✓ Patched ${patCnt}/${totCnt}` : `Patched ${patCnt}/${totCnt}`, style: selected ? '' : 'color:var(--tb-green);' }))));
             const cardEl = domEl('div', { className: `tb-radio-card${selected ? ' selected' : ''}` }, [
                 domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;' }, [
                     domEl('div', { style: 'min-width:0;flex:1;' }, [
                         domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
                             domEl('span', { className: 'tb-badge', text: kind.toUpperCase() }),
                             domEl('span', { text: `${title}  •  ${isInst ? `v${verStr || '?'}` : 'Not Installed'}`, style: 'font-weight:600;font-size:14.5px;' }),
-                            isInst
-                                ? domEl('span', { className: selected ? 'tb-badge sel' : 'tb-badge', text: selected ? '✓ Selected' : 'Configure ->' })
-                                : domEl('span', { className: 'tb-badge', text: 'Not Installed', style: 'color:var(--tb-red);' }),
+                            instStatusPill,
                         ]),
                         domEl('div', { text: isInst ? dirPath : `Not installed on this machine — click Install ${kind.toUpperCase()} to set up`, style: 'font-size:13px;color:var(--tb-muted);word-break:break-all;margin-top:4px;' }),
                     ]),
@@ -833,14 +863,19 @@
             showToast('Failover set to Strict Manual (never auto-switches on 403/429)', 'ok');
             renderModalBody();
         });
-        const refBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh All Quotas' });
+        const refBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh & Sync Quotas' });
         refBtn.addEventListener('click', async () => {
             refBtn.disabled = true;
-            const res = await fetch(getRouterBase() + '/api/multi-account/state?refresh=1&wait=1&force=1').then((x) => x.json()).catch(() => null);
-            if (res && res.accounts) lastAccState = res;
+            const [res] = await Promise.all([
+                fetch(getRouterBase() + '/api/multi-account/state?refresh=1&wait=1&force=1').then((x) => x.json()).catch(() => null),
+                postTurbo('cli-action', { action: 'accounts' }).catch(() => null),
+            ]);
+            const freshState = await fetch(getRouterBase() + '/api/multi-account/state').then((x) => x.json()).catch(() => res);
+            if (freshState && freshState.accounts) lastAccState = freshState;
+            else if (res && res.accounts) lastAccState = res;
             await fetchCheck(false);
             refBtn.disabled = false;
-            showToast(res ? 'Refreshed all account quotas & statuses' : 'Router offline — could not refresh live quotas', res ? 'ok' : 'err');
+            showToast(freshState ? `Synced ${freshState.accounts?.length || 0} account(s) & refreshed quotas` : 'Router offline — could not refresh live quotas', freshState ? 'ok' : 'err');
         });
         const smartSwitchBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Smart Switch Best' });
         smartSwitchBtn.addEventListener('click', async () => {
@@ -1083,7 +1118,18 @@
             ]));
         }
 
-        const actionBarChildren = [domEl('button', { className: outdatedVisible.length > 0 ? 'tb-btn sec' : 'tb-btn', type: 'button', text: 'Apply All Patches' })];
+        const missingVisible = rawVisible.filter((p) => !p.installed);
+        const patchedVisible = rawVisible.filter((p) => p.installed);
+        const mainPatchText = patchedVisible.length === 0
+            ? 'Apply All Patches'
+            : (outdatedVisible.length > 0
+                ? `Update Outdated (${outdatedVisible.length})`
+                : (missingVisible.length > 0 ? `Apply Missing (${missingVisible.length})` : 'Check Patch Updates'));
+        const mainPatchAccent = patchedVisible.length === 0 || outdatedVisible.length > 0 || missingVisible.length > 0;
+        const primaryPatchBtn = domEl('button', { className: mainPatchAccent ? 'tb-btn' : 'tb-btn sec', type: 'button', text: mainPatchText });
+        const forceRepatchBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Force Re-Patch' });
+        forceRepatchBtn.addEventListener('click', () => triggerApply('patches', { force: true }));
+        const actionBarChildren = [primaryPatchBtn, forceRepatchBtn];
         let csBtn = null;
         if (target === 'ide') {
             csBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Sync IDE Checksums' });
@@ -1099,7 +1145,7 @@
                 domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, actionBarChildren),
             ]),
         ]);
-        actionBarChildren[0].addEventListener('click', () => triggerApply('patches'));
+        primaryPatchBtn.addEventListener('click', () => triggerApply('patches', { force: false }));
 
         const fmtOs = (plats) => !Array.isArray(plats) || !plats.length ? 'Linux • Windows' : (plats.length === 1 ? `${plats[0]} only` : plats.join(' • '));
         for (const p of visiblePatches) {

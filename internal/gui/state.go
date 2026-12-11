@@ -325,6 +325,7 @@ type AppState struct {
 	targetIdeBtn     widget.Clickable
 	updTargetBtn     widget.Clickable
 	patchAllBtn      widget.Clickable
+	forceRepatchBtn  widget.Clickable
 	unpatchAllBtn    widget.Clickable
 	syncChecksumsBtn widget.Clickable
 	patchToggles     map[string]*patchClickSet
@@ -718,7 +719,11 @@ func (s *AppState) RefreshSync() {
 
 	s.accRows = make([]*accountRowBtns, 0, len(accSnap.Accounts))
 	for _, a := range accSnap.Accounts {
-		s.accRows = append(s.accRows, &accountRowBtns{email: a.Email, verifyURL: a.VerifyURL})
+		actionURL := a.VerifyURL
+		if actionURL == "" {
+			actionURL = a.AppealURL
+		}
+		s.accRows = append(s.accRows, &accountRowBtns{email: a.Email, verifyURL: actionURL})
 	}
 
 	s.backupRows = make([]*backupRowBtn, 0, len(bkList))
@@ -951,70 +956,154 @@ func (s *AppState) UpdateAndRestartGUI() {
 	})
 }
 
-// UpdateTargetPatches updates and re-patches App, IDE, or both in-place without redownloading installers.
+// UpdateTargetPatches checks for remote updates and applies/updates patches only when missing, outdated, or stale.
 func (s *AppState) UpdateTargetPatches(scope string) {
-	label := "Updating & re-patching " + strings.ToUpper(scope) + " patches"
-	if scope == "all" {
-		label = "Updating & re-patching App + IDE patches"
-	}
-	s.runAsync(label, func() (string, error) {
-		// If remote patches are newer than our embedded registry, sync local git repo AND binary before applying patches!
-		embeddedReg, _ := version.LoadPatchRegistry()
-		s.mu.Lock()
-		remoteMap := s.remotePatches
-		hasNewBinary := s.selfCheck.UpdateAvailable
-		s.mu.Unlock()
-		remoteAhead := false
-		for id, rm := range remoteMap {
-			em, ok := embeddedReg[id]
-			if !ok || patcher.CompareVersions(rm.Version, em.Version) > 0 {
-				remoteAhead = true
-				break
-			}
-		}
-		if remoteAhead || hasNewBinary {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			_, _ = updater.ApplySelf(ctx)
-			cancel()
+	s.UpdateTargetPatchesWithForce(scope, false)
+}
 
-			repoDir := updater.FindSuiteRepoDir()
-			if repoDir == "" {
-				repoDir = filepath.Join(paths.HomeDir(), ".antigravity-suite-manager")
-			}
-			manageSh := filepath.Join(repoDir, "bin", "manage-antigravity.sh")
-			if st, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil && st.IsDir() {
-				if _, err := os.Stat(manageSh); err == nil {
-					_ = exec.Command("git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
-					if out, err := exec.Command("bash", manageSh, "--no-auto-update", "patch-all", scope, "--force").CombinedOutput(); err == nil {
-						return fmt.Sprintf("Synced remote repo, binary & applied patches (%s)", strings.ToUpper(scope)), nil
-					} else {
-						_ = out
-					}
+func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) {
+	embeddedReg, _ := version.LoadPatchRegistry()
+	if os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		ctxCheck, cancelCheck := context.WithTimeout(context.Background(), 10*time.Second)
+		sc := updater.CheckSelf(ctxCheck)
+		remReg, _ := updater.FetchRemotePatchRegistry(ctxCheck)
+		cancelCheck()
+		s.mu.Lock()
+		s.selfCheck = sc
+		if len(remReg) > 0 {
+			s.remotePatches = remReg
+		}
+		s.mu.Unlock()
+	}
+	s.mu.Lock()
+	remoteMap := s.remotePatches
+	hasNewBinary := s.selfCheck.UpdateAvailable
+	appOv, ideOv := s.appOv, s.ideOv
+	s.mu.Unlock()
+
+	remoteAhead := false
+	for id, rm := range remoteMap {
+		em, ok := embeddedReg[id]
+		if !ok || patcher.CompareVersions(rm.Version, em.Version) > 0 {
+			remoteAhead = true
+			break
+		}
+	}
+
+	appInfo := paths.DetectApp(appOv)
+	ideInfo := paths.DetectIDE(ideOv)
+	appTot, appPatched, appOut, appMiss, appMissIDs, _ := patcher.SummarizeTargetPatches(patcher.InspectTargetWithRemote("app", appInfo.Dir, remoteMap))
+	ideTot, idePatched, ideOut, ideMiss, ideMissIDs, _ := patcher.SummarizeTargetPatches(patcher.InspectTargetWithRemote("ide", ideInfo.Dir, remoteMap))
+
+	wantApp := (scope == "all" || scope == "app") && appInfo.Dir != ""
+	wantIde := (scope == "all" || scope == "ide") && ideInfo.Dir != ""
+	if !wantApp && !wantIde {
+		return "No installed App/IDE target found to patch", nil
+	}
+
+	anyNeeded := force || hasNewBinary || remoteAhead ||
+		(wantApp && (appMiss > 0 || appOut > 0)) ||
+		(wantIde && (ideMiss > 0 || ideOut > 0))
+	if !anyNeeded {
+		var okParts []string
+		if wantApp {
+			okParts = append(okParts, fmt.Sprintf("App (%d/%d up to date)", appPatched, appTot))
+		}
+		if wantIde {
+			okParts = append(okParts, fmt.Sprintf("IDE (%d/%d up to date)", idePatched, ideTot))
+		}
+		return "Already up to date: " + strings.Join(okParts, " | ") + ". Use 'Force Re-Patch' in Patches tab to re-apply.", nil
+	}
+
+	if (remoteAhead || hasNewBinary) && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		_, _ = updater.ApplySelf(ctx)
+		cancel()
+
+		repoDir := updater.FindSuiteRepoDir()
+		if repoDir == "" {
+			repoDir = filepath.Join(paths.HomeDir(), ".antigravity-suite-manager")
+		}
+		manageSh := filepath.Join(repoDir, "bin", "manage-antigravity.sh")
+		if st, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil && st.IsDir() {
+			if _, err := os.Stat(manageSh); err == nil {
+				_ = exec.Command("git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
+				if out, err := exec.Command("bash", manageSh, "--no-auto-update", "patch-all", scope, "--force").CombinedOutput(); err == nil {
+					return fmt.Sprintf("Synced remote repo, binary & applied patches (%s)", strings.ToUpper(scope)), nil
+				} else {
+					_ = out
 				}
 			}
 		}
+	}
 
-		var msgs []string
-		if (scope == "all" || scope == "app") && s.appInfo.Dir != "" {
-			applied, err := patcher.PatchApp(s.appInfo.Dir, nil, true)
+	var msgs []string
+	var upToDate []string
+	if wantApp {
+		needApp := force || hasNewBinary || remoteAhead || appMiss > 0 || appOut > 0
+		if !needApp {
+			upToDate = append(upToDate, fmt.Sprintf("App (%d/%d up to date)", appPatched, appTot))
+		} else {
+			var onlyApp []string
+			forceApp := true
+			if !force && appPatched > 0 && appOut == 0 && !remoteAhead && !hasNewBinary && appMiss > 0 {
+				onlyApp = appMissIDs
+				forceApp = false
+			}
+			applied, err := patcher.PatchApp(appInfo.Dir, onlyApp, forceApp)
 			if err != nil {
 				return "", fmt.Errorf("App patch failed: %w", err)
 			}
 			msgs = append(msgs, fmt.Sprintf("App (%d patches)", len(applied)))
 		}
-		if (scope == "all" || scope == "ide") && s.ideInfo.Dir != "" {
-			applied, err := patcher.PatchIDE(s.ideInfo.Dir, nil, true)
+	}
+	if wantIde {
+		needIde := force || hasNewBinary || remoteAhead || ideMiss > 0 || ideOut > 0
+		if !needIde {
+			upToDate = append(upToDate, fmt.Sprintf("IDE (%d/%d up to date)", idePatched, ideTot))
+		} else {
+			var onlyIde []string
+			forceIde := true
+			if !force && idePatched > 0 && ideOut == 0 && !remoteAhead && !hasNewBinary && ideMiss > 0 {
+				onlyIde = ideMissIDs
+				forceIde = false
+			}
+			applied, err := patcher.PatchIDE(ideInfo.Dir, onlyIde, forceIde)
 			if err != nil {
 				return "", fmt.Errorf("IDE patch failed: %w", err)
 			}
-			u, tot, _ := checksums.Sync(s.ideInfo.Dir, false)
+			u, tot, _ := checksums.Sync(ideInfo.Dir, false)
 			msgs = append(msgs, fmt.Sprintf("IDE (%d patches, %s)", len(applied), checksums.FormatSyncSummary(u, tot)))
 		}
-		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: s.appOv, IDEDir: s.ideOv})
-		if len(msgs) == 0 {
-			return "No installed App/IDE target found to patch", nil
-		}
-		return "Updated & re-patched: " + strings.Join(msgs, " | "), nil
+	}
+	if len(msgs) == 0 && len(upToDate) > 0 {
+		return "Already up to date: " + strings.Join(upToDate, " | "), nil
+	}
+	if os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: appOv, IDEDir: ideOv})
+	}
+	if len(msgs) == 0 {
+		return "No installed App/IDE target found to patch", nil
+	}
+	verb := "Updated patches: "
+	if force {
+		verb = "Force re-patched: "
+	} else if (wantApp && appPatched == 0) || (wantIde && idePatched == 0) {
+		verb = "Applied patches: "
+	}
+	return verb + strings.Join(msgs, " | "), nil
+}
+
+// UpdateTargetPatchesWithForce checks remote registry & applies/updates patches (forcing unconditional re-apply only when force=true).
+func (s *AppState) UpdateTargetPatchesWithForce(scope string, force bool) {
+	label := "Checking & updating " + strings.ToUpper(scope) + " patches"
+	if force {
+		label = "Force re-patching " + strings.ToUpper(scope) + " patches"
+	} else if scope == "all" {
+		label = "Checking & updating App + IDE patches"
+	}
+	s.runAsync(label, func() (string, error) {
+		return s.syncOrApplyPatches(scope, force)
 	})
 }
 
@@ -1572,7 +1661,9 @@ func (s *AppState) InstallTargetVersion(target, verOrURL string, forceDownload b
 		if err != nil {
 			return "", err
 		}
-		if err := installer.InstallPackage(ctx, target, arch, dir, nil); err != nil {
+		if err := installer.InstallPackage(ctx, target, arch, dir, func(ph string, pct int, msg string) {
+			s.setBanner(fmt.Sprintf("[%s %d%%] %s", ph, pct, msg), "", true)
+		}); err != nil {
 			return "", err
 		}
 		if target == "ide" {

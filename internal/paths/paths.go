@@ -55,6 +55,18 @@ func BinDir() string {
 	return filepath.Join(ConfigDir(), "bin")
 }
 
+// DefaultTurboExecutablePath returns the canonical installed binary path for antigravity-turbo.
+func DefaultTurboExecutablePath() string {
+	if runtime.GOOS == "windows" {
+		la := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+		if la == "" {
+			la = filepath.Join(HomeDir(), "AppData", "Local")
+		}
+		return filepath.Join(la, "Programs", "Antigravity Turbo", "antigravity-turbo.exe")
+	}
+	return filepath.Join(HomeDir(), ".local", "bin", "antigravity-turbo")
+}
+
 // DefaultInstallDir returns the default install directory for app or ide on the current OS.
 func DefaultInstallDir(target string) string {
 	if target == "ide" {
