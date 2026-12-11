@@ -1373,6 +1373,73 @@ function markAccountBypassed(email, isBypassed = true) {
     return false;
 }
 
+/**
+ * Registers or updates an account observed from a live Antigravity App/IDE Native LS Bearer session
+ * (e.g., Windows Credential Manager DPAPI login where no standalone oauth token file exists on disk).
+ */
+function upsertObservedNativeAccount({ email, name = '', accessToken = '', cloudaicompanionProject = '' } = {}) {
+    if (!isValidEmailIdentifier(email)) return null;
+    const cleanEmail = email.trim();
+    const cleanName = typeof name === 'string' ? name.trim() : '';
+    const cleanTok = typeof accessToken === 'string' ? accessToken.trim() : '';
+    const cleanProj = typeof cloudaicompanionProject === 'string' ? cloudaicompanionProject.trim() : '';
+    if (!cleanTok) return null;
+
+    ensureAccountsDir();
+    const existingAll = loadAllAccounts();
+    const hasPrimary = Object.values(existingAll).some(a => a && a.is_primary);
+    const existing = existingAll[cleanEmail.toLowerCase()];
+    const fpJson = findAccountJsonPath(cleanEmail) || path.join(ACCOUNTS_DIR, `${cleanEmail}.json`);
+
+    let doc = null;
+    try {
+        if (fpJson && fs.existsSync(fpJson)) {
+            doc = JSON.parse(fs.readFileSync(fpJson, 'utf8'));
+        }
+    } catch (_) {}
+    if (!doc || typeof doc !== 'object') {
+        doc = existing && typeof existing === 'object' ? { ...existing } : {};
+    }
+
+    const prevTok = (doc.token && typeof doc.token === 'object') ? doc.token : {};
+    const changed = !fs.existsSync(fpJson)
+        || doc.email !== cleanEmail
+        || prevTok.access_token !== cleanTok
+        || (!doc.name && Boolean(cleanName))
+        || (!doc.cloudaicompanion_project && Boolean(cleanProj))
+        || (!hasPrimary && !doc.is_primary);
+
+    doc.email = cleanEmail;
+    if (cleanName && !doc.name) doc.name = cleanName;
+    if (!doc.auth_method) doc.auth_method = 'native_session';
+    if (!hasPrimary && !doc.is_primary) doc.is_primary = true;
+    if (doc.is_bypassed === undefined) doc.is_bypassed = false;
+    if (cleanProj && !doc.cloudaicompanion_project) doc.cloudaicompanion_project = cleanProj;
+    doc.token = {
+        ...prevTok,
+        access_token: cleanTok,
+        token_type: prevTok.token_type || 'Bearer',
+    };
+    doc.updated_at = new Date().toISOString();
+
+    if (changed) {
+        try {
+            writeJsonAtomic(fpJson, doc);
+            logTraffic(`[NATIVE_SYNC] Captured active session account [${cleanEmail}]`);
+        } catch (_) {}
+    }
+
+    try {
+        const { getBindings, setActiveAccount } = require('./bindings.js');
+        const b = getBindings();
+        if (!b.__active_account || b.__active_account === 'Primary (Native)' || b.__active_account === 'Account') {
+            setActiveAccount(cleanEmail, 'both');
+        }
+    } catch (_) {}
+
+    return doc;
+}
+
 module.exports = {
     isValidEmailIdentifier,
     sanitizeAccountForClient,
@@ -1382,6 +1449,7 @@ module.exports = {
     setPrimaryAccount,
     ensureHealthyPrimaryTokenFile,
     markAccountBypassed,
+    upsertObservedNativeAccount,
     getAccountOrder,
     setAccountOrder,
     sortAccountsList,

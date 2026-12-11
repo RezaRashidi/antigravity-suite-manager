@@ -168,3 +168,36 @@ db.close()`
 		t.Fatalf("expected appnative@example.com from .gemini/antigravity/jetski-standalone-oauth-token; got %+v", snapApp.Accounts)
 	}
 }
+
+func TestWindowsAppStorageAndCredBlobParsing(t *testing.T) {
+	tmp := t.TempDir()
+	appDataDir := filepath.Join(tmp, "AppData", "Roaming")
+	if err := os.MkdirAll(filepath.Join(appDataDir, "Antigravity"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(appDataDir, "Antigravity", "app_storage.json"), []byte(`{"agy.onboarding.lastLoginUsername":"nativewin@example.com"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fallback := readWindowsAppStorageEmail(appDataDir)
+	if fallback != "nativewin@example.com" {
+		t.Fatalf("expected nativewin@example.com from app_storage.json, got %q", fallback)
+	}
+
+	// JSON without email inside Antigravity CredMan entry falls back to app_storage email.
+	blobJSON := []byte("\xef\xbb\xbf" + `{"token":{"access_token":"ya29.wincred","refresh_token":"1//0cwincred","token_type":"Bearer","expiry":"2027-02-01T00:00:00Z"}}`)
+	cand, ok := parseWindowsCredBlob("LegacyGeneric:target=antigravity/oauth", blobJSON, "", fallback)
+	if !ok || cand.Email != "nativewin@example.com" || cand.RefreshToken != "1//0cwincred" || cand.ExpiryTimestamp == 0 {
+		t.Fatalf("unexpected CredBlob parse result: ok=%v cand=%+v", ok, cand)
+	}
+
+	// UTF-16LE encoded token JSON with explicit email also parses cleanly.
+	u8 := `{"email":"u16@example.com","token":{"access_token":"ya29.u16"}}`
+	var u16 []byte
+	for _, r := range u8 {
+		u16 = append(u16, byte(r), 0)
+	}
+	cand16, ok16 := parseWindowsCredBlob("Antigravity-Cred", u16, "", fallback)
+	if !ok16 || cand16.Email != "u16@example.com" || cand16.AccessToken != "ya29.u16" {
+		t.Fatalf("unexpected UTF-16LE CredBlob parse result: ok=%v cand=%+v", ok16, cand16)
+	}
+}

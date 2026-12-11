@@ -47,6 +47,13 @@ function logTraffic(message) {
     } catch (_) {}
 }
 
+function isValidBindingEmail(email) {
+    if (!email || typeof email !== 'string') return false;
+    const trimmed = email.trim();
+    if (!trimmed || trimmed === 'Account' || trimmed === 'Primary (Native)') return false;
+    return trimmed.includes('@') && trimmed.length <= 254;
+}
+
 function getBindings() {
     const bindingsFile = getBindingsFile();
     try {
@@ -67,6 +74,15 @@ function getBindings() {
         const parsed = JSON.parse(fs.readFileSync(bindingsFile, 'utf8'));
         const clean = (parsed && typeof parsed === 'object') ? parsed : {};
         if ('default' in clean) delete clean.default;
+        for (const [cid, val] of Object.entries(clean)) {
+            if (cid.startsWith('__')) continue;
+            if (val && typeof val === 'object' && val.email && !isValidBindingEmail(val.email)) {
+                delete val.email;
+                if (!val.model) delete clean[cid];
+            } else if (typeof val === 'string' && !isValidBindingEmail(val)) {
+                delete clean[cid];
+            }
+        }
         _bindingsCache = { file: bindingsFile, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, data: clean };
         return { ...clean };
     } catch (_) {}
@@ -107,7 +123,7 @@ function setSharedAppIde(shared) {
 }
 
 function setActiveAccount(email, target = 'both') {
-    if (!email || email === 'Primary (Native)') return;
+    if (!isValidBindingEmail(email)) return;
     _activeAccountEmail = email;
     ensureAccountsDir();
     const b = getBindings();
@@ -216,13 +232,13 @@ function setBinding(cascadeId, email = null, model = null) {
     delete b.default;
     delete b.__default__;
     const existing = b[cascadeId] || {};
-    const existingEmail = typeof existing === 'object' ? existing.email : existing;
+    const rawExistingEmail = typeof existing === 'object' ? existing.email : existing;
+    const existingEmail = isValidBindingEmail(rawExistingEmail) ? rawExistingEmail : '';
     const existingModel = typeof existing === 'object' ? existing.model : '';
-    const finalEmail = (email && email !== 'Primary (Native)')
-        ? email
-        : ((existingEmail && existingEmail !== 'Primary (Native)') ? existingEmail : (email || ''));
+    const finalEmail = isValidBindingEmail(email) ? email.trim() : existingEmail;
     const finalModel = (model !== null && model !== undefined && model !== '') ? model : (existingModel || '');
-    b[cascadeId] = { cascade_id: cascadeId, email: finalEmail, model: finalModel, updated_at: new Date().toISOString() };
+    if (!finalEmail && !finalModel) return;
+    b[cascadeId] = { cascade_id: cascadeId, ...(finalEmail ? { email: finalEmail } : {}), model: finalModel, updated_at: new Date().toISOString() };
     try {
         const bindingsFile = getBindingsFile();
         const tmp = `${bindingsFile}.tmp.${process.pid}.${Date.now()}`;

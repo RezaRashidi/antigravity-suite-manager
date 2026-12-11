@@ -110,13 +110,28 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 	return <-errCh
 }
 
+func preferredShortcutTurboExe() string {
+	defExe := paths.DefaultTurboExecutablePath()
+	if st, err := os.Stat(defExe); err == nil && !st.IsDir() {
+		return defExe
+	}
+	return ""
+}
+
 func runWindowLoop(w *app.Window, s *AppState, onFirstFrame func()) error {
 	var ops op.Ops
 	var once sync.Once
+	var sizeOnce sync.Once
 	for {
 		switch ev := w.Event().(type) {
 		case app.DestroyEvent:
 			return ev.Err
+		case app.ConfigEvent:
+			if ev.Config.Size.X > 0 && ev.Config.Size.Y > 0 {
+				sizeOnce.Do(func() {
+					logStartupEvent(fmt.Sprintf("Window configured size=%dx%d mode=%v", ev.Config.Size.X, ev.Config.Size.Y, ev.Config.Mode))
+				})
+			}
 		case app.FrameEvent:
 			if onFirstFrame != nil {
 				once.Do(onFirstFrame)
@@ -241,7 +256,7 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 		}
 		if s.instShortcutBtn.Clicked(gtx) {
 			s.runAsync("Refreshing Desktop & Menu shortcuts", func() (string, error) {
-				created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: s.appOv, IDEDir: s.ideOv})
+				created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: s.appOv, IDEDir: s.ideOv})
 				return fmt.Sprintf("Updated %d shortcut(s)", len(created)), err
 			})
 		}
@@ -309,7 +324,7 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 	}
 	if s.shortcutBtn.Clicked(gtx) {
 		s.runAsync("Creating Desktop & Menu shortcuts", func() (string, error) {
-			created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: s.appOv, IDEDir: s.ideOv})
+			created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: s.appOv, IDEDir: s.ideOv})
 			return fmt.Sprintf("Created/updated %d shortcut(s)", len(created)), err
 		})
 	}

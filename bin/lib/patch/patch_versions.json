@@ -15,7 +15,7 @@
     "selector": {
       "label": "Multi-Account & Router",
       "description": "Adds in-chat Account Switcher, live per-model quota monitor, native App/IDE login sync, Smart Quota Failover on HTTP 403/429/TOS, bypass proxy discovery, and Error ID logging.",
-      "version": "3.5.23",
+      "version": "3.5.24",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -76,7 +76,7 @@
     "models": {
       "label": "Custom Models UI/Bridge",
       "description": "Adds OpenAI, Anthropic, Gemini, Ollama, and custom gateway bridge plus a Settings UI with starter template and quick configuration guide.",
-      "version": "1.4.2",
+      "version": "1.4.3",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],

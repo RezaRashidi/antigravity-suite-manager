@@ -91,6 +91,7 @@ func SyncNativeAccounts() (int, error) {
 			candidates = append(candidates, c)
 		}
 	}
+	candidates = append(candidates, discoverWindowsCredentialCandidates()...)
 
 	imported := 0
 	for _, c := range candidates {

@@ -38,6 +38,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "egress" {
 		os.Exit(egress.RunMain(os.Args[2:]))
 	}
+	if len(os.Args) <= 1 || os.Args[1] == "gui" {
+		gui.LogEarlyBoot(os.Args)
+	}
 
 	root := buildRootCmd()
 	if len(os.Args) == 1 {

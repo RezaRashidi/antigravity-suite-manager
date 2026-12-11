@@ -343,6 +343,9 @@ func EnsureSelfInstalled(appOv, ideOv string) (installedPath string, freshlyInst
 		}
 	}
 	SyncSiblingBinaries(targetExe)
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(targetExe + ".old")
+	}
 
 	// Ensure Desktop & Start Menu shortcuts exist without repeatedly invoking WScript.Shell COM on every launch.
 	if _, err := os.Stat(targetExe); err == nil {

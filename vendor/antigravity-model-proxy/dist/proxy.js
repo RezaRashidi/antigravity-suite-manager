@@ -375,32 +375,58 @@ function sendFallbackCatalog(res, reason) {
 }
 // ─── Model Loading ────────────────────────────────────────────────────────
 let _customModelsCache = { filePath: '', mtimeMs: -1, ctimeMs: -1, size: -1, models: null };
+function isUntouchedLegacyStarter(models = []) {
+    if (!Array.isArray(models) || models.length !== 3) return false;
+    const legacy = {
+        'models/gpt-4o': 'https://api.openai.com/v1',
+        'models/claude-3-5-sonnet': 'https://api.anthropic.com/v1',
+        'models/llama3': 'http://localhost:11434/v1',
+    };
+    const seen = new Set();
+    let decrypted = models;
+    try { decrypted = cryptoStore.decryptModels(models); } catch (_) {}
+    for (const m of decrypted) {
+        if (!m || typeof m !== 'object') return false;
+        const name = String(m.name || '');
+        const expectedPrefix = legacy[name];
+        if (!expectedPrefix || seen.has(name)) return false;
+        seen.add(name);
+        if (m.enabled === true) return false;
+        const url = String(m.apiUrl || '');
+        if (url && !url.startsWith(expectedPrefix)) return false;
+        const key = String(m.apiKey || '').trim().toLowerCase();
+        const isPlaceholderKey = !key || key === 'none' || key.includes('your-key') || key.includes('your_') || key.includes('your-') || key.startsWith('sk-your-') || key.startsWith('sk-ant-your-');
+        if (!isPlaceholderKey) return false;
+    }
+    return seen.size === 3;
+}
+
+function createDefaultStarterModelsPayload() {
+    return [
+        {
+            name: 'models/custom-model',
+            displayName: 'Custom Model',
+            description: 'Starter custom model template — click Edit to enter your provider Base URL, API key, and Model ID',
+            provider: 'custom',
+            apiFormat: 'openai',
+            apiKey: 'none',
+            apiUrl: 'https://api.example.com/v1/',
+            externalModelName: 'custom-model',
+            enabled: false,
+            encrypted: false,
+        },
+    ];
+}
+
 function loadCustomModels() {
     const filePath = getCustomModelsPath();
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const { validateCustomModel } = require('./schemaValidator');
     if (!fs.existsSync(filePath)) {
         _customModelsCache = { filePath, mtimeMs: -1, ctimeMs: -1, size: -1, models: null };
-        const defaultModels = {
-            models: [
-                {
-                    name: 'models/custom-model',
-                    displayName: 'Custom Model',
-                    description: 'Starter custom model template — click Edit to enter your provider Base URL, API key, and Model ID',
-                    provider: 'custom',
-                    apiFormat: 'openai',
-                    apiKey: 'none',
-                    apiUrl: 'https://api.example.com/v1/',
-                    externalModelName: 'custom-model',
-                    enabled: false,
-                },
-            ],
-        };
+        const defaultModels = { models: createDefaultStarterModelsPayload() };
         try {
             fs.mkdirSync(path.dirname(filePath), { recursive: true });
-            defaultModels.models.forEach((m) => {
-                m.encrypted = false;
-            });
             const encrypted = cryptoStore.encryptModels(defaultModels.models);
             fs.writeFileSync(filePath, JSON.stringify({ models: encrypted }, null, 2), 'utf-8');
         }
@@ -421,6 +447,20 @@ function loadCustomModels() {
             return _customModelsCache.models;
         }
         const models = (0, modelStore_1.readModelConfig)(filePath);
+        if (isUntouchedLegacyStarter(models)) {
+            const starter = createDefaultStarterModelsPayload();
+            try {
+                cryptoStore.backupFile(filePath);
+                const encryptedStarter = cryptoStore.encryptModels(starter);
+                (0, modelStore_1.writeJsonAtomic)(filePath, { models: encryptedStarter });
+            } catch (_) {}
+            const decryptedStarter = cryptoStore.decryptModels(starter);
+            try {
+                const newSt = fs.statSync(filePath);
+                _customModelsCache = { filePath, mtimeMs: newSt.mtimeMs, ctimeMs: newSt.ctimeMs, size: newSt.size, models: decryptedStarter };
+            } catch (_) {}
+            return decryptedStarter;
+        }
         // Auto-migration check
         const unprotected = (value) => typeof value === 'string' && value && value !== 'none' && !/^(enc:|fallback:|local-gcm:)/.test(value);
         const needsMigration = models.some((m) => (!m.encrypted && unprotected(m.apiKey)) ||

@@ -449,10 +449,17 @@
                     const em = typeof state.bindings[prevCid] === "object" ? state.bindings[prevCid].email : state.bindings[prevCid];
                     const mod = (typeof state.bindings[prevCid] === "object" ? state.bindings[prevCid].model : null) || lastSavedModels[prevCid] || '';
                     delete state.bindings[prevCid];
-                    state.bindings[newCid] = { email: em, model: mod };
+                    const hasConcreteEmail = Boolean(em && em !== "Account" && em !== "Primary (Native)" && em.includes("@"));
+                    if (hasConcreteEmail) {
+                        state.bindings[newCid] = { email: em, model: mod };
+                        lastActiveEmail = em;
+                    } else if (mod) {
+                        state.bindings[newCid] = { model: mod };
+                    }
                     if (mod) lastSavedModels[newCid] = mod;
-                    if (em && em !== "Account") lastActiveEmail = em;
-                    void fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: em, model: mod }) });
+                    if (hasConcreteEmail || mod) {
+                        void fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: hasConcreteEmail ? em : '', model: mod }) });
+                    }
                     void handleChatModelRestoration(newCid);
                 } else {
                     const b = state.bindings?.[newCid];

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/go-ole/go-ole"
@@ -56,8 +57,43 @@ func createWindowsLnk(lnkPath, targetPath, args, workDir, iconPath, desc string)
 	if err := os.MkdirAll(filepath.Dir(lnkPath), 0o755); err != nil {
 		return err
 	}
-	_, err = oleutil.CallMethod(sc, "Save")
-	return err
+	if _, err := oleutil.CallMethod(sc, "Save"); err != nil {
+		return err
+	}
+	return nil
+}
+
+func readWindowsLnkTarget(lnkPath string) string {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	_ = ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED)
+	defer ole.CoUninitialize()
+
+	unknown, err := oleutil.CreateObject("WScript.Shell")
+	if err != nil {
+		return ""
+	}
+	defer unknown.Release()
+
+	shell, err := unknown.QueryInterface(ole.IID_IDispatch)
+	if err != nil {
+		return ""
+	}
+	defer shell.Release()
+
+	csVar, err := oleutil.CallMethod(shell, "CreateShortcut", lnkPath)
+	if err != nil {
+		return ""
+	}
+	sc := csVar.ToIDispatch()
+	defer sc.Release()
+
+	tgt, err := oleutil.GetProperty(sc, "TargetPath")
+	if err != nil {
+		return ""
+	}
+	return tgt.ToString()
 }
 
 // Apply creates or removes Desktop and Start Menu .lnk shortcuts on Windows.
@@ -91,7 +127,12 @@ func Apply(opts Options) ([]string, error) {
 	var changed []string
 	turboExe := opts.TurboExe
 	if turboExe == "" {
-		turboExe, _ = os.Executable()
+		defExe := paths.DefaultTurboExecutablePath()
+		if st, err := os.Stat(defExe); err == nil && !st.IsDir() {
+			turboExe = defExe
+		} else {
+			turboExe, _ = os.Executable()
+		}
 	}
 
 	entries := []struct {
@@ -152,7 +193,12 @@ func Apply(opts Options) ([]string, error) {
 			}
 			if opts.SkipExisting {
 				if st, sErr := os.Stat(dst); sErr == nil && !st.IsDir() {
-					continue
+					if ent.name != "Antigravity Turbo.lnk" {
+						continue
+					}
+					if curTgt := readWindowsLnkTarget(dst); curTgt != "" && strings.EqualFold(filepath.Clean(curTgt), filepath.Clean(ent.target)) {
+						continue
+					}
 				}
 			}
 			if err := createWindowsLnk(dst, ent.target, ent.args, filepath.Dir(ent.target), ent.icon, ent.desc); err != nil {

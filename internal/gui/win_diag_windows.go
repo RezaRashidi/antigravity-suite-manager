@@ -6,12 +6,23 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
 )
 
 var procMsgBoxW = modUser32.NewProc("MessageBoxW")
+
+// LogEarlyBoot records immediate startup telemetry on GUI/default launches before command parsing.
+func LogEarlyBoot(args []string) {
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
+		return
+	}
+	ex, _ := os.Executable()
+	wd, _ := os.Getwd()
+	logStartupEvent(fmt.Sprintf("Main boot pid=%d ppid=%d exe=%q wd=%q args=%q", os.Getpid(), os.Getppid(), ex, wd, strings.Join(args, " ")))
+}
 
 const (
 	winMbOK        = 0x00000000

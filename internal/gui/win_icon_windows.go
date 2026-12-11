@@ -3,8 +3,10 @@
 package gui
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -20,6 +22,12 @@ var (
 	procEnumWin        = modUser32.NewProc("EnumWindows")
 	procWinPid         = modUser32.NewProc("GetWindowThreadProcessId")
 	procIsVis          = modUser32.NewProc("IsWindowVisible")
+	procIsIconic       = modUser32.NewProc("IsIconic")
+	procShowWindow     = modUser32.NewProc("ShowWindow")
+	procSetForeground  = modUser32.NewProc("SetForegroundWindow")
+	procGetWindow      = modUser32.NewProc("GetWindow")
+	procGetClassNameW  = modUser32.NewProc("GetClassNameW")
+	procGetWindowRect  = modUser32.NewProc("GetWindowRect")
 	procLoadImg        = modUser32.NewProc("LoadImageW")
 	procSendMsgTimeout = modUser32.NewProc("SendMessageTimeoutW")
 	procMetrics        = modUser32.NewProc("GetSystemMetrics")
@@ -32,6 +40,7 @@ var (
 	winBigHIcon     uintptr
 	winSmallHIcon   uintptr
 	winStampedHwnds = map[uintptr]bool{}
+	winShownHwnds   = map[uintptr]bool{}
 )
 
 const (
@@ -43,7 +52,22 @@ const (
 	winSmCxIcon      = 11
 	winSmCxSmIcon    = 49
 	winSmtoAbortHung = 0x0002
+	winSwShowNormal  = 1
+	winGwOwner       = 4
 )
+
+type winRect struct {
+	Left, Top, Right, Bottom int32
+}
+
+func readHwndClassName(hwnd uintptr) string {
+	var buf [128]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return ""
+	}
+	return syscall.UTF16ToString(buf[:n])
+}
 
 func winEnumCallback(hwnd uintptr, lparam uintptr) uintptr {
 	var pid uint32
@@ -51,8 +75,23 @@ func winEnumCallback(hwnd uintptr, lparam uintptr) uintptr {
 	if pid != winTargetPID {
 		return 1
 	}
+	cls := readHwndClassName(hwnd)
+	owner, _, _ := procGetWindow.Call(hwnd, winGwOwner)
 	vis, _, _ := procIsVis.Call(hwnd)
-	if vis == 0 || winStampedHwnds[hwnd] {
+	iconic, _, _ := procIsIconic.Call(hwnd)
+	if owner == 0 && (strings.EqualFold(cls, "antigravity-turbo") || strings.EqualFold(cls, "Gio")) && !winShownHwnds[hwnd] {
+		winShownHwnds[hwnd] = true
+		if vis == 0 || iconic != 0 {
+			_, _, _ = procShowWindow.Call(hwnd, winSwShowNormal)
+			_, _, _ = procSetForeground.Call(hwnd)
+		}
+		var rc winRect
+		_, _, _ = procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
+		visAfter, _, _ := procIsVis.Call(hwnd)
+		logStartupEvent(fmt.Sprintf("Window HWND=0x%X class=%s vis=%d->%d iconic=%d rect=(%d,%d)-(%d,%d)", hwnd, cls, vis, visAfter, iconic, rc.Left, rc.Top, rc.Right, rc.Bottom))
+	}
+	visNow, _, _ := procIsVis.Call(hwnd)
+	if visNow == 0 || winStampedHwnds[hwnd] {
 		return 1
 	}
 	var res uintptr

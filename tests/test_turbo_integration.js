@@ -1213,3 +1213,93 @@ test('App native .gemini/antigravity token discovery & single Custom Model start
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 });
+
+test('Bindings reject placeholder Account, native Bearer session registers account, and legacy 3-model starter migrates safely', () => {
+    const os = require('node:os');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-capture-'));
+    const prevHome = process.env.HOME;
+    const prevRealHome = process.env.REAL_HOME;
+    const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
+    const prevTest = process.env.ANTIGRAVITY_TEST;
+    try {
+        process.env.HOME = tmp;
+        process.env.REAL_HOME = tmp;
+        process.env.ANTIGRAVITY_ACCOUNTS_DIR = path.join(tmp, '.config', 'antigravity', 'accounts');
+        delete process.env.ANTIGRAVITY_TEST;
+
+        fs.mkdirSync(process.env.ANTIGRAVITY_ACCOUNTS_DIR, { recursive: true });
+        fs.writeFileSync(path.join(process.env.ANTIGRAVITY_ACCOUNTS_DIR, 'bindings.json'), JSON.stringify({
+            '8a1b5ab9-54ad-414b-a446-59548d49f5eb': {
+                cascade_id: '8a1b5ab9-54ad-414b-a446-59548d49f5eb',
+                email: 'Account',
+                model: 'Claude Sonnet 5.5 Low',
+            },
+        }));
+
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/bindings.js'))];
+        delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router/accounts.js'))];
+        const bindings = require(path.join(ROOT, 'bin/lib/patch/router/bindings.js'));
+        const accMod = require(path.join(ROOT, 'bin/lib/patch/router/accounts.js'));
+
+        // 1. Stale "Account" placeholder stripped on read and rejected on writes
+        const initialB = bindings.getBindings();
+        assert.strictEqual(initialB['8a1b5ab9-54ad-414b-a446-59548d49f5eb']?.email, undefined);
+        bindings.setBinding('cid-placeholder-test', 'Account', '');
+        bindings.setActiveAccount('Account');
+        const afterB = bindings.getBindings();
+        assert.strictEqual(afterB['cid-placeholder-test'], undefined);
+        assert.strictEqual(afterB.__active_account, undefined);
+
+        // 2. upsertObservedNativeAccount registers observed Native LS Bearer session as primary account
+        const saved = accMod.upsertObservedNativeAccount({
+            email: 'winapp@example.com',
+            name: 'Win User',
+            accessToken: 'ya29.test-native-ls-session-token',
+            cloudaicompanionProject: 'proj-native-123',
+        });
+        assert.ok(saved);
+        assert.strictEqual(saved.email, 'winapp@example.com');
+        assert.strictEqual(saved.is_primary, true);
+        assert.strictEqual(saved.token.access_token, 'ya29.test-native-ls-session-token');
+        assert.strictEqual(bindings.getBindings().__active_account, 'winapp@example.com');
+
+        // 3. Untouched legacy 3-model starter migrates cleanly to single Custom Model starter
+        const gmDir = path.join(tmp, '.gemini', 'antigravity');
+        fs.mkdirSync(gmDir, { recursive: true });
+        fs.writeFileSync(path.join(gmDir, 'custom_models.json'), JSON.stringify({
+            models: [
+                { name: 'models/gpt-4o', apiUrl: 'https://api.openai.com/v1/chat/completions', apiKey: 'none', enabled: false },
+                { name: 'models/claude-3-5-sonnet', apiUrl: 'https://api.anthropic.com/v1/messages', apiKey: 'none', enabled: false },
+                { name: 'models/llama3', apiUrl: 'http://localhost:11434/v1/chat/completions', apiKey: 'none', enabled: false },
+            ],
+        }));
+        delete require.cache[require.resolve(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/proxy.js'))];
+        const proxyMod = require(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/proxy.js'));
+        const migrated = proxyMod.loadCustomModels();
+        assert.strictEqual(migrated.length, 1);
+        assert.strictEqual(migrated[0].name, 'models/custom-model');
+
+        // 4. User-configured models must NEVER be overwritten
+        fs.writeFileSync(path.join(gmDir, 'custom_models.json'), JSON.stringify({
+            models: [
+                { name: 'models/gpt-4o', displayName: 'GPT-4o', provider: 'openai', apiFormat: 'openai', externalModelName: 'gpt-4o', apiUrl: 'https://api.openai.com/v1/chat/completions', apiKey: 'sk-real-user-key-1234', enabled: true },
+                { name: 'models/claude-3-5-sonnet', displayName: 'Claude 3.5 Sonnet', provider: 'anthropic', apiFormat: 'anthropic', externalModelName: 'claude-3-5-sonnet', apiUrl: 'https://api.anthropic.com/v1/messages', apiKey: 'none', enabled: false },
+                { name: 'models/llama3', displayName: 'Llama 3', provider: 'openai', apiFormat: 'openai', externalModelName: 'llama3', apiUrl: 'http://localhost:11434/v1/chat/completions', apiKey: 'none', enabled: false },
+            ],
+        }));
+        delete require.cache[require.resolve(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/proxy.js'))];
+        const proxyMod2 = require(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/proxy.js'));
+        const preserved = proxyMod2.loadCustomModels();
+        assert.strictEqual(preserved.length, 1);
+        assert.strictEqual(preserved[0].name, 'models/gpt-4o');
+        assert.strictEqual(preserved[0].apiKey, 'sk-real-user-key-1234');
+        const preservedOnDisk = JSON.parse(fs.readFileSync(path.join(gmDir, 'custom_models.json'), 'utf8'));
+        assert.strictEqual(preservedOnDisk.models.length, 3);
+    } finally {
+        if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+        if (prevRealHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevRealHome;
+        if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
+        if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});

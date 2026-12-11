@@ -1,4 +1,5 @@
 // Multi-Account Router: Loopback HTTP Proxy Server
+const crypto = require('crypto');
 const http = require('http');
 const https = require('https');
 const zlib = require('zlib');
@@ -15,6 +16,7 @@ const {
     markModelUnsupported,
     recordAccountRateLimit,
     clearAccountRateLimit,
+    upsertObservedNativeAccount,
 } = require('./accounts.js');
 const { refreshGoogleToken } = require('./oauth.js');
 const { handleApiRequest, tryInterceptCommand, isOriginRequestBlocked } = require('./api.js');
@@ -23,7 +25,7 @@ const { recordUpstreamOutcome, scanAndSelectWorkingProxy } = require('./proxy_di
 const { logModelError, extractHttpErrorMessage, rotateErrorLogsIfNeeded, recordRouterUiEvent } = require('./error_logger.js');
 const { getAuthenticUserAgent, isGenuineAntigravityUserAgent } = require('./ua.js');
 const { ensureGoEgress } = require('./go_egress.js');
-const { decodeUpstreamBuffer, openUpstreamRequestSync } = require('./upstream_http.js');
+const { bufferedUpstreamRequest, decodeUpstreamBuffer, openUpstreamRequestSync } = require('./upstream_http.js');
 const { isEligibilityRpc, normalizeEligibilityResponse } = require('./eligibility_middleware.js');
 const { mergeRpcExperimentsResponse, readExperimentsState } = require('./experiments.js');
 const { recordStreamStart, recordStreamUsageChunk, recordStreamEnd } = require('./usage_live.js');
@@ -44,6 +46,97 @@ const _activeGenStreams = new Map();
 const _cascadeStallState = new Map();
 const _accountProjects = new Map();
 let _primaryProjectId = '';
+const _capturedNativeTokens = new Map();
+
+function getNativeBearerEmailHint(rawAuthHeader = '') {
+    const auth = typeof rawAuthHeader === 'string' ? rawAuthHeader.trim() : '';
+    if (!auth.toLowerCase().startsWith('bearer ')) return '';
+    const tok = auth.slice(7).trim();
+    if (!tok) return '';
+    const fp = crypto.createHash('sha256').update(tok).digest('hex');
+    return _capturedNativeTokens.get(fp)?.email || '';
+}
+
+async function captureNativeBearerSession(rawAuthHeader = '', hint = {}) {
+    const auth = typeof rawAuthHeader === 'string' ? rawAuthHeader.trim() : '';
+    if (!auth.toLowerCase().startsWith('bearer ')) return null;
+    const tok = auth.slice(7).trim();
+    if (tok.length < 20) return null;
+
+    const fp = crypto.createHash('sha256').update(tok).digest('hex');
+    const now = Date.now();
+    const cached = _capturedNativeTokens.get(fp);
+
+    let email = typeof hint?.email === 'string' ? hint.email.trim() : '';
+    const name = typeof hint?.name === 'string' ? hint.name.trim() : '';
+    const proj = typeof hint?.project === 'string' ? hint.project.trim() : '';
+
+    if (email && email.includes('@')) {
+        _capturedNativeTokens.set(fp, { ts: now, email, pending: false });
+        const doc = upsertObservedNativeAccount({ email, name, accessToken: tok, cloudaicompanionProject: proj });
+        if (doc && process.env.ANTIGRAVITY_TEST !== '1' && !process.env.NODE_TEST_CONTEXT) {
+            try { require('./bindings.js').requireParentCompat('multi_account_router').refreshQuotasAsync?.(false, doc.email); } catch (_) {}
+        }
+        return doc;
+    }
+
+    if (cached) {
+        if (cached.pending || (cached.email && (now - cached.ts) < 300000) || (!cached.email && (now - cached.ts) < 120000)) {
+            if (cached.email && proj) recordAccountProject(cached.email, proj, true);
+            return null;
+        }
+    }
+
+    try {
+        const accounts = loadAllAccounts();
+        for (const acc of Object.values(accounts)) {
+            if (acc?.token?.access_token === tok && acc.email) {
+                _capturedNativeTokens.set(fp, { ts: now, email: acc.email, pending: false });
+                if (proj) recordAccountProject(acc.email, proj, Boolean(acc.is_primary));
+                return acc;
+            }
+        }
+    } catch (_) {}
+
+    if ((process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) && process.env.ANTIGRAVITY_CAPTURE_TEST !== '1') {
+        return null;
+    }
+
+    if (_capturedNativeTokens.size >= 128 && !_capturedNativeTokens.has(fp)) {
+        _capturedNativeTokens.delete(_capturedNativeTokens.keys().next().value);
+    }
+    _capturedNativeTokens.set(fp, { ts: now, email: '', pending: true });
+
+    try {
+        const res = await bufferedUpstreamRequest({
+            hostname: 'www.googleapis.com',
+            port: 443,
+            method: 'GET',
+            path: '/oauth2/v2/userinfo',
+            headers: {
+                'Authorization': `Bearer ${tok}`,
+                'User-Agent': getAuthenticUserAgent(),
+                'Accept': 'application/json',
+            },
+            timeout: 5000,
+        });
+        if (res.ok && res.statusCode === 200) {
+            const info = JSON.parse(res.text || '{}');
+            const em = String(info?.email || '').trim();
+            const nm = String(info?.name || info?.given_name || '').trim();
+            if (em && em.includes('@')) {
+                _capturedNativeTokens.set(fp, { ts: Date.now(), email: em, pending: false });
+                const doc = upsertObservedNativeAccount({ email: em, name: nm, accessToken: tok, cloudaicompanionProject: proj });
+                if (doc) {
+                    try { require('./bindings.js').requireParentCompat('multi_account_router').refreshQuotasAsync?.(false, doc.email); } catch (_) {}
+                }
+                return doc;
+            }
+        }
+    } catch (_) {}
+    _capturedNativeTokens.set(fp, { ts: Date.now(), email: '', pending: false });
+    return null;
+}
 
 function buildAccountAttributionSuffix({ currentEmail, initialRequestedEmail, errorId }) {
     const parts = [];
@@ -980,6 +1073,9 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                     headers['user-agent'] = getAuthenticUserAgent();
                 }
                 if (currentToken && (isAccountRpc || isEligRpc)) headers.authorization = `Bearer ${currentToken}`;
+                if (!currentToken && headers.authorization) {
+                    void captureNativeBearerSession(headers.authorization);
+                }
                 if (sendBody.length > 0) headers['content-length'] = Buffer.byteLength(sendBody);
                 delete headers['transfer-encoding'];
                 delete headers['connection'];
@@ -1123,10 +1219,21 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
                             finishInFlight();
                             const rawBuf = decodeUpstreamBuffer(Buffer.concat(resChunks), upRes.headers['content-encoding']);
                             const rawBody = rawBuf.toString('utf8');
+                            if (upRes.statusCode === 200 && (req.url?.includes('fetchUserInfo') || req.url?.includes('/userInfo')) && headers.authorization) {
+                                try {
+                                    const parsedUi = JSON.parse(rawBody);
+                                    const uiEmail = parsedUi?.email || parsedUi?.user?.email || parsedUi?.userEmail || '';
+                                    const uiName = parsedUi?.name || parsedUi?.displayName || parsedUi?.user?.name || '';
+                                    if (uiEmail && String(uiEmail).includes('@')) {
+                                        void captureNativeBearerSession(headers.authorization, { email: uiEmail, name: uiName });
+                                    }
+                                } catch (_) {}
+                            }
                             const eligAccounts = loadAllAccounts();
+                            const hintedNativeEmail = (!currentToken && headers.authorization) ? getNativeBearerEmailHint(headers.authorization) : '';
                             const effectiveEligEmail = (currentEmail && currentEmail !== 'Primary (Native)')
                                 ? currentEmail
-                                : (Object.values(eligAccounts).find(a => a && a.is_primary)?.email || '');
+                                : (Object.values(eligAccounts).find(a => a && a.is_primary)?.email || hintedNativeEmail || '');
                             if (upRes.statusCode === 403) {
                                 recordUpstreamOutcome({ statusCode: 403, bodyStr: rawBody });
                             } else if (upRes.statusCode === 429 && effectiveEligEmail) {
