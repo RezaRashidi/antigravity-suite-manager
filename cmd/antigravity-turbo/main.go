@@ -42,6 +42,10 @@ func main() {
 		gui.LogEarlyBoot(os.Args)
 	}
 
+	// Disable Cobra's Windows explorer.exe mousetrap so double-clicking .exe/.lnk in File Explorer launches the GUI normally.
+	cobra.MousetrapHelpText = ""
+	cobra.MousetrapDisplayDuration = 0
+
 	root := buildRootCmd()
 	if len(os.Args) == 1 {
 		os.Args = append(os.Args, "gui")
@@ -63,6 +67,8 @@ func printJSON(v any) {
 }
 
 func buildRootCmd() *cobra.Command {
+	cobra.MousetrapHelpText = ""
+	cobra.MousetrapDisplayDuration = 0
 	var appDirOv, ideDirOv string
 	root := &cobra.Command{
 		Use:   "antigravity-turbo",
