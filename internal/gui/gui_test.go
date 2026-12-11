@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -359,5 +361,72 @@ func TestPatchesAndUpdatesGuideAndPerPatchDescriptionsRender(t *testing.T) {
 	dims := st.layoutPatchesAndUpdates(gtx, th, pal)
 	if dims.Size.X <= 0 || dims.Size.Y <= 0 {
 		t.Fatalf("expected positive dimensions rendering Patches & Updates view, got %+v", dims)
+	}
+}
+
+func TestRunAsyncQueuesConcurrentJobsSequentially(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+
+	st := NewAppState(nil, "", "")
+	var orderMu sync.Mutex
+	var order []string
+	started1 := make(chan struct{})
+	release1 := make(chan struct{})
+
+	st.runAsync("Updating APP patches", func() (string, error) {
+		orderMu.Lock()
+		order = append(order, "app-start")
+		orderMu.Unlock()
+		close(started1)
+		<-release1
+		orderMu.Lock()
+		order = append(order, "app-end")
+		orderMu.Unlock()
+		return "App patched", nil
+	})
+	<-started1
+
+	st.runAsync("Updating IDE patches", func() (string, error) {
+		orderMu.Lock()
+		order = append(order, "ide-start")
+		order = append(order, "ide-end")
+		orderMu.Unlock()
+		return "IDE patched", nil
+	})
+
+	st.mu.Lock()
+	qLen := len(st.jobQueue)
+	st.mu.Unlock()
+	if qLen != 1 {
+		t.Fatalf("expected second distinct job queued (len=1), got %d", qLen)
+	}
+
+	close(release1)
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		st.mu.Lock()
+		done := !st.jobRunning && len(st.jobQueue) == 0
+		banner := st.jobBanner
+		st.mu.Unlock()
+		if done {
+			if !strings.Contains(banner, "App patched") || !strings.Contains(banner, "IDE patched") {
+				t.Fatalf("expected combined completion banner, got %q", banner)
+			}
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	orderMu.Lock()
+	got := strings.Join(order, ",")
+	orderMu.Unlock()
+	if got != "app-start,app-end,ide-start,ide-end" {
+		t.Fatalf("expected strict FIFO sequential execution, got %q", got)
 	}
 }

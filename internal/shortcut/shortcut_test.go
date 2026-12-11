@@ -1,10 +1,13 @@
 package shortcut
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/sergeymakinen/go-ico"
 )
 
 func TestTurboIconHasDistinctLightningBolt(t *testing.T) {
@@ -38,6 +41,23 @@ func TestTurboIconHasDistinctLightningBolt(t *testing.T) {
 	bICO, err := os.ReadFile(turboICO)
 	if err != nil || len(bICO) < 1000 {
 		t.Fatalf("unexpected turbo.ico size: %d err=%v", len(bICO), err)
+	}
+	imgsTurbo, err := ico.DecodeAll(bytes.NewReader(bICO))
+	if err != nil || len(imgsTurbo) < 2 {
+		t.Fatalf("expected multi-size valid turbo.ico, got len=%d err=%v", len(imgsTurbo), err)
+	}
+
+	plainICO := filepath.Join(tmp, "plain.ico")
+	if err := EnsurePlainICO(plainICO, true); err != nil {
+		t.Fatalf("EnsurePlainICO failed: %v", err)
+	}
+	bPlainICO, err := os.ReadFile(plainICO)
+	if err != nil || len(bPlainICO) < 1000 {
+		t.Fatalf("unexpected plain.ico size: %d err=%v", len(bPlainICO), err)
+	}
+	imgsPlain, err := ico.DecodeAll(bytes.NewReader(bPlainICO))
+	if err != nil || len(imgsPlain) < 2 {
+		t.Fatalf("expected multi-size valid plain.ico, got len=%d err=%v", len(imgsPlain), err)
 	}
 }
 

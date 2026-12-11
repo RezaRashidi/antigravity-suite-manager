@@ -7,11 +7,18 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/go-ole/go-ole"
 	"github.com/go-ole/go-ole/oleutil"
 )
+
+var procSHChangeNotify = syscall.NewLazyDLL("shell32.dll").NewProc("SHChangeNotify")
+
+func notifyShellIconRefresh() {
+	_, _, _ = procSHChangeNotify.Call(0x08000000, 0x0000, 0, 0)
+}
 
 func createWindowsLnk(lnkPath, targetPath, args, workDir, iconPath, desc string) error {
 	runtime.LockOSThread()
@@ -107,10 +114,21 @@ func Apply(opts Options) ([]string, error) {
 	icoTurboPath := filepath.Join(paths.BinDir(), "antigravity-turbo.ico")
 	icoAppPath := filepath.Join(paths.BinDir(), "antigravity-app.ico")
 	icoIDEPath := filepath.Join(paths.BinDir(), "antigravity-ide.ico")
+	var appIconOK, ideIconOK bool
 	if !opts.Remove {
 		_ = EnsureTurboICO(icoTurboPath, !opts.SkipExisting)
-		_ = EnsurePlainICO(icoAppPath, !opts.SkipExisting)
-		_ = EnsurePlainICO(icoIDEPath, !opts.SkipExisting)
+		appIconOK = EnsurePlainICO(icoAppPath, !opts.SkipExisting) == nil
+		ideIconOK = EnsurePlainICO(icoIDEPath, !opts.SkipExisting) == nil
+		if !appIconOK {
+			if st, err := os.Stat(icoAppPath); err == nil && st.Size() >= 1000 {
+				appIconOK = true
+			}
+		}
+		if !ideIconOK {
+			if st, err := os.Stat(icoIDEPath); err == nil && st.Size() >= 1000 {
+				ideIconOK = true
+			}
+		}
 	}
 
 	var dirs []string
@@ -152,6 +170,10 @@ func Apply(opts Options) ([]string, error) {
 	}
 
 	appInfo := paths.DetectApp(opts.AppDir)
+	appIconLoc := appInfo.Executable
+	if appIconOK {
+		appIconLoc = icoAppPath
+	}
 	if appInfo.Installed && appInfo.Executable != "" {
 		entries = append(entries, struct {
 			name   string
@@ -162,11 +184,15 @@ func Apply(opts Options) ([]string, error) {
 		}{
 			name:   "Antigravity.lnk",
 			target: appInfo.Executable,
-			icon:   icoAppPath,
+			icon:   appIconLoc,
 			desc:   "Antigravity App",
 		})
 	}
 	ideInfo := paths.DetectIDE(opts.IDEDir)
+	ideIconLoc := ideInfo.Executable
+	if ideIconOK {
+		ideIconLoc = icoIDEPath
+	}
 	if ideInfo.Installed && ideInfo.Executable != "" {
 		entries = append(entries, struct {
 			name   string
@@ -177,9 +203,14 @@ func Apply(opts Options) ([]string, error) {
 		}{
 			name:   "Antigravity IDE.lnk",
 			target: ideInfo.Executable,
-			icon:   icoIDEPath,
+			icon:   ideIconLoc,
 			desc:   "Antigravity IDE",
 		})
+	}
+
+	appDataDir := os.Getenv("APPDATA")
+	if appDataDir == "" {
+		appDataDir = filepath.Join(home, "AppData", "Roaming")
 	}
 
 	for _, dir := range dirs {
@@ -206,6 +237,43 @@ func Apply(opts Options) ([]string, error) {
 			}
 			changed = append(changed, dst)
 		}
+	}
+
+	// Repair native Start Menu entries (Programs\Antigravity\Antigravity.lnk & Programs\Antigravity IDE\Antigravity IDE.lnk)
+	// plus any pinned TaskBar shortcuts so Windows taskbar always resolves a crisp icon even if deleted earlier.
+	if !opts.Remove && (opts.Menu || len(dirs) > 0) {
+		if appInfo.Installed && appInfo.Executable != "" {
+			nativeAppLnk := filepath.Join(appDataDir, "Microsoft", "Windows", "Start Menu", "Programs", "Antigravity", "Antigravity.lnk")
+			_, statErr := os.Stat(nativeAppLnk)
+			if !opts.SkipExisting || statErr != nil {
+				if err := createWindowsLnk(nativeAppLnk, appInfo.Executable, "", filepath.Dir(appInfo.Executable), appIconLoc, "Antigravity"); err == nil {
+					changed = append(changed, nativeAppLnk)
+				}
+			}
+		}
+		if ideInfo.Installed && ideInfo.Executable != "" {
+			nativeIDELnk := filepath.Join(appDataDir, "Microsoft", "Windows", "Start Menu", "Programs", "Antigravity IDE", "Antigravity IDE.lnk")
+			_, statErr := os.Stat(nativeIDELnk)
+			if !opts.SkipExisting || statErr != nil {
+				if err := createWindowsLnk(nativeIDELnk, ideInfo.Executable, "", filepath.Dir(ideInfo.Executable), ideIconLoc, "Antigravity IDE"); err == nil {
+					changed = append(changed, nativeIDELnk)
+				}
+			}
+		}
+	}
+	if !opts.Remove && !opts.SkipExisting {
+		taskbarPinDir := filepath.Join(appDataDir, "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar")
+		for _, ent := range entries {
+			pinPath := filepath.Join(taskbarPinDir, ent.name)
+			if st, pErr := os.Stat(pinPath); pErr == nil && !st.IsDir() {
+				if err := createWindowsLnk(pinPath, ent.target, ent.args, filepath.Dir(ent.target), ent.icon, ent.desc); err == nil {
+					changed = append(changed, pinPath)
+				}
+			}
+		}
+	}
+	if len(changed) > 0 {
+		notifyShellIconRefresh()
 	}
 	return changed, nil
 }

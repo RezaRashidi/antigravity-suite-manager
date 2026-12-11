@@ -154,20 +154,28 @@ func blendPixelFloat(img *image.RGBA, x, y int, r, g, b, a float64) {
 	})
 }
 
-// RenderPlainIconImage decodes the embedded Antigravity master icon without any badge.
+// RenderPlainIconImage decodes and scales the embedded Antigravity master icon cleanly to 256x256.
 func RenderPlainIconImage() (image.Image, error) {
-	return png.Decode(bytes.NewReader(suiteassets.MasterIconPNG))
+	base, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG))
+	if err != nil {
+		return nil, err
+	}
+	return scaleRGBABilinear(base, 256, 256), nil
 }
 
 // RenderTurboIconImage decodes the Antigravity icon and composites a crisp,
 // circle-free Material lightning bolt with a tight dark knockout contour.
 func RenderTurboIconImage() (image.Image, error) {
-	base, err := RenderPlainIconImage()
+	canvas, err := RenderPlainIconImage()
 	if err != nil {
 		return nil, err
 	}
 	const sz = 256
-	canvas := scaleRGBABilinear(base, sz, sz)
+	rgba, ok := canvas.(*image.RGBA)
+	if !ok {
+		rgba = scaleRGBABilinear(canvas, sz, sz)
+	}
+	canvasImg := rgba
 
 	// Sleek, dynamic Google Material Flash / Thunderbolt silhouette in the lower-right,
 	// without any enclosing circle background.
@@ -245,11 +253,11 @@ func RenderTurboIconImage() (image.Image, error) {
 				avgR := sumR / sumA
 				avgG := sumG / sumA
 				avgB := sumB / sumA
-				blendPixelFloat(canvas, x, y, avgR, avgG, avgB, covA)
+				blendPixelFloat(canvasImg, x, y, avgR, avgG, avgB, covA)
 			}
 		}
 	}
-	return canvas, nil
+	return canvasImg, nil
 }
 
 // RenderTurboIconSized returns a bilinearly scaled RGBA image of the Turbo icon at sz x sz pixels.

@@ -262,6 +262,7 @@ type AppState struct {
 	usageRange         string
 	selectedUsageDay   int
 	jobRunning         bool
+	jobQueue           []asyncJob
 	guiUpdating        bool
 	guiUpdatePct       int
 	guiUpdateStage     string
@@ -511,12 +512,21 @@ func (s *AppState) setBanner(msg, errMsg string, running bool) {
 	s.setToast(kind, msg, errMsg, running)
 }
 
+type asyncJob struct {
+	label string
+	fn    func() (string, error)
+}
+
 func (s *AppState) setToast(kind, msg, errMsg string, running bool) {
 	s.mu.Lock()
 	s.toastKind = kind
 	s.jobBanner = summarizeToastText(msg)
 	s.jobErr = summarizeToastText(errMsg)
-	s.jobRunning = running
+	if running {
+		s.jobRunning = true
+	} else if s.activeJobLabel == "" && len(s.jobQueue) == 0 {
+		s.jobRunning = false
+	}
 	if !running {
 		if errMsg != "" {
 			s.toastKind = "error"
@@ -583,14 +593,34 @@ func (s *AppState) armOrConsumeConfirm(key, prompt string) bool {
 }
 
 func (s *AppState) runAsync(label string, fn func() (string, error)) {
+	if fn == nil {
+		return
+	}
 	s.mu.Lock()
 	if s.jobRunning {
-		busy := s.activeJobLabel
-		s.mu.Unlock()
-		if busy == "" {
-			busy = "Another operation"
+		alreadyPending := s.activeJobLabel == label
+		if !alreadyPending {
+			for _, q := range s.jobQueue {
+				if q.label == label {
+					alreadyPending = true
+					break
+				}
+			}
 		}
-		s.setToast("warning", busy+" is still running — please wait a moment", "", false)
+		if alreadyPending {
+			s.toastKind = "info"
+			s.jobBanner = fmt.Sprintf("%s... (%d queued)", s.activeJobLabel, len(s.jobQueue))
+			s.toastExpires = time.Time{}
+			s.mu.Unlock()
+			s.invalidate()
+			return
+		}
+		s.jobQueue = append(s.jobQueue, asyncJob{label: label, fn: fn})
+		s.toastKind = "info"
+		s.jobBanner = fmt.Sprintf("%s... (+%d queued: %s)", s.activeJobLabel, len(s.jobQueue), label)
+		s.toastExpires = time.Time{}
+		s.mu.Unlock()
+		s.invalidate()
 		return
 	}
 	s.jobRunning = true
@@ -602,31 +632,63 @@ func (s *AppState) runAsync(label string, fn func() (string, error)) {
 	s.mu.Unlock()
 	s.invalidate()
 
-	go func() {
-		out, err := fn()
-		s.RefreshSync()
-		s.mu.Lock()
-		s.jobRunning = false
-		s.activeJobLabel = ""
-		if err != nil {
-			s.toastKind = "error"
-			s.jobErr = summarizeToastText(err.Error())
-			s.jobBanner = ""
-			s.toastExpires = time.Now().Add(9 * time.Second)
-		} else {
-			s.toastKind = "success"
-			s.jobBanner = summarizeToastText(out)
-			s.jobErr = ""
-			if s.jobBanner != "" {
-				s.toastExpires = time.Now().Add(4500 * time.Millisecond)
+	go func(curLabel string, curFn func() (string, error)) {
+		var completed []string
+		var lastErr error
+		for {
+			out, err := curFn()
+			s.RefreshSync()
+			s.mu.Lock()
+			if err != nil {
+				lastErr = err
+			} else if out != "" {
+				s.cliOutput = out
+				completed = append(completed, summarizeToastText(out))
 			}
+			if len(s.jobQueue) > 0 {
+				next := s.jobQueue[0]
+				s.jobQueue = s.jobQueue[1:]
+				curLabel = next.label
+				curFn = next.fn
+				s.activeJobLabel = curLabel
+				s.toastKind = "info"
+				if len(s.jobQueue) > 0 {
+					s.jobBanner = fmt.Sprintf("%s... (%d more queued)", curLabel, len(s.jobQueue))
+				} else {
+					s.jobBanner = curLabel + "..."
+				}
+				s.jobErr = ""
+				s.toastExpires = time.Time{}
+				s.mu.Unlock()
+				s.invalidate()
+				continue
+			}
+			s.jobRunning = false
+			s.activeJobLabel = ""
+			if lastErr != nil {
+				s.toastKind = "error"
+				s.jobErr = summarizeToastText(lastErr.Error())
+				s.jobBanner = ""
+				s.toastExpires = time.Now().Add(9 * time.Second)
+			} else {
+				s.toastKind = "success"
+				if len(completed) > 1 {
+					s.jobBanner = summarizeToastText(strings.Join(completed, " | "))
+				} else if len(completed) == 1 {
+					s.jobBanner = completed[0]
+				} else {
+					s.jobBanner = ""
+				}
+				s.jobErr = ""
+				if s.jobBanner != "" {
+					s.toastExpires = time.Now().Add(4500 * time.Millisecond)
+				}
+			}
+			s.mu.Unlock()
+			s.invalidate()
+			return
 		}
-		if out != "" {
-			s.cliOutput = out
-		}
-		s.mu.Unlock()
-		s.invalidate()
-	}()
+	}(label, fn)
 }
 
 // RefreshSync refreshes local filesystem state + fast loopback checks.

@@ -23,15 +23,21 @@ type Options struct {
 
 func writeICOFromImage(destICO string, img image.Image, overwrite bool) error {
 	if !overwrite {
-		if _, err := os.Stat(destICO); err == nil {
+		if st, err := os.Stat(destICO); err == nil && st.Size() >= 1000 {
 			return nil
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(destICO), 0o755); err != nil {
 		return err
 	}
+	frames := []image.Image{
+		scaleRGBABilinear(img, 256, 256),
+		scaleRGBABilinear(img, 48, 48),
+		scaleRGBABilinear(img, 32, 32),
+		scaleRGBABilinear(img, 16, 16),
+	}
 	var buf bytes.Buffer
-	if err := ico.Encode(&buf, img); err != nil {
+	if err := ico.EncodeAll(&buf, frames); err != nil {
 		return err
 	}
 	return os.WriteFile(destICO, buf.Bytes(), 0o644)
