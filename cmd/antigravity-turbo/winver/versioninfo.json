@@ -1,15 +1,15 @@
 {
   "FixedFileInfo": {
     "FileVersion": {
-      "Major": 2,
-      "Minor": 6,
-      "Patch": 10,
+      "Major": 3,
+      "Minor": 0,
+      "Patch": 0,
       "Build": 0
     },
     "ProductVersion": {
-      "Major": 2,
-      "Minor": 6,
-      "Patch": 10,
+      "Major": 3,
+      "Minor": 0,
+      "Patch": 0,
       "Build": 0
     },
     "FileFlagsMask": "3f",
@@ -22,12 +22,12 @@
     "Comments": "Antigravity Turbo Suite Manager & Native Desktop GUI",
     "CompanyName": "Reza Rashidi",
     "FileDescription": "Antigravity Turbo",
-    "FileVersion": "2.6.10.0",
+    "FileVersion": "3.0.0.0",
     "InternalName": "antigravity-turbo",
     "LegalCopyright": "Copyright (c) Reza Rashidi",
     "OriginalFilename": "antigravity-turbo.exe",
     "ProductName": "Antigravity Turbo",
-    "ProductVersion": "2.6.10.0"
+    "ProductVersion": "3.0.0.0"
   },
   "VarFileInfo": {
     "Translation": {
