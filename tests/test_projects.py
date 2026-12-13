@@ -187,6 +187,28 @@ class TestProjectMappingAndGrouping(unittest.TestCase):
         norm = normalize_workspace_uri(sub_file_uri, user_home=self.temp_dir)
         self.assertEqual(norm, custom_uri)
 
+    def test_permission_error_on_unreadable_path_falls_back_cleanly(self):
+        """Ensures PermissionError on restricted OS dirs (e.g. /home/ubuntu on CI) falls back to heuristic."""
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from antigravity_suite.history.projects import normalize_workspace_uri
+
+        orig_exists = Path.exists
+
+        def guarded_exists(self_path):
+            if str(self_path).startswith("/home/ubuntu"):
+                raise PermissionError(13, "Permission denied", str(self_path))
+            return orig_exists(self_path)
+
+        normalize_workspace_uri.cache_clear()
+        with patch.object(Path, "exists", guarded_exists):
+            out = normalize_workspace_uri(
+                "file:///home/ubuntu/workspace/cloud-api/src/controllers",
+                user_home=self.temp_dir,
+            )
+        self.assertEqual(out, "file:///home/ubuntu/workspace/cloud-api")
+
 
 if __name__ == "__main__":
     unittest.main()

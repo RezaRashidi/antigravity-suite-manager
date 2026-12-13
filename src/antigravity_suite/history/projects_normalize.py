@@ -20,6 +20,14 @@ from antigravity_suite.history.projects_roots import discover_workspace_roots
 from antigravity_suite.history.projects_validator import is_container_or_system_root
 
 
+def _safe_path_exists(path_obj: Path) -> bool:
+    """Return True if path_obj exists, ignoring PermissionError or transient OSError."""
+    try:
+        return path_obj.exists()
+    except OSError:
+        return False
+
+
 @lru_cache(maxsize=1024)
 def normalize_workspace_uri(
     uri: Optional[str],
@@ -51,16 +59,19 @@ def normalize_workspace_uri(
     if path_str:
         p = Path(path_str)
         home_path = (user_home or get_user_home()).resolve()
-        if p.exists() or p.parent.exists():
-            curr = p if p.is_dir() else p.parent
-            while curr and curr != curr.parent:
-                if curr.resolve() == home_path or str(curr) in ("/", "\\"):
-                    break
-                if (curr / ".git").exists():
-                    root_uri = f"file://{curr.resolve()}"
-                    register_known_root(root_uri)
-                    return root_uri
-                curr = curr.parent
+        if _safe_path_exists(p) or _safe_path_exists(p.parent):
+            try:
+                curr = p if p.is_dir() else p.parent
+                while curr and curr != curr.parent:
+                    if curr.resolve() == home_path or str(curr) in ("/", "\\"):
+                        break
+                    if _safe_path_exists(curr / ".git"):
+                        root_uri = f"file://{curr.resolve()}"
+                        register_known_root(root_uri)
+                        return root_uri
+                    curr = curr.parent
+            except OSError:
+                pass
 
         clean_path = path_str.replace("\\", "/")
         home_str = str(home_path).replace("\\", "/").rstrip("/")
