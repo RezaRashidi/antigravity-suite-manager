@@ -201,6 +201,16 @@ function safeParseToolArgs(name, rawArgs, toolSchemas) {
 }
 
 function mapCodexToGemini(resp, stateKey = "", toolSchemas) {
+    if (resp?.error || resp?.status === "failed") {
+        const errObj = resp?.error || {};
+        return {
+            _failed: true,
+            error: {
+                code: errObj.code || "response_failed",
+                message: errObj.message || "Codex upstream response failed",
+            },
+        };
+    }
     const parts = [];
     const output = Array.isArray(resp?.output) ? resp.output : [];
     for (const item of output) {
@@ -313,6 +323,16 @@ function mapCodexChunkToGemini(event, stateKey = "", streamKey = stateKey, toolS
     if (type === "response.completed" || type === "response.incomplete") {
         shared_1.activeStreamContexts.delete(streamKey);
         const resp = event.response || event;
+        if (resp?.status === "failed" || resp?.error || event.error) {
+            const errObj = resp?.error || event.error || {};
+            return {
+                _failed: true,
+                error: {
+                    code: errObj.code || "response_failed",
+                    message: errObj.message || "Codex upstream response failed",
+                },
+            };
+        }
         const finishReason = (type === "response.incomplete" || resp?.status === "incomplete") ? "MAX_TOKENS" : "STOP";
         const usageMetadata = buildUsageMetadata(resp?.usage);
         return {
@@ -323,14 +343,14 @@ function mapCodexChunkToGemini(event, stateKey = "", streamKey = stateKey, toolS
         };
     }
 
-    if (type === "response.failed") {
+    if (type === "response.failed" || type === "error") {
         shared_1.activeStreamContexts.delete(streamKey);
         const resp = event.response || event;
-        const errObj = resp?.error || event.error || {};
+        const errObj = resp?.error || event.error || event;
         return {
             _failed: true,
             error: {
-                code: errObj.code || "response_failed",
+                code: errObj.code || (type === "error" ? "stream_error" : "response_failed"),
                 message: errObj.message || "Codex upstream response failed",
             },
         };

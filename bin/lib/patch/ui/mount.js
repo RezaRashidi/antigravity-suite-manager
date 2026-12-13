@@ -209,8 +209,52 @@
         return { seconds: typeof BigInt === 'function' ? BigInt(sec) : sec, nanos };
     }
 
-    function reconcileModelConfigsQuota(configs, activeAcc, quotaSummaryGroups) {
+    function resolveAccountProvider(acc) {
+        if (!acc || typeof acc !== 'object') return '';
+        if (acc.provider) return acc.provider;
+        const em = String(acc.email || '');
+        if (em.startsWith('codex-')) return 'codex_oauth';
+        if (em.startsWith('gemini-key-')) return 'gemini_api_key';
+        if (em.startsWith('custom-')) return 'custom_endpoint';
+        if (em.startsWith('openai-key-')) return 'openai_api_key';
+        return 'google_oauth';
+    }
+
+    function filterRecommendedConfigs(configs) {
         if (!Array.isArray(configs) || !configs.length) return configs;
+        if (!configs.some((c) => c && c.recommended === true)) return configs;
+        const kept = configs.filter((c) => c && c.recommended !== false);
+        return kept.length > 0 ? kept : configs;
+    }
+
+    function filterVisibleConfigsForAccount(configs, activeAcc) {
+        const base = filterRecommendedConfigs(configs);
+        if (!Array.isArray(base) || !base.length || !activeAcc) return base;
+        if (resolveAccountProvider(activeAcc) !== 'codex_oauth') return base;
+        const avail = Array.isArray(activeAcc.available_models)
+            ? activeAcc.available_models.filter((id) => id && !/^gpt-5\.[0-3](-|$)/i.test(id) && !/^gpt-5-codex/i.test(id))
+            : [];
+        if (!avail.length) return base;
+        const normKey = (v) => String(v || '')
+            .trim()
+            .toLowerCase()
+            .replace(/^models\//, '')
+            .replace(/\s*\((low|medium|high|extra high|xhigh|max)\)\s*$/i, '')
+            .replace(/-(low|medium|high|xhigh|max)$/i, '')
+            .replace(/[^a-z0-9]/g, '');
+        const availSet = new Set(avail.map(normKey).filter(Boolean));
+        if (!availSet.size) return base;
+        const matched = base.filter((c) => {
+            if (!c || typeof c !== 'object') return false;
+            const alias = c.modelOrAlias?.model || c.modelOrAlias?.choice?.value || c.model || '';
+            return availSet.has(normKey(alias)) || availSet.has(normKey(c.label));
+        });
+        return matched.length > 0 ? matched : base;
+    }
+
+    function reconcileModelConfigsQuota(configs, activeAcc, quotaSummaryGroups) {
+        const scopedConfigs = filterVisibleConfigsForAccount(configs, activeAcc);
+        if (!Array.isArray(scopedConfigs) || !scopedConfigs.length) return scopedConfigs;
         const acc = activeAcc && typeof activeAcc === 'object' ? activeAcc : null;
         const quotas = Array.isArray(acc?.quotas) ? acc.quotas : [];
         const hasExhaustedBucket = quotas.some(b => {
@@ -229,8 +273,8 @@
             }
         }
 
-        let changed = false;
-        const nextConfigs = configs.map((cfg) => {
+        let changed = scopedConfigs !== configs;
+        const nextConfigs = scopedConfigs.map((cfg) => {
             if (!cfg || typeof cfg !== 'object') return cfg;
             const labelLower = String(cfg.label || '').toLowerCase();
             let targetFrac = null;
@@ -574,15 +618,11 @@
                     };
 
                     let statusObj = await fetchFreshStatusObj();
-                    const targetProv = activeAcc?.provider || (
-                        String(activeAcc?.email || '').startsWith('codex-') ? 'codex_oauth'
-                        : (String(activeAcc?.email || '').startsWith('gemini-key-') ? 'gemini_api_key'
-                        : (String(activeAcc?.email || '').startsWith('custom-') ? 'custom_endpoint'
-                        : (String(activeAcc?.email || '').startsWith('openai-key-') ? 'openai_api_key' : 'google_oauth')))
-                    );
+                    const targetProv = resolveAccountProvider(activeAcc) || 'google_oauth';
                     const matchesExpectedCatalog = (sObj) => {
-                        const cfgs = sObj?.cascadeModelConfigData?.clientModelConfigs;
-                        if (!Array.isArray(cfgs) || !cfgs.length) return false;
+                        const rawCfgs = sObj?.cascadeModelConfigData?.clientModelConfigs;
+                        if (!Array.isArray(rawCfgs) || !rawCfgs.length) return false;
+                        const cfgs = filterRecommendedConfigs(rawCfgs);
                         const grpObj = sObj?.cascadeModelConfigData?.groupedModels;
                         const grpCount = grpObj && typeof grpObj === 'object' ? Object.keys(grpObj).length : 0;
                         if (targetProv === 'codex_oauth') {
@@ -632,10 +672,26 @@
                         }
                         return !cfgs.some((c) => /\bgpt-6\b|\bgpt-5\.6|\bastra\b/i.test(String(c?.label || ''))) && cfgs.some((c) => /gemini|claude/i.test(String(c?.label || '')));
                     };
-                    const retryDelays = [100, 220, 420];
+                    const retryDelays = [120, 260, 450, 750];
                     for (let attemptIdx = 0; attemptIdx < retryDelays.length && (!statusObj || !matchesExpectedCatalog(statusObj)); attemptIdx++) {
                         await new Promise(r => setTimeout(r, retryDelays[attemptIdx]));
                         if (seq !== activeRefreshSeq) return;
+                        if (csrfToken && (attemptIdx > 0 || effDetail?.lsRefreshInFlight)) {
+                            try {
+                                await Promise.race([
+                                    fetch('/exa.language_server_pb.LanguageServerService/GetAvailableModels', {
+                                        method: 'POST',
+                                        headers: {
+                                            'Content-Type': 'application/json',
+                                            'Connect-Protocol-Version': '1',
+                                            'x-codeium-csrf-token': csrfToken,
+                                        },
+                                        body: JSON.stringify({ forceRefresh: true }),
+                                    }),
+                                    new Promise(r => setTimeout(r, 2000)),
+                                ]);
+                            } catch (_) {}
+                        }
                         if (cloudCodeService && typeof cloudCodeService.getAvailableModels === 'function') {
                             try { await Promise.race([cloudCodeService.getAvailableModels(), new Promise(r => setTimeout(r, 2000))]); } catch (_) {}
                         }

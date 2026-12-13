@@ -180,6 +180,27 @@ function normalizeModelForCodex(modelName, accounts, account) {
     return normalizeModelSpecForCodex(modelName, accounts, account).model;
 }
 
+function applyCodexFailoverAccount(nextObj, { accounts, prevEmail, rawModel, isUtility, clientTarget, cascadeId, failCode, reason, errId }) {
+    const nextModel = normalizeModelSpecForCodex(rawModel, accounts, nextObj).model || '';
+    if (!isUtility) {
+        setActiveAccount(nextObj.email, clientTarget || undefined);
+        if (cascadeId && cascadeId !== 'general' && nextModel) {
+            setBinding(cascadeId, nextObj.email, nextModel);
+        }
+        recordRouterUiEvent({
+            type: 'failover',
+            fromAccount: prevEmail,
+            toAccount: nextObj.email,
+            statusCode: failCode,
+            reason,
+            errorId: errId,
+            cascadeId,
+            message: `Switched Codex account to ${nextObj.email}`,
+        });
+    }
+    return nextObj;
+}
+
 function performCodexHttp({ endpointUrl, headers, payloadStr, proxyAgent, timeoutMs = 180000 }) {
     return new Promise((resolve, reject) => {
         const u = new URL(endpointUrl);
@@ -308,14 +329,13 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
             if (promptCacheKey) headers['session_id'] = promptCacheKey;
         }
 
+        const attemptStartMs = Date.now();
         try {
             const proxyAgent = customProxy ? customProxy() : getProxyAgent();
             const upRes = await performCodexHttp({ endpointUrl, headers, payloadStr, proxyAgent });
             const status = Number(upRes.statusCode) || 500;
 
             if (status >= 200 && status < 300) {
-                clearAccountUnhealthy(currentAcc.email);
-                clearAccountRateLimit(currentAcc.email);
                 try {
                     const tel = require('./telemetry.js');
                     const hdrBuckets = tel.buildCodexBucketsFromHeaders(upRes.headers || {});
@@ -327,6 +347,56 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                     let respJson = {};
                     try { respJson = JSON.parse(text); } catch (_) {}
                     const mapped = codexTranslator.mapCodexToGemini(respJson, stateKey, toolSchemas);
+                    const nonEmptyParts = Array.isArray(mapped?.candidates?.[0]?.content?.parts) && mapped.candidates[0].content.parts.length > 0;
+                    if (mapped?._failed || !nonEmptyParts) {
+                        const errObj = mapped?.error || {};
+                        const errCode = String(errObj.code || (mapped?._failed ? 'response_failed' : 'empty_output'));
+                        const errMsg = String(errObj.message || 'Codex upstream returned empty non-streaming output');
+                        const isRate = /rate_limit|quota|exhausted|429/i.test(`${errCode} ${errMsg}`);
+                        const failCode = isRate ? 429 : 502;
+                        const errId = logModelError({
+                            source: 'codex_router',
+                            category: mapped?._failed ? 'sse_error' : 'empty_model_output',
+                            statusCode: failCode,
+                            reason: errCode,
+                            model: targetModel,
+                            cascadeId,
+                            account: currentAcc.email,
+                            path: endpointUrl,
+                            latencyMs: Date.now() - attemptStartMs,
+                            attempt,
+                            error: errMsg,
+                            bodySnippet: String(text || '').slice(0, 600),
+                        });
+                        logTraffic(`[CODEX_ROUTER] [${currentAcc.email}] ${mapped?._failed ? 'Upstream error' : 'Empty output'} on ${usageModel} (${errCode}): ${errMsg}`);
+                        try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: errCode }); } catch (_) {}
+                        const nextEmail = pickHealthyFallbackAccount(accounts, [...tried], '', targetModel, currentAcc, targetModel, { sourceProvider: provider });
+                        const nextObj = nextEmail ? accounts[nextEmail.toLowerCase()] : null;
+                        if (nextObj) {
+                            if (isRate) recordAccountRateLimit(currentAcc.email, { statusCode: 429, model: targetModel, message: errMsg, source: 'chat' });
+                            else markAccountUnhealthy(currentAcc.email, errCode, errMsg, 60000, currentAcc);
+                            const prevEmail = currentAcc.email;
+                            currentAcc = applyCodexFailoverAccount(nextObj, {
+                                accounts,
+                                prevEmail,
+                                rawModel: model || parsedBody?.model,
+                                isUtility,
+                                clientTarget,
+                                cascadeId,
+                                failCode,
+                                reason: errCode,
+                                errId,
+                            });
+                            continue;
+                        }
+                        if (!res.headersSent) {
+                            res.writeHead(failCode, { 'Content-Type': 'application/json' });
+                            res.end(JSON.stringify({ error: { code: failCode, status: isRate ? 'RESOURCE_EXHAUSTED' : 'UNAVAILABLE', message: errMsg } }));
+                        }
+                        return;
+                    }
+                    clearAccountUnhealthy(currentAcc.email);
+                    clearAccountRateLimit(currentAcc.email);
                     if (mapped?.usageMetadata) {
                         try { recordStreamUsageChunk(cascadeId, JSON.stringify({ response: mapped }), usageModel, usageMeta); } catch (_) {}
                     }
@@ -338,95 +408,275 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                     return;
                 }
 
-                res.writeHead(200, {
-                    'Content-Type': 'text/event-stream; charset=utf-8',
-                    'Cache-Control': 'no-cache',
-                    'Connection': 'keep-alive',
-                });
-
-                let sseBuf = '';
-                let dataLines = [];
-                let sentTerminal = false;
-                let streamFailed = false;
-                const writeBackpressured = (chunkText) => {
-                    if (res.writableEnded || res.destroyed) return;
-                    if (res.write(chunkText) === false && typeof res.once === 'function' && !upRes.destroyed) {
-                        upRes.pause();
-                        res.once('drain', () => {
-                            try { upRes.resume(); } catch (_) {}
-                        });
-                    }
-                };
-                const onClientClose = () => {
-                    if (!res.writableEnded) {
-                        try { upRes.req?.destroy(); } catch (_) {}
-                        try { upRes.destroy(); } catch (_) {}
-                    }
-                };
-                if (req && typeof req.once === 'function') req.once('close', onClientClose);
-
-                const flushEvent = () => {
-                    const dataStr = dataLines.join('\n').trim();
-                    dataLines = [];
-                    if (!dataStr) return;
-                    if (dataStr === '[DONE]') {
-                        if (!sentTerminal && !streamFailed) {
-                            sentTerminal = true;
-                            writeBackpressured(`data: ${JSON.stringify({ response: { candidates: [{ content: { role: 'model', parts: [] }, finishReason: 'STOP', index: 0 }] } })}\n\n`);
-                        }
-                        return;
-                    }
-                    let evJson = null;
-                    try { evJson = JSON.parse(dataStr); } catch (_) { return; }
-                    const candidate = codexTranslator.mapCodexChunkToGemini(evJson, stateKey, streamKey, toolSchemas);
-                    if (!candidate) return;
-                    if (candidate._failed) {
-                        streamFailed = true;
-                        sentTerminal = true;
-                        writeBackpressured(`data: ${JSON.stringify({ error: { code: 502, status: 'UNAVAILABLE', message: candidate.error?.message || 'Codex upstream response failed' } })}\n\n`);
-                        return;
-                    }
-                    const { usageMetadata, ...candClean } = candidate;
-                    if (candClean.finishReason) sentTerminal = true;
-                    const envelope = {
-                        response: {
-                            candidates: [candClean],
-                            ...(usageMetadata ? { usageMetadata } : {}),
-                        },
+                const streamOutcome = await new Promise((resolveStream) => {
+                    let settled = false;
+                    const settle = (val) => {
+                        if (settled) return;
+                        settled = true;
+                        if (req && typeof req.removeListener === 'function') req.removeListener('close', onClientClose);
+                        resolveStream(val);
                     };
-                    const outLine = `data: ${JSON.stringify(envelope)}\n\n`;
-                    writeBackpressured(outLine);
-                    try { recordStreamUsageChunk(cascadeId, outLine, usageModel, usageMeta); } catch (_) {}
-                };
 
-                upRes.setEncoding('utf8');
-                upRes.on('data', (chunk) => {
-                    sseBuf += chunk;
-                    let nlIdx;
-                    while ((nlIdx = sseBuf.indexOf('\n')) >= 0) {
-                        const line = sseBuf.slice(0, nlIdx).replace(/\r$/, '');
-                        sseBuf = sseBuf.slice(nlIdx + 1);
-                        if (!line) flushEvent();
-                        else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
-                    }
+                    let sseBuf = '';
+                    let dataLines = [];
+                    let hasCommittedHeaders = false;
+                    let hasAnyMappedChunk = false;
+                    let hasVisibleOutput = false;
+                    let sentTerminal = false;
+                    let streamFailed = false;
+                    let clientAborted = false;
+                    let lastSseError = null;
+                    const rawEventSample = [];
+
+                    const ensureStreamHeaders = () => {
+                        if (hasCommittedHeaders || res.headersSent || res.writableEnded || res.destroyed) return;
+                        hasCommittedHeaders = true;
+                        clearAccountUnhealthy(currentAcc.email);
+                        clearAccountRateLimit(currentAcc.email);
+                        res.writeHead(200, {
+                            'Content-Type': 'text/event-stream; charset=utf-8',
+                            'Cache-Control': 'no-cache',
+                            'Connection': 'keep-alive',
+                        });
+                    };
+
+                    const writeBackpressured = (chunkText) => {
+                        if (res.writableEnded || res.destroyed) return;
+                        ensureStreamHeaders();
+                        if (res.write(chunkText) === false && typeof res.once === 'function' && !upRes.destroyed) {
+                            upRes.pause();
+                            res.once('drain', () => {
+                                try { upRes.resume(); } catch (_) {}
+                            });
+                        }
+                    };
+
+                    const onClientClose = () => {
+                        clientAborted = true;
+                        if (!res.writableEnded) {
+                            try { upRes.req?.destroy(); } catch (_) {}
+                            try { upRes.destroy(); } catch (_) {}
+                        }
+                        if (!hasCommittedHeaders) {
+                            try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: 'client_closed' }); } catch (_) {}
+                            settle({ done: true, clientAborted: true });
+                        }
+                    };
+                    if (req && typeof req.once === 'function') req.once('close', onClientClose);
+
+                    const flushEvent = () => {
+                        if (settled || clientAborted) {
+                            dataLines = [];
+                            return;
+                        }
+                        const dataStr = dataLines.join('\n').trim();
+                        dataLines = [];
+                        if (!dataStr) return;
+                        if (dataStr === '[DONE]') {
+                            if (hasCommittedHeaders && hasVisibleOutput && !sentTerminal && !streamFailed) {
+                                sentTerminal = true;
+                                writeBackpressured(`data: ${JSON.stringify({ response: { candidates: [{ content: { role: 'model', parts: [] }, finishReason: 'STOP', index: 0 }] } })}\n\n`);
+                            }
+                            return;
+                        }
+                        let evJson = null;
+                        try { evJson = JSON.parse(dataStr); } catch (_) {
+                            if (rawEventSample.length < 4) rawEventSample.push(dataStr.slice(0, 240));
+                            return;
+                        }
+                        if (evJson?.type && evJson.type !== 'response.output_text.delta' && evJson.type !== 'response.reasoning_summary_text.delta' && evJson.type !== 'response.reasoning_text.delta' && rawEventSample.length < 6) {
+                            rawEventSample.push(`${evJson.type}: ${dataStr.slice(0, 200)}`);
+                        }
+                        const candidate = codexTranslator.mapCodexChunkToGemini(evJson, stateKey, streamKey, toolSchemas);
+                        if (!candidate) return;
+                        if (candidate._failed) {
+                            streamFailed = true;
+                            sentTerminal = true;
+                            lastSseError = candidate.error || { code: 'response_failed', message: 'Codex upstream response failed' };
+                            try { upRes.destroy(); } catch (_) {}
+                            if (hasCommittedHeaders) {
+                                logModelError({
+                                    source: 'codex_router',
+                                    category: 'sse_error',
+                                    statusCode: 502,
+                                    reason: String(lastSseError.code || 'response_failed'),
+                                    model: targetModel,
+                                    cascadeId,
+                                    account: currentAcc.email,
+                                    path: endpointUrl,
+                                    latencyMs: Date.now() - attemptStartMs,
+                                    attempt,
+                                    error: lastSseError.message || 'Codex upstream response failed',
+                                    bodySnippet: rawEventSample.join('\n'),
+                                });
+                                writeBackpressured(`data: ${JSON.stringify({ error: { code: 502, status: 'UNAVAILABLE', message: lastSseError.message || 'Codex upstream response failed' } })}\n\n`);
+                                try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: String(lastSseError.code || 'response_failed') }); } catch (_) {}
+                                if (!res.writableEnded) res.end();
+                                settle({ done: true });
+                            } else {
+                                settle({ done: false, failed: true, empty: false, sseError: lastSseError, rawSample: rawEventSample.join('\n') });
+                            }
+                            return;
+                        }
+                        const { usageMetadata, ...candClean } = candidate;
+                        const candParts = Array.isArray(candClean?.content?.parts) ? candClean.content.parts : [];
+                        const hasRealPart = candParts.length > 0;
+                        if (hasRealPart) {
+                            hasAnyMappedChunk = true;
+                            if (candParts.some((p) => (typeof p?.text === 'string' && p.text.length > 0 && !p.thought) || Boolean(p?.functionCall))) {
+                                hasVisibleOutput = true;
+                            }
+                        }
+                        if (candClean.finishReason) {
+                            if (!hasAnyMappedChunk && !hasCommittedHeaders) {
+                                sentTerminal = true;
+                                try { upRes.destroy(); } catch (_) {}
+                                settle({
+                                    done: false,
+                                    failed: true,
+                                    empty: true,
+                                    sseError: lastSseError || { code: 'empty_output', message: 'Codex upstream completed without output text or tool calls' },
+                                    rawSample: rawEventSample.join('\n'),
+                                });
+                                return;
+                            }
+                            sentTerminal = true;
+                        }
+                        const envelope = {
+                            response: {
+                                candidates: [candClean],
+                                ...(usageMetadata ? { usageMetadata } : {}),
+                            },
+                        };
+                        const outLine = `data: ${JSON.stringify(envelope)}\n\n`;
+                        writeBackpressured(outLine);
+                        try { recordStreamUsageChunk(cascadeId, outLine, usageModel, usageMeta); } catch (_) {}
+                    };
+
+                    upRes.setEncoding('utf8');
+                    upRes.on('data', (chunk) => {
+                        if (settled || clientAborted) return;
+                        sseBuf += chunk;
+                        let nlIdx;
+                        while ((nlIdx = sseBuf.indexOf('\n')) >= 0) {
+                            const line = sseBuf.slice(0, nlIdx).replace(/\r$/, '');
+                            sseBuf = sseBuf.slice(nlIdx + 1);
+                            if (!line) flushEvent();
+                            else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+                        }
+                    });
+                    upRes.on('end', () => {
+                        if (settled) return;
+                        if (sseBuf.trim().startsWith('data:')) dataLines.push(sseBuf.trim().slice(5).replace(/^ /, ''));
+                        flushEvent();
+                        if (settled) return;
+                        if (clientAborted) {
+                            try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: 'client_closed' }); } catch (_) {}
+                            if (!res.writableEnded) res.end();
+                            settle({ done: true, clientAborted: true });
+                            return;
+                        }
+                        if (!hasCommittedHeaders) {
+                            settle({
+                                done: false,
+                                failed: true,
+                                empty: true,
+                                sseError: lastSseError || { code: 'empty_stream', message: 'Codex upstream 200 stream ended with zero output' },
+                                rawSample: rawEventSample.join('\n'),
+                            });
+                            return;
+                        }
+                        if (!sentTerminal && !streamFailed && !res.writableEnded) {
+                            if (hasVisibleOutput) {
+                                res.write(`data: ${JSON.stringify({ response: { candidates: [{ content: { role: 'model', parts: [] }, finishReason: 'STOP', index: 0 }] } })}\n\n`);
+                            } else {
+                                streamFailed = true;
+                                logModelError({
+                                    source: 'codex_router',
+                                    category: 'empty_model_output',
+                                    statusCode: 502,
+                                    reason: 'empty_output_after_thought',
+                                    model: targetModel,
+                                    cascadeId,
+                                    account: currentAcc.email,
+                                    path: endpointUrl,
+                                    latencyMs: Date.now() - attemptStartMs,
+                                    attempt,
+                                    error: 'Codex upstream stream ended after thoughts without text or tool calls',
+                                    bodySnippet: rawEventSample.join('\n'),
+                                });
+                                res.write(`data: ${JSON.stringify({ error: { code: 502, status: 'UNAVAILABLE', message: 'Codex upstream stream ended without visible answer or tool calls' } })}\n\n`);
+                            }
+                        }
+                        let finalStats = null;
+                        try { finalStats = recordStreamEnd(cascadeId, streamFailed ? { ...usageMeta, aborted: true, reason: 'empty_output' } : usageMeta); } catch (_) {}
+                        try { if (finalStats?.usageReported) logTraffic(formatCodexCacheLog(currentAcc.email, usageModel, promptCacheKey, finalStats)); } catch (_) {}
+                        if (!res.writableEnded) res.end();
+                        settle({ done: true });
+                    });
+                    upRes.on('error', (streamErr) => {
+                        if (settled) return;
+                        if (hasCommittedHeaders) {
+                            try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: 'stream_error' }); } catch (_) {}
+                            if (!res.writableEnded) res.end();
+                            settle({ done: true });
+                            return;
+                        }
+                        settle({
+                            done: false,
+                            failed: true,
+                            empty: false,
+                            sseError: { code: 'stream_error', message: streamErr?.message || 'Codex stream read error' },
+                            rawSample: rawEventSample.join('\n'),
+                        });
+                    });
                 });
-                upRes.on('end', () => {
-                    if (req && typeof req.removeListener === 'function') req.removeListener('close', onClientClose);
-                    if (sseBuf.trim().startsWith('data:')) dataLines.push(sseBuf.trim().slice(5).replace(/^ /, ''));
-                    flushEvent();
-                    if (!sentTerminal && !streamFailed && !res.writableEnded) {
-                        res.write(`data: ${JSON.stringify({ response: { candidates: [{ content: { role: 'model', parts: [] }, finishReason: 'STOP', index: 0 }] } })}\n\n`);
-                    }
-                    let finalStats = null;
-                    try { finalStats = recordStreamEnd(cascadeId, streamFailed ? { ...usageMeta, aborted: true, reason: 'response_failed' } : usageMeta); } catch (_) {}
-                    try { if (finalStats?.usageReported) logTraffic(formatCodexCacheLog(currentAcc.email, usageModel, promptCacheKey, finalStats)); } catch (_) {}
-                    if (!res.writableEnded) res.end();
+
+                if (streamOutcome.done) return;
+                const sseErr = streamOutcome.sseError || {};
+                const errCode = String(sseErr.code || (streamOutcome.empty ? 'empty_output' : 'stream_error'));
+                const errMsg = String(sseErr.message || 'Codex upstream stream returned empty output');
+                const isRate = /rate_limit|quota|exhausted|429/i.test(`${errCode} ${errMsg}`);
+                const failCode = isRate ? 429 : 502;
+                const errId = logModelError({
+                    source: 'codex_router',
+                    category: streamOutcome.empty ? 'empty_model_output' : 'sse_error',
+                    statusCode: failCode,
+                    reason: errCode,
+                    model: targetModel,
+                    cascadeId,
+                    account: currentAcc.email,
+                    path: endpointUrl,
+                    latencyMs: Date.now() - attemptStartMs,
+                    attempt,
+                    error: errMsg,
+                    bodySnippet: streamOutcome.rawSample || '',
                 });
-                upRes.on('error', () => {
-                    if (req && typeof req.removeListener === 'function') req.removeListener('close', onClientClose);
-                    try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: 'stream_error' }); } catch (_) {}
-                    if (!res.writableEnded) res.end();
-                });
+                logTraffic(`[CODEX_ROUTER] [${currentAcc.email}] ${streamOutcome.empty ? 'Empty stream output' : 'SSE stream error'} on ${usageModel} (${errCode}): ${errMsg}`);
+                try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: errCode }); } catch (_) {}
+                const nextEmail = pickHealthyFallbackAccount(accounts, [...tried], '', targetModel, currentAcc, targetModel, { sourceProvider: provider });
+                const nextObj = nextEmail ? accounts[nextEmail.toLowerCase()] : null;
+                if (nextObj) {
+                    if (isRate) recordAccountRateLimit(currentAcc.email, { statusCode: 429, model: targetModel, message: errMsg, source: 'chat' });
+                    else markAccountUnhealthy(currentAcc.email, errCode, errMsg, 60000, currentAcc);
+                    const prevEmail = currentAcc.email;
+                    currentAcc = applyCodexFailoverAccount(nextObj, {
+                        accounts,
+                        prevEmail,
+                        rawModel: model || parsedBody?.model,
+                        isUtility,
+                        clientTarget,
+                        cascadeId,
+                        failCode,
+                        reason: errCode,
+                        errId,
+                    });
+                    continue;
+                }
+                if (!res.headersSent) {
+                    res.writeHead(failCode, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { code: failCode, status: isRate ? 'RESOURCE_EXHAUSTED' : 'UNAVAILABLE', message: errMsg } }));
+                }
                 return;
             }
 
@@ -513,21 +763,17 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                 const nextObj = nextEmail ? accounts[nextEmail.toLowerCase()] : null;
                 if (nextObj) {
                     const prevEmail = currentAcc.email;
-                    currentAcc = nextObj;
-                    if (!isUtility) {
-                        setActiveAccount(nextObj.email, clientTarget || undefined);
-                        if (cascadeId && cascadeId !== 'general') setBinding(cascadeId, nextObj.email, targetModel);
-                        recordRouterUiEvent({
-                            type: 'failover',
-                            fromAccount: prevEmail,
-                            toAccount: nextObj.email,
-                            statusCode: status,
-                            reason: cls.reason || `http_${status}`,
-                            errorId: errId,
-                            cascadeId,
-                            message: `Switched Codex account to ${nextObj.email}`,
-                        });
-                    }
+                    currentAcc = applyCodexFailoverAccount(nextObj, {
+                        accounts,
+                        prevEmail,
+                        rawModel: model || parsedBody?.model,
+                        isUtility,
+                        clientTarget,
+                        cascadeId,
+                        failCode: status,
+                        reason: cls.reason || `http_${status}`,
+                        errId,
+                    });
                     continue;
                 }
             }
@@ -545,7 +791,18 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                 const nextEmail = pickHealthyFallbackAccount(accounts, [...tried], '', targetModel, currentAcc, targetModel, { sourceProvider: provider });
                 const nextObj = nextEmail ? accounts[nextEmail.toLowerCase()] : null;
                 if (nextObj) {
-                    currentAcc = nextObj;
+                    const prevEmail = currentAcc.email;
+                    currentAcc = applyCodexFailoverAccount(nextObj, {
+                        accounts,
+                        prevEmail,
+                        rawModel: model || parsedBody?.model,
+                        isUtility,
+                        clientTarget,
+                        cascadeId,
+                        failCode: 502,
+                        reason: 'network_error',
+                        errId: '',
+                    });
                     continue;
                 }
             }

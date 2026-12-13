@@ -154,6 +154,92 @@ describe('Phase 0-2 Runtime Fixes Verification', () => {
         assert.match(String(uh.message || ''), /Internal backend crash/);
     });
 
+    it('codex_router avoids fake STOP on empty/SSE-error 200 streams, logs error, and fails over before headers', async () => {
+        const errEvt = codexTranslator.mapCodexChunkToGemini({
+            type: 'error',
+            error: { code: 'stream_failed', message: 'Upstream SSE error payload' },
+        }, 'k-err', 's-err', {});
+        assert.equal(errEvt._failed, true);
+        assert.equal(errEvt.error.code, 'stream_failed');
+
+        const failedComp = codexTranslator.mapCodexChunkToGemini({
+            type: 'response.completed',
+            response: { status: 'failed', error: { code: 'model_busy', message: 'Completed as failed' } },
+        }, 'k-comp', 's-comp', {});
+        assert.equal(failedComp._failed, true);
+        assert.equal(failedComp.error.code, 'model_busy');
+
+        let scenario = 'sse_error_then_failover';
+        let reqCount = 0;
+        const srv = http.createServer((req, res) => {
+            reqCount += 1;
+            res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+            if (scenario === 'sse_error_then_failover' && reqCount === 1) {
+                res.write(`data: ${JSON.stringify({ type: 'error', error: { code: 'upstream_err', message: 'Empty burst error' } })}\n\ndata: [DONE]\n\n`);
+                res.end();
+                return;
+            }
+            if (scenario === 'empty_single') {
+                res.write(`data: ${JSON.stringify({ type: 'response.created', response: { status: 'in_progress' } })}\n\ndata: [DONE]\n\n`);
+                res.end();
+                return;
+            }
+            res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Recovered OK' })}\n\n`);
+            res.write(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 20, output_tokens: 5 } } })}\n\ndata: [DONE]\n\n`);
+            res.end();
+        });
+        await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+        cleanups.push(() => new Promise((r) => srv.close(r)));
+        process.env.ANTIGRAVITY_CODEX_RESPONSES_URL = `http://127.0.0.1:${srv.address().port}/responses`;
+
+        const a1 = accountsMod.upsertProviderAccount({
+            id: 'codex-empty-a@example.com',
+            provider: 'codex_oauth',
+            token: { access_token: makeFakeJwt({ email: 'codex-empty-a@example.com' }), refresh_token: 'rt-ea', expires_at: Date.now() + 3600000 },
+        });
+        const a2 = accountsMod.upsertProviderAccount({
+            id: 'codex-empty-b@example.com',
+            provider: 'codex_oauth',
+            token: { access_token: makeFakeJwt({ email: 'codex-empty-b@example.com' }), refresh_token: 'rt-eb', expires_at: Date.now() + 3600000 },
+        });
+        const rFailover = makeFakeRes();
+        await codexRouter.forwardCodexRequest({}, rFailover, JSON.stringify({
+            model: 'gpt-6-luna-xhigh',
+            contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+        }), {
+            account: a1,
+            accountsMap: { [a1.email]: a1, [a2.email]: a2 },
+            model: 'gpt-6-luna-xhigh',
+            cascadeId: 'c_codex_sse_failover',
+            isStream: true,
+        });
+        await rFailover.done;
+        assert.equal(reqCount, 2, 'Should fail over silently before committing 200 headers');
+        assert.equal(rFailover.statusCode, 200);
+        assert.match(rFailover.chunks.join(''), /Recovered OK/);
+
+        scenario = 'empty_single';
+        const solo = accountsMod.upsertProviderAccount({
+            id: 'codex-empty-solo@example.com',
+            provider: 'codex_oauth',
+            token: { access_token: makeFakeJwt({ email: 'codex-empty-solo@example.com' }), refresh_token: 'rt-es', expires_at: Date.now() + 3600000 },
+        });
+        const rEmpty = makeFakeRes();
+        await codexRouter.forwardCodexRequest({}, rEmpty, JSON.stringify({
+            model: 'gpt-6-luna-xhigh',
+            contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
+        }), {
+            account: solo,
+            accountsMap: { [solo.email]: solo },
+            model: 'gpt-6-luna-xhigh',
+            cascadeId: 'c_codex_empty_solo',
+            isStream: true,
+        });
+        await rEmpty.done;
+        assert.equal(rEmpty.statusCode, 502, 'Empty upstream 200 stream with no backup must return 502 instead of fake STOP');
+        assert.doesNotMatch(rEmpty.chunks.join(''), /"finishReason":"STOP"/);
+    });
+
     it('isolates isUtility failover from mutating active account and chat binding', async () => {
         let sawAuths = [];
         const codexMock = http.createServer((req, res) => {
@@ -769,5 +855,222 @@ describe('Phase 0-2 Runtime Fixes Verification', () => {
         });
         await new Promise((r) => setTimeout(r, 420));
         assert.ok(getUserStatusCalls >= 2, `expected retry after stale Google catalog, got calls=${getUserStatusCalls}`);
+    });
+
+    it('codexTranslator.mapGeminiToolsToCodex coerces protobuf numeric schema types (3 -> integer)', () => {
+        const tools = [{
+            functionDeclarations: [{
+                name: 'read_file',
+                description: 'Read file lines',
+                parameters: {
+                    type: 6,
+                    properties: {
+                        Path: { type: 1 },
+                        StartLine: { type: 3 },
+                        EndLine: { type: 'TYPE_INTEGER' },
+                        ByteOffset: { type: 3 },
+                        Flags: { type: 5, items: { type: 4 } },
+                        Nested: { type: 0, properties: { Weight: { type: 'INT64' } } },
+                        NullableCount: { type: [3, 7] },
+                    },
+                },
+            }],
+        }];
+        const mapped = codexTranslator.mapGeminiToolsToCodex(tools);
+        assert.equal(mapped.length, 1);
+        const p = mapped[0].parameters;
+        assert.equal(p.type, 'object');
+        assert.equal(p.properties.Path.type, 'string');
+        assert.equal(p.properties.StartLine.type, 'integer');
+        assert.equal(p.properties.EndLine.type, 'integer');
+        assert.equal(p.properties.ByteOffset.type, 'integer');
+        assert.equal(p.properties.Flags.type, 'array');
+        assert.equal(p.properties.Flags.items.type, 'boolean');
+        assert.equal(p.properties.Nested.type, 'object');
+        assert.equal(p.properties.Nested.properties.Weight.type, 'integer');
+        assert.deepEqual(p.properties.NullableCount.type, ['integer', 'null']);
+    });
+
+    it('mount.js filters recommended:false cross-provider models and retries stale catalog for Codex Free', async () => {
+        const winListeners = {};
+        const dispatchedActions = [];
+        let getUserStatusCalls = 0;
+        let lsForceRefreshCalls = 0;
+        const fakeRoot = {
+            __reactFiber$test: {
+                memoizedProps: {
+                    store: {
+                        getState: () => ({ userStatus: { cascadeModelConfigData: { clientModelConfigs: [] } } }),
+                        dispatch: (act) => dispatchedActions.push(act),
+                    },
+                    client: {
+                        getUserStatus: async () => {
+                            getUserStatusCalls++;
+                            if (getUserStatusCalls === 1) {
+                                // Stale Codex Plus catalog (still has recommended: true on gpt-6.3-astra)
+                                return {
+                                    userStatus: {
+                                        cascadeModelConfigData: {
+                                            clientModelConfigs: [
+                                                { label: 'GPT-6.3-Astra (High)', modelOrAlias: { model: 'gpt-6.3-astra-high' }, recommended: true },
+                                                { label: 'GPT-6-Luna (High)', modelOrAlias: { model: 'gpt-6-luna-high' }, recommended: true },
+                                            ],
+                                            groupedModels: { 'gpt-6.3-astra': {}, 'gpt-6-luna': {} },
+                                        },
+                                    },
+                                };
+                            }
+                            // Fresh Codex Free catalog returned with injected recommended:false hidden models
+                            return {
+                                userStatus: {
+                                    cascadeModelConfigData: {
+                                        clientModelConfigs: [
+                                            { label: 'GPT-6-Luna (High)', modelOrAlias: { model: 'gpt-6-luna-high' }, recommended: true },
+                                            { label: 'GPT-5.6-Luna (High)', modelOrAlias: { model: 'gpt-5.6-luna-high' }, recommended: true },
+                                            { label: 'GPT-6.3-Astra (High)', modelOrAlias: { model: 'gpt-6.3-astra-high' }, recommended: false },
+                                            { label: 'Gemini 4 Hydrogen (High)', modelOrAlias: { model: 'gemini-4-hydrogen-high' }, recommended: false },
+                                        ],
+                                        groupedModels: { 'gpt-6-luna': {}, 'gpt-5.6-luna': {} },
+                                    },
+                                },
+                            };
+                        },
+                        getAvailableModels: async () => ({}),
+                        loadCodeAssist: async () => ({}),
+                    },
+                },
+            },
+        };
+        const fakeDoc = {
+            readyState: 'complete',
+            body: fakeRoot,
+            getElementById: (id) => (id === 'root' ? fakeRoot : null),
+            querySelector: (s) => (s.includes('#root') ? fakeRoot : null),
+            querySelectorAll: () => [],
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        };
+        const mountSandbox = {
+            window: null,
+            document: fakeDoc,
+            __APP_CONFIG__: { csrfToken: 'csrf-test' },
+            localStorage: { getItem: () => '{}', setItem: () => {}, removeItem: () => {} },
+            fetch: async (u) => {
+                if (String(u).includes('GetAvailableModels')) lsForceRefreshCalls++;
+                return { ok: true, json: async () => ({}) };
+            },
+            CustomEvent: class { constructor(t, i = {}) { this.type = t; this.detail = i.detail; } },
+            MutationObserver: undefined,
+            setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); return t; },
+            clearTimeout,
+            setInterval: (fn, ms) => { const t = setInterval(fn, ms); if (t.unref) t.unref(); return t; },
+            clearInterval,
+            console, Promise, Set, Array, Object, String, Number, Boolean, Date, JSON,
+        };
+        mountSandbox.window = mountSandbox;
+        mountSandbox.addEventListener = (t, fn) => { (winListeners[t] ||= []).push(fn); };
+        mountSandbox.dispatchEvent = (ev) => { for (const fn of (winListeners[ev.type] || [])) fn(ev); };
+
+        vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'ui', 'mount.js'), 'utf8'), mountSandbox, { filename: 'mount.js' });
+        await mountSandbox.__antigravityRefreshModels({
+            email: 'codex-free@example.com',
+            lsRefreshInFlight: true,
+            account: {
+                email: 'codex-free@example.com',
+                provider: 'codex_oauth',
+                license_status: 'ok',
+                available_models: ['gpt-6-luna', 'gpt-5.6-luna'],
+            },
+        });
+        assert.ok(getUserStatusCalls >= 2, `expected retry on stale codex-plus catalog, got calls=${getUserStatusCalls}`);
+        assert.ok(lsForceRefreshCalls >= 1, 'retry loop must force LS GetAvailableModels even when lsRefreshInFlight was true');
+        const userStatusAct = [...dispatchedActions].reverse().find((a) => a.type === 'userStatus/setUserStatus');
+        assert.ok(userStatusAct, 'expected userStatus/setUserStatus dispatch');
+        const labels = userStatusAct.payload.cascadeModelConfigData.clientModelConfigs.map((c) => c.label);
+        assert.deepEqual(labels, ['GPT-6-Luna (High)', 'GPT-5.6-Luna (High)']);
+    });
+
+    it('pollRouterEvents triggers antigravity:account-switched and model restoration on failover event', async () => {
+        const winListeners = {};
+        const dispatchedEvents = [];
+        const restoreCalls = [];
+        const lifecycleCode = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'ui', 'multi_account_parts', '03_events_and_lifecycle.js'), 'utf8');
+        let evPollCalls = 0;
+        const ctx = {
+            window: null,
+            document: { hidden: false, addEventListener: () => {}, getElementById: () => null, querySelector: () => null },
+            history: {},
+            state: {
+                accounts: [
+                    { email: 'codex-plus@example.com', provider: 'codex_oauth' },
+                    { email: 'codex-free@example.com', provider: 'codex_oauth', available_models: ['gpt-6-luna', 'gpt-5.6-luna'] },
+                ],
+                bindings: { 'cid-failover': { email: 'codex-plus@example.com', model: 'GPT-6.3-Astra (High)' } },
+                active_default: 'codex-plus@example.com',
+            },
+            cascadeId: 'cid-failover',
+            rTimer: null,
+            lastDragEndTs: 0,
+            isRestoring: false,
+            bootLockedEmail: null,
+            lastActiveEmail: 'codex-plus@example.com',
+            lastSavedModels: {},
+            isDraftId: () => false,
+            isTypingEl: () => false,
+            apiH: () => 'http://127.0.0.1:41999',
+            getActive: () => ({ email: 'codex-plus@example.com' }),
+            render: () => {},
+            showPromptSwitchNotice: () => {},
+            toast: () => {},
+            fetchState: async () => {},
+            handleChatModelRestoration: async (cid) => { restoreCalls.push(cid); },
+            CustomEvent: class { constructor(t, o = {}) { this.type = t; this.detail = o.detail; } },
+            fetch: async (url) => {
+                if (String(url).includes('/api/multi-account/events')) {
+                    evPollCalls++;
+                    if (evPollCalls === 1) {
+                        return { ok: true, json: async () => ({ ok: true, seq: 10, events: [] }) };
+                    }
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            ok: true,
+                            seq: 11,
+                            events: [{
+                                type: 'failover',
+                                fromAccount: 'codex-plus@example.com',
+                                toAccount: 'codex-free@example.com',
+                                cascadeId: 'cid-failover',
+                                statusCode: 502,
+                                reason: 'invalid_function_parameters',
+                            }],
+                        }),
+                    };
+                }
+                return { ok: true, json: async () => ({}) };
+            },
+            setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); return t; },
+            clearTimeout,
+            setInterval: (fn, ms) => { const t = setInterval(fn, 600000); if (t.unref) t.unref(); return t; },
+            clearInterval,
+            console, Date, Array, Object, String, Number, Boolean, Promise,
+        };
+        ctx.window = ctx;
+        ctx.addEventListener = (t, fn) => { (winListeners[t] ||= []).push(fn); };
+        ctx.dispatchEvent = (ev) => {
+            dispatchedEvents.push(ev);
+            for (const fn of (winListeners[ev.type] || [])) fn(ev);
+        };
+        vm.runInNewContext(lifecycleCode, ctx, { filename: '03_events_and_lifecycle.js' });
+        await ctx.pollRouterEvents();
+        await ctx.pollRouterEvents();
+        await new Promise((r) => setTimeout(r, 180));
+        const swEv = dispatchedEvents.find((e) => e.type === 'antigravity:account-switched');
+        assert.ok(swEv, 'failover event must dispatch antigravity:account-switched');
+        assert.equal(swEv.detail.email, 'codex-free@example.com');
+        assert.equal(swEv.detail.reason, 'failover');
+        assert.equal(swEv.detail.force, true);
+        assert.equal(ctx.__antigravityActiveAccount?.email, 'codex-free@example.com');
+        assert.deepEqual(restoreCalls, ['cid-failover']);
     });
 });

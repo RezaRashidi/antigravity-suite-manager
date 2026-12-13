@@ -330,6 +330,54 @@ function normalizeToolArgs(name, args, schemas) {
 // ─── Utility Functions & Schema Sanitization ──────────────────────────────
 const INTEGER_SCHEMA_FIELDS = ['minLength', 'maxLength', 'minItems', 'maxItems', 'minProperties', 'maxProperties'];
 const NUMBER_SCHEMA_FIELDS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'];
+const PROTO_SCHEMA_TYPE_MAP = {
+    1: 'string',
+    2: 'number',
+    3: 'integer',
+    4: 'boolean',
+    5: 'array',
+    6: 'object',
+    7: 'null',
+};
+
+function normalizeJsonSchemaType(rawType, schemaNode) {
+    if (typeof rawType === 'number' && Number.isFinite(rawType)) {
+        const mapped = PROTO_SCHEMA_TYPE_MAP[rawType];
+        if (mapped)
+            return mapped;
+        if (rawType === 0) {
+            if (schemaNode && schemaNode.properties && !Array.isArray(schemaNode.properties))
+                return 'object';
+            if (schemaNode && schemaNode.items)
+                return 'array';
+            if (schemaNode && (schemaNode.anyOf || schemaNode.oneOf || schemaNode.allOf))
+                return null;
+            return 'string';
+        }
+        return 'string';
+    }
+    if (typeof rawType !== 'string')
+        return rawType;
+    let lower = rawType.trim().toLowerCase();
+    if (lower.startsWith('type_'))
+        lower = lower.slice(5);
+    if (lower === 'float' || lower === 'double')
+        return 'number';
+    if (lower === 'int' || lower === 'int32' || lower === 'int64' || lower === 'uint32' || lower === 'uint64' || lower === 'sint32' || lower === 'sint64')
+        return 'integer';
+    if (lower === 'bool')
+        return 'boolean';
+    if (lower === 'unspecified') {
+        if (schemaNode && schemaNode.properties && !Array.isArray(schemaNode.properties))
+            return 'object';
+        if (schemaNode && schemaNode.items)
+            return 'array';
+        if (schemaNode && (schemaNode.anyOf || schemaNode.oneOf || schemaNode.allOf))
+            return null;
+        return 'string';
+    }
+    return lower;
+}
 
 function sanitizeSchemaNode(schema) {
     if (!schema || typeof schema !== 'object')
@@ -340,12 +388,21 @@ function sanitizeSchemaNode(schema) {
         }
         return;
     }
-    // Type coercion (Gemini sends uppercase STRING, INTEGER, etc.)
-    if (typeof schema.type === 'string') {
-        const lower = schema.type.toLowerCase();
-        schema.type = (lower === 'float' || lower === 'double') ? 'number' : lower;
+    // Type coercion (Gemini sends uppercase STRING, INTEGER, or numeric protobuf Type enums 1..7)
+    if (typeof schema.type === 'string' || typeof schema.type === 'number') {
+        const normalizedType = normalizeJsonSchemaType(schema.type, schema);
+        if (normalizedType === null)
+            delete schema.type;
+        else
+            schema.type = normalizedType;
     } else if (Array.isArray(schema.type)) {
-        schema.type = schema.type.map((t) => (typeof t === 'string' ? t.toLowerCase() : t));
+        const mapped = schema.type
+            .map((t) => normalizeJsonSchemaType(t, schema))
+            .filter((t) => typeof t === 'string' && t.length > 0);
+        if (mapped.length > 0)
+            schema.type = [...new Set(mapped)];
+        else
+            delete schema.type;
     }
     // Integer constraint coercion (protojson sends minLength: "1")
     for (const key of INTEGER_SCHEMA_FIELDS) {

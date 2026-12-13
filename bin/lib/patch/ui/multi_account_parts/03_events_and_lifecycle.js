@@ -73,12 +73,14 @@ async function pollRouterEvents() {
         }
         if (Array.isArray(data.events) && data.events.length > 0) {
             let failoverTarget = '';
+            let failoverCascadeId = '';
             for (const ev of data.events) {
                 if (ev.type === 'failover' && ev.fromAccount && ev.toAccount) {
                     const toLow = String(ev.toAccount).toLowerCase();
                     const nowMs = Date.now();
                     const sameRecent = toLow === _lastFailoverToastTo && (nowMs - _lastFailoverToastAt) < 6000;
                     failoverTarget = ev.toAccount;
+                    if (ev.cascadeId) failoverCascadeId = ev.cascadeId;
                     if (!sameRecent) {
                         _lastFailoverToastAt = nowMs;
                         _lastFailoverToastTo = toLow;
@@ -109,6 +111,29 @@ async function pollRouterEvents() {
             }
             if (failoverTarget) render();
             await fetchState(false);
+            if (failoverTarget) {
+                const matchedAcc = (state.accounts || []).find(a => a?.email?.toLowerCase() === failoverTarget.toLowerCase()) || null;
+                const effCid = failoverCascadeId || cascadeId;
+                if (matchedAcc && typeof window !== 'undefined') window.__antigravityActiveAccount = matchedAcc;
+                const switchDetail = {
+                    email: failoverTarget,
+                    cascadeId: effCid,
+                    account: matchedAcc,
+                    reason: 'failover',
+                    force: true,
+                };
+                window.dispatchEvent(new CustomEvent('antigravity:account-switched', { detail: switchDetail }));
+                try {
+                    if (window.__antigravityRefreshModels && !window.__antigravityMountInit) {
+                        void window.__antigravityRefreshModels(switchDetail);
+                    }
+                } catch (_) {}
+                if (effCid && effCid !== 'general' && effCid === cascadeId
+                    && typeof isRestoring !== 'undefined' && !isRestoring
+                    && typeof handleChatModelRestoration === 'function') {
+                    setTimeout(() => { void handleChatModelRestoration(effCid); }, 120);
+                }
+            }
         }
         if (nextSeq > _lastUiEventSeq) _lastUiEventSeq = nextSeq;
     } catch (_) {
