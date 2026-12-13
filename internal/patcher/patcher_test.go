@@ -63,6 +63,12 @@ function setup(baseWin, hubWcv, curtainView, win, url) {
 
 	statuses := InspectTarget("app", appDir)
 	for _, st := range statuses {
+		if !st.SupportedOnCurrentOS {
+			if st.Installed {
+				t.Fatalf("expected unsupported patch %s not installed, got %+v", st.ID, st)
+			}
+			continue
+		}
 		if !st.Installed || st.Outdated {
 			t.Fatalf("expected %s installed & current, got %+v", st.ID, st)
 		}

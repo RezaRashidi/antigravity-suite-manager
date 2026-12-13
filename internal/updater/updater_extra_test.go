@@ -85,17 +85,29 @@ func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
 		if err := verifyExecutableMagic(elfBin); err != nil {
 			t.Fatalf("expected valid ELF header to pass, got %v", err)
 		}
+	} else if runtime.GOOS == "windows" {
+		peBin := filepath.Join(tmp, "ok.exe")
+		_ = os.WriteFile(peBin, []byte{'M', 'Z', 0x90, 0x00}, 0o644)
+		if err := verifyExecutableMagic(peBin); err != nil {
+			t.Fatalf("expected valid PE header to pass, got %v", err)
+		}
 	}
 
 	payload := make([]byte, 300*1024)
-	copy(payload, []byte{0x7f, 'E', 'L', 'F', 'P', 'A', 'Y', 'L', 'O', 'A', 'D'})
+	magic := []byte{0x7f, 'E', 'L', 'F', 'P', 'A', 'Y', 'L', 'O', 'A', 'D'}
+	assetName := "antigravity-turbo-linux-amd64"
+	if runtime.GOOS == "windows" {
+		magic = []byte{'M', 'Z', 'P', 'E', 'P', 'A', 'Y', 'L', 'O', 'A', 'D'}
+		assetName = "antigravity-turbo-windows-amd64.exe"
+	}
+	copy(payload, magic)
 	sumBytes := sha256.Sum256(payload)
 	wantHex := hex.EncodeToString(sumBytes[:])
 	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/rel/checksums.txt":
-			_, _ = w.Write([]byte(wantHex + "  antigravity-turbo-linux-amd64\n"))
-		case "/rel/antigravity-turbo-linux-amd64":
+			_, _ = w.Write([]byte(wantHex + "  " + assetName + "\n"))
+		case "/rel/" + assetName:
 			_, _ = w.Write(payload)
 		default:
 			http.NotFound(w, r)
@@ -103,7 +115,7 @@ func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
 	}))
 	defer dlSrv.Close()
 
-	if got := fetchReleaseSHA256(context.Background(), dlSrv.Client(), dlSrv.URL+"/rel/antigravity-turbo-linux-amd64", "antigravity-turbo-linux-amd64"); got != wantHex {
+	if got := fetchReleaseSHA256(context.Background(), dlSrv.Client(), dlSrv.URL+"/rel/"+assetName, assetName); got != wantHex {
 		t.Fatalf("fetchReleaseSHA256 mismatch: got %q want %q", got, wantHex)
 	}
 	if got := fetchReleaseSHA256(context.Background(), dlSrv.Client(), "badurl", ""); got != "" {
@@ -111,7 +123,7 @@ func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
 	}
 
 	dlDst := filepath.Join(tmp, "downloaded.bin")
-	if err := downloadRawBinaryWithProgress(context.Background(), dlSrv.URL+"/rel/antigravity-turbo-linux-amd64", "antigravity-turbo-linux-amd64", int64(len(payload)), "9.9.9", dlDst, nil); err != nil {
+	if err := downloadRawBinaryWithProgress(context.Background(), dlSrv.URL+"/rel/"+assetName, assetName, int64(len(payload)), "9.9.9", dlDst, nil); err != nil {
 		t.Fatalf("downloadRawBinaryWithProgress failed: %v", err)
 	}
 	if err := verifyFileSHA256(dlDst, wantHex); err != nil {
