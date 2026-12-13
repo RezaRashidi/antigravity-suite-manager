@@ -1663,7 +1663,7 @@ test('Live connection status + real client IP behind Nginx, share domain URLs, a
         assert.ok(expRemote.body.includes('"isRemoteClient":true'));
 
         // Verify Desktop local electron non-http protocol is NOT misclassified as remote in multi_account_ui.js & no SSH hint
-        const uiCode = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/multi_account_ui.js'), 'utf8');
+        const uiCode = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '../bin/lib/patch/multi_account_ui.js'));
         assert.ok(!uiCode.includes('Optional SSH tunnel'), 'Remote OAuth modal must only show Paste URL flow');
         assert.ok(uiCode.includes('isHttpProto') && uiCode.includes('gwCfg'), 'Desktop electron protocol must stay non-remote');
 
@@ -1852,7 +1852,7 @@ test('Topbar button typography matches Usage/Share and Server Mode activation & 
 
     const expUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/experiments/experiments_ui_app.js'), 'utf8');
     const rtlUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/rtl/rtl_ui_app.js'), 'utf8');
-    const shareUi = fs.readFileSync(path.resolve(__dirname, '../bin/lib/patch/ui/share_ui.js'), 'utf8');
+    const shareUi = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.resolve(__dirname, '../bin/lib/patch/ui/share_ui.js'));
 
     // No !important font-family / line-height overrides on Flags or RTL topbar buttons, and no orphaned statusDot
     assert.ok(!expUi.includes('#suite-flags-topbar-btn {'), 'Flags topbar button must inherit native app font/line-height like Usage');
@@ -1939,5 +1939,114 @@ test('Topbar button typography matches Usage/Share and Server Mode activation & 
         mockLs.closeAllConnections?.();
         mockLs.close();
         fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('ws_proxy fails closed with 429 resource_exhausted when guest exceeds 128 filtered streams', async () => {
+    const crypto = require('crypto');
+    const net = require('net');
+    const wsProxy = require('../bin/lib/patch/router/ws_proxy.js');
+    const cid = '11111111-2222-3333-4444-555555555555';
+    const upstreamSockets = [];
+    const mockUpSrv = net.createServer((sock) => {
+        upstreamSockets.push(sock);
+        let reqBuf = '';
+        sock.on('data', (chunk) => {
+            if (reqBuf === null) return;
+            reqBuf += chunk.toString('utf8');
+            if (reqBuf.includes('\r\n\r\n')) {
+                const m = reqBuf.match(/sec-websocket-key:\s*([^\r\n]+)/i);
+                const accept = m
+                    ? crypto.createHash('sha1').update(m[1].trim() + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+                    : '';
+                reqBuf = null;
+                sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+            }
+        });
+    });
+    const clientSrv = net.createServer();
+    await new Promise((r) => mockUpSrv.listen(0, '127.0.0.1', r));
+    await new Promise((r) => clientSrv.listen(0, '127.0.0.1', r));
+    const upPort = mockUpSrv.address().port;
+    const cliPort = clientSrv.address().port;
+
+    let acceptedCli = null;
+    clientSrv.once('connection', (serverSideCliSock) => {
+        acceptedCli = serverSideCliSock;
+        wsProxy.proxyFirewalledWebSocket({
+            clientSocket: serverSideCliSock,
+            head: Buffer.alloc(0),
+            req: { url: '/connect-websocket', headers: { 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } },
+            lsAuth: { port: upPort, csrfToken: 'csrf-cap-test' },
+            options: { upstreamProtocol: 'http:' },
+            share: { token: 'cap-test-token', scope: 'chat', cascadeId: cid, mode: 'interactive' },
+            evaluateRpcPermission: () => ({ allowed: true, filterSummaries: true }),
+            filterTrajectoriesObj: (x) => x,
+            filterSummariesObj: (x) => x,
+        });
+    });
+
+    const cliSock = net.connect(cliPort, '127.0.0.1');
+    try {
+        let resolveHs, rejectHs, hsTid;
+        const handshakePromise = new Promise((resolve, reject) => {
+            hsTid = setTimeout(() => reject(new Error('WS handshake timeout')), 2000);
+            resolveHs = () => { clearTimeout(hsTid); resolve(); };
+            rejectHs = reject;
+        });
+        let resolveBlocked, blkTid;
+        const blockedPromise = new Promise((resolve, reject) => {
+            blkTid = setTimeout(() => reject(new Error('Expected 429 reply timeout')), 2000);
+            resolveBlocked = (m) => { clearTimeout(blkTid); resolve(m); };
+        });
+
+        const parser = wsProxy.createWsFrameParser(({ opcode, payload }) => {
+            if (opcode === 0x1) {
+                try {
+                    const parsed = JSON.parse(payload.toString('utf8'));
+                    if (parsed.streamId === 's-129') resolveBlocked(parsed);
+                } catch (_) {}
+            }
+        });
+        let handshakeDone = false;
+        let buf = Buffer.alloc(0);
+        cliSock.on('error', rejectHs);
+        cliSock.on('data', (chunk) => {
+            if (!handshakeDone) {
+                buf = Buffer.concat([buf, chunk]);
+                const idx = buf.indexOf('\r\n\r\n');
+                if (idx !== -1) {
+                    handshakeDone = true;
+                    const rem = buf.subarray(idx + 4);
+                    if (rem.length) parser(rem);
+                    resolveHs();
+                }
+                return;
+            }
+            parser(chunk);
+        });
+
+        await handshakePromise;
+        for (let i = 1; i <= 129; i++) {
+            const frame = wsProxy.encodeWsFrame(0x1, Buffer.from(JSON.stringify({
+                type: 'start',
+                streamId: `s-${i}`,
+                procedure: '/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories',
+                payload: {},
+            })), true);
+            cliSock.write(frame);
+        }
+
+        const blocked = await blockedPromise;
+        assert.ok(blocked, 'expected fail-closed response for 129th stream');
+        assert.equal(blocked.type, 'end');
+        assert.equal(blocked.statusCode, 429);
+        assert.equal(blocked.error?.code, 'resource_exhausted');
+    } finally {
+        cliSock.destroy();
+        if (acceptedCli) acceptedCli.destroy();
+        for (const s of upstreamSockets) s.destroy();
+        await new Promise((r) => clientSrv.close(r));
+        await new Promise((r) => mockUpSrv.close(r));
     }
 });

@@ -1,3 +1,4 @@
+// Package backups creates, inspects, restores, and cleans Pure-Go tar.gz snapshots of suite and chat data.
 package backups
 
 import (
@@ -8,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,8 +77,8 @@ func List() ([]BackupEntry, error) {
 			return nil
 		})
 	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].modTimeGo.After(out[j].modTimeGo)
+	slices.SortFunc(out, func(a, b BackupEntry) int {
+		return b.modTimeGo.Compare(a.modTimeGo)
 	})
 	return out, nil
 }
@@ -153,6 +154,7 @@ func candidateSourcePaths(category string) []string {
 	case "suite":
 		return []string{
 			filepath.Join(cfg, "accounts"),
+			filepath.Join(cfg, "proxy.json"),
 			filepath.Join(cfg, "proxy_config.json"),
 			filepath.Join(cfg, "experiments.json"),
 			filepath.Join(cfg, "rtl_config.json"),
@@ -164,6 +166,7 @@ func candidateSourcePaths(category string) []string {
 			filepath.Join(geminiAnti, "conversations"),
 			filepath.Join(geminiAnti, "brain"),
 			filepath.Join(cfg, "accounts"),
+			filepath.Join(cfg, "proxy.json"),
 			filepath.Join(cfg, "proxy_config.json"),
 			filepath.Join(cfg, "experiments.json"),
 			filepath.Join(cfg, "rtl_config.json"),
@@ -223,7 +226,7 @@ func CreateAtPath(category, outPath string) (BackupEntry, error) {
 		return BackupEntry{}, err
 	}
 	home := paths.HomeDir()
-	tmp := outPath + ".tmp"
+	tmp := fmt.Sprintf("%s.%d.%d.tmp", outPath, os.Getpid(), time.Now().UnixNano())
 	f, err := os.Create(tmp)
 	if err != nil {
 		return BackupEntry{}, err
@@ -265,9 +268,21 @@ func CreateAtPath(category, outPath string) (BackupEntry, error) {
 			return nil
 		})
 	}
-	_ = tw.Close()
-	_ = gw.Close()
-	_ = f.Close()
+	if err := tw.Close(); err != nil {
+		_ = gw.Close()
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return BackupEntry{}, err
+	}
+	if err := gw.Close(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return BackupEntry{}, err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return BackupEntry{}, err
+	}
 
 	if filesAdded == 0 {
 		_ = os.Remove(tmp)
@@ -294,7 +309,9 @@ func CreateAtPath(category, outPath string) (BackupEntry, error) {
 func addFileToTar(tw *tar.Writer, homeRoot, absPath string, info os.FileInfo) error {
 	rel, err := filepath.Rel(homeRoot, absPath)
 	if err != nil || strings.HasPrefix(rel, "..") {
-		rel = filepath.Base(absPath)
+		cleanAbs := strings.TrimPrefix(filepath.ToSlash(filepath.Clean(absPath)), "/")
+		cleanAbs = strings.ReplaceAll(cleanAbs, ":", "")
+		rel = filepath.Join("external", filepath.FromSlash(cleanAbs))
 	}
 	hdr, err := tar.FileInfoHeader(info, "")
 	if err != nil {
@@ -311,120 +328,4 @@ func addFileToTar(tw *tar.Writer, homeRoot, absPath string, info os.FileInfo) er
 	defer srcF.Close()
 	_, err = io.Copy(tw, srcF)
 	return err
-}
-
-// Restore safely restores files from a backup .tar.gz into the user's home directory (blocking path traversal).
-func Restore(archivePath string) (int, error) {
-	f, err := os.Open(archivePath)
-	if err != nil {
-		return 0, err
-	}
-	defer f.Close()
-	gr, err := gzip.NewReader(f)
-	if err != nil {
-		return 0, err
-	}
-	defer gr.Close()
-	tr := tar.NewReader(gr)
-	home := filepath.Clean(paths.HomeDir())
-	restored := 0
-
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return restored, err
-		}
-		if hdr.Typeflag == tar.TypeDir {
-			continue
-		}
-		cleanRel := filepath.Clean(filepath.FromSlash(hdr.Name))
-		if filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
-			continue
-		}
-		dst := filepath.Join(home, cleanRel)
-		if !strings.HasPrefix(dst, home+string(os.PathSeparator)) && dst != home {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return restored, err
-		}
-		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777|0o600))
-		if err != nil {
-			return restored, err
-		}
-		_, copyErr := io.Copy(outF, io.LimitReader(tr, 256*1024*1024))
-		_ = outF.Close()
-		if copyErr != nil {
-			return restored, copyErr
-		}
-		restored++
-	}
-	return restored, nil
-}
-
-// CleanCache removes temporary installer archives from /tmp/antigravity-cache and suite cache dir.
-func CleanCache() (int, error) {
-	cnt := 0
-	for _, dir := range []string{"/tmp/antigravity-cache", paths.CacheDir()} {
-		ents, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range ents {
-			if e.IsDir() {
-				continue
-			}
-			low := strings.ToLower(e.Name())
-			if strings.HasSuffix(low, ".tar.gz") || strings.HasSuffix(low, ".zip") || strings.HasSuffix(low, ".exe") || strings.HasSuffix(low, ".tgz") {
-				if os.Remove(filepath.Join(dir, e.Name())) == nil {
-					cnt++
-				}
-			}
-		}
-	}
-	return cnt, nil
-}
-
-// CleanData cleans scoped application/history/ide caches safely in Pure Go.
-func CleanData(scope string) (int, error) {
-	sc := strings.ToLower(strings.TrimSpace(scope))
-	home := paths.HomeDir()
-	var targets []string
-	appCfg := filepath.Join(home, ".config", "Antigravity")
-	ideCfg := filepath.Join(home, ".config", "Antigravity IDE")
-	if runtime.GOOS == "windows" {
-		if ad := os.Getenv("APPDATA"); ad != "" {
-			appCfg = filepath.Join(ad, "Antigravity")
-			ideCfg = filepath.Join(ad, "Antigravity IDE")
-		}
-	}
-	switch sc {
-	case "app":
-		targets = []string{filepath.Join(appCfg, "Cache"), filepath.Join(appCfg, "CachedData"), filepath.Join(appCfg, "Code Cache")}
-	case "ide":
-		targets = []string{filepath.Join(ideCfg, "Cache"), filepath.Join(ideCfg, "CachedData"), filepath.Join(ideCfg, "Code Cache")}
-	case "history":
-		targets = []string{filepath.Join(home, ".gemini", "antigravity", "conversations")}
-	case "all":
-		targets = []string{
-			filepath.Join(appCfg, "Cache"),
-			filepath.Join(appCfg, "CachedData"),
-			filepath.Join(ideCfg, "Cache"),
-			filepath.Join(ideCfg, "CachedData"),
-		}
-	default:
-		return 0, fmt.Errorf("unsupported clean scope %q (use app|ide|history|all)", scope)
-	}
-	removed := 0
-	for _, t := range targets {
-		if _, err := os.Stat(t); err == nil {
-			if os.RemoveAll(t) == nil {
-				removed++
-			}
-		}
-	}
-	return removed, nil
 }

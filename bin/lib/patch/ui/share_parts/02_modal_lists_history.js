@@ -1,0 +1,364 @@
+function attachShareModalLists(m) {
+    const { formState, srvForm, fg, muted, border, inputBg, bg, dark, statusMsg, modal, tabBarSlot, formSlot, listSlot, setStatus, flashBtnLabel, fmtRel, fmtTime } = m;
+        m.emitShareCounts = function emitShareCounts(data) {
+            if (!data) return;
+            const shares = Array.isArray(data.shares) ? data.shares : [];
+            const limitedCount = shares.filter((s) => s?.scope !== 'full').length;
+            const fullCount = shares.filter((s) => s?.scope === 'full').length;
+            const srvOn = Boolean(data.server?.enabled);
+            try {
+                window.dispatchEvent(new CustomEvent('suite:share-counts', {
+                    detail: data.counts || { total: shares.length, limited: limitedCount, full: fullCount, server: srvOn ? 1 : 0 },
+                }));
+            } catch (_) {}
+        }
+
+        m.buildConnStatusRow = function buildConnStatusRow(item, isServerSess) {
+            const wrap = el('div', 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:10.5px;', [], { 'data-conn-status': '1' });
+            const connected = Boolean(item.isConnected);
+            const dotColor = connected ? '#34d399' : '#94a3b8';
+            const badgeBg = connected ? 'rgba(16,185,129,0.16)' : (dark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.06)');
+            const badgeBorder = connected ? 'rgba(16,185,129,0.45)' : border;
+            const labelText = connected ? '● Connected' : '○ Offline';
+            wrap.appendChild(el('span', `padding:1px 7px;border-radius:999px;background:${badgeBg};border:1px solid ${badgeBorder};color:${dotColor};font-weight:600;`, labelText));
+
+            const connIps = Array.isArray(item.connectedIps) ? item.connectedIps.filter(Boolean) : [];
+            const conns = Array.isArray(item.connections) ? item.connections : [];
+            if (connected) {
+                const activeConns = conns.filter((c) => c.isConnected);
+                if (activeConns.length > 0) {
+                    for (const c of activeConns) {
+                        const txt = `${c.ip}${c.ua ? ` · ${c.ua}` : ''}${c.liveWsCount > 0 ? ' (WS)' : ''}`;
+                        wrap.appendChild(el('span', `padding:1px 6px;border-radius:5px;border:1px solid ${badgeBorder};font-family:monospace;font-size:10px;`, txt));
+                    }
+                } else {
+                    const ipText = connIps.length ? connIps.join(', ') : (item.lastIp || item.boundIp || item.ip || 'Connected');
+                    wrap.appendChild(el('span', `padding:1px 6px;border-radius:5px;border:1px solid ${badgeBorder};font-family:monospace;font-size:10px;`, `${ipText}${item.liveWsCount > 0 ? ' (WS)' : ''}`));
+                }
+            } else {
+                const lastIp = item.lastIp || item.boundIp || item.ip || '';
+                if (lastIp) {
+                    const seen = item.lastSeenAt ? ` · ${fmtRel(item.lastSeenAt)}` : '';
+                    wrap.appendChild(el('span', 'opacity:0.78;font-family:monospace;font-size:10px;', `Last IP: ${lastIp}${seen}`));
+                } else if (!isServerSess) {
+                    wrap.appendChild(el('span', 'opacity:0.62;font-size:10px;', 'Never opened yet'));
+                }
+            }
+            return wrap;
+        }
+
+        m.formatShareDisplayTitle = function formatShareDisplayTitle(sh) {
+            if (sh.scope === 'full') return 'Full Access (Personal Browser)';
+            const shortCid = (sh.cascadeId || '').slice(0, 8);
+            const rawT = String(sh.title || '').trim();
+            if (!rawT) return shortCid ? `Chat ${shortCid}` : 'Shared Chat';
+            if (shortCid && rawT.toLowerCase() === `chat ${shortCid}`.toLowerCase()) return rawT;
+            return rawT;
+        }
+
+        m.renderActiveShareRow = function renderActiveShareRow(sh) {
+            const row = el('div', `padding:9px 10px;border-radius:8px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:6px;`, [], { 'data-share-row': sh.token });
+            const urlInput = el('input', `flex:1;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: sh.url, readonly: 'readonly' });
+            const copyBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy', { type: 'button' });
+            copyBtn.addEventListener('click', async () => {
+                try { await navigator.clipboard.writeText(sh.url); } catch (_) { urlInput.select(); document.execCommand('copy'); }
+                flashBtnLabel(copyBtn, 'Copied');
+            });
+            const revBtn = el('button', 'padding:4px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:#f87171;font-size:11px;font-weight:600;cursor:pointer;', 'Revoke', { type: 'button' });
+            revBtn.addEventListener('click', async () => {
+                revBtn.disabled = true;
+                revBtn.textContent = 'Revoking...';
+                try {
+                    const rr = await fetch(`${getRouterBase()}/api/share/revoke`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ token: sh.token }),
+                    });
+                    const rj = await rr.json().catch(() => ({}));
+                    if (!rr.ok || rj.ok === false) {
+                        revBtn.disabled = false;
+                        revBtn.textContent = 'Revoke';
+                        statusMsg.style.color = '#f87171';
+                        statusMsg.textContent = rj.error || 'Failed to revoke share link.';
+                        return;
+                    }
+                    // Smooth in-place removal without wiping or refreshing the whole modal
+                    row.remove();
+                    if (m.latestData && Array.isArray(m.latestData.shares)) {
+                        m.latestData.shares = m.latestData.shares.filter((x) => x.token !== sh.token);
+                        if (m.latestData.counts) {
+                            const lim = m.latestData.shares.filter((x) => x?.scope !== 'full').length;
+                            const ful = m.latestData.shares.filter((x) => x?.scope === 'full').length;
+                            m.latestData.counts = { ...latestData.counts, total: lim + ful, limited: lim, full: ful };
+                        }
+                        m.emitShareCounts(m.latestData);
+                        m.renderActiveListSection(m.latestData);
+                    }
+                    statusMsg.style.color = '#fbbf24';
+                    statusMsg.textContent = 'Share link revoked immediately.';
+                    void m.silentRefreshStatusOnly();
+                } catch (_) {
+                    revBtn.disabled = false;
+                    revBtn.textContent = 'Revoke';
+                    statusMsg.style.color = '#f87171';
+                    statusMsg.textContent = 'Router request failed.';
+                }
+            });
+
+            const mkLiveToggle = (lbl, active, patchObj) => {
+                const b = el('button', `padding:2px 7px;border-radius:999px;border:1px solid ${active ? '#3b82f6' : border};background:${active ? 'rgba(59,130,246,0.2)' : 'transparent'};color:${fg};font-size:10.5px;cursor:pointer;`, lbl, { type: 'button' });
+                b.addEventListener('click', async () => {
+                    b.disabled = true;
+                    try {
+                        const ur = await fetch(`${getRouterBase()}/api/share/update`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ token: sh.token, ...patchObj }),
+                        });
+                        const uj = await ur.json().catch(() => ({}));
+                        if (uj && uj.ok && uj.share) {
+                            if (m.latestData && Array.isArray(m.latestData.shares)) {
+                                m.latestData.shares = m.latestData.shares.map((x) => x.token === sh.token ? uj.share : x);
+                            }
+                            row.replaceWith(m.renderActiveShareRow(uj.share));
+                        } else {
+                            await m.fetchAndUpdateState({ preserveForm: true });
+                        }
+                    } finally {
+                        b.disabled = false;
+                    }
+                });
+                return b;
+            };
+
+            const isFull = sh.scope === 'full';
+            const titleStr = m.formatShareDisplayTitle(sh);
+            row.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;', [
+                el('span', 'font-weight:600;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', titleStr, { title: isFull ? titleStr : `${titleStr} (${sh.cascadeId})` }),
+                el('span', 'font-size:10.5px;opacity:0.7;flex-shrink:0;', sh.accountEmail ? `Acct: ${sh.accountEmail}` : 'Acct: Inherit'),
+            ]));
+            row.appendChild(m.buildConnStatusRow(sh, false));
+            row.appendChild(el('div', 'display:flex;gap:6px;align-items:center;', [urlInput, copyBtn, revBtn]));
+
+            const copyExtraUrls = [];
+            if (sh.domainUrl && sh.domainUrl !== sh.url) {
+                copyExtraUrls.push({ ip: sh.domainUrl.replace(/^https?:\/\//i, '').split('/')[0], iface: 'nginx', url: sh.domainUrl, isNginx: true });
+            }
+            if (sh.allNetworks && Array.isArray(sh.urls) && sh.urls.length > 0) {
+                for (const u of sh.urls) {
+                    if (u.iface === 'nginx') continue;
+                    copyExtraUrls.push(u);
+                }
+            }
+            if (copyExtraUrls.length > 0) {
+                const netRow = el('div', 'display:flex;gap:4px;flex-wrap:wrap;align-items:center;', [
+                    el('span', 'font-size:10px;opacity:0.75;font-weight:600;', sh.allNetworks ? '0.0.0.0 All Networks:' : 'Alt URL:'),
+                ]);
+                for (const u of copyExtraUrls) {
+                    const lbl = u.isNginx ? `Nginx: https://${u.ip}` : `${u.ip} (${u.iface})`;
+                    const b = el('button', `padding:1px 6px;border-radius:5px;border:1px solid ${u.isNginx ? 'rgba(16,185,129,0.5)' : border};background:transparent;color:${u.isNginx ? '#34d399' : fg};font-size:10px;font-family:monospace;cursor:pointer;`, lbl, { type: 'button', title: `Copy ${u.url}` });
+                    b.addEventListener('click', async () => {
+                        try { await navigator.clipboard.writeText(u.url); } catch (_) {}
+                        flashBtnLabel(b, 'Copied');
+                    });
+                    netRow.appendChild(b);
+                }
+                row.appendChild(netRow);
+            }
+
+            const secBadges = [
+                mkLiveToggle(`1-Device Lock: ${sh.maxViewers === 1 ? 'ON' : 'OFF'}`, sh.maxViewers === 1, { maxViewers: sh.maxViewers === 1 ? 0 : 1 }),
+                mkLiveToggle(`One-Time: ${sh.oneTime ? (sh.entryConsumed ? 'Used' : 'Ready') : 'OFF'}`, Boolean(sh.oneTime), { oneTime: !sh.oneTime }),
+            ];
+            if (sh.boundIp) {
+                secBadges.push(el('span', `padding:2px 7px;border-radius:999px;border:1px solid ${border};font-size:10px;opacity:0.8;font-family:monospace;`, `Bound: ${sh.boundIp}`));
+            }
+            if (sh.activeSessions > 0 || sh.entryConsumed) {
+                const resetBtn = mkLiveToggle('Reset Lock', false, { resetLock: true });
+                resetBtn.style.borderColor = '#f59e0b';
+                resetBtn.style.color = '#fbbf24';
+                secBadges.push(resetBtn);
+            }
+            if (isFull) {
+                row.appendChild(el('div', 'display:flex;gap:5px;flex-wrap:wrap;', [
+                    el('span', 'padding:2px 8px;border-radius:999px;border:1px solid rgba(168,85,247,0.55);background:rgba(168,85,247,0.2);font-size:10.5px;font-weight:600;', 'FULL ACCESS · All Chats, Files & Tools'),
+                    mkLiveToggle(`Share: ${sh.allowShare ? 'ON' : 'OFF'}`, Boolean(sh.allowShare), { allowShare: !sh.allowShare }),
+                    ...secBadges,
+                ]));
+            } else {
+                row.appendChild(el('div', 'display:flex;gap:5px;flex-wrap:wrap;', [
+                    mkLiveToggle(sh.mode === 'interactive' ? 'Interactive' : 'Read-Only', sh.mode === 'interactive', { mode: sh.mode === 'interactive' ? 'readonly' : 'interactive' }),
+                    mkLiveToggle(`Files: ${sh.allowFiles ? 'ON' : 'OFF'}`, sh.allowFiles, { allowFiles: !sh.allowFiles }),
+                    mkLiveToggle(`Write: ${sh.allowFileWrite ? 'ON' : 'OFF'}`, sh.allowFileWrite, { allowFileWrite: !sh.allowFileWrite }),
+                    mkLiveToggle(`Cmds: ${sh.allowCommands ? 'ON' : 'OFF'}`, sh.allowCommands, { allowCommands: !sh.allowCommands }),
+                    ...secBadges,
+                ]));
+            }
+            return row;
+        }
+
+        m.renderActiveListSection = function renderActiveListSection(data) {
+            listSlot.replaceChildren();
+            if (!data) return;
+            const shares = Array.isArray(data.shares) ? data.shares : [];
+            const srvCfg = data.server || null;
+
+            if (formState.tab === 'history') return;
+
+            if (formState.tab === 'server') {
+                if (!srvCfg || !srvCfg.enabled) return;
+                const sessList = Array.isArray(srvCfg.sessions) ? srvCfg.sessions : [];
+                listSlot.appendChild(el('div', 'font-weight:600;font-size:12px;margin-top:4px;', `Active Server Sessions (${sessList.length})`));
+                if (!sessList.length) {
+                    listSlot.appendChild(el('div', 'font-size:11.5px;opacity:0.65;', 'No authenticated server sessions right now.'));
+                    return;
+                }
+                for (const sess of sessList) {
+                    const sRow = el('div', `padding:8px 10px;border-radius:8px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:5px;`);
+                    const revokeSessBtn = el('button', 'padding:3px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:#f87171;font-size:10.5px;font-weight:600;cursor:pointer;', 'Revoke', { type: 'button' });
+                    revokeSessBtn.addEventListener('click', async () => {
+                        revokeSessBtn.disabled = true;
+                        revokeSessBtn.textContent = 'Revoking...';
+                        try {
+                            const kr = await fetch(`${getRouterBase()}/api/share/server/revoke-sessions`, {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ sessionKey: sess.sessionKey }),
+                            });
+                            const kj = await kr.json().catch(() => ({}));
+                            sRow.remove();
+                            if (kj?.server && m.latestData) m.latestData.server = kj.server;
+                            m.renderActiveListSection(m.latestData);
+                            statusMsg.style.color = '#fbbf24';
+                            statusMsg.textContent = `Revoked session for ${sess.ip}.`;
+                        } catch (_) {
+                            revokeSessBtn.disabled = false;
+                            revokeSessBtn.textContent = 'Revoke';
+                        }
+                    });
+                    sRow.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;', [
+                        el('span', 'font-weight:600;font-size:11.5px;', `User: ${sess.username || srvCfg.username}`),
+                        el('div', 'display:flex;align-items:center;gap:6px;', [
+                            el('span', 'font-size:10.5px;opacity:0.7;', `Login: ${fmtTime(sess.createdAt)}`),
+                            revokeSessBtn,
+                        ]),
+                    ]));
+                    sRow.appendChild(m.buildConnStatusRow(sess, true));
+                    listSlot.appendChild(sRow);
+                }
+                return;
+            }
+
+            const limitedCount = shares.filter((s) => s?.scope !== 'full').length;
+            const fullCount = shares.filter((s) => s?.scope === 'full').length;
+            const countSummary = shares.length > 0 ? ` (${shares.length}: ${limitedCount} Limited · ${fullCount} Full Access)` : ' (0)';
+            listSlot.appendChild(el('div', 'font-weight:600;font-size:12px;margin-top:4px;', `Active LAN Share Links${countSummary}`));
+            if (!shares.length) {
+                listSlot.appendChild(el('div', 'font-size:11.5px;opacity:0.65;', srvCfg?.enabled ? 'No share links — Server Mode keeps gateway running.' : 'No active share links — LAN gateway is stopped.'));
+            } else {
+                for (const sh of shares) {
+                    listSlot.appendChild(m.renderActiveShareRow(sh));
+                }
+            }
+        }
+
+        m.renderHistoryTab = function renderHistoryTab(data) {
+            const history = Array.isArray(data?.history) ? data.history : [];
+            const card = el('div', `padding:12px;border-radius:9px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:8px;`);
+
+            const filterRow = el('div', 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;');
+            for (const [fk, fl] of [
+                ['all', 'All Events'],
+                ['connected', 'Connections'],
+                ['created', 'Created'],
+                ['ended', 'Expired / Revoked'],
+            ]) {
+                const act = formState.historyFilter === fk;
+                const fb = el('button', `padding:3px 9px;border-radius:999px;border:1px solid ${act ? '#3b82f6' : border};background:${act ? 'rgba(59,130,246,0.2)' : 'transparent'};color:${fg};font-size:11px;cursor:pointer;`, fl, { type: 'button' });
+                fb.addEventListener('click', () => {
+                    formState.historyFilter = fk;
+                    m.renderFormSection(m.latestData);
+                });
+                filterRow.appendChild(fb);
+            }
+            card.appendChild(filterRow);
+
+            const filtered = history.filter((ev) => {
+                if (formState.historyFilter === 'all') return true;
+                if (formState.historyFilter === 'connected') return ev.type === 'connected';
+                if (formState.historyFilter === 'created') return ev.type === 'created';
+                if (formState.historyFilter === 'ended') return ev.type === 'expired' || ev.type === 'revoked';
+                return true;
+            });
+
+            if (!filtered.length) {
+                card.appendChild(el('div', 'font-size:11.5px;opacity:0.7;padding:8px 0;', 'No history events recorded yet for this filter.'));
+                formSlot.replaceChildren(card);
+                return;
+            }
+
+            const listWrap = el('div', 'display:flex;flex-direction:column;gap:6px;max-height:380px;overflow-y:auto;padding-right:2px;');
+            const badgeStyles = {
+                connected: { bg: 'rgba(16,185,129,0.16)', bd: 'rgba(16,185,129,0.45)', fg: '#34d399', lbl: 'Connected' },
+                created: { bg: 'rgba(59,130,246,0.16)', bd: 'rgba(59,130,246,0.45)', fg: '#60a5fa', lbl: 'Created' },
+                expired: { bg: 'rgba(245,158,11,0.16)', bd: 'rgba(245,158,11,0.45)', fg: '#fbbf24', lbl: 'Expired' },
+                revoked: { bg: 'rgba(239,68,68,0.16)', bd: 'rgba(239,68,68,0.45)', fg: '#f87171', lbl: 'Revoked' },
+            };
+
+            for (const ev of filtered) {
+                const st = badgeStyles[ev.type] || { bg: muted, bd: border, fg, lbl: ev.type || 'Event' };
+                const row = el('div', `padding:7px 9px;border-radius:7px;background:${dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)'};border:1px solid ${border};display:flex;flex-direction:column;gap:4px;`);
+                const titleTxt = ev.title || (ev.scope === 'server' ? 'Server Mode' : (ev.scope === 'full' ? 'Full Access' : 'Shared Chat'));
+                const scopeTag = ev.scope === 'server' ? 'Server' : (ev.scope === 'full' ? 'Full Access' : 'Chat');
+                row.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;', [
+                    el('div', 'display:flex;align-items:center;gap:6px;min-width:0;', [
+                        el('span', `padding:1px 6px;border-radius:999px;background:${st.bg};border:1px solid ${st.bd};color:${st.fg};font-size:10px;font-weight:600;flex-shrink:0;`, st.lbl),
+                        el('span', `padding:1px 5px;border-radius:4px;border:1px solid ${border};font-size:9.5px;opacity:0.75;flex-shrink:0;`, scopeTag),
+                        el('span', 'font-weight:600;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', titleTxt),
+                    ]),
+                    el('span', 'font-size:10px;opacity:0.68;flex-shrink:0;', `${fmtTime(ev.ts)} (${fmtRel(ev.ts)})`),
+                ]));
+                const metaParts = [];
+                if (ev.ip) metaParts.push(`IP: ${ev.ip}`);
+                if (ev.ua) metaParts.push(ev.ua);
+                if (ev.username) metaParts.push(`User: ${ev.username}`);
+                if (ev.details) metaParts.push(ev.details);
+                if (ev.type === 'created' && ev.expiresAt > 0) metaParts.push(`Expires: ${fmtTime(ev.expiresAt)}`);
+                row.appendChild(el('div', 'font-size:10.5px;opacity:0.8;font-family:monospace;word-break:break-word;', metaParts.join(' · ') || '—'));
+                listWrap.appendChild(row);
+            }
+            card.appendChild(listWrap);
+            formSlot.replaceChildren(card);
+        }
+
+        m.renderTabBar = function renderTabBar(data) {
+            const srvCfg = data?.server || null;
+            const ports = data?.ports || formState.ports;
+            const pChat = Number(ports?.chat || 42999);
+            const pFull = Number(ports?.full || 43000);
+            const pServer = Number(srvCfg?.port || ports?.server || 43001);
+            const canConfigServer = !window.__AGY_SHARE_GATEWAY_CONFIG__ || Boolean(window.__AGY_SHARE_GATEWAY_CONFIG__.isServerSession);
+            const histCount = Array.isArray(data?.history) ? data.history.length : 0;
+            const mkScopeBtn = (sc, lbl) => {
+                const active = formState.tab === sc;
+                const b = el('button', `flex:1;min-width:95px;padding:6px 8px;border-radius:6px;border:1px solid ${active ? '#3b82f6' : border};background:${active ? 'rgba(59,130,246,0.22)' : 'transparent'};color:${fg};font-size:11px;font-weight:${active ? 600 : 500};cursor:pointer;white-space:nowrap;`, lbl, { type: 'button' });
+                b.addEventListener('click', () => {
+                    formState.tab = sc;
+                    setStatus('');
+                    m.renderTabBar(m.latestData);
+                    m.renderFormSection(m.latestData);
+                    m.renderActiveListSection(m.latestData);
+                });
+                return b;
+            };
+            const btns = [
+                mkScopeBtn('chat', `Single Chat :${pChat}`),
+                mkScopeBtn('full', `Full Access :${pFull}`),
+            ];
+            if (canConfigServer) {
+                btns.push(mkScopeBtn('server', `Server :${pServer}${srvCfg?.enabled ? ' (ON)' : ''}`));
+            }
+            btns.push(mkScopeBtn('history', `History${histCount ? ` (${histCount})` : ''}`));
+            tabBarSlot.replaceChildren(...btns);
+        }
+}

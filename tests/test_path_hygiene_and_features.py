@@ -57,14 +57,16 @@ class TestSuiteNewFeatures(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_manifest_inspects_asar_and_ide_versions(self) -> None:
-        from antigravity_suite.patch.manifest import format_patch_summary, inspect_target_patches, render_target_patches_lines
+        from antigravity_suite.patch.manifest import format_patch_summary, inspect_target_patches, load_patch_registry, render_target_patches_lines
 
+        reg = load_patch_registry()
+        rtl_ver = str(reg["rtl"]["version"])
         app_dir = self.tmp / "app"
         _make_asar(
             app_dir / "resources" / "app.asar",
             {
                 "package.json": json.dumps({"version": "2.38.0"}).encode("utf-8"),
-                "dist/suite_patches.json": json.dumps({"patches": {"rtl": {"version": "2.1.0"}, "selector": {"version": "1.0.0"}}}).encode("utf-8"),
+                "dist/suite_patches.json": json.dumps({"patches": {"rtl": {"version": rtl_ver}, "selector": {"version": "1.0.0"}}}).encode("utf-8"),
             },
         )
         rows = inspect_target_patches("Antigravity App", str(app_dir), real_home=str(self.tmp))
@@ -73,7 +75,7 @@ class TestSuiteNewFeatures(unittest.TestCase):
         self.assertEqual(by_id["selector"]["status"], "outdated")
         self.assertEqual(by_id["auto_updater"]["status"], "inactive")
         summary = format_patch_summary("app", str(app_dir), real_home=str(self.tmp))
-        self.assertIn("2/6 active", summary)
+        self.assertIn(f"2/{len(rows)} active", summary)
         self.assertTrue(any("RTL Typography" in line for line in render_target_patches_lines("app", str(app_dir), real_home=str(self.tmp))))
 
     def test_path_hygiene_and_downloads_discovery_and_relocation(self) -> None:

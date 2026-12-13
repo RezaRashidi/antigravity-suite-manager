@@ -42,6 +42,12 @@ function applyRequestOptions(payload, model, format, stream) {
             generation.thinkingConfig = { thinkingBudget: model.thinkingBudget };
         result.generationConfig = generation;
     }
+    else if (format === 'codex') {
+        result.stream = stream;
+        if (model.reasoningEffort !== undefined && model.reasoningEffort !== 'none') {
+            result.reasoning = { ...(result.reasoning || {}), effort: model.reasoningEffort === 'xhigh' ? 'high' : model.reasoningEffort, summary: 'auto' };
+        }
+    }
     else {
         result.stream = stream;
         if (model.maxOutputTokens !== undefined) {
@@ -50,6 +56,8 @@ function applyRequestOptions(payload, model, format, stream) {
             else
                 result.max_tokens = model.maxOutputTokens;
         }
+        if (format === 'openai' && stream && !('stream_options' in result) && !model.omitStreamOptions)
+            result.stream_options = { include_usage: true };
         if (format === 'openai' && model.reasoningEffort !== undefined)
             result.reasoning_effort = model.reasoningEffort;
         if (format === 'anthropic' && model.thinkingBudget !== undefined) {

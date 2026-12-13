@@ -58,6 +58,7 @@ func queryUninstallLocations(substr string) []string {
 
 func candidateAppDirs(overrideDir string) []string {
 	home := HomeDir()
+	confApp, _ := ReadInstallOverrides()
 	la := os.Getenv("LOCALAPPDATA")
 	if la == "" {
 		la = filepath.Join(home, "AppData", "Local")
@@ -69,6 +70,7 @@ func candidateAppDirs(overrideDir string) []string {
 	cands := []string{
 		overrideDir,
 		os.Getenv("ANTIGRAVITY_APP_DIR"),
+		confApp,
 	}
 	cands = append(cands, queryUninstallLocations("Antigravity")...)
 	cands = append(cands,
@@ -82,6 +84,7 @@ func candidateAppDirs(overrideDir string) []string {
 
 func candidateIDEDirs(overrideDir string) []string {
 	home := HomeDir()
+	_, confIDE := ReadInstallOverrides()
 	la := os.Getenv("LOCALAPPDATA")
 	if la == "" {
 		la = filepath.Join(home, "AppData", "Local")
@@ -93,6 +96,7 @@ func candidateIDEDirs(overrideDir string) []string {
 	cands := []string{
 		overrideDir,
 		os.Getenv("ANTIGRAVITY_IDE_DIR"),
+		confIDE,
 	}
 	cands = append(cands, queryUninstallLocations("Antigravity IDE")...)
 	cands = append(cands,

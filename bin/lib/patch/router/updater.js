@@ -15,6 +15,7 @@ const { spawn } = require('child_process');
 const { getProxyAgent } = require('./proxy_agent.js');
 
 const APP_RELEASES_URL = 'https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases';
+const IDE_RELEASES_URL = 'https://antigravity-ide-auto-updater-974169037036.us-central1.run.app/releases';
 const IDE_DOWNLOAD_URL = 'https://antigravity.google/download';
 const REMOTE_PATCH_REGISTRY_URL = 'https://raw.githubusercontent.com/RezaRashidi/antigravity-suite-manager/main/bin/lib/patch/patch_versions.json';
 const CACHE_TTL_MS = 30 * 60 * 1000;
@@ -192,12 +193,23 @@ function compareVersions(a, b) {
     return 0;
 }
 
-function defaultFetchText(urlStr) {
+function defaultFetchText(urlStr, redirectsLeft = 5) {
     return new Promise((resolve, reject) => {
-        const u = new URL(urlStr);
+        let u;
+        try {
+            u = new URL(urlStr);
+        } catch (err) {
+            reject(err);
+            return;
+        }
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+            reject(new Error(`Unsupported protocol: ${u.protocol}`));
+            return;
+        }
         const mod = u.protocol === 'https:' ? https : http;
         let agent;
         try { agent = getProxyAgent(urlStr); } catch (_) {}
+        const MAX_FETCH_BYTES = 4 * 1024 * 1024;
         const req = mod.request(urlStr, {
             method: 'GET',
             headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -206,12 +218,46 @@ function defaultFetchText(urlStr) {
         }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
                 res.resume();
-                defaultFetchText(new URL(res.headers.location, urlStr).toString()).then(resolve, reject);
+                if (redirectsLeft <= 0) {
+                    reject(new Error('Too many redirects'));
+                    return;
+                }
+                let nextUrl;
+                try {
+                    nextUrl = new URL(res.headers.location, urlStr);
+                } catch (err) {
+                    reject(err);
+                    return;
+                }
+                if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
+                    reject(new Error(`Blocked redirect protocol: ${nextUrl.protocol}`));
+                    return;
+                }
+                defaultFetchText(nextUrl.toString(), redirectsLeft - 1).then(resolve, reject);
                 return;
             }
             const chunks = [];
-            res.on('data', (c) => chunks.push(c));
+            let totalBytes = 0;
+            let aborted = false;
+            res.on('error', (err) => {
+                if (!aborted) {
+                    aborted = true;
+                    reject(err);
+                }
+            });
+            res.on('data', (c) => {
+                if (aborted) return;
+                totalBytes += c.length;
+                if (totalBytes > MAX_FETCH_BYTES) {
+                    aborted = true;
+                    try { req.destroy(new Error('Response exceeded 4MB limit')); } catch (_) {}
+                    reject(new Error('Response exceeded 4MB limit'));
+                    return;
+                }
+                chunks.push(c);
+            });
             res.on('end', () => {
+                if (aborted) return;
                 if (res.statusCode < 200 || res.statusCode >= 300) {
                     reject(new Error(`HTTP ${res.statusCode}`));
                     return;
@@ -236,6 +282,7 @@ async function discoverLatestRelease(target, options = {}) {
         : defaultFetchText);
 
     let out = { version: null, url: null, error: null };
+    const isWin = process.platform === 'win32';
     try {
         if (t === 'app') {
             const raw = await fetchText(APP_RELEASES_URL);
@@ -244,18 +291,39 @@ async function discoverLatestRelease(target, options = {}) {
                 if (Array.isArray(data) && data.length > 0 && data[0].version) {
                     const ver = String(data[0].version);
                     const eid = String(data[0].execution_id || '');
+                    const appPlat = isWin ? 'windows-x64/Antigravity-x64.exe' : 'linux-x64/Antigravity.tar.gz';
                     const dl = eid
-                        ? `https://storage.googleapis.com/antigravity-public/antigravity-hub/${ver}-${eid}/linux-x64/Antigravity.tar.gz`
+                        ? `https://storage.googleapis.com/antigravity-public/antigravity-hub/${ver}-${eid}/${appPlat}`
                         : '';
                     out = { version: ver, url: dl, error: null };
                 }
             }
         } else {
-            const html = await fetchText(IDE_DOWNLOAD_URL);
-            if (html) {
-                const m = html.match(/(https:\/\/edgedl\.me\.gvt1\.com\/edgedl\/release2\/[^"'\s]+\/stable\/([0-9]+\.[0-9]+\.[0-9]+[^/]*)\/linux-x64\/Antigravity%20IDE\.tar\.gz)/);
-                if (m) {
-                    out = { version: m[2].split('-')[0], url: m[1], error: null };
+            const raw = await fetchText(IDE_RELEASES_URL);
+            if (raw) {
+                try {
+                    const data = JSON.parse(raw);
+                    if (Array.isArray(data) && data.length > 0 && data[0].version) {
+                        const ver = String(data[0].version);
+                        const eid = String(data[0].execution_id || '');
+                        const idePlat = isWin ? 'windows-x64/Antigravity%20IDE.exe' : 'linux-x64/Antigravity%20IDE.tar.gz';
+                        const dl = eid
+                            ? `https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/${ver}-${eid}/${idePlat}`
+                            : '';
+                        out = { version: ver, url: dl, error: null };
+                    }
+                } catch (_) {}
+            }
+            if (!out.version) {
+                const html = await fetchText(IDE_DOWNLOAD_URL);
+                if (html) {
+                    const re = isWin
+                        ? /(https:\/\/edgedl\.me\.gvt1\.com\/edgedl\/release2\/[^"'\s]+\/stable\/([0-9]+\.[0-9]+\.[0-9]+[^/]*)\/windows-x64\/Antigravity%20IDE\.exe)/
+                        : /(https:\/\/edgedl\.me\.gvt1\.com\/edgedl\/release2\/[^"'\s]+\/stable\/([0-9]+\.[0-9]+\.[0-9]+[^/]*)\/linux-x64\/Antigravity%20IDE\.tar\.gz)/;
+                    const m = html.match(re);
+                    if (m) {
+                        out = { version: m[2].split('-')[0], url: m[1], error: null };
+                    }
                 }
             }
         }
@@ -361,7 +429,7 @@ function loadRegistryAndPatches(target, installDir, remoteRegistry = null) {
         }
         patchedCount++;
         const localVer = reg[id]?.version || '';
-        const needsUpdate = Boolean(rec && rec.version && (compareVersions(info.version, rec.version) > 0 || (localVer && rec.version !== info.version)));
+        const needsUpdate = Boolean(rec && rec.version && compareVersions(info.version, rec.version) > 0);
         if (needsUpdate) {
             outdatedPatches.push({
                 id,
@@ -451,7 +519,13 @@ function triggerDetachedUpdate(options = {}) {
     if (!workerScript && !turboBin) {
         return { ok: false, error: 'Detached updater script not found' };
     }
-    const useTurbo = Boolean(turboBin) && (process.platform === 'win32' || !workerScript);
+    const useTurbo = Boolean(turboBin) && (
+        Boolean(options.preferTurbo)
+        || Boolean(options.version)
+        || Boolean(options.url)
+        || process.platform === 'win32'
+        || !workerScript
+    );
 
     const statusFile = getStatusFilePath(target);
     try {
@@ -468,7 +542,7 @@ function triggerDetachedUpdate(options = {}) {
 
     const runSpawn = options.spawnFn || spawn;
     if ((process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) && typeof options.spawnFn !== 'function') {
-        return { ok: true, target, mode, installDir, workerScript, turboBin, dryTest: true };
+        return { ok: true, target, mode, installDir, workerScript, turboBin, via: useTurbo ? 'turbo' : 'script', status: readUpdaterStatus(target), dryTest: true };
     }
     const env = {
         ...process.env,
@@ -477,7 +551,17 @@ function triggerDetachedUpdate(options = {}) {
         ANTIGRAVITY_CACHE_DIR: path.dirname(statusFile),
         [target === 'ide' ? 'ANTIGRAVITY_IDE_DIR' : 'ANTIGRAVITY_APP_DIR']: installDir,
     };
-    const args = ['detached-update', '--target', target, '--mode', mode, '--dir', installDir, '--pid', String(process.pid)];
+    const hostHint = `${process.execPath || ''} ${process.resourcesPath || ''}`.toLowerCase();
+    const hostIsIde = /antigravity[\s_-]*ide/.test(hostHint);
+    const sameHost = (target === 'ide') === hostIsIde;
+    const waitPid = options.waitPid === false
+        ? 0
+        : (typeof options.waitPid === 'number' ? options.waitPid : ((process.platform === 'win32' && sameHost) ? process.pid : 0));
+    const args = ['detached-update', '--target', target, '--mode', mode, '--dir', installDir];
+    if (waitPid > 0) args.push('--pid', String(waitPid));
+    if (options.version) args.push('--version', String(options.version));
+    if (options.url) args.push('--url', String(options.url));
+    if (options.exec) args.push('--exec', String(options.exec));
     if (force) args.push('--force');
     const child = useTurbo
         ? runSpawn(turboBin, args, {
@@ -492,7 +576,7 @@ function triggerDetachedUpdate(options = {}) {
             env,
         });
     child?.unref?.();
-    return { ok: true, target, mode, installDir, status: readUpdaterStatus(target) };
+    return { ok: true, target, mode, installDir, via: useTurbo ? 'turbo' : 'script', status: readUpdaterStatus(target) };
 }
 
 function clearUpdaterCacheForTest() {

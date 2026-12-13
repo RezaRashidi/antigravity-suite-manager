@@ -245,6 +245,7 @@ function markdownToPrintableHtml(markdown, opts = {}) {
 <head>
 <meta charset="utf-8">
 <title>${escapeHtml(title)}</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap">
 <style>
 ${fontFaceCss}
 * { box-sizing: border-box; }

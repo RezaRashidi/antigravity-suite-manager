@@ -1,7 +1,9 @@
+// Package paths resolves OS-specific Antigravity App, IDE, config, cache, and executable paths.
 package paths
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -53,6 +55,24 @@ func CacheDir() string {
 // BinDir returns the directory where antigravity-turbo stages helper binaries (~/.config/antigravity/bin).
 func BinDir() string {
 	return filepath.Join(ConfigDir(), "bin")
+}
+
+// ProxyConfigPath returns the canonical proxy.json path (and LegacyProxyConfigPath the legacy proxy_config.json path).
+func ProxyConfigPath() string {
+	return filepath.Join(ConfigDir(), "proxy.json")
+}
+
+// LegacyProxyConfigPath returns the legacy proxy_config.json path for migration fallback.
+func LegacyProxyConfigPath() string {
+	return filepath.Join(ConfigDir(), "proxy_config.json")
+}
+
+// ReadProxyConfigBytes reads proxy.json first, falling back to proxy_config.json if absent.
+func ReadProxyConfigBytes() ([]byte, error) {
+	if raw, err := os.ReadFile(ProxyConfigPath()); err == nil {
+		return raw, nil
+	}
+	return os.ReadFile(LegacyProxyConfigPath())
 }
 
 // DefaultTurboExecutablePath returns the canonical installed binary path for antigravity-turbo.
@@ -212,6 +232,64 @@ func DetectIDE(overrideDir string) InstallInfo {
 		def = overrideDir
 	}
 	return InstallInfo{Target: "ide", Installed: false, Dir: def}
+}
+
+// ReadInstallOverrides returns saved APP_INSTALL_DIR and IDE_INSTALL_DIR overrides from ConfigDir()/paths.conf.
+func ReadInstallOverrides() (appDir, ideDir string) {
+	raw, err := os.ReadFile(filepath.Join(ConfigDir(), "paths.conf"))
+	if err != nil {
+		return "", ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		v = strings.Trim(v, `"'`)
+		switch strings.TrimSpace(k) {
+		case "APP_INSTALL_DIR":
+			appDir = v
+		case "IDE_INSTALL_DIR":
+			ideDir = v
+		}
+	}
+	return appDir, ideDir
+}
+
+// SaveInstallOverrides persists custom App and IDE installation directories to ConfigDir()/paths.conf.
+func SaveInstallOverrides(appDir, ideDir string) error {
+	cfgDir := ConfigDir()
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		return err
+	}
+	var lines []string
+	if a := strings.TrimSpace(appDir); a != "" {
+		if strings.ContainsAny(a, "\r\n\"$`\\") {
+			return fmt.Errorf("invalid characters in App path")
+		}
+		lines = append(lines, fmt.Sprintf("APP_INSTALL_DIR=%q", a))
+	}
+	if i := strings.TrimSpace(ideDir); i != "" {
+		if strings.ContainsAny(i, "\r\n\"$`\\") {
+			return fmt.Errorf("invalid characters in IDE path")
+		}
+		lines = append(lines, fmt.Sprintf("IDE_INSTALL_DIR=%q", i))
+	}
+	content := strings.Join(lines, "\n")
+	if content != "" {
+		content += "\n"
+	}
+	p := filepath.Join(cfgDir, "paths.conf")
+	tmp := fmt.Sprintf("%s.tmp.%d", p, os.Getpid())
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
 func uniqueNonEmpty(items []string) []string {

@@ -2,14 +2,17 @@ package patcher
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/asarutil"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -29,11 +32,18 @@ type Manifest struct {
 	Patches map[string]AppliedPatch `json:"patches"`
 }
 
-// TargetPatchStatus summarizes expected vs installed version for one patch ID on a target.
+// TargetPatchStatus summarizes expected vs installed version and dependencies for one patch ID on a target.
 type TargetPatchStatus struct {
 	ID                   string            `json:"id"`
 	Label                string            `json:"label"`
 	Description          string            `json:"description,omitempty"`
+	DataLabel            string            `json:"dataLabel,omitempty"`
+	HasData              bool              `json:"hasData,omitempty"`
+	Role                 string            `json:"role,omitempty"`
+	Requires             []string          `json:"requires,omitempty"`
+	RequiredBy           []string          `json:"requiredBy,omitempty"`
+	MissingPrereqs       []string          `json:"missingPrereqs,omitempty"`
+	ActiveDependents     []string          `json:"activeDependents,omitempty"`
 	Platforms            []string          `json:"platforms,omitempty"`
 	SupportedOnCurrentOS bool              `json:"supportedOnCurrentOS"`
 	TestedVersions       map[string]string `json:"testedVersions,omitempty"`
@@ -114,7 +124,7 @@ func WriteManifestFile(mp string, m Manifest) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp := mp + ".tmp"
+	tmp := fmt.Sprintf("%s.%d.%d.tmp", mp, os.Getpid(), time.Now().UnixNano())
 	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
 		return err
 	}
@@ -127,6 +137,13 @@ func WriteManifestFile(mp string, m Manifest) error {
 
 // CompareVersions compares two dotted version strings numerically (>0 if a > b).
 func CompareVersions(a, b string) int {
+	ca := strings.TrimPrefix(strings.TrimSpace(a), "v")
+	cb := strings.TrimPrefix(strings.TrimSpace(b), "v")
+	if va, ea := semver.NewVersion(ca); ea == nil {
+		if vb, eb := semver.NewVersion(cb); eb == nil {
+			return va.Compare(vb)
+		}
+	}
 	parseParts := func(v string) []int {
 		core := strings.SplitN(strings.TrimPrefix(strings.TrimSpace(v), "v"), "-", 2)[0]
 		segs := strings.Split(core, ".")
@@ -179,7 +196,7 @@ func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string
 		}
 	}
 
-	order := []string{"models", "rtl", "selector", "experiments", "fork", "open_ide", "context_cost", "share", "window_bounds", "auto_updater"}
+	order := canonicalPatchOrder
 	out := make([]TargetPatchStatus, 0, len(order))
 	for _, id := range order {
 		meta, ok := reg[id]
@@ -210,7 +227,7 @@ func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string
 			continue
 		}
 		rec, installed := m.Patches[id]
-		outdated := installed && rec.Version != "" && (CompareVersions(meta.Version, rec.Version) > 0 || rec.Version != meta.Version)
+		outdated := installed && rec.Version != "" && CompareVersions(meta.Version, rec.Version) > 0
 		plats := meta.Platforms
 		if len(plats) == 0 {
 			plats = []string{"linux", "windows"}
@@ -226,6 +243,8 @@ func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string
 			ID:                   id,
 			Label:                meta.Label,
 			Description:          meta.Description,
+			DataLabel:            meta.DataLabel,
+			HasData:              strings.TrimSpace(meta.DataLabel) != "",
 			Platforms:            plats,
 			SupportedOnCurrentOS: supportedOS,
 			TestedVersions:       meta.TestedVersions,
@@ -235,6 +254,7 @@ func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string
 			Outdated:             outdated,
 		})
 	}
+	EnrichStatusDependencies(reg, out)
 	return out
 }
 
@@ -286,4 +306,85 @@ func copyEmbeddedDir(embedRoot, dstDir string) error {
 		}
 		return copyEmbeddedFile(p, target, 0o644)
 	})
+}
+
+type uiBundleSpec struct {
+	embedDir   string
+	wrapHeader string
+	wrapFooter string
+}
+
+var uiBundleSpecs = map[string]uiBundleSpec{
+	"share_ui": {
+		embedDir:   "bin/lib/patch/ui/share_parts",
+		wrapHeader: "(function (root) {\n    'use strict';\n",
+		wrapFooter: "\n})(typeof window !== 'undefined' ? window : globalThis);\n",
+	},
+	"multi_account_ui": {
+		embedDir:   "bin/lib/patch/ui/multi_account_parts",
+		wrapHeader: "(function initUI() {\nif (window.__antigravityRenderSelector) { window.__antigravityRenderSelector(); return; }\n",
+		wrapFooter: "\n})();\n",
+	},
+	"suite_features_ui": {
+		embedDir:   "bin/lib/patch/experiments/suite_features_parts",
+		wrapHeader: "(function (root) {\n    'use strict';\n",
+		wrapFooter: "\n})(typeof window !== 'undefined' ? window : globalThis);\n",
+	},
+	"auto_updater_ui": {
+		embedDir:   "bin/lib/patch/ui/auto_updater_parts",
+		wrapHeader: "(function initTurboAndUpdaterUi() {\n",
+		wrapFooter: "\n})();\n",
+	},
+	"customPreload": {
+		embedDir:   "vendor/antigravity-model-proxy/dist/preload_parts",
+		wrapHeader: "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\n/** Custom-model UI, appended to the vendor preload. Sandboxed preloads require Electron only. */\nconst electron_1 = require(\"electron\");\nconst storageAPI = {\n    getCustomModels: () => electron_1.ipcRenderer.invoke('storage:get-custom-models'),\n    saveCustomModel: (model) => electron_1.ipcRenderer.invoke('storage:save-custom-model', model),\n    deleteCustomModel: (name) => electron_1.ipcRenderer.invoke('storage:delete-custom-model', name),\n    testModelConnection: (model) => electron_1.ipcRenderer.invoke('storage:test-model-connection', model),\n    getPresets: () => electron_1.ipcRenderer.invoke('storage:get-provider-presets'),\n    discoverModels: (params) => electron_1.ipcRenderer.invoke('storage:discover-models', params),\n    syncModels: () => electron_1.ipcRenderer.invoke('storage:sync-models'),\n};\nwindow.addEventListener('DOMContentLoaded', () => {\n",
+		wrapFooter: "\n});\n",
+	},
+}
+
+func readJoinedEmbeddedBundle(name string) ([]byte, error) {
+	spec, ok := uiBundleSpecs[name]
+	if !ok {
+		return nil, fmt.Errorf("unknown UI bundle spec: %s", name)
+	}
+	entries, err := suiteassets.PatchFS.ReadDir(spec.embedDir)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".js") || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no JS parts found in %s", spec.embedDir)
+	}
+	var b strings.Builder
+	b.WriteString(spec.wrapHeader)
+	for i, part := range names {
+		raw, err := suiteassets.PatchFS.ReadFile(spec.embedDir + "/" + part)
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 {
+			b.WriteString("\n\n")
+		}
+		b.Write(raw)
+	}
+	b.WriteString(spec.wrapFooter)
+	return []byte(b.String()), nil
+}
+
+func writeJoinedEmbeddedBundle(name, dstPath string, perm fs.FileMode) error {
+	joined, err := readJoinedEmbeddedBundle(name)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dstPath, joined, perm)
 }

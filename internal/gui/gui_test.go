@@ -151,7 +151,7 @@ func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
 	}
 	var ops op.Ops
 	gtx := layout.Context{
-		Ops: &ops,
+		Ops:         &ops,
 		Constraints: layout.Constraints{Max: image.Pt(320, 800)},
 	}
 	var clicks [4]widget.Clickable
@@ -224,7 +224,7 @@ func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
 	stCheck.appPatches = []patcher.TargetPatchStatus{
 		{ID: "selector", Label: "Multi-Account & Router", Installed: true, InstalledVersion: "3.5.0", LatestVersion: "3.5.16", Outdated: true},
 	}
-	if lbl := stCheck.navLabelWithBadge(2); lbl != "Patches & Updates (1)" {
+	if lbl := stCheck.navLabelWithBadge(secPatches); lbl != "Patches & Updates (1)" {
 		t.Fatalf("expected nav badge count (1), got %q", lbl)
 	}
 	if formatCompactTokensGo(1500) != "1.5K" || formatCompactTokensGo(2500000) != "2.50M" {
@@ -304,12 +304,23 @@ func TestPatchSummaryUnpatchedVsUpToDateNoOpAndForceRepatch(t *testing.T) {
 		t.Fatalf("expected Already up to date message without re-patching, got %q", msgNoOp)
 	}
 
-	// Empty ideDir with force=true still validates Force Re-Patch path cleanly
+	// Non-force update check leaves main.js untouched; force=true re-patches cleanly.
 	mainInfoBefore, _ := os.Stat(filepath.Join(outDir, "main.js"))
 	_, _ = st.syncOrApplyPatches("ide", false)
 	mainInfoAfter, _ := os.Stat(filepath.Join(outDir, "main.js"))
 	if !mainInfoBefore.ModTime().Equal(mainInfoAfter.ModTime()) {
 		t.Fatalf("expected non-force update check to leave main.js untouched")
+	}
+
+	msgForce, err := st.syncOrApplyPatches("ide", true)
+	if err != nil {
+		t.Fatalf("syncOrApplyPatches(ide, true) failed: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(msgForce), "patch") {
+		t.Fatalf("expected force re-patch status message, got %q", msgForce)
+	}
+	if _, statErr := os.Stat(filepath.Join(outDir, "suite_patches.json")); statErr != nil {
+		t.Fatalf("expected suite_patches.json after force re-patch: %v", statErr)
 	}
 }
 
@@ -428,5 +439,137 @@ func TestRunAsyncQueuesConcurrentJobsSequentially(t *testing.T) {
 	orderMu.Unlock()
 	if got != "app-start,app-end,ide-start,ide-end" {
 		t.Fatalf("expected strict FIFO sequential execution, got %q", got)
+	}
+}
+
+func TestGithubStarLinkAndExternalURLSafety(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	if !strings.HasPrefix(updater.RepoURL, "https://github.com/RezaRashidi/antigravity-suite-manager") {
+		t.Fatalf("unexpected RepoURL: %q", updater.RepoURL)
+	}
+	if err := openExternalURL(updater.RepoURL); err != nil {
+		t.Fatalf("expected safe GitHub URL to succeed in test guard mode: %v", err)
+	}
+	if err := openExternalURL("javascript:alert(1)"); err == nil {
+		t.Fatalf("expected non-http(s) URL to be rejected")
+	}
+	if err := openExternalURL("not a url"); err == nil {
+		t.Fatalf("expected invalid URL to be rejected")
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+
+	st := NewAppState(nil, "", "")
+	th, pal := NewAppleTheme(true)
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops: &ops,
+		Constraints: layout.Constraints{
+			Min: image.Pt(1024, 700),
+			Max: image.Pt(1024, 700),
+		},
+	}
+	if dims := st.layoutSidebar(gtx, th, pal); dims.Size.X <= 0 || dims.Size.Y <= 0 {
+		t.Fatalf("expected valid sidebar dimensions, got %+v", dims)
+	}
+	if dims := st.layoutControlCenter(gtx, th, pal); dims.Size.X <= 0 || dims.Size.Y <= 0 {
+		t.Fatalf("expected valid control center dimensions, got %+v", dims)
+	}
+}
+
+func TestAllSectionsAndEventsRenderWithoutPanic(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+
+	st := NewAppState(nil, "", "")
+	st.RefreshSync()
+	th, pal := NewAppleTheme(false)
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops: &ops,
+		Constraints: layout.Constraints{
+			Min: image.Pt(1100, 720),
+			Max: image.Pt(1100, 720),
+		},
+	}
+	st.handleEvents(gtx)
+	sections := []int{
+		secControl, secAccounts, secCustomModels, secCodex, secGeminiKey,
+		secPatches, secRTL, secFlagsUsage, secBackups, secNetwork, secErrors,
+	}
+	for _, sec := range sections {
+		st.section = sec
+		dims := st.layoutMain(gtx, th, pal)
+		if dims.Size.X <= 0 || dims.Size.Y <= 0 {
+			t.Fatalf("section %d rendered non-positive size: %+v", sec, dims)
+		}
+	}
+}
+
+func TestRunAsyncCoalescesRapidSameLabelJobs(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+
+	st := NewAppState(nil, "", "")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var executed []string
+
+	st.runAsync("Saving Utility Routing", func() (string, error) {
+		mu.Lock()
+		executed = append(executed, "first")
+		mu.Unlock()
+		close(started)
+		<-release
+		return "first", nil
+	})
+	<-started
+
+	// Queue same-label A then rapidly replace with B: latest B must not be dropped.
+	st.runAsync("Saving Utility Routing", func() (string, error) {
+		mu.Lock()
+		executed = append(executed, "stale-A")
+		mu.Unlock()
+		return "stale-A", nil
+	})
+	st.runAsync("Saving Utility Routing", func() (string, error) {
+		mu.Lock()
+		executed = append(executed, "latest-B")
+		mu.Unlock()
+		return "latest-B", nil
+	})
+	close(release)
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		st.mu.Lock()
+		done := !st.jobRunning && len(st.jobQueue) == 0
+		st.mu.Unlock()
+		if done {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	mu.Lock()
+	got := strings.Join(executed, ",")
+	mu.Unlock()
+	if got != "first,latest-B" {
+		t.Fatalf("expected coalesced trailing execution [first,latest-B], got %q", got)
 	}
 }

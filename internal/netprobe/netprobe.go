@@ -1,10 +1,18 @@
+// Package netprobe discovers active OS proxy settings, local proxy ports, and TUN/TAP network interfaces.
 package netprobe
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 // Candidate describes a discovered proxy endpoint or TUN interface.
@@ -67,7 +75,7 @@ func detectTunInterfaces() (bool, []string) {
 func probeLocalPorts() []Candidate {
 	var out []Candidate
 	for _, item := range commonLocalPorts {
-		addr := fmt.Sprintf("127.0.0.1:%d", item.Port)
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(item.Port))
 		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
@@ -109,4 +117,43 @@ func Discover() Report {
 		TunNames:   tunNames,
 		Candidates: candidates,
 	}
+}
+
+// HTTPProxyFunc resolves an http.Transport Proxy function from proxy.json (legacy fallback proxy_config.json), env vars, or live port discovery.
+func HTTPProxyFunc() func(*http.Request) (*url.URL, error) {
+	var cfg struct {
+		Mode string `json:"mode"`
+		URL  string `json:"url"`
+	}
+	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
+		_ = json.Unmarshal(raw, &cfg)
+	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
+	rawURL := strings.TrimSpace(cfg.URL)
+	if mode == "direct" || mode == "tun" {
+		return nil
+	}
+	if rawURL != "" && (mode == "manual" || mode == "http" || mode == "socks5" || mode == "auto" || mode == "") {
+		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" {
+			return http.ProxyURL(u)
+		}
+	}
+	if mode == "auto" || mode == "" {
+		if os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" || os.Getenv("HTTP_PROXY") != "" || os.Getenv("http_proxy") != "" {
+			return http.ProxyFromEnvironment
+		}
+		if os.Getenv("ANTIGRAVITY_TEST") != "1" {
+			rep := Discover()
+			if !rep.TunActive && len(rep.Candidates) > 0 {
+				for _, c := range rep.Candidates {
+					if c.Running && c.URL != "" {
+						if u, err := url.Parse(c.URL); err == nil && u.Scheme != "" {
+							return http.ProxyURL(u)
+						}
+					}
+				}
+			}
+		}
+	}
+	return http.ProxyFromEnvironment
 }

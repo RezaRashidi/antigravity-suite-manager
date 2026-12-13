@@ -96,6 +96,9 @@ class TestUsageReport(unittest.TestCase):
             table = load_price_table(allow_network=False, cache_file=root / "nonexistent_prices.json")
             c = calculate_turn_cost("claude-opus-4-6", 1_000_000, 0, 1_000_000, table)
             self.assertAlmostEqual(c["total_cost"], 30.0, places=3)
+            c_haiku = calculate_turn_cost("claude-haiku-4-5-20251001", 1_000_000, 0, 1_000_000, table)
+            c_sonnet = calculate_turn_cost("claude-sonnet-4-6", 1_000_000, 0, 1_000_000, table)
+            self.assertLess(c_haiku["total_cost"], c_sonnet["total_cost"])
 
 
 if __name__ == "__main__":

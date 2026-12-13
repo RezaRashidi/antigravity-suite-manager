@@ -24,11 +24,18 @@ auto_detect_installations() {
     local prev_ide_dir="$IDE_INSTALL_DIR"
 
     if [ -n "$detect_script" ]; then
-        local env_vars
+        local env_vars k v
         env_vars=$(python3 "$detect_script" --env 2>/dev/null || true)
-        if [ -n "$env_vars" ]; then
-            eval "$env_vars"
-        fi
+        while IFS='=' read -r k v; do
+            v="${v%\"}"; v="${v#\"}"
+            v="${v%\'}"; v="${v#\'}"
+            case "$k" in
+                APP_INSTALL_DIR) APP_INSTALL_DIR="$v" ;;
+                IDE_INSTALL_DIR) IDE_INSTALL_DIR="$v" ;;
+                ANTIGRAVITY_APP_DIR) ANTIGRAVITY_APP_DIR="$v" ;;
+                ANTIGRAVITY_IDE_DIR) ANTIGRAVITY_IDE_DIR="$v" ;;
+            esac
+        done <<< "$env_vars"
     fi
 
     if [ "$CLI_APP_DIR_SPECIFIED" = true ]; then

@@ -211,8 +211,8 @@ test('updater backend checks release feed, detects outdated patches, blocks remo
 });
 
 test('multi_account_ui and auto_updater_ui stay in English without non-English UI text', () => {
-    const updaterUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
-    const maUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+    const updaterUi = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
+    const maUi = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'));
     assert.ok(maUi.includes('Login link copied to clipboard'));
     assert.ok(!/[\u0600-\u06FF]/.test(updaterUi), 'auto_updater_ui.js must stay purely English');
     assert.ok(!/[\u0600-\u06FF]/.test(maUi), 'multi_account_ui.js must stay purely English');
@@ -529,7 +529,7 @@ test('Free starter accounts with 403 #3501 on retrieveUserQuotaSummary recover v
         assert.ok(verFlyHtml.includes('agy-flyout-refresh-btn'), 'Flyout must include icon-only Refresh button');
         assert.ok(!verFlyHtml.includes('>Copy Email<'), 'Copy email button must be icon-only without words');
 
-        const maUiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+        const maUiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'));
         const flyoutSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8');
         const vpnSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/vpn_banner.js'), 'utf8');
         const stylesCss = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');

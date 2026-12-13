@@ -9,9 +9,11 @@ import (
 
 func candidateAppDirs(overrideDir string) []string {
 	home := HomeDir()
+	confApp, _ := ReadInstallOverrides()
 	return uniqueNonEmpty([]string{
 		overrideDir,
 		os.Getenv("ANTIGRAVITY_APP_DIR"),
+		confApp,
 		"/opt/antigravity2",
 		"/opt/Antigravity-x64",
 		"/opt/Antigravity",
@@ -22,9 +24,11 @@ func candidateAppDirs(overrideDir string) []string {
 
 func candidateIDEDirs(overrideDir string) []string {
 	home := HomeDir()
+	_, confIDE := ReadInstallOverrides()
 	return uniqueNonEmpty([]string{
 		overrideDir,
 		os.Getenv("ANTIGRAVITY_IDE_DIR"),
+		confIDE,
 		"/opt/antigravity-ide",
 		"/opt/antigravity",
 		"/usr/share/antigravity",

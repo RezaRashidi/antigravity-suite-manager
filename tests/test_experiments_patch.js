@@ -524,7 +524,7 @@ test('sidebar limit, context target patches, multi-account dashboard and fulltex
         assert.strictEqual(usageLive.getSessionAudit(b5Id).title, 'Official DB Chat Title');
         assert.strictEqual(usageLive.getSessionAudit(b7Id).title, 'Fix nginx proxy timeouts cleanly');
 
-        const featCode = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+        const featCode = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'));
         const turnMetaSlice = featCode.slice(featCode.indexOf('function updateTurnMeta'));
         assert.ok(!turnMetaSlice.includes('fmtUsd(t.costUsd)'));
         assert.ok(turnMetaSlice.includes('turnsByUserStep'));
@@ -569,7 +569,7 @@ test('replaceCostDollarIcon and restoreCostDollarIcon handle bundler variants an
 });
 
 test('suite_features_ui DOM cost icon guard replaces unpatched native dollar SVG without innerHTML', () => {
-    const featCode = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+    const featCode = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'));
     const sandbox = { window: null, globalThis: {} };
     sandbox.window = sandbox;
     new Function('window', 'globalThis', featCode)(sandbox.window, sandbox.globalThis);

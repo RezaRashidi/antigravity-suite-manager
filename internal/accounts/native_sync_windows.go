@@ -43,21 +43,21 @@ func discoverWindowsCredentialCandidates() []nativeAccountCandidate {
 	fallbackEmail := readWindowsAppStorageEmail(appData)
 
 	var count uint32
-	var credsPtr uintptr
+	var creds *winCredential
 	r1, _, _ := procCredEnumerate.Call(
 		0,
 		0,
 		uintptr(unsafe.Pointer(&count)),
-		uintptr(unsafe.Pointer(&credsPtr)),
+		uintptr(unsafe.Pointer(&creds)),
 	)
-	if r1 == 0 || credsPtr == 0 || count == 0 {
+	if r1 == 0 || creds == nil || count == 0 {
 		return nil
 	}
 	defer func() {
-		_, _, _ = procCredFree.Call(credsPtr)
+		_, _, _ = procCredFree.Call(uintptr(unsafe.Pointer(creds)))
 	}()
 
-	ptrs := unsafe.Slice((**winCredential)(unsafe.Pointer(credsPtr)), int(count))
+	ptrs := unsafe.Slice((**winCredential)(unsafe.Pointer(creds)), int(count))
 	var out []nativeAccountCandidate
 	for _, c := range ptrs {
 		if c == nil || c.CredentialBlob == nil || c.CredentialBlobSize == 0 || c.CredentialBlobSize > 512*1024 {

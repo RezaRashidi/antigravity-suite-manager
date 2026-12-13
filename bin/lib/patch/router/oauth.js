@@ -75,6 +75,8 @@ function findLanguageServerBinary() {
     return null;
 }
 
+let _oauthCredsBinCache = { file: '', sig: '', pairs: [] };
+
 function getAllOAuthCredentials(preferredClientId = null) {
     const list = [];
     const seen = new Set();
@@ -84,7 +86,7 @@ function getAllOAuthCredentials(preferredClientId = null) {
         list.push({ clientId: cid, clientSecret: sec });
     };
 
-    const home = os.homedir();
+    const home = process.env.REAL_HOME || os.homedir();
     try {
         for (const ent of fs.readdirSync(home, { withFileTypes: true })) {
             if (ent.isDirectory() && ent.name.startsWith('.')) {
@@ -100,12 +102,22 @@ function getAllOAuthCredentials(preferredClientId = null) {
     const binCand = findLanguageServerBinary();
     if (binCand && fs.existsSync(binCand)) {
         try {
-            const raw = fs.readFileSync(binCand).toString('binary');
-            const mSecs = raw.match(/GOCSPX-[a-zA-Z0-9_\-]{28}/g) || [];
-            const mCids = raw.match(/\d+-[a-z0-9]+\.apps\.googleusercontent\.com/g) || [];
-            for (let i = 0; i < Math.min(mCids.length, mSecs.length); i++) {
-                addCred(mCids[i], mSecs[i]);
+            const st = fs.statSync(binCand);
+            const sig = `${st.mtimeMs}:${st.size}`;
+            let pairs = (_oauthCredsBinCache.file === binCand && _oauthCredsBinCache.sig === sig)
+                ? _oauthCredsBinCache.pairs
+                : null;
+            if (!pairs) {
+                pairs = [];
+                const raw = fs.readFileSync(binCand).toString('binary');
+                const mSecs = raw.match(/GOCSPX-[a-zA-Z0-9_\-]{28}/g) || [];
+                const mCids = raw.match(/\d+-[a-z0-9]+\.apps\.googleusercontent\.com/g) || [];
+                for (let i = 0; i < Math.min(mCids.length, mSecs.length); i++) {
+                    pairs.push([mCids[i], mSecs[i]]);
+                }
+                _oauthCredsBinCache = { file: binCand, sig, pairs };
             }
+            for (const [cid, sec] of pairs) addCred(cid, sec);
         } catch (_) {}
     }
 
@@ -221,11 +233,16 @@ async function refreshGoogleToken(account, forceRefresh = false) {
                 if (typeof account.token === 'object' && account.token !== null) {
                     account.token.access_token = d.access_token;
                     account.token.client_id = cred.clientId;
-                    if (d.expires_in) account.token.expiry = new Date(Date.now() + d.expires_in * 1000).toISOString();
+                    if (d.expires_in) {
+                        const expMs = Date.now() + d.expires_in * 1000;
+                        account.token.expiry = new Date(expMs).toISOString();
+                        account.token.expiry_timestamp = Math.floor(expMs / 1000);
+                    }
                 } else {
                     account.token = d.access_token;
                     if (d.expires_in) account.expires_at = new Date(Date.now() + d.expires_in * 1000).toISOString();
                 }
+                delete account.expiry_timestamp;
                 if (account.license_status === 'auth_failed' || account.tier === 'Auth Required') {
                     account.license_status = 'ok';
                     delete account.license_message;
@@ -237,12 +254,13 @@ async function refreshGoogleToken(account, forceRefresh = false) {
                 }
                 if (account.email) {
                     try {
-                        const { isValidEmailIdentifier } = require('./accounts.js');
+                        const { isValidEmailIdentifier, findAccountJsonPath } = require('./accounts.js');
                         if (isValidEmailIdentifier(account.email)) {
                             const baseDir = path.resolve(ACCOUNTS_DIR);
-                            const fp = path.resolve(ACCOUNTS_DIR, `${account.email}.json`);
+                            const fp = (typeof findAccountJsonPath === 'function' && findAccountJsonPath(account.email)) || path.resolve(ACCOUNTS_DIR, `${account.email}.json`);
                             if (fp.startsWith(baseDir + path.sep)) {
-                                const tmp = `${fp}.tmp.${process.pid}.${Date.now()}`;
+                                const rand = Math.random().toString(36).slice(2, 8);
+                                const tmp = `${fp}.tmp.${process.pid}.${Date.now()}.${rand}`;
                                 fs.writeFileSync(tmp, JSON.stringify(account, null, 2), { encoding: 'utf8', mode: 0o600 });
                                 try { fs.chmodSync(tmp, 0o600); } catch (_) {}
                                 fs.renameSync(tmp, fp);
@@ -252,15 +270,19 @@ async function refreshGoogleToken(account, forceRefresh = false) {
                 }
                 if (account.is_primary) {
                     try {
+                        const rh = process.env.REAL_HOME || os.homedir();
                         for (const pFile of [
-                            path.join(os.homedir(), '.gemini', 'jetski-standalone-oauth-token'),
-                            path.join(os.homedir(), '.gemide', 'jetski-standalone-oauth-token'),
+                            path.join(rh, '.gemini', 'jetski-standalone-oauth-token'),
+                            path.join(rh, '.gemide', 'jetski-standalone-oauth-token'),
                         ]) {
                             if (fs.existsSync(pFile)) {
                                 const cur = JSON.parse(fs.readFileSync(pFile, 'utf8'));
+                                const expiryIso = d.expires_in ? new Date(Date.now() + d.expires_in * 1000).toISOString() : '';
+                                const expirySec = d.expires_in ? Math.floor((Date.now() + d.expires_in * 1000) / 1000) : 0;
                                 if (cur.token && typeof cur.token === 'object') {
                                     cur.token.access_token = d.access_token;
-                                    if (d.expires_in) cur.token.expiry = new Date(Date.now() + d.expires_in * 1000).toISOString();
+                                    if (expiryIso) cur.token.expiry = expiryIso;
+                                    if (expirySec) cur.token.expiry_timestamp = expirySec;
                                 } else {
                                     cur.token = d.access_token;
                                 }
@@ -456,39 +478,61 @@ function saveAccountRecordFromTokens(tokenData, clientId, options = {}) {
     } catch (_) {}
 
     const prevToken = (existing.token && typeof existing.token === 'object') ? existing.token : {};
+    const wasBadAuth = existing.license_status === 'auth_failed' || existing.tier === 'Auth Required';
+    const nextRefresh = tokenData.refresh_token || (wasBadAuth ? '' : (prevToken.refresh_token || ''));
+    const expEpochSec = Math.floor((Date.now() + expSec * 1000) / 1000);
+    const tokenObj = {
+        access_token: tokenData.access_token,
+        expiry: expiryIso,
+        expiry_timestamp: expEpochSec,
+        token_type: tokenData.token_type || 'Bearer',
+        ...(nextRefresh ? { refresh_token: nextRefresh } : {}),
+        ...(clientId ? { client_id: clientId } : {}),
+    };
     const record = {
         ...existing,
         email,
         name: claims.name || existing.name || email.split('@')[0],
         sub: claims.sub || existing.sub || '',
         client_id: clientId || existing.client_id || '',
-        token: {
-            access_token: tokenData.access_token,
-            refresh_token: tokenData.refresh_token || prevToken.refresh_token || '',
-            expiry: expiryIso,
-            token_type: tokenData.token_type || 'Bearer',
-            ...(clientId ? { client_id: clientId } : {}),
-        },
+        token: tokenObj,
         id_token: tokenData.id_token || existing.id_token || '',
-        auth_method: existing.auth_method || 'consumer',
+        auth_method: (existing.auth_method && existing.auth_method !== 'oauth') ? existing.auth_method : 'consumer',
         plan: existing.plan || 'Unknown',
         tier: (existing.tier && existing.tier !== 'Auth Required') ? existing.tier : 'PRO',
+        license_status: 'ok',
         is_bypassed: Boolean(existing.is_bypassed),
     };
-    delete record.license_status;
+    delete record.refresh_token;
+    delete record.access_token;
+    delete record.expiry_timestamp;
     delete record.license_message;
+    delete record.refresh_error;
+    delete record.rate_limit_error;
     delete record.unhealthy_at;
     delete record.unhealthy_until;
+    delete record.unhealthy_token_fp;
+    delete record.unhealthy_source;
+    delete record.verify_url;
+    delete record.appeal_url;
+    delete record.action_url;
+    delete record.error_badge;
 
-    const tmp = `${targetPath}.tmp.${process.pid}.${Date.now()}`;
+    const rand = Math.random().toString(36).slice(2, 8);
+    const tmp = `${targetPath}.tmp.${process.pid}.${Date.now()}.${rand}`;
     fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { encoding: 'utf8', mode: 0o600 });
     try { fs.chmodSync(tmp, 0o600); } catch (_) {}
     fs.renameSync(tmp, targetPath);
+    try {
+        const { clearAccountUnhealthy, clearAccountRateLimit } = require('./accounts.js');
+        clearAccountUnhealthy?.(email, { force: true });
+        clearAccountRateLimit?.(email);
+    } catch (_) {}
 
     // On a fresh headless server without primary standalone token, seed it safely too
     const primaryTarget = options.primaryTokenFile || (
         !process.env.NODE_TEST_CONTEXT && process.env.ANTIGRAVITY_TEST !== '1'
-            ? path.join(os.homedir(), '.gemini', 'jetski-standalone-oauth-token')
+            ? path.join(process.env.REAL_HOME || os.homedir(), '.gemini', 'jetski-standalone-oauth-token')
             : ''
     );
     if (primaryTarget && !fs.existsSync(primaryTarget)) {
@@ -812,6 +856,7 @@ module.exports = {
     getAllOAuthCredentials,
     getOAuthClientCredentials,
     refreshGoogleToken,
+    saveAccountRecordFromTokens,
     parseOAuthCallbackInput,
     startRemoteOAuthSession,
     completeRemoteOAuthSession,

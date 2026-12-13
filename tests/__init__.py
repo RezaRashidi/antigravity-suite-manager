@@ -7,7 +7,7 @@ if _SRC_DIR not in sys.path:
 
 # Automatically synchronize local test data into gitignored tests/test_data/
 try:
-    from .test_data_manager import sync_test_data
+    from .helpers_test_data import sync_test_data
     sync_test_data()
 except Exception:
     pass

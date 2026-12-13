@@ -12,6 +12,50 @@
     let modalOpen = false;
     let scanningNow = false;
 
+    function detectProxyDarkTheme() {
+        try {
+            const pref = typeof localStorage !== 'undefined' ? localStorage.getItem('agy_turbo_theme') : '';
+            if (pref === 'dark') return true;
+            if (pref === 'light') return false;
+            const wb = typeof document.querySelector === 'function' ? document.querySelector('.monaco-workbench') : null;
+            if (wb) {
+                if (wb.classList?.contains('vs') && !wb.classList?.contains('vs-dark') && !wb.classList?.contains('hc-black')) return false;
+                if (wb.classList?.contains('vs-dark') || wb.classList?.contains('hc-black')) return true;
+            }
+            const rootEl = document.documentElement;
+            const bodyEl = document.body;
+            if (rootEl?.classList?.contains('light') || bodyEl?.classList?.contains('light') || rootEl?.getAttribute?.('data-theme') === 'light' || bodyEl?.getAttribute?.('data-theme') === 'light') return false;
+            if (rootEl?.classList?.contains('dark') || bodyEl?.classList?.contains('dark') || rootEl?.getAttribute?.('data-theme') === 'dark' || bodyEl?.getAttribute?.('data-theme') === 'dark') return true;
+            const mainSample = typeof document.querySelector === 'function' ? document.querySelector('#root, #app, main') : null;
+            const samples = [bodyEl, rootEl, wb, mainSample].filter(Boolean);
+            for (const el of samples) {
+                const bg = typeof getComputedStyle === 'function' ? getComputedStyle(el).backgroundColor : '';
+                const m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/i);
+                if (m && (m[4] === undefined || Number(m[4]) > 0.1)) {
+                    const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+                    return lum < 0.5;
+                }
+            }
+        } catch (_) {}
+        return typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true;
+    }
+
+    function applyProxyThemeClass(el) {
+        if (!el) return;
+        const dark = detectProxyDarkTheme();
+        const themeCls = dark ? 'agy-theme-dark' : 'agy-theme-light';
+        const oppositeCls = dark ? 'agy-theme-light' : 'agy-theme-dark';
+        if (el.classList && typeof el.classList.toggle === 'function') {
+            el.classList.toggle('agy-theme-dark', dark);
+            el.classList.toggle('agy-theme-light', !dark);
+        } else {
+            const parts = String(el.className || '').split(/\s+/).filter((c) => c && c !== oppositeCls && c !== themeCls);
+            parts.push(themeCls);
+            el.className = parts.join(' ');
+        }
+        if (el.style) el.style.colorScheme = dark ? 'dark' : 'light';
+    }
+
     function domEl(tag, opts, children) {
         const node = document.createElement(tag);
         if (opts) {
@@ -137,6 +181,7 @@
             bar = domEl('div', { id: 'agy-vpn-banner', className: 'agy-vpn-banner', attrs: { dir: 'ltr', role: 'alert' } });
             document.body.appendChild(bar);
         }
+        applyProxyThemeClass(bar);
 
         const { via, reason } = formatProxySummary(st);
 
@@ -189,6 +234,7 @@
             className: 'agy-proxy-backdrop',
             attrs: { dir: 'ltr' },
         });
+        applyProxyThemeClass(backdrop);
         const card = domEl('div', { className: 'agy-proxy-card', attrs: { role: 'dialog', 'aria-label': 'Proxy & SOCKS5 Settings' } });
 
         const close = () => {
@@ -233,12 +279,11 @@
 
         const modeSel = domEl('select', { className: 'agy-proxy-input' }, [
             domEl('option', { value: 'auto', text: 'Auto-Detect (Scan TUN, local ports & system env)' }),
-            domEl('option', { value: 'tun', text: 'TUN Mode (System VPN interface, no proxy port)' }),
+            domEl('option', { value: 'direct', text: 'Direct / TUN Mode (Includes OS VPN TUN route, no proxy)' }),
             domEl('option', { value: 'socks5', text: 'SOCKS5 Proxy (socks5:// with remote DNS)' }),
             domEl('option', { value: 'http', text: 'HTTP / HTTPS Proxy (http://)' }),
-            domEl('option', { value: 'direct', text: 'Direct (No proxy)' }),
         ]);
-        modeSel.value = cfg.mode || 'auto';
+        modeSel.value = (cfg.mode === 'tun' ? 'direct' : cfg.mode) || 'auto';
 
         const hostIn = domEl('input', { type: 'text', className: 'agy-proxy-input', value: cfg.host || '127.0.0.1', placeholder: '127.0.0.1', attrs: { dir: 'ltr' } });
         const portIn = domEl('input', { type: 'number', className: 'agy-proxy-input', value: String(cfg.port || 1080), placeholder: '1080', attrs: { dir: 'ltr', min: '1', max: '65535' } });
@@ -342,7 +387,10 @@
                     updateStatusBox(lastStatus);
                 }
                 renderScanResults(out?.results || []);
-                if (out?.ok) modeSel.value = out?.status?.config?.mode || (out.viaTun ? 'tun' : 'auto');
+                if (out?.ok) {
+                    const scannedMode = out?.status?.config?.mode;
+                    modeSel.value = (scannedMode === 'tun' || (!scannedMode && out.viaTun)) ? 'direct' : (scannedMode || 'auto');
+                }
                 syncVisibility();
             } finally {
                 setBusy(false);

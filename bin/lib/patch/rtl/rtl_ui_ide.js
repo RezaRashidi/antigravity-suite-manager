@@ -38,10 +38,10 @@
         };
 
         let baseFontStyle = document.getElementById('antigravity-rtl-base-font');
-        if (!baseFontStyle && fontBase64) {
+        if (!baseFontStyle) {
             baseFontStyle = document.createElement('style');
             baseFontStyle.id = 'antigravity-rtl-base-font';
-            baseFontStyle.textContent = styles.buildBaseFontCSS(fontBase64);
+            baseFontStyle.textContent = styles.buildBaseFontCSS(fontBase64 || '');
             (document.head || document.documentElement).appendChild(baseFontStyle);
         }
 
@@ -64,6 +64,9 @@
         }
 
         function applyStyles() {
+            if (state.isRTL && typeof styles.ensureGoogleFontLink === 'function') {
+                styles.ensureGoogleFontLink(document);
+            }
             rtlStyle.textContent = state.isRTL
                 ? styles.buildDynamicCSS(state, '')
                 : styles.buildDisabledCSS();

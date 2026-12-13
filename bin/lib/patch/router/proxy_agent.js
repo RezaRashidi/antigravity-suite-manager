@@ -21,6 +21,11 @@ function getProxyConfigPath() {
     return path.join(rh, '.config', 'antigravity', 'proxy.json');
 }
 
+function getLegacyProxyConfigPath() {
+    const rh = process.env.REAL_HOME || os.homedir();
+    return path.join(rh, '.config', 'antigravity', 'proxy_config.json');
+}
+
 function normalizeProxyUrl(raw, defaultProto = 'http') {
     if (!raw || typeof raw !== 'string') return null;
     let s = raw.trim();
@@ -68,7 +73,9 @@ function buildUrlFromConfig(cfg) {
 }
 
 function readProxyConfig() {
-    const filePath = getProxyConfigPath();
+    const primaryPath = getProxyConfigPath();
+    const legacyPath = getLegacyProxyConfigPath();
+    const filePath = fs.existsSync(primaryPath) ? primaryPath : (fs.existsSync(legacyPath) ? legacyPath : primaryPath);
     try {
         if (!fs.existsSync(filePath)) {
             _configCache = { file: filePath, mtimeMs: -1, size: -1, data: null };
@@ -108,7 +115,8 @@ function writeProxyConfig(patch) {
     };
     const filePath = getProxyConfigPath();
     fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+    const rand = Math.random().toString(36).slice(2, 8);
+    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${rand}`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(tmp, filePath);
     _configCache = { file: filePath, mtimeMs: -1, size: -1, data: null };

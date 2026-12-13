@@ -1,8 +1,15 @@
 // Test: Multi-Account IPC Patcher & Login Dispatcher
+const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+
+const _isolatedTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_ipc_env_'));
+process.env.ANTIGRAVITY_TEST = '1';
+process.env.REAL_HOME = _isolatedTestDir;
+process.env.ANTIGRAVITY_ACCOUNTS_DIR = path.join(_isolatedTestDir, 'accounts');
+fs.mkdirSync(process.env.ANTIGRAVITY_ACCOUNTS_DIR, { recursive: true });
 
 const { patchIpcAndPreload, unpatchIpcAndPreload } = require('../bin/lib/patch/patch_multi_account_ipc.js');
 const { handleApiRequest } = require('../bin/lib/patch/router/api.js');
@@ -106,10 +113,15 @@ function registerIpcHandlers(storageManager) {
         console.log('✓ HTTP API /api/multi-account/login test passed (mocked, no browser launched)');
 
         console.log('All Multi-Account IPC & Login tests passed successfully!');
-        process.exit(0);
     } finally {
         try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
     }
 }
 
-runTests();
+test('multi-account IPC patcher and remote OAuth login dispatcher work cleanly', async () => {
+    try {
+        await runTests();
+    } finally {
+        try { fs.rmSync(_isolatedTestDir, { recursive: true, force: true }); } catch (_) {}
+    }
+});

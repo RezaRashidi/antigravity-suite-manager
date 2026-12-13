@@ -1,12 +1,14 @@
 package accounts
 
 import (
+	"database/sql"
 	"encoding/base64"
-	"encoding/binary"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"google.golang.org/protobuf/encoding/protowire"
 )
 
 func TestAccountsLoadSetPrimarySetActiveAndMoveOrder(t *testing.T) {
@@ -49,15 +51,14 @@ func TestAccountsLoadSetPrimarySetActiveAndMoveOrder(t *testing.T) {
 	}
 }
 
-func appendPbBytes(dst []byte, fn uint64, val []byte) []byte {
-	dst = binary.AppendUvarint(dst, (fn<<3)|2)
-	dst = binary.AppendUvarint(dst, uint64(len(val)))
-	return append(dst, val...)
+func appendPbBytes(dst []byte, fn protowire.Number, val []byte) []byte {
+	dst = protowire.AppendTag(dst, fn, protowire.BytesType)
+	return protowire.AppendBytes(dst, val)
 }
 
-func appendPbVarint(dst []byte, fn, val uint64) []byte {
-	dst = binary.AppendUvarint(dst, (fn<<3)|0)
-	return binary.AppendUvarint(dst, val)
+func appendPbVarint(dst []byte, fn protowire.Number, val uint64) []byte {
+	dst = protowire.AppendTag(dst, fn, protowire.VarintType)
+	return protowire.AppendVarint(dst, val)
 }
 
 func TestSyncNativeAccountsWindowsAndVscdb(t *testing.T) {
@@ -99,22 +100,23 @@ func TestSyncNativeAccountsWindowsAndVscdb(t *testing.T) {
 		t.Fatalf("unexpected decoded protobuf values: acc=%q tok=%q ref=%q exp=%d", acc, tokType, ref, exp)
 	}
 
-	if py, err := exec.LookPath("python3"); err == nil {
-		vscdbDir := filepath.Join(tmp, "AppData", "Roaming", "Antigravity IDE", "User", "globalStorage")
-		if err := os.MkdirAll(vscdbDir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		dbPath := filepath.Join(vscdbDir, "state.vscdb")
-		pyScript := `import sqlite3, sys
-db = sqlite3.connect(sys.argv[1])
-db.execute("CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
-db.execute("INSERT INTO ItemTable VALUES (?, ?)", ("antigravityAuthStatus", '{"name":"Test IDE User","email":"ideuser@example.com","apiKey":"ya29.test-vscdb-access"}'))
-db.execute("INSERT INTO ItemTable VALUES (?, ?)", ("antigravityUnifiedStateSync.oauthToken", sys.argv[2]))
-db.commit()
-db.close()`
-		if out, err := exec.Command(py, "-c", pyScript, dbPath, outerB64).CombinedOutput(); err != nil {
-			t.Fatalf("python3 sqlite3 setup failed: %v (%s)", err, string(out))
-		}
+	vscdbDir := filepath.Join(tmp, "AppData", "Roaming", "Antigravity IDE", "User", "globalStorage")
+	if err := os.MkdirAll(vscdbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(vscdbDir, "state.vscdb")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("sqlite open failed: %v", err)
+	}
+	_, err = db.Exec(`
+		CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+		INSERT INTO ItemTable VALUES ('antigravityAuthStatus', '{"name":"Test IDE User","email":"ideuser@example.com","apiKey":"ya29.test-vscdb-access"}');
+		INSERT INTO ItemTable VALUES ('antigravityUnifiedStateSync.oauthToken', ?);
+	`, outerB64)
+	_ = db.Close()
+	if err != nil {
+		t.Fatalf("sqlite seed failed: %v", err)
 	}
 
 	snap, err := RefreshAll(true)
@@ -137,7 +139,7 @@ db.close()`
 	if !foundWin {
 		t.Fatalf("expected winuser@example.com persisted from AppData jetski token; got %+v", snap.Accounts)
 	}
-	if _, err := exec.LookPath("python3"); err == nil && !foundVscdb {
+	if !foundVscdb {
 		t.Fatalf("expected ideuser@example.com persisted from state.vscdb; got %+v", snap.Accounts)
 	}
 	if _, err := os.Stat(filepath.Join(tmp, ".config", "antigravity", "accounts", "winuser@example.com.json")); err != nil {
@@ -166,6 +168,46 @@ db.close()`
 	}
 	if !foundAppNative {
 		t.Fatalf("expected appnative@example.com from .gemini/antigravity/jetski-standalone-oauth-token; got %+v", snapApp.Accounts)
+	}
+
+	// 4. Re-login native sync must clear stale auth_failed + unhealthy_token_fp and update access_token
+	healPath := filepath.Join(tmp, ".config", "antigravity", "accounts", "revokeduser@example.com.json")
+	staleDoc := `{"email":"revokeduser@example.com","auth_method":"oauth","license_status":"auth_failed","license_message":"Logged out","tier":"Auth Required","unhealthy_token_fp":"deadfp","token":{"access_token":"ya29.old","refresh_token":"1//dead"}}`
+	if err := os.WriteFile(healPath, []byte(staleDoc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agAppTokDir, "jetski-standalone-oauth-token"), []byte(`{"email":"revokeduser@example.com","auth_method":"consumer","token":{"access_token":"ya29.healed_fresh","refresh_token":"1//healed_rt","token_type":"Bearer","expiry":"2027-03-01T00:00:00Z"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncNativeAccounts(); err != nil {
+		t.Fatalf("SyncNativeAccounts(heal) failed: %v", err)
+	}
+	healedRaw, err := os.ReadFile(healPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(healedRaw), "auth_failed") || strings.Contains(string(healedRaw), "unhealthy_token_fp") || !strings.Contains(string(healedRaw), "ya29.healed_fresh") {
+		t.Fatalf("expected healed account without auth_failed/unhealthy_token_fp, got: %s", string(healedRaw))
+	}
+
+	// 5. Stale native candidate (older ExpiryTimestamp) must NOT overwrite a fresher account token
+	freshPath := filepath.Join(tmp, ".config", "antigravity", "accounts", "freshoauth@example.com.json")
+	freshDoc := `{"email":"freshoauth@example.com","auth_method":"consumer","license_status":"ok","token":{"access_token":"ya29.fresh_latest","expiry":"2027-06-01T00:00:00Z","expiry_timestamp":1811808000}}`
+	if err := os.WriteFile(freshPath, []byte(freshDoc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agAppTokDir, "jetski-standalone-oauth-token"), []byte(`{"email":"freshoauth@example.com","auth_method":"oauth","token":{"access_token":"ya29.stale_old","refresh_token":"1//stale_revoked","token_type":"Bearer","expiry_timestamp":1700000000}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncNativeAccounts(); err != nil {
+		t.Fatalf("SyncNativeAccounts(stale guard) failed: %v", err)
+	}
+	afterStaleRaw, err := os.ReadFile(freshPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(afterStaleRaw), "1//stale_revoked") || !strings.Contains(string(afterStaleRaw), "ya29.fresh_latest") {
+		t.Fatalf("stale candidate overwrote fresh token: %s", string(afterStaleRaw))
 	}
 }
 

@@ -1,3 +1,4 @@
+const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -12,6 +13,7 @@ const mar = require('../bin/lib/patch/multi_account_router.js');
 const { loadAllAccounts, getAccountOrder, setAccountOrder } = require('../bin/lib/patch/router/accounts.js');
 const { handleApiRequest } = require('../bin/lib/patch/router/api.js');
 
+test('account reordering persists order, enforces validation, and uses pointer drag UI', () => {
 try {
     for (const em of ['alpha@example.com', 'beta@example.com', 'gamma@example.com']) {
         fs.writeFileSync(
@@ -95,7 +97,7 @@ try {
     assert.strictEqual(badStatus, 400);
 
     // Test 6: UI uses pointer-based drag reorder (no HTML5 draggable prompt conflict, no arrow buttons)
-    const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'multi_account_ui.js'), 'utf8');
+    const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'multi_account_ui.js'));
     assert.ok(!uiSrc.includes('agy-reorder-btn'), 'UI must not include arrow reorder buttons');
     assert.ok(!uiSrc.includes('draggable="true"'), 'UI must not use HTML5 draggable="true"');
     assert.ok(uiSrc.includes('pointerdown') && uiSrc.includes('pointermove') && uiSrc.includes('pointerup'), 'UI must use pointer-based drag');
@@ -103,7 +105,7 @@ try {
     assert.ok(uiSrc.includes('/api/multi-account/reorder'), 'UI must post reorder to router API');
 
     console.log('✓ All account reordering tests passed successfully');
-    process.exit(0);
 } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
 }
+});

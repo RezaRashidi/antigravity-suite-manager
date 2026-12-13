@@ -14,7 +14,11 @@ class TestMultiAccountProxyChain(unittest.TestCase):
 
     def test_proxy_js_has_multi_account_forwarding(self):
         self.assertTrue(self.proxy_file.exists())
-        content = self.proxy_file.read_text("utf-8")
+        content = (
+            self.proxy_file.read_text("utf-8")
+            + "\n"
+            + (self.root / "vendor/antigravity-model-proxy/dist/proxy/googleUpstream.js").read_text("utf-8")
+        )
         self.assertIn("MULTI_ACCOUNT_PORT = 41999", content)
         self.assertIn("isMultiAccountAvailable()", content)
         self.assertIn("`http://127.0.0.1:${MULTI_ACCOUNT_PORT}`", content)

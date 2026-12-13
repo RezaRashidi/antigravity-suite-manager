@@ -193,8 +193,8 @@
             const explicit = quotas.filter(b => b && /pro|neon|carbon|argon/i.test(b.label || ''));
             return pickMinBucket(explicit.length ? explicit : quotas.filter(b => b && b.family === 'gemini'));
         }
-        if (/gpt|openai|oss|o1|o3|o4/.test(label)) {
-            return pickMinBucket(quotas.filter(b => b && /gpt|openai|oss/i.test(b.label || '')));
+        if (/gpt|codex|openai|oss|astra|luna|terra|sol|o1|o3|o4/.test(label)) {
+            return pickMinBucket(quotas.filter(b => b && (b.family === 'codex_5h' || b.family === 'codex_7d' || /codex|5-hour|24-hour|weekly|gpt|openai|oss/i.test(b.label || ''))));
         }
         return null;
     }
@@ -244,7 +244,7 @@
                     : (typeof matchedBucket.percent === 'number' ? matchedBucket.percent / 100 : null);
                 if (typeof f === 'number' && Number.isFinite(f)) {
                     targetFrac = Math.max(0, Math.min(1, f));
-                    if (targetFrac <= 0) {
+                    if (targetFrac <= 0 || String(matchedBucket.family || '').startsWith('codex_')) {
                         targetReset = toProtoTimestamp(matchedBucket.reset_time || matchedBucket.resetTime) || cfg.quotaInfo?.resetTime;
                     }
                 }
@@ -254,19 +254,36 @@
             if (targetFrac === null && flatSummaryBuckets.length > 0) {
                 const sb = flatSummaryBuckets.find(b => {
                     const txt = `${b.bucketId || ''} ${b.displayName || ''} ${b.groupName || ''}`.toLowerCase();
+                    if (/gpt|codex|openai|oss|astra|luna|terra|sol|o1|o3|o4/.test(labelLower)) return /codex|5-hour|24-hour|weekly|gpt|openai/.test(txt);
                     if (/claude|opus|sonnet|haiku/.test(labelLower)) return /claude/.test(txt);
-                    if (/flash|hydrogen|lite/.test(labelLower)) return /flash|gemini/.test(txt);
-                    if (/gemini|pro|neon|carbon|argon/.test(labelLower)) return /gemini|pro/.test(txt);
+                    if (/flash|hydrogen|lite/.test(labelLower)) return /flash|gemini|byok|api key/.test(txt);
+                    if (/gemini|pro|neon|carbon|argon|omni/.test(labelLower)) return /gemini|pro|byok|api key/.test(txt);
                     return false;
                 });
                 if (sb && sb.remaining?.case === 'remainingFraction' && typeof sb.remaining.value === 'number') {
                     targetFrac = Math.max(0, Math.min(1, sb.remaining.value));
-                    if (targetFrac <= 0) targetReset = toProtoTimestamp(sb.resetTime) || cfg.quotaInfo?.resetTime;
+                    if (targetFrac <= 0 || /gpt|codex|openai|oss|astra|luna|terra|sol|o1|o3|o4/.test(labelLower)) targetReset = toProtoTimestamp(sb.resetTime) || cfg.quotaInfo?.resetTime;
                 }
             }
 
+            const isGeminiByokAcc = Boolean(acc?.provider === 'gemini_api_key' || String(acc?.email || '').startsWith('gemini-key-'));
+            const isByokCooldown = Boolean(
+                isGeminiByokAcc
+                && (
+                    (acc.rate_limit_error && (!acc.rate_limit_error.expiresAtMs || acc.rate_limit_error.expiresAtMs > Date.now()))
+                    || (acc.unhealthy_until && Date.parse(acc.unhealthy_until) > Date.now())
+                )
+            );
+            if (targetFrac === null && isByokCooldown) {
+                targetFrac = 0;
+                targetReset = toProtoTimestamp(acc.rate_limit_error?.resetTime || acc.unhealthy_until) || cfg.quotaInfo?.resetTime;
+            } else if (targetFrac === null && isGeminiByokAcc && accIsHealthy) {
+                targetFrac = 1;
+                targetReset = undefined;
+            }
+
             // 3. If switching to an account whose status is healthy with no exhausted buckets, clear stale 0% exhaustion from previous account
-            if (targetFrac === null && accIsHealthy && !hasExhaustedBucket && isConfigExhausted(cfg)) {
+            if (targetFrac === null && accIsHealthy && !hasExhaustedBucket && !isByokCooldown && isConfigExhausted(cfg)) {
                 targetFrac = 1;
                 targetReset = undefined;
             }
@@ -276,16 +293,16 @@
             const curFrac = cfg.quotaInfo?.remainingFraction;
             const hasResetTime = Boolean(cfg.quotaInfo?.resetTime);
             const exhaustedBefore = isConfigExhausted(cfg);
-            if (curFrac === targetFrac && ((targetFrac > 0 && !exhaustedBefore && !hasResetTime) || targetFrac <= 0)) {
+            if (curFrac === targetFrac && ((targetFrac > 0 && !exhaustedBefore && (!hasResetTime || Boolean(targetReset))) || targetFrac <= 0)) {
                 return cfg;
             }
 
             changed = true;
             const nextQi = { ...(cfg.quotaInfo || {}), remainingFraction: targetFrac };
-            if (targetFrac > 0) {
-                delete nextQi.resetTime;
-            } else if (targetReset) {
+            if (targetReset) {
                 nextQi.resetTime = targetReset;
+            } else if (targetFrac > 0) {
+                delete nextQi.resetTime;
             }
             return { ...cfg, quotaInfo: nextQi };
         });
@@ -404,12 +421,11 @@
         activeRefreshStartTs = now;
 
         const p = (async () => {
-            const startedAt = Date.now();
             if (typeof window.__customModelsRefreshChatSelector === 'function') {
                 try { await window.__customModelsRefreshChatSelector(); } catch (_) {}
             }
             const csrfToken = window.__APP_CONFIG__?.csrfToken || window.__CODEIUM_CSRF__;
-            if (csrfToken) {
+            if (csrfToken && !effDetail?.lsRefreshInFlight) {
                 try {
                     await fetch('/exa.language_server_pb.LanguageServerService/GetAvailableModels', {
                         method: 'POST',
@@ -424,82 +440,91 @@
             }
 
             try {
-                const root = document.getElementById('root') || document.body?.firstElementChild;
-                if (!root) return;
-                const keys = Object.keys(root);
-                const fiberKey = keys.find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$') || k.startsWith('__reactInternalInstance$'))
-                    || (root.firstElementChild && Object.keys(root.firstElementChild).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$') || k.startsWith('__reactInternalInstance$')));
-                if (!fiberKey) return;
-                const startNode = root[fiberKey] || (root.firstElementChild && root.firstElementChild[fiberKey]);
-                if (!startNode) return;
-                const rootNode = startNode.current || startNode;
+                let store = window.__antigravityStore || null;
+                let client = window.__antigravityClient || null;
+                let cloudCodeService = window.__antigravityCloudCodeService || null;
+                if (!store || typeof store.dispatch !== 'function' || !client) {
+                    const root = document.getElementById('root') || document.body?.firstElementChild;
+                    if (!root) return;
+                    const keys = Object.keys(root);
+                    const fiberKey = keys.find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$') || k.startsWith('__reactInternalInstance$'))
+                        || (root.firstElementChild && Object.keys(root.firstElementChild).find(k => k.startsWith('__reactFiber$') || k.startsWith('__reactContainer$') || k.startsWith('__reactInternalInstance$')));
+                    if (!fiberKey) return;
+                    const startNode = root[fiberKey] || (root.firstElementChild && root.firstElementChild[fiberKey]);
+                    if (!startNode) return;
+                    const rootNode = startNode.current || startNode;
 
-                const queue = [rootNode];
-                let client = null, store = null, cloudCodeService = null, visited = 0;
-                while (queue.length > 0 && visited < 12000) {
-                    const node = queue.shift();
-                    visited++;
-                    if (!node) continue;
-                    if (!store) {
-                        if (node.memoizedProps?.store?.dispatch) store = node.memoizedProps.store;
-                        else if (node.stateNode?.store?.dispatch) store = node.stateNode.store;
-                    }
-                    if (!client) {
-                        if (node.memoizedProps?.value && typeof node.memoizedProps.value.getUserStatus === 'function') {
-                            client = node.memoizedProps.value;
-                        } else if (node.memoizedProps?.client && typeof node.memoizedProps.client.getUserStatus === 'function') {
-                            client = node.memoizedProps.client;
+                    const queue = [rootNode];
+                    let visited = 0;
+                    while (queue.length > 0 && visited < 12000) {
+                        const node = queue.shift();
+                        visited++;
+                        if (!node) continue;
+                        if (!store) {
+                            if (node.memoizedProps?.store?.dispatch) store = node.memoizedProps.store;
+                            else if (node.stateNode?.store?.dispatch) store = node.stateNode.store;
                         }
-                    }
-                    if (!cloudCodeService) {
-                        const candidates = [
-                            node.memoizedProps?.value,
-                            node.memoizedProps?.value?.core?.cloudCodeService,
-                            node.memoizedProps?.core?.cloudCodeService,
-                            node.memoizedProps?.cloudCodeService,
-                        ];
-                        for (const cand of candidates) {
-                            if (cand && typeof cand.getAvailableModels === 'function' && typeof cand.loadCodeAssist === 'function') {
-                                cloudCodeService = cand;
-                                break;
+                        if (!client) {
+                            if (node.memoizedProps?.value && typeof node.memoizedProps.value.getUserStatus === 'function') {
+                                client = node.memoizedProps.value;
+                            } else if (node.memoizedProps?.client && typeof node.memoizedProps.client.getUserStatus === 'function') {
+                                client = node.memoizedProps.client;
                             }
                         }
+                        if (!cloudCodeService) {
+                            const candidates = [
+                                node.memoizedProps?.value,
+                                node.memoizedProps?.value?.core?.cloudCodeService,
+                                node.memoizedProps?.core?.cloudCodeService,
+                                node.memoizedProps?.cloudCodeService,
+                            ];
+                            for (const cand of candidates) {
+                                if (cand && typeof cand.getAvailableModels === 'function' && typeof cand.loadCodeAssist === 'function') {
+                                    cloudCodeService = cand;
+                                    break;
+                                }
+                            }
+                        }
+                        if (store && client && cloudCodeService) break;
+                        if (node.child) queue.push(node.child);
+                        if (node.sibling) queue.push(node.sibling);
                     }
-                    if (store && client && cloudCodeService) break;
-                    if (node.child) queue.push(node.child);
-                    if (node.sibling) queue.push(node.sibling);
                 }
 
                 if (store) {
                     window.__antigravityStore = store;
                     window.__antigravityClient = client;
+                    if (cloudCodeService) window.__antigravityCloudCodeService = cloudCodeService;
                     ensureUserStatusQuotaGuard(store);
                     try { store.dispatch({ type: 'modelQuotaApi/resetApiState' }); } catch (_) {}
 
                     let quotaSummaryGroups = null;
-                    const rpcTasks = [];
+                    let activeAcc = effDetail?.account || window.__antigravityActiveAccount || null;
+                    const routerHost = window.__AGY_ROUTER_HOST__ || (typeof localStorage !== 'undefined' && localStorage.getItem('agy_router_host')) || 'http://127.0.0.1:41999';
+
+                    // Do NOT block model-list UI behind retrieveUserQuotaSummary; refresh quota async and sync store upon arrival.
                     if (client && typeof client.retrieveUserQuotaSummary === 'function') {
-                        rpcTasks.push(
-                            Promise.race([
-                                client.retrieveUserQuotaSummary({ forceRefresh: true }).then((qRes) => {
-                                    const payload = qRes?.response || qRes;
-                                    if (Array.isArray(payload?.groups)) quotaSummaryGroups = payload.groups;
-                                }),
-                                new Promise(r => setTimeout(r, 1200)),
-                            ]).catch(() => {})
-                        );
+                        void Promise.race([
+                            client.retrieveUserQuotaSummary({ forceRefresh: true }).then((qRes) => {
+                                const payload = qRes?.response || qRes;
+                                if (Array.isArray(payload?.groups)) {
+                                    quotaSummaryGroups = payload.groups;
+                                    syncStoreWithActiveAccount(store, activeAcc || window.__antigravityActiveAccount, quotaSummaryGroups);
+                                }
+                            }),
+                            new Promise(r => setTimeout(r, 3500)),
+                        ]).catch(() => {});
                     }
+
+                    const rpcTasks = [];
                     if (cloudCodeService && typeof cloudCodeService.getAvailableModels === 'function') {
                         rpcTasks.push(
                             Promise.race([
                                 cloudCodeService.getAvailableModels(),
-                                new Promise(r => setTimeout(r, 1200)),
+                                new Promise(r => setTimeout(r, 2000)),
                             ]).catch(() => {})
                         );
                     }
-
-                    let activeAcc = effDetail?.account || null;
-                    const routerHost = window.__AGY_ROUTER_HOST__ || (typeof localStorage !== 'undefined' && localStorage.getItem('agy_router_host')) || 'http://127.0.0.1:41999';
                     if (effDetail?.email && (!activeAcc || !Array.isArray(activeAcc.quotas) || !activeAcc.quotas.length)) {
                         rpcTasks.push(
                             Promise.race([
@@ -509,31 +534,114 @@
                                         const found = (st?.accounts || []).find(a => a?.email?.toLowerCase() === String(effDetail.email).toLowerCase());
                                         if (found) activeAcc = found;
                                     }),
-                                new Promise(r => setTimeout(r, 900)),
+                                new Promise(r => setTimeout(r, 600)),
                             ]).catch(() => {})
                         );
                     }
 
                     if (rpcTasks.length > 0) await Promise.all(rpcTasks);
-
-                    // Wait past any 60ms customPreload timer so our reconciled userStatus dispatch wins
-                    const elapsed = Date.now() - startedAt;
-                    if (elapsed < 95) {
-                        await new Promise(r => setTimeout(r, 95 - elapsed));
-                    }
                     if (seq !== activeRefreshSeq) return;
 
-                    let statusObj = null;
-                    if (client && typeof client.getUserStatus === 'function') {
-                        try {
-                            const statusRes = await client.getUserStatus();
-                            if (statusRes?.userStatus?.cascadeModelConfigData?.clientModelConfigs) {
-                                statusObj = statusRes.userStatus;
+                    const fetchFreshStatusObj = async () => {
+                        let sObj = null;
+                        if (client && typeof client.getUserStatus === 'function') {
+                            try {
+                                const statusRes = await client.getUserStatus();
+                                if (statusRes?.userStatus?.cascadeModelConfigData?.clientModelConfigs) {
+                                    sObj = statusRes.userStatus;
+                                }
+                            } catch (_) {}
+                        }
+                        if (!sObj && typeof store.getState === 'function') {
+                            sObj = store.getState()?.userStatus;
+                        }
+                        if (client && typeof client.getCascadeModelConfigData === 'function') {
+                            try {
+                                const cfgData = await Promise.race([
+                                    client.getCascadeModelConfigData(),
+                                    new Promise(r => setTimeout(() => r(null), 3500)),
+                                ]);
+                                const mData = cfgData?.response || cfgData;
+                                if (Array.isArray(mData?.clientModelConfigs) && mData.clientModelConfigs.length > 0 && sObj) {
+                                    sObj = {
+                                        ...sObj,
+                                        cascadeModelConfigData: mData,
+                                    };
+                                }
+                            } catch (_) {}
+                        }
+                        return sObj;
+                    };
+
+                    let statusObj = await fetchFreshStatusObj();
+                    const targetProv = activeAcc?.provider || (
+                        String(activeAcc?.email || '').startsWith('codex-') ? 'codex_oauth'
+                        : (String(activeAcc?.email || '').startsWith('gemini-key-') ? 'gemini_api_key'
+                        : (String(activeAcc?.email || '').startsWith('custom-') ? 'custom_endpoint'
+                        : (String(activeAcc?.email || '').startsWith('openai-key-') ? 'openai_api_key' : 'google_oauth')))
+                    );
+                    const matchesExpectedCatalog = (sObj) => {
+                        const cfgs = sObj?.cascadeModelConfigData?.clientModelConfigs;
+                        if (!Array.isArray(cfgs) || !cfgs.length) return false;
+                        const grpObj = sObj?.cascadeModelConfigData?.groupedModels;
+                        const grpCount = grpObj && typeof grpObj === 'object' ? Object.keys(grpObj).length : 0;
+                        if (targetProv === 'codex_oauth') {
+                            if (!cfgs.some((c) => /gpt-|\bcodex\b/i.test(String(c?.label || '')))) return false;
+                            const expectedCodex = (Array.isArray(activeAcc?.available_models) ? activeAcc.available_models : [])
+                                .filter((id) => id && !/^gpt-5\.[0-3](-|$)/i.test(id) && !/^gpt-5-codex/i.test(id));
+                            if (expectedCodex.length > 0 && expectedCodex.length <= 4) {
+                                const hasUnexpectedPlus = !expectedCodex.some((id) => /6\.3|astra/i.test(id))
+                                    && cfgs.some((c) => /6\.3|astra/i.test(String(c?.label || '')));
+                                if (hasUnexpectedPlus || cfgs.length > 20) return false;
+                            } else if (expectedCodex.length >= 6) {
+                                if (expectedCodex.some((id) => /astra/i.test(id)) && !cfgs.some((c) => /astra/i.test(String(c?.label || '')))) return false;
+                                if (cfgs.length < Math.min(20, expectedCodex.length * 2)) return false;
                             }
-                        } catch (_) {}
-                    }
-                    if (!statusObj && typeof store.getState === 'function') {
-                        statusObj = store.getState()?.userStatus;
+                            return grpCount > 0 || cfgs.some((c) => /\((low|medium|high|extra high|xhigh)\)/i.test(String(c?.label || '')));
+                        }
+                        if (targetProv === 'openai_api_key') {
+                            return cfgs.some((c) => /\bgpt-|\bo[134]/i.test(String(c?.label || '')))
+                                && !cfgs.some((c) => /gemini-|claude|antigravity/i.test(String(c?.label || '')));
+                        }
+                        if (targetProv === 'custom_endpoint') {
+                            const normC = (v) => String(v || '').trim().toLowerCase().replace(/^models\//, '');
+                            const rawDisc = Array.isArray(activeAcc?.discovered_models) ? activeAcc.discovered_models.filter((m) => m && m.id && m.enabled !== false) : [];
+                            const expectedSet = new Set();
+                            for (const m of rawDisc) {
+                                if (m.id) expectedSet.add(normC(m.id));
+                                if (m.displayName) expectedSet.add(normC(m.displayName));
+                            }
+                            if (expectedSet.size === 0 && Array.isArray(activeAcc?.available_models)) {
+                                for (const id of activeAcc.available_models) {
+                                    if (id) expectedSet.add(normC(id));
+                                }
+                            }
+                            if (expectedSet.size > 0) {
+                                return cfgs.some((c) => {
+                                    const lbl = normC(c?.label);
+                                    const alias = normC(c?.modelOrAlias?.model || c?.model);
+                                    return (lbl && expectedSet.has(lbl)) || (alias && expectedSet.has(alias));
+                                });
+                            }
+                            return !cfgs.some((c) => /gemini-4-(?:hydrogen|neon|argon|carbon)|claude-sonnet-4-6/i.test(String(c?.label || '')));
+                        }
+                        if (targetProv === 'gemini_api_key') {
+                            const hasForeign = cfgs.some((c) => /claude|opus|sonnet|\bgpt-|\bcodex\b|antigravity preview/i.test(String(c?.label || '')));
+                            if (hasForeign) return false;
+                            return cfgs.some((c) => /gemini/i.test(String(c?.label || ''))) && (grpCount > 0 || cfgs.some((c) => /\((low|medium|high|extra high)\)/i.test(String(c?.label || ''))));
+                        }
+                        return !cfgs.some((c) => /\bgpt-6\b|\bgpt-5\.6|\bastra\b/i.test(String(c?.label || ''))) && cfgs.some((c) => /gemini|claude/i.test(String(c?.label || '')));
+                    };
+                    const retryDelays = [100, 220, 420];
+                    for (let attemptIdx = 0; attemptIdx < retryDelays.length && (!statusObj || !matchesExpectedCatalog(statusObj)); attemptIdx++) {
+                        await new Promise(r => setTimeout(r, retryDelays[attemptIdx]));
+                        if (seq !== activeRefreshSeq) return;
+                        if (cloudCodeService && typeof cloudCodeService.getAvailableModels === 'function') {
+                            try { await Promise.race([cloudCodeService.getAvailableModels(), new Promise(r => setTimeout(r, 2000))]); } catch (_) {}
+                        }
+                        if (seq !== activeRefreshSeq) return;
+                        const retried = await fetchFreshStatusObj();
+                        if (retried) statusObj = retried;
                     }
                     if (seq !== activeRefreshSeq) return;
 
@@ -560,6 +668,7 @@
                         } finally {
                             isReconcilingStore = false;
                         }
+                        await new Promise(r => setTimeout(r, 60));
                     }
                 }
             } catch (err) {
@@ -635,7 +744,10 @@
                 } else if (configs.length > 0) {
                     const availableConfigs = configs.filter(c => c && !c.disabled && !isConfigExhausted(c));
                     const pool = availableConfigs.length > 0 ? availableConfigs : configs;
-                    const fallback = pool.find(c => /flash/i.test(c.label)) || pool.find(c => /pro/i.test(c.label)) || pool[0];
+                    const fallback = pool.find(c => /hydrogen|flash/i.test(c.label))
+                        || pool.find(c => /\(medium\)/i.test(c.label))
+                        || pool.find(c => /pro/i.test(c.label))
+                        || pool[0];
                     chosenTarget = fallback?.label || null;
                 }
             }
@@ -671,7 +783,7 @@
                 for (const it of items) {
                     const itemText = (it.textContent || '').replace(/[▾▲▼◂▸◀▶]/g, '').replace(/\s+/g, ' ').trim();
                     const itNorm = norm(itemText);
-                    if (itNorm.includes('flash') || itNorm.includes('pro') || itNorm.includes('gemini')) {
+                    if (itNorm.includes('flash') || itNorm.includes('pro') || itNorm.includes('gemini') || itNorm.includes('gpt') || itNorm.includes('astra') || itNorm.includes('luna') || itNorm.includes('sol')) {
                         matchedItem = it;
                         break;
                     }

@@ -7,6 +7,7 @@
 
     const SAFE_VAL_RE = /^[\p{L}\p{N} ._-]{0,64}$/u;
     const UNICODE_RANGE_FA = 'U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF';
+    const VAZIRMATN_GOOGLE_FONTS_URL = 'https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap';
 
     function sanitizeFontOrMetric(val, fallback) {
         if (typeof val !== 'string') return fallback;
@@ -27,12 +28,14 @@
         return out.join(', ');
     }
 
-    function buildUserFontRules(faFont) {
+    function buildUserFontRules(faFont, fontBase64 = '') {
         if (!faFont) return '';
         const base = faFont.replace(/[-\s]?(?:Variable|Regular|Bold|Medium|SemiBold|Light|Thin|Black)$/i, '').trim() || faFont;
         const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
         const baseCap = cap(base);
         const rawCap = cap(faFont);
+        const isVazirFamily = /^(?:vazirmatn(?:\s+(?:variable|regular))?|vazir)$/i.test(faFont.trim());
+        const b64Suffix = (isVazirFamily && fontBase64) ? `, url('data:font/woff2;base64,${fontBase64}') format('woff2')` : '';
 
         const thinSrc = uniqLocals([
             `${baseCap} Thin`, `${baseCap}-Thin`, `${base} Thin`, `${base}-Thin`,
@@ -70,43 +73,43 @@
         return `
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${thinSrc};
+                src: ${thinSrc}${b64Suffix};
                 font-weight: 100 199;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${lightSrc};
+                src: ${lightSrc}${b64Suffix};
                 font-weight: 200 399;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${regSrc};
+                src: ${regSrc}${b64Suffix};
                 font-weight: 400 499;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${medSrc};
+                src: ${medSrc}${b64Suffix};
                 font-weight: 500 599;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${semiSrc};
+                src: ${semiSrc}${b64Suffix};
                 font-weight: 600 699;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${boldSrc};
+                src: ${boldSrc}${b64Suffix};
                 font-weight: 700 799;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${blackSrc};
+                src: ${blackSrc}${b64Suffix};
                 font-weight: 800 900;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
@@ -117,7 +120,8 @@
         const embeddedSrc = fontBase64
             ? `local('Vazirmatn'), local('Vazirmatn Variable'), local('Vazirmatn-Regular'), local('Vazir'), url('data:font/woff2;base64,${fontBase64}') format('woff2')`
             : `local('Vazirmatn'), local('Vazirmatn Variable'), local('Vazirmatn-Regular'), local('Vazir')`;
-        return `
+        const importRule = `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
+        return `${importRule}
             @font-face {
                 font-family: 'PersianOnlyFont';
                 src: ${embeddedSrc};
@@ -170,9 +174,9 @@
         const boldFwStr = hasCustomFw ? (fwNum >= 700 ? '900' : '700') : '';
         const forceRTL = Boolean(cfg.forceRTL);
 
-        const faFontRule = buildUserFontRules(faFont);
-        const faFontName = faFont ? "'UserPersianFont', 'PersianOnlyFont'" : "'PersianOnlyFont'";
-        const inlineFontFace = fontBase64 ? buildBaseFontCSS(fontBase64) : '';
+        const faFontRule = buildUserFontRules(faFont, fontBase64);
+        const faFontName = faFont ? "'UserPersianFont', 'PersianOnlyFont', 'Vazirmatn'" : "'PersianOnlyFont', 'Vazirmatn'";
+        const inlineFontFace = fontBase64 ? buildBaseFontCSS(fontBase64) : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
 
         const enFontStr = enFont ? `'${enFont}', ui-sans-serif, system-ui, sans-serif` : 'ui-sans-serif, system-ui, sans-serif';
         const fontStack = `${faFontName}, ${enFontStr}, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"`;
@@ -784,7 +788,27 @@
         return out;
     }
 
+    function ensureGoogleFontLink(doc) {
+        try {
+            const d = doc || (typeof document !== 'undefined' ? document : null);
+            if (!d || typeof d.createElement !== 'function') return false;
+            if (d.getElementById && d.getElementById('ag-rtl-google-vazirmatn')) return true;
+            const target = d.head || d.documentElement;
+            if (!target || typeof target.appendChild !== 'function') return false;
+            const link = d.createElement('link');
+            link.id = 'ag-rtl-google-vazirmatn';
+            link.rel = 'stylesheet';
+            link.href = VAZIRMATN_GOOGLE_FONTS_URL;
+            target.appendChild(link);
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
     const api = {
+        VAZIRMATN_GOOGLE_FONTS_URL,
+        ensureGoogleFontLink,
         sanitizeFontOrMetric,
         buildBaseFontCSS,
         buildDynamicCSS,

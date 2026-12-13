@@ -3,7 +3,8 @@
     "rtl": {
       "label": "RTL Typography",
       "description": "Adds Persian/Arabic right-to-left (RTL) direction, clean Vazirmatn/Tahoma typography, and readable code block alignment in chats and artifacts.",
-      "version": "2.1.2",
+      "dataLabel": "RTL settings (rtl_config.json)",
+      "version": "2.1.3",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -14,8 +15,11 @@
     },
     "selector": {
       "label": "Multi-Account & Router",
-      "description": "Adds in-chat Account Switcher, live per-model quota monitor, native App/IDE login sync, Smart Quota Failover on HTTP 403/429/TOS, bypass proxy discovery, and Error ID logging.",
-      "version": "3.5.24",
+      "description": "Core multi-account Google OAuth switcher, live quota monitor, Smart Failover router (:41999), bypass proxy discovery, and Error ID logging.",
+      "dataLabel": "Google accounts, chat bindings, router & proxy configs",
+      "role": "base",
+      "requires": [],
+      "version": "3.8.5",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -23,10 +27,37 @@
       "ideMarkerFile": "antigravity_ide_selector_patch.marker",
       "legacyIdeFile": "antigravity-multi-account-ide.js"
     },
+    "codex": {
+      "label": "OpenAI Codex (ChatGPT OAuth)",
+      "description": "Adds ChatGPT Codex OAuth PKCE sign-in, ~/.codex/auth.json CLI import, 5h/weekly quota buckets, reasoning levels, and dedicated Codex menu.",
+      "dataLabel": "Codex & OpenAI API key accounts",
+      "role": "addon",
+      "requires": ["selector"],
+      "version": "1.0.8",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_CODEX_PATCH_V1",
+      "ideMarkerFile": "antigravity_codex_patch.marker"
+    },
+    "gemini_key": {
+      "label": "Gemini API Key (BYOK)",
+      "description": "Adds native & Developer API Gemini Key accounts, key validation, 429 pool failover, Language Server BYOK sync, and dedicated Gemini Key menu.",
+      "dataLabel": "Gemini API key accounts",
+      "role": "addon",
+      "requires": ["selector"],
+      "version": "1.0.5",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V1",
+      "ideMarkerFile": "antigravity_gemini_key_patch.marker"
+    },
     "experiments": {
       "label": "Experiment Flags & UI",
       "description": "Unlocks configurable artifact width, full-text transcript search, live response speed telemetry, auto-recover on thinking stalls, clean Markdown/PDF export, and custom UI flags.",
-      "version": "3.0.4",
+      "dataLabel": "Experiment flags & cached pricing",
+      "version": "3.1.8",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -56,7 +87,7 @@
     "context_cost": {
       "label": "Context, Cost & Defaults",
       "description": "Displays live context-window fill ring, real USD token cost tracker, sidebar caps, No-Project new-chat default, and onboarding sign-in bypass.",
-      "version": "1.0.0",
+      "version": "1.0.3",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -66,7 +97,8 @@
     "share": {
       "label": "LAN Chat Share & Server",
       "description": "Lets you share read-only or interactive chats over LAN/Nginx links with a built-in guest WebSocket security firewall.",
-      "version": "1.0.0",
+      "dataLabel": "LAN share links & server config (shares.json)",
+      "version": "1.0.2",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -74,13 +106,17 @@
       "ideMarkerFile": "antigravity_share_patch.marker"
     },
     "models": {
-      "label": "Custom Models UI/Bridge",
-      "description": "Adds OpenAI, Anthropic, Gemini, Ollama, and custom gateway bridge plus a Settings UI with starter template and quick configuration guide.",
-      "version": "1.4.3",
+      "label": "Custom Models",
+      "description": "Adds URL-based Custom Endpoint accounts, automatic model list loading, per-model enable/disable management, and OpenAI/Anthropic/Gemini/Gateway translators.",
+      "dataLabel": "Custom endpoint accounts & model lists",
+      "role": "addon",
+      "requires": ["selector"],
+      "version": "2.0.9",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
-      "appMarker": "antigravity-model-patch"
+      "appMarker": "antigravity-model-patch",
+      "ideMarkerFile": "antigravity_models_patch.marker"
     },
     "window_bounds": {
       "label": "X11 Window Bounds",
@@ -94,7 +130,8 @@
     "auto_updater": {
       "label": "Antigravity Turbo UI",
       "description": "Integrates the in-app Turbo Control Center panel, live usage analytics modal, and automatic App/IDE/patch update checker.",
-      "version": "1.2.18",
+      "dataLabel": "Updater cache & check state",
+      "version": "1.4.13",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],

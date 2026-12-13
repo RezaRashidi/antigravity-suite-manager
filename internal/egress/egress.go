@@ -1,3 +1,4 @@
+// Package egress provides the transparent HTTP/2 loopback forwarder with per-account proxy pooling.
 package egress
 
 import (
@@ -191,6 +192,19 @@ func buildTransport(proxyRaw string, allowInsecureTestTLS bool) (*http.Transport
 	return nil, fmt.Errorf("unsupported proxy scheme: %s", scheme)
 }
 
+func isLoopbackHostPort(hostPort string) bool {
+	hostOnly := strings.TrimSpace(strings.ToLower(hostPort))
+	if strings.Contains(hostOnly, ":") {
+		parsedHost, _, err := net.SplitHostPort(hostOnly)
+		if err != nil {
+			return false
+		}
+		hostOnly = parsedHost
+	}
+	hostOnly = strings.Trim(hostOnly, "[]")
+	return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1"
+}
+
 func isAllowedTargetHost(hostPort string, allowTestHosts bool) bool {
 	h := strings.ToLower(strings.TrimSpace(hostPort))
 	if h == "" {
@@ -286,6 +300,9 @@ func RunMain(args []string) int {
 		targetScheme := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Agy-Target-Scheme")))
 		if targetScheme != "http" {
 			targetScheme = "https"
+		} else if !allowTest || !isLoopbackHostPort(targetHost) {
+			http.Error(w, "plain http forbidden for non-loopback target host", http.StatusForbidden)
+			return
 		}
 
 		accountKey := r.Header.Get("X-Agy-Account-Key")

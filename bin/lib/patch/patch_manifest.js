@@ -165,12 +165,34 @@ function inspectAppInstallPatches(appDir) {
             id,
             label: info.label || id,
             description: info.description || '',
+            role: info.role || '',
+            requires: Array.isArray(info.requires) ? info.requires : [],
+            requiredBy: [],
+            missingPrereqs: [],
+            activeDependents: [],
             platforms: Array.isArray(info.platforms) ? info.platforms : ['linux', 'windows'],
             testedVersions: info.testedVersions || {},
             latestVersion: info.version,
             installedVersion: installed,
             status: !installed ? 'inactive' : (installed === info.version ? 'active' : 'outdated'),
         };
+    }
+    return enrichPatchDependencies(result, reg);
+}
+
+function enrichPatchDependencies(result, reg) {
+    const ids = Object.keys(result);
+    for (const id of ids) {
+        const meta = reg[id] || {};
+        const reqs = Array.isArray(meta.requires) ? meta.requires : [];
+        result[id].requires = reqs.slice();
+        result[id].missingPrereqs = reqs.filter((r) => !result[r] || result[r].status === 'inactive');
+        for (const r of reqs) {
+            if (result[r]) {
+                result[r].requiredBy.push(id);
+                if (result[id].status !== 'inactive') result[r].activeDependents.push(id);
+            }
+        }
     }
     return result;
 }
@@ -191,6 +213,11 @@ function inspectIdeInstallPatches(ideDir) {
             id,
             label: info.label || id,
             description: info.description || '',
+            role: info.role || '',
+            requires: Array.isArray(info.requires) ? info.requires : [],
+            requiredBy: [],
+            missingPrereqs: [],
+            activeDependents: [],
             platforms: Array.isArray(info.platforms) ? info.platforms : ['linux', 'windows'],
             testedVersions: info.testedVersions || {},
             latestVersion: info.version,
@@ -198,7 +225,52 @@ function inspectIdeInstallPatches(ideDir) {
             status: !installed ? 'inactive' : (installed === info.version ? 'active' : 'outdated'),
         };
     }
-    return result;
+    return enrichPatchDependencies(result, reg);
+}
+
+function resolveApplyPlan(reg, installedIds, requestedIds) {
+    const inst = new Set(Array.isArray(installedIds) ? installedIds : []);
+    const reqSet = new Set(Array.isArray(requestedIds) ? requestedIds : []);
+    const ordered = [];
+    const autoAdded = [];
+    const visited = new Set();
+    const visit = (id, isPrereq) => {
+        if (visited.has(id)) return;
+        visited.add(id);
+        const meta = reg[id] || {};
+        const deps = Array.isArray(meta.requires) ? meta.requires : [];
+        for (const d of deps) visit(d, !reqSet.has(d));
+        ordered.push(id);
+        if (isPrereq && !reqSet.has(id) && !inst.has(id)) autoAdded.push(id);
+    };
+    for (const id of reqSet) visit(id, false);
+    return { ordered, autoAdded };
+}
+
+function resolveUnpatchPlan(reg, installedIds, requestedIds) {
+    const inst = new Set(Array.isArray(installedIds) ? installedIds : []);
+    const reqSet = new Set(Array.isArray(requestedIds) ? requestedIds : []);
+    const rev = {};
+    for (const [id, meta] of Object.entries(reg || {})) {
+        for (const dep of (meta.requires || [])) {
+            rev[dep] = rev[dep] || [];
+            rev[dep].push(id);
+        }
+    }
+    const ordered = [];
+    const cascadeAdded = [];
+    const visited = new Set();
+    const visit = (id, isCasc) => {
+        if (visited.has(id)) return;
+        visited.add(id);
+        for (const child of (rev[id] || [])) {
+            if (inst.has(child) || reqSet.has(child)) visit(child, !reqSet.has(child));
+        }
+        ordered.push(id);
+        if (isCasc && !reqSet.has(id) && inst.has(id)) cascadeAdded.push(id);
+    };
+    for (const id of reqSet) visit(id, false);
+    return { ordered, cascadeAdded };
 }
 
 function isTargetPatchCurrent(targetKind, installDir, patchId) {
@@ -235,4 +307,6 @@ module.exports = {
     inspectAppInstallPatches,
     inspectIdeInstallPatches,
     isTargetPatchCurrent,
+    resolveApplyPlan,
+    resolveUnpatchPlan,
 };

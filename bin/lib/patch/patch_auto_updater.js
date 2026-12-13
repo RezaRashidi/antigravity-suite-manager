@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { recordPatchApplied, removePatchRecorded, getPatchVersion } = require('./patch_manifest.js');
+const { assembleUiFile } = require('./ui_parts_loader.js');
 
 const APP_START = '/* ANTIGRAVITY_SUITE_AUTO_UPDATER_START */';
 const APP_END = '/* ANTIGRAVITY_SUITE_AUTO_UPDATER_END */';
@@ -50,7 +51,7 @@ function patchAppAutoUpdater(unpackedDir) {
     ensureDir(uiDestDir);
     ensureDir(routerDestDir);
 
-    fs.copyFileSync(path.join(__dirname, 'ui', 'auto_updater_ui.js'), path.join(uiDestDir, 'auto_updater_ui.js'));
+    assembleUiFile(path.join(__dirname, 'ui', 'auto_updater_ui.js'), path.join(uiDestDir, 'auto_updater_ui.js'));
     fs.copyFileSync(path.join(__dirname, 'auto_updater_app_hook.js'), path.join(distDir, 'auto_updater_app_hook.js'));
     fs.copyFileSync(path.join(__dirname, 'router', 'updater.js'), path.join(routerDestDir, 'updater.js'));
     const proxyAgentSrc = path.join(__dirname, 'router', 'proxy_agent.js');
@@ -98,7 +99,7 @@ function patchIdeAutoUpdater(ideDir) {
     ensureDir(routerDestDir);
 
     fs.copyFileSync(path.join(__dirname, 'auto_updater_ide_main.js'), path.join(outDir, 'antigravity-auto-updater-main.js'));
-    fs.copyFileSync(path.join(__dirname, 'ui', 'auto_updater_ui.js'), path.join(outDir, 'auto_updater_ui.js'));
+    assembleUiFile(path.join(__dirname, 'ui', 'auto_updater_ui.js'), path.join(outDir, 'auto_updater_ui.js'));
     fs.copyFileSync(path.join(__dirname, 'router', 'updater.js'), path.join(routerDestDir, 'updater.js'));
     const routerPkg = path.join(routerDestDir, 'package.json');
     if (!fs.existsSync(routerPkg)) {

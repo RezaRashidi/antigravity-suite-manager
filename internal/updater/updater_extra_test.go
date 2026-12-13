@@ -1,0 +1,133 @@
+package updater
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
+	tmp := t.TempDir()
+	f1 := filepath.Join(tmp, "a.bin")
+	f2 := filepath.Join(tmp, "b.bin")
+	f3 := filepath.Join(tmp, "c.bin")
+
+	buf1 := make([]byte, 80*1024)
+	buf1[40000] = 'X'
+	buf2 := make([]byte, 80*1024)
+	buf2[40000] = 'X'
+	buf3 := make([]byte, 80*1024)
+	buf3[40000] = 'Y'
+
+	_ = os.WriteFile(f1, buf1, 0o644)
+	_ = os.WriteFile(f2, buf2, 0o644)
+	_ = os.WriteFile(f3, buf3, 0o644)
+
+	if !filesEqualFast(f1, f2) {
+		t.Fatalf("identical 80KB files should compare equal")
+	}
+	if filesEqualFast(f1, f3) {
+		t.Fatalf("differing 80KB files must compare unequal")
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/VERSION" {
+			_, _ = w.Write([]byte("v9.8.7\n"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"patches":{"selector":{"label":"Selector","version":"1.2.3","targets":["app"]}}}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_REMOTE_VERSION_URL", srv.URL+"/VERSION")
+	t.Setenv("ANTIGRAVITY_PATCH_REGISTRY_URL", srv.URL+"/patch_versions.json")
+
+	v, err := FetchRemoteSuiteVersion(context.Background())
+	if err != nil || v != "9.8.7" {
+		t.Fatalf("FetchRemoteSuiteVersion mismatch: %q (%v)", v, err)
+	}
+	reg, err := FetchRemotePatchRegistry(context.Background())
+	if err != nil || reg["selector"].Version != "1.2.3" {
+		t.Fatalf("FetchRemotePatchRegistry mismatch: %+v (%v)", reg, err)
+	}
+	if err := replaceExeFile(f1, filepath.Join(tmp, "out.exe")); err != nil {
+		t.Fatalf("replaceExeFile failed: %v", err)
+	}
+
+	if got := formatDownloadBytes(512); got != "512 B" {
+		t.Fatalf("formatDownloadBytes(512) = %q", got)
+	}
+	if got := formatDownloadBytes(2048); got != "2 KB" {
+		t.Fatalf("formatDownloadBytes(2048) = %q", got)
+	}
+	if got := formatDownloadBytes(3 * 1024 * 1024); got != "3.0 MB" {
+		t.Fatalf("formatDownloadBytes(3MB) = %q", got)
+	}
+	if !isVersionGreater("2.10.0", "2.9.9") || isVersionGreater("2.9.0", "2.9.0") || isVersionGreater("", "1.0.0") {
+		t.Fatal("isVersionGreater mismatch")
+	}
+
+	badBin := filepath.Join(tmp, "bad.bin")
+	_ = os.WriteFile(badBin, []byte("not-an-exec"), 0o644)
+	if err := verifyExecutableMagic(badBin); err == nil {
+		t.Fatal("expected verifyExecutableMagic failure on invalid bytes")
+	}
+	if runtime.GOOS == "linux" {
+		elfBin := filepath.Join(tmp, "ok.elf")
+		_ = os.WriteFile(elfBin, []byte{0x7f, 'E', 'L', 'F', 0x02}, 0o644)
+		if err := verifyExecutableMagic(elfBin); err != nil {
+			t.Fatalf("expected valid ELF header to pass, got %v", err)
+		}
+	}
+
+	payload := make([]byte, 300*1024)
+	copy(payload, []byte{0x7f, 'E', 'L', 'F', 'P', 'A', 'Y', 'L', 'O', 'A', 'D'})
+	sumBytes := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(sumBytes[:])
+	dlSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rel/checksums.txt":
+			_, _ = w.Write([]byte(wantHex + "  antigravity-turbo-linux-amd64\n"))
+		case "/rel/antigravity-turbo-linux-amd64":
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer dlSrv.Close()
+
+	if got := fetchReleaseSHA256(context.Background(), dlSrv.Client(), dlSrv.URL+"/rel/antigravity-turbo-linux-amd64", "antigravity-turbo-linux-amd64"); got != wantHex {
+		t.Fatalf("fetchReleaseSHA256 mismatch: got %q want %q", got, wantHex)
+	}
+	if got := fetchReleaseSHA256(context.Background(), dlSrv.Client(), "badurl", ""); got != "" {
+		t.Fatalf("expected empty sha256 for invalid URL, got %q", got)
+	}
+
+	dlDst := filepath.Join(tmp, "downloaded.bin")
+	if err := downloadRawBinaryWithProgress(context.Background(), dlSrv.URL+"/rel/antigravity-turbo-linux-amd64", "antigravity-turbo-linux-amd64", int64(len(payload)), "9.9.9", dlDst, nil); err != nil {
+		t.Fatalf("downloadRawBinaryWithProgress failed: %v", err)
+	}
+	if err := verifyFileSHA256(dlDst, wantHex); err != nil {
+		t.Fatalf("verifyFileSHA256 expected ok: %v", err)
+	}
+	if err := verifyFileSHA256(dlDst, "0000000000000000000000000000000000000000000000000000000000000000"); err == nil {
+		t.Fatal("expected verifyFileSHA256 mismatch error")
+	}
+
+	fakeRepo := filepath.Join(tmp, "repo")
+	_ = os.MkdirAll(filepath.Join(fakeRepo, "cmd", "antigravity-turbo"), 0o755)
+	t.Setenv("ANTIGRAVITY_SUITE_DIR", fakeRepo)
+	if found := FindSuiteRepoDir(); found != fakeRepo {
+		t.Fatalf("FindSuiteRepoDir = %q, want %q", found, fakeRepo)
+	}
+	if cleaned := CleanExecutablePath(filepath.Join(tmp, "dir", "..", "bin")); filepath.Base(cleaned) != "bin" {
+		t.Fatalf("CleanExecutablePath unexpected: %q", cleaned)
+	}
+}

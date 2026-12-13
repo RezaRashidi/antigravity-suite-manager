@@ -1,3 +1,4 @@
+// Package suiteassets embeds runtime JavaScript, CSS, fonts, version metadata, and master icons.
 package suiteassets
 
 import "embed"
@@ -23,6 +24,7 @@ var MasterIconPNG []byte
 //go:embed bin/lib/patch/experiments/*
 //go:embed vendor/antigravity-model-proxy/package.json
 //go:embed vendor/antigravity-model-proxy/dist/*.js
+//go:embed vendor/antigravity-model-proxy/dist/preload_parts/*.js
 //go:embed vendor/antigravity-model-proxy/dist/proxy/*.js
 //go:embed vendor/antigravity-model-proxy/dist/proxy/translators/*.js
 //go:embed vendor/antigravity-model-proxy/dist/services/*.js

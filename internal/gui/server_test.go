@@ -1,0 +1,116 @@
+package gui
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLocalOriginGuardPreventsDNSRebindingAndCSRF(t *testing.T) {
+	okHandler := localOriginGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// Valid loopback hosts allowed
+	for _, host := range []string{"127.0.0.1:42000", "localhost:42000", "[::1]:42000"} {
+		req := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/state", nil)
+		req.Host = host
+		req.Header.Set("Origin", "http://"+host)
+		rec := httptest.NewRecorder()
+		okHandler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for loopback host %q, got %d", host, rec.Code)
+		}
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("expected Cache-Control: no-store header")
+		}
+	}
+
+	// DNS rebinding Host rejected (403)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://evil.example.org:42000/api/state", nil)
+	req.Host = "evil.example.org:42000"
+	okHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-loopback Host, got %d", rec.Code)
+	}
+
+	// Cross-site Sec-Fetch-Site rejected (403)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:42000/api/state", nil)
+	req.Host = "127.0.0.1:42000"
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	okHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", rec.Code)
+	}
+
+	// External Origin rejected (403)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:42000/api/state", nil)
+	req.Host = "127.0.0.1:42000"
+	req.Header.Set("Origin", "https://attacker.example.com")
+	okHandler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for external Origin, got %d", rec.Code)
+	}
+}
+
+func TestServerAuthAndDecodeAndSanitizedAccounts(t *testing.T) {
+	srv := &Server{token: "turbo-tok-123"}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/action", strings.NewReader(`{"ok":true}`))
+	if srv.checkAuth(rec, req) {
+		t.Fatal("expected checkAuth=false without X-Turbo-Token")
+	}
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req.Header.Set("X-Turbo-Token", "turbo-tok-123")
+	if !srv.checkAuth(rec, req) {
+		t.Fatal("expected checkAuth=true with matching token")
+	}
+
+	var dst map[string]any
+	if !decodeJSONBody(httptest.NewRecorder(), req, &dst) || dst["ok"] != true {
+		t.Fatalf("decodeJSONBody valid failed: %+v", dst)
+	}
+	badRec := httptest.NewRecorder()
+	badReq := httptest.NewRequest(http.MethodPost, "/api/action", strings.NewReader("{bad json"))
+	if decodeJSONBody(badRec, badReq, &dst) || badRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed JSON body, got %d", badRec.Code)
+	}
+
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	accDir := filepath.Join(cfgDir, "accounts")
+	if err := os.MkdirAll(accDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	secretAcc := map[string]any{
+		"email": "user1@example.com",
+		"tier":  "Paid Pro",
+		"token": map[string]any{"access_token": "secret-access", "refresh_token": "secret-rt"},
+	}
+	raw, _ := json.Marshal(secretAcc)
+	if err := os.WriteFile(filepath.Join(accDir, "user1@example.com.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sanitized := loadSanitizedAccounts()
+	if len(sanitized) != 1 || sanitized[0].Email != "user1@example.com" {
+		t.Fatalf("unexpected sanitized accounts: %+v", sanitized)
+	}
+	outBytes, _ := json.Marshal(sanitized)
+	if strings.Contains(string(outBytes), "secret-access") || strings.Contains(string(outBytes), "secret-rt") {
+		t.Fatalf("loadSanitizedAccounts leaked OAuth token fields: %s", string(outBytes))
+	}
+}

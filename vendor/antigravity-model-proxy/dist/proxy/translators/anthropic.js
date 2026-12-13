@@ -169,8 +169,7 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName) {
                                 try {
                                     const url = new URL(fd.fileUri);
                                     if (url.protocol === 'file:') {
-                                        const fs = require('fs');
-                                        partsContent.push(`[File:\n${fs.readFileSync(url.pathname.replace(/^\//, '').replace(/\//g, path.sep), 'utf-8')}\n]`);
+                                        partsContent.push(`[File:\n${(0, utils_1.readSafeLocalFileUri)(fd.fileUri)}\n]`);
                                     }
                                     else {
                                         partsContent.push(`[File: ${fd.fileUri} (${fd.mimeType})]`);
@@ -284,6 +283,15 @@ function mapAnthropicChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
         (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.streamCtx, streamId);
     }
     const context = shared_1.activeStreamContexts.get(streamId);
+    if (type === 'message_start') {
+        const u = chunk.message?.usage;
+        if (u) {
+            context.usage = {
+                inputTokens: Number(u.input_tokens || 0),
+                cacheReadTokens: Number(u.cache_read_input_tokens || 0),
+            };
+        }
+    }
     if (type === 'content_block_start') {
         const block = chunk.content_block;
         const idx = chunk.index ?? 0;
@@ -320,6 +328,13 @@ function mapAnthropicChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
     }
     if (type === 'message_delta') {
         const delta = chunk.delta;
+        const mUsage = chunk.usage || chunk.message?.usage;
+        const usageMetadata = (mUsage || context.usage) ? {
+            promptTokenCount: Number((context.usage?.inputTokens || 0) + (context.usage?.cacheReadTokens || 0)),
+            candidatesTokenCount: Number(mUsage?.output_tokens || 0),
+            totalTokenCount: Number((context.usage?.inputTokens || 0) + (context.usage?.cacheReadTokens || 0) + (mUsage?.output_tokens || 0)),
+            ...(context.usage?.cacheReadTokens ? { cachedContentTokenCount: context.usage.cacheReadTokens } : {}),
+        } : undefined;
         if (delta?.stop_reason === 'tool_use') {
             const parts = Object.values(context.toolCalls).map((tc) => {
                 let args = {};
@@ -348,7 +363,10 @@ function mapAnthropicChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
                 return { functionCall: { name: translated.name, args: translated.args, id: tc.id } };
             });
             shared_1.activeStreamContexts.delete(streamId);
-            return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0 };
+            return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0, ...(usageMetadata ? { usageMetadata } : {}) };
+        }
+        if (usageMetadata) {
+            return { content: { parts: [], role: 'model' }, finishReason: 'OTHER', index: 0, usageMetadata };
         }
     }
     if (type === 'message_stop') {

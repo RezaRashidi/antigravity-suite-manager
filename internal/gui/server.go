@@ -3,29 +3,25 @@ package gui
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 	"github.com/ncruces/zenity"
 )
 
@@ -95,122 +91,9 @@ func (s *Server) startJob(phase string, fn func() error) bool {
 	return true
 }
 
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func (s *Server) checkAuth(w http.ResponseWriter, r *http.Request) bool {
-	got := r.Header.Get("X-Turbo-Token")
-	if len(got) != len(s.token) || subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-		return false
-	}
-	return true
-}
-
-type statePayload struct {
-	version.Info
-	App         any               `json:"app"`
-	IDE         any               `json:"ide"`
-	Net         netprobe.Report   `json:"net"`
-	ProxyConfig map[string]any    `json:"proxyConfig"`
-	Accounts    []sanitizedAcct   `json:"accounts"`
-	Job         JobState          `json:"job"`
-}
-
-type sanitizedAcct struct {
-	Email          string `json:"email"`
-	Tier           string `json:"tier,omitempty"`
-	VerifyRequired bool   `json:"verifyRequired,omitempty"`
-	RateLimited    bool   `json:"rateLimited,omitempty"`
-}
-
-func loadSanitizedAccounts() []sanitizedAcct {
-	dir := filepath.Join(paths.ConfigDir(), "accounts")
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return []sanitizedAcct{}
-	}
-	out := make([]sanitizedAcct, 0, len(entries))
-	for _, ent := range entries {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, ent.Name()))
-		if err != nil {
-			continue
-		}
-		var doc map[string]any
-		if json.Unmarshal(raw, &doc) != nil {
-			continue
-		}
-		email, _ := doc["email"].(string)
-		if email == "" {
-			continue
-		}
-		tier, _ := doc["tier"].(string)
-		vr, _ := doc["verifyRequired"].(bool)
-		rl, _ := doc["rateLimited"].(bool)
-		out = append(out, sanitizedAcct{Email: email, Tier: tier, VerifyRequired: vr, RateLimited: rl})
-	}
-	return out
-}
-
-func readProxyCfg() map[string]any {
-	p := filepath.Join(paths.ConfigDir(), "proxy.json")
-	cfg := map[string]any{"mode": "auto", "url": ""}
-	if raw, err := os.ReadFile(p); err == nil {
-		_ = json.Unmarshal(raw, &cfg)
-	}
-	return cfg
-}
-
-func (s *Server) buildState() statePayload {
-	appInfo := paths.DetectApp(s.appOv)
-	ideInfo := paths.DetectIDE(s.ideOv)
-	appMap := map[string]any{
-		"installed": appInfo.Installed,
-		"dir":       appInfo.Dir,
-		"version":   appInfo.Version,
-		"running":   proc.IsAntigravityRunning("app"),
-		"patches":   patcher.InspectTarget("app", appInfo.Dir),
-	}
-	csValid := false
-	if ideInfo.Installed {
-		if res, err := checksums.Verify(ideInfo.Dir); err == nil && len(res) > 0 {
-			csValid = true
-			for _, item := range res {
-				if !item.Match {
-					csValid = false
-					break
-				}
-			}
-		}
-	}
-	ideMap := map[string]any{
-		"installed":      ideInfo.Installed,
-		"dir":            ideInfo.Dir,
-		"version":        ideInfo.Version,
-		"running":        proc.IsAntigravityRunning("ide"),
-		"patches":        patcher.InspectTarget("ide", ideInfo.Dir),
-		"checksumsValid": csValid,
-	}
-	return statePayload{
-		Info:        version.Snapshot(),
-		App:         appMap,
-		IDE:         ideMap,
-		Net:         netprobe.Discover(),
-		ProxyConfig: readProxyCfg(),
-		Accounts:    loadSanitizedAccounts(),
-		Job:         s.getJob(),
-	}
-}
-
 // Start binds 127.0.0.1:port (0 for ephemeral) and serves the GUI & API in background.
 func (s *Server) Start(port int) (string, *http.Server, error) {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
 		return "", nil, err
 	}
@@ -255,7 +138,9 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			Patches []string `json:"patches"`
 			Force   bool     `json:"force"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
 		ok := s.startJob("Applying patches to "+req.Target, func() error {
 			if req.Target == "ide" {
 				dir := paths.DetectIDE(req.Dir).Dir
@@ -276,7 +161,9 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			Target string `json:"target"`
 			Dir    string `json:"dir"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
 		ok := s.startJob("Restoring "+req.Target, func() error {
 			if req.Target == "ide" {
 				return patcher.UnpatchIDE(paths.DetectIDE(req.Dir).Dir)
@@ -297,7 +184,9 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			Force     bool   `json:"force"`
 			SkipPatch bool   `json:"skipPatch"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
 		ok := s.startJob("Installing "+req.Target, func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 			defer cancel()
@@ -343,7 +232,9 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		var req struct {
 			Dir string `json:"dir"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
 		u, tot, err := checksums.Sync(paths.DetectIDE(req.Dir).Dir, false)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -358,7 +249,9 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		var req struct {
 			Initial string `json:"initial"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
 		p, err := zenity.SelectFile(zenity.Title("Select Antigravity Directory"), zenity.Directory(), zenity.Filename(req.Initial))
 		if err != nil {
 			writeJSON(w, 200, map[string]any{"canceled": true})
@@ -371,7 +264,9 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			return
 		}
 		var req map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
 		cfg := readProxyCfg()
 		for k, v := range req {
 			cfg[k] = v
@@ -388,7 +283,9 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			return
 		}
 		var req shortcut.Options
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
 		list, err := shortcut.Apply(req)
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -418,7 +315,9 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			Target string `json:"target"`
 			Dir    string `json:"dir"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		if !decodeJSONBody(w, r, &req) {
+			return
+		}
 		var exe string
 		if req.Target == "ide" {
 			exe = paths.DetectIDE(req.Dir).Executable
@@ -430,7 +329,11 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			return
 		}
 		cmd := exec.Command(exe)
-		_ = cmd.Start()
+		if err := cmd.Start(); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		go func() { _ = cmd.Wait() }()
 		writeJSON(w, 200, map[string]any{"ok": true, "executable": exe})
 	})
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {
@@ -450,7 +353,7 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		writeJSON(w, 200, map[string]string{"text": strings.Join(lines, "\n\n")})
 	})
 
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 15 * time.Second}
+	srv := &http.Server{Handler: localOriginGuard(mux), ReadHeaderTimeout: 15 * time.Second}
 	addr := "http://" + ln.Addr().String()
 	go func() { _ = srv.Serve(ln) }()
 	return addr, srv, nil

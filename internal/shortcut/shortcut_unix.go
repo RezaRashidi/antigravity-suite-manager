@@ -3,6 +3,7 @@
 package shortcut
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,7 +18,7 @@ func installHicolorTurboIcons(home string) {
 	sizes := []int{32, 48, 64, 128, 256}
 	hicolorRoot := filepath.Join(home, ".local", "share", "icons", "hicolor")
 	indexDst := filepath.Join(hicolorRoot, "index.theme")
-	if _, err := os.Stat(indexDst); os.IsNotExist(err) {
+	if _, err := os.Stat(indexDst); errors.Is(err, os.ErrNotExist) {
 		if b, err := os.ReadFile("/usr/share/icons/hicolor/index.theme"); err == nil && len(b) > 0 {
 			_ = os.MkdirAll(hicolorRoot, 0o755)
 			_ = os.WriteFile(indexDst, b, 0o644)

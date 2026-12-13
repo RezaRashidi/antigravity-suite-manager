@@ -25,6 +25,8 @@ unpatch_all_app() {
     unpatch_fork_app || log_warn "Conversation Forking unpatch skipped or failed."
     log_info "[7/10] Experiment Flags & UI patch..."
     unpatch_experiments_app || log_warn "Experiments unpatch skipped or failed."
+    dispatch_addon_unpatch "gemini_key" app 2>/dev/null || true
+    dispatch_addon_unpatch "codex" app 2>/dev/null || true
     log_info "[8/10] Prompt-bar Multi-Account Selector patch..."
     unpatch_selector_app || log_warn "Selector unpatch skipped or failed."
     log_info "[9/10] RTL Typography patch..."
@@ -57,12 +59,15 @@ unpatch_all_ide() {
     unpatch_fork_ide || log_warn "Conversation Forking IDE unpatch skipped or failed."
     log_info "[5/9] Experiment Flags & UI patch..."
     unpatch_experiments_ide || log_warn "Experiments IDE unpatch skipped or failed."
+    dispatch_addon_unpatch "gemini_key" ide 2>/dev/null || true
+    dispatch_addon_unpatch "codex" ide 2>/dev/null || true
     log_info "[6/9] Multi-Account Selector patch..."
     unpatch_selector_ide || log_warn "Selector IDE unpatch skipped or failed."
     log_info "[7/9] RTL Typography patch..."
     unpatch_rtl_ide || log_warn "RTL IDE unpatch skipped or failed."
     log_info "[8/9] Custom Models IDE bridge patch..."
-    unpatch_models_ide || log_warn "Custom Models IDE unpatch skipped or failed."
+    dispatch_addon_unpatch "models" ide 2>/dev/null || true
+    unpatch_models_ide || log_warn "Custom Models IDE patch skipped or failed."
     log_info "[9/9] Fixing IDE workbench checksums..."
     fix_ide_checksums "${IDE_INSTALL_DIR}" || true
 

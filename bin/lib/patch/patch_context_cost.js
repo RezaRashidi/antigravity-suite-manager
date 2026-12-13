@@ -171,6 +171,12 @@ function unpatchIdeContextCost(ideDir) {
     }
 
     fs.rmSync(path.join(outDir, MARKER_FILE), { force: true });
+    if (fs.existsSync(path.join(outDir, 'antigravity_fork_patch.marker'))) {
+        try { require('./patch_conversation_forking.js').patchIdeConversationForking(ideDir); } catch (_) {}
+    }
+    if (fs.existsSync(path.join(outDir, 'antigravity_ide_selector_patch.marker'))) {
+        try { require('./patch_multi_account_ide.js').patchIdeMultiAccount?.(ideDir); } catch (_) {}
+    }
     removePatchRecorded('ide', outDir, 'context_cost');
 }
 

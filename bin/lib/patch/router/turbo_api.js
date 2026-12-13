@@ -11,6 +11,17 @@ const path = require('path');
 const { execFile, spawn } = require('child_process');
 const { findTurboBinary, getRealHome } = require('./turbo_bin.js');
 
+const _singlePatchQueues = new Map();
+function enqueueSinglePatch(targetKey, taskFn) {
+    const prev = _singlePatchQueues.get(targetKey) || Promise.resolve();
+    const run = prev.catch(() => {}).then(taskFn);
+    _singlePatchQueues.set(targetKey, run);
+    run.finally(() => {
+        if (_singlePatchQueues.get(targetKey) === run) _singlePatchQueues.delete(targetKey);
+    });
+    return run;
+}
+
 function execTurboJson(args, timeoutMs = 4000) {
     return new Promise((resolve, reject) => {
         const bin = findTurboBinary();
@@ -53,7 +64,35 @@ function isLoopbackRequest(req) {
     return isLoop && req.headers?.['x-agy-remote-client'] !== '1';
 }
 
-const ALLOWED_PATCH_IDS = new Set(['models', 'rtl', 'selector', 'experiments', 'fork', 'open_ide', 'context_cost', 'share', 'window_bounds', 'auto_updater']);
+const ALLOWED_PATCH_IDS = new Set(['models', 'codex', 'gemini_key', 'rtl', 'selector', 'experiments', 'fork', 'open_ide', 'context_cost', 'share', 'window_bounds', 'auto_updater']);
+const GITHUB_REPO_URL = 'https://github.com/RezaRashidi/antigravity-suite-manager';
+
+function openExternalUrlSafe(rawUrl) {
+    const clean = String(rawUrl || GITHUB_REPO_URL).trim();
+    if (clean !== GITHUB_REPO_URL && !clean.startsWith(GITHUB_REPO_URL + '/')) {
+        return { ok: false, error: 'URL not in Turbo allowlist' };
+    }
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) {
+        return { ok: true, url: clean, dryTest: true };
+    }
+    try {
+        const electron = require('electron');
+        if (electron?.shell?.openExternal) {
+            void electron.shell.openExternal(clean);
+            return { ok: true, url: clean, via: 'electron' };
+        }
+    } catch (_) {}
+    try {
+        const cmd = process.platform === 'win32'
+            ? ['rundll32', ['url.dll,FileProtocolHandler', clean]]
+            : (process.platform === 'darwin' ? ['open', [clean]] : ['xdg-open', [clean]]);
+        const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref();
+        return { ok: true, url: clean, via: cmd[0] };
+    } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'failed to open URL' };
+    }
+}
 
 function findSuiteScript() {
     const rh = getRealHome();
@@ -162,7 +201,7 @@ function getBackupCategoryManifest() {
             id: 'all',
             label: 'All Data (Full Snapshot)',
             summary: 'Chats/Brain + Accounts + Proxy/Flags + IDE Settings + Gemini Config',
-            paths: [path.join(geminiAnti, 'conversations'), path.join(geminiAnti, 'brain'), path.join(cfg, 'accounts'), path.join(cfg, 'proxy_config.json'), path.join(cfg, 'experiments.json'), path.join(ideData, 'User', 'settings.json'), path.join(rh, '.gemini', 'config')],
+            paths: [path.join(geminiAnti, 'conversations'), path.join(geminiAnti, 'brain'), path.join(cfg, 'accounts'), path.join(cfg, 'proxy.json'), path.join(cfg, 'proxy_config.json'), path.join(cfg, 'experiments.json'), path.join(ideData, 'User', 'settings.json'), path.join(rh, '.gemini', 'config')],
         },
         {
             id: 'history',
@@ -173,8 +212,8 @@ function getBackupCategoryManifest() {
         {
             id: 'suite',
             label: 'Suite Configs & Accounts',
-            summary: 'Google accounts JSON, proxy_config, experiments, rtl_config, paths.conf & skills',
-            paths: [path.join(cfg, 'accounts'), path.join(cfg, 'proxy_config.json'), path.join(cfg, 'experiments.json'), path.join(cfg, 'rtl_config.json'), path.join(cfg, 'paths.conf'), path.join(rh, '.gemini', 'config')],
+            summary: 'Google accounts JSON, proxy, experiments, rtl_config, paths.conf & skills',
+            paths: [path.join(cfg, 'accounts'), path.join(cfg, 'proxy.json'), path.join(cfg, 'proxy_config.json'), path.join(cfg, 'experiments.json'), path.join(cfg, 'rtl_config.json'), path.join(cfg, 'paths.conf'), path.join(rh, '.gemini', 'config')],
         },
         {
             id: 'app',
@@ -242,8 +281,11 @@ function handleTurboApiRequest(req, res, bodyStr) {
                 app: mergeRemoteOutdated(turboStatus.patches.app, appUpd),
                 ide: mergeRemoteOutdated(turboStatus.patches.ide, ideUpd),
             } : null;
-            const proxyCfg = proxyAgent.readProxyConfig ? proxyAgent.readProxyConfig() : { mode: 'auto', url: '' };
-            const netCandidates = proxyDiscovery.discoverProxyCandidates ? proxyDiscovery.discoverProxyCandidates() : [];
+            const rawProxyCfg = proxyAgent.readProxyConfig ? proxyAgent.readProxyConfig() : { mode: 'auto', url: '' };
+            const proxyCfg = proxyAgent.sanitizeProxyConfigForClient ? proxyAgent.sanitizeProxyConfigForClient(rawProxyCfg) : { mode: rawProxyCfg.mode || 'auto', url: '' };
+            const rawCandidates = proxyDiscovery.discoverProxyCandidates ? proxyDiscovery.discoverProxyCandidates() : [];
+            const redactUrl = proxyAgent.redactProxyCredentials || ((s) => s);
+            const netCandidates = rawCandidates.map((c) => (c && c.url ? { ...c, url: redactUrl(c.url) } : c));
             let usageSummary = null;
             let todayUsage = null;
             try {
@@ -336,6 +378,22 @@ function handleTurboApiRequest(req, res, bodyStr) {
         const ver = String(payload?.version || '').trim();
         const dlUrl = String(payload?.url || '').trim();
         const force = Boolean(payload?.force);
+        if (ver && ver.startsWith('-')) {
+            sendJson(res, 400, { ok: false, error: 'Invalid version format' });
+            return true;
+        }
+        if (dlUrl) {
+            try {
+                const parsedDl = new URL(dlUrl);
+                if (parsedDl.protocol !== 'https:' && !(process.env.ANTIGRAVITY_TEST === '1' && parsedDl.protocol === 'http:' && (parsedDl.hostname === '127.0.0.1' || parsedDl.hostname === 'localhost'))) {
+                    sendJson(res, 400, { ok: false, error: 'Custom download URL must use https://' });
+                    return true;
+                }
+            } catch (_) {
+                sendJson(res, 400, { ok: false, error: 'Invalid download URL' });
+                return true;
+            }
+        }
         const updaterMod = require('./updater.js');
         (async () => {
             if (mode === 'patches' && !force && !ver && !dlUrl) {
@@ -353,33 +411,14 @@ function handleTurboApiRequest(req, res, bodyStr) {
                     }
                 } catch (_) {}
             }
-            const bin = findTurboBinary();
-
-            if (bin && (ver || dlUrl || process.platform === 'win32')) {
-                const args = ['detached-update', '--target', tgt, '--mode', mode, '--pid', String(process.pid)];
-                if (payload?.installDir) args.push('--dir', String(payload.installDir));
-                if (ver) args.push('--version', ver);
-                if (dlUrl) args.push('--url', dlUrl);
-                if (force) args.push('--force');
-                try {
-                    const child = spawn(bin, args, {
-                        detached: true,
-                        stdio: 'ignore',
-                        windowsHide: true,
-                        env: { ...process.env, REAL_HOME: getRealHome() },
-                    });
-                    child.unref();
-                    sendJson(res, 200, { ok: true, target: tgt, mode, via: 'turbo' });
-                } catch (err) {
-                    sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'spawn failed' });
-                }
-                return;
-            }
             const out = updaterMod.triggerDetachedUpdate({
                 target: tgt,
                 mode,
                 installDir: payload?.installDir || '',
+                version: ver,
+                url: dlUrl,
                 force,
+                preferTurbo: true,
             });
             sendJson(res, out.ok ? 200 : 409, out);
         })().catch((err) => {
@@ -390,7 +429,14 @@ function handleTurboApiRequest(req, res, bodyStr) {
 
     if (pathname === '/api/turbo/checksums' && req.method === 'POST') {
         const args = ['checksums', '--json'];
-        if (payload?.dir) args.push(String(payload.dir));
+        if (payload?.dir) {
+            const d = String(payload.dir).trim();
+            if (d.startsWith('-')) {
+                sendJson(res, 400, { ok: false, error: 'Invalid directory path' });
+                return true;
+            }
+            args.push('--', d);
+        }
         execTurboJson(args, 15000).then((out) => {
             sendJson(res, 200, { ok: true, ...out });
         }).catch((err) => {
@@ -418,10 +464,17 @@ function handleTurboApiRequest(req, res, bodyStr) {
                 url: payload?.url || '',
             });
             proxyAgent.resetProxyAgent();
-            sendJson(res, 200, { ok: true, proxyConfig: nextCfg });
+            const safeCfg = proxyAgent.sanitizeProxyConfigForClient ? proxyAgent.sanitizeProxyConfigForClient(nextCfg) : { mode: nextCfg.mode || 'auto', url: '' };
+            sendJson(res, 200, { ok: true, proxyConfig: safeCfg });
         } catch (err) {
             sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'proxy update failed' });
         }
+        return true;
+    }
+
+    if (pathname === '/api/turbo/open-url' && req.method === 'POST') {
+        const out = openExternalUrlSafe(payload?.url || GITHUB_REPO_URL);
+        sendJson(res, out.ok ? 200 : 400, out);
         return true;
     }
 
@@ -480,15 +533,44 @@ function handleTurboApiRequest(req, res, bodyStr) {
             sendJson(res, 400, { ok: false, error: 'window_bounds only targets App' });
             return true;
         }
-        (async () => {
+        enqueueSinglePatch(tgt, async () => {
+            const manifest = require('../patch_manifest.js');
+            const reg = manifest.loadPatchRegistry();
             if (rawAct === 'update' && payload?.remoteNewer) {
                 try { await execTurboJson(['self-update', '--json'], 90000); } catch (_) {}
             }
+            const beforeSt = await execTurboJson(['status', '--json'], 5000).catch(() => null);
+            const curList = (tgt === 'ide' ? beforeSt?.patches?.ide : beforeSt?.patches?.app) || [];
+            const installedIds = curList.filter((p) => p?.installed).map((p) => p.id);
+            const action = rawAct === 'unpatch' ? 'unpatch' : 'patch';
+            const purgeData = action === 'unpatch' && Boolean(payload?.purgeData);
+            const plan = action === 'unpatch'
+                ? manifest.resolveUnpatchPlan(reg, installedIds, [patchId])
+                : manifest.resolveApplyPlan(reg, installedIds, [patchId]);
             const args = [action, tgt, '--only', patchId];
+            if (purgeData) {
+                args.push('--purge-data');
+            }
+            if (action === 'patch' && (rawAct === 'update' || installedIds.includes(patchId))) {
+                args.push('--force');
+            }
             await execTurboJson(args, 45000);
+            if (purgeData) {
+                try { require('./usage_live_store.js').resetUsageLiveCaches(); } catch (_) {}
+            }
             const status = await execTurboJson(['status', '--json'], 5000).catch(() => null);
-            sendJson(res, 200, { ok: true, target: tgt, patchId, action: rawAct || action, patches: status?.patches || null });
-        })().catch((err) => {
+            sendJson(res, 200, {
+                ok: true,
+                target: tgt,
+                patchId,
+                action: rawAct || action,
+                purgedData: purgeData,
+                appliedIds: plan.ordered || [patchId],
+                autoAddedPrereqs: plan.autoAdded || [],
+                cascadeRemoved: plan.cascadeAdded || [],
+                patches: status?.patches || null,
+            });
+        }).catch((err) => {
             sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'single patch action failed' });
         });
         return true;
@@ -507,8 +589,8 @@ function handleTurboApiRequest(req, res, bodyStr) {
                     const snap = await execTurboJson(['accounts', '--json'], 5000);
                     return { ok: true, action, data: snap };
                 }
-                const { loadAllAccounts } = require('./accounts.js');
-                return { ok: true, action, data: { accounts: Object.values(loadAllAccounts()) } };
+                const { loadAllAccounts, sanitizeAccountForClient } = require('./accounts.js');
+                return { ok: true, action, data: { accounts: Object.values(loadAllAccounts()).map((a) => sanitizeAccountForClient(a)) } };
             }
             if (action === 'set-shared') {
                 const { setSharedAppIde, getActiveAccountEmail } = require('./bindings.js');
@@ -660,6 +742,226 @@ function handleTurboApiRequest(req, res, bodyStr) {
             sendJson(res, result.ok === false ? 400 : 200, result);
         }).catch((err) => {
             sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'cli-action failed' });
+        });
+        return true;
+    }
+
+    if (pathname.startsWith('/api/turbo/custom-models')) {
+        const addonGate = require('./addon_gate.js');
+        if (req.method !== 'GET' && !addonGate.isAddonPatchEnabled('models')) {
+            sendJson(res, 403, { ok: false, error: 'Custom Models patch is disabled. Enable it in Patches & Updates first.' });
+            return true;
+        }
+        const resolveMp = (rel) => {
+            const p1 = path.join(__dirname, '..', 'modelPatch', rel);
+            if (fs.existsSync(p1)) return p1;
+            const p2 = path.join(__dirname, '..', '..', '..', '..', 'vendor', 'antigravity-model-proxy', 'dist', rel);
+            return fs.existsSync(p2) ? p2 : null;
+        };
+        const getManager = () => {
+            const mp = resolveMp('modelManagement.js');
+            if (!mp) return null;
+            const { createModelManager } = require(mp);
+            let cryptoStore;
+            try {
+                const csPath = resolveMp('cryptoStore.js');
+                cryptoStore = csPath ? require(csPath) : { encryptString: (s) => s, decryptString: (s) => s };
+            } catch (_) {
+                cryptoStore = { encryptString: (s) => s, decryptString: (s) => s };
+            }
+            const dataDir = process.env.ANTIGRAVITY_MODEL_PROXY_DIR || path.join(getRealHome(), '.gemini', 'antigravity');
+            return createModelManager(dataDir, cryptoStore, (u) => openExternalUrlSafe(u));
+        };
+
+        (async () => {
+            const mgr = getManager();
+            const accountsMod = require('./accounts.js');
+            const { getRouterPolicyConfig, setRouterPolicyConfig, loadAllAccounts, upsertProviderAccount, getAccountProvider, sanitizeAccountForClient, syncCustomModelsJsonFromAccounts } = accountsMod;
+            const bindingsMod = require('./bindings.js');
+            const listEndpoints = () => Object.values(loadAllAccounts())
+                .filter((a) => getAccountProvider(a) === 'custom_endpoint')
+                .map((a) => sanitizeAccountForClient(a));
+
+            if (pathname === '/api/turbo/custom-models' && req.method === 'GET') {
+                return {
+                    ok: true,
+                    endpoints: listEndpoints(),
+                    models: mgr ? mgr.store.list() : [],
+                    presets: mgr ? mgr.presets() : [],
+                    policy: getRouterPolicyConfig(),
+                    patches_enabled: addonGate.getEnabledAddonsSnapshot(),
+                };
+            }
+            if (!mgr) {
+                return { ok: false, error: 'Custom Models runtime is not installed. Enable Custom Models in Patches & Updates.' };
+            }
+            if (pathname === '/api/turbo/custom-models/endpoint' && req.method === 'POST') {
+                const apiUrl = String(payload?.apiUrl || payload?.baseUrl || '').trim();
+                if (!apiUrl) return { ok: false, error: 'Endpoint URL is required' };
+                let parsedUrl;
+                try {
+                    parsedUrl = new URL(apiUrl);
+                    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') throw new Error('HTTP/HTTPS only');
+                } catch (e) {
+                    return { ok: false, error: `Invalid endpoint URL: ${e.message}` };
+                }
+                const apiFormat = String(payload?.apiFormat || 'openai').trim().toLowerCase();
+                const discovered = Array.isArray(payload?.discoveredModels)
+                    ? payload.discoveredModels
+                    : (Array.isArray(payload?.models) ? payload.models : []);
+                if (!discovered.length) {
+                    return { ok: false, error: 'Load models from the URL first (at least 1 model required)' };
+                }
+                const saved = upsertProviderAccount({
+                    id: payload?.id || '',
+                    provider: 'custom_endpoint',
+                    label: String(payload?.label || '').trim() || parsedUrl.host,
+                    baseUrl: apiUrl,
+                    apiFormat,
+                    providerPreset: String(payload?.provider || payload?.providerPreset || 'custom').trim().toLowerCase(),
+                    apiKey: payload?.apiKey !== undefined ? String(payload.apiKey).trim() : '',
+                    customHeaders: payload?.customHeaders && typeof payload.customHeaders === 'object' ? payload.customHeaders : undefined,
+                    allowUnauthorized: Boolean(payload?.allowUnauthorized),
+                    paidMetered: true,
+                    contextWindow: payload?.contextWindow !== undefined ? payload.contextWindow : payload?.defaultContextWindow,
+                    discoveredModels: discovered,
+                });
+                if (!saved) return { ok: false, error: 'Failed saving custom endpoint account' };
+                if (payload?.activate !== false) {
+                    const scope = (payload?.target === 'app' || payload?.target === 'ide') ? payload.target : 'both';
+                    bindingsMod.setActiveAccount(saved.email, scope);
+                }
+                return {
+                    ok: true,
+                    endpoint: sanitizeAccountForClient(saved),
+                    endpoints: listEndpoints(),
+                    models: mgr.store.list(),
+                };
+            }
+            if (pathname === '/api/turbo/custom-models/endpoint/models' && req.method === 'POST') {
+                const id = String(payload?.id || payload?.email || '').trim().toLowerCase();
+                const all = loadAllAccounts();
+                const acc = all[id];
+                if (!acc || getAccountProvider(acc) !== 'custom_endpoint') {
+                    return { ok: false, error: 'Custom endpoint account not found' };
+                }
+                const nextList = Array.isArray(payload?.discoveredModels)
+                    ? payload.discoveredModels
+                    : (Array.isArray(acc.discovered_models)
+                        ? acc.discovered_models.map((m) => ({ ...m }))
+                        : (Array.isArray(acc.available_models)
+                            ? acc.available_models.map((mid) => ({ id: mid, displayName: mid, enabled: true }))
+                            : []));
+                if (payload?.toggleModelId && !Array.isArray(payload?.discoveredModels)) {
+                    const tId = String(payload.toggleModelId).replace(/^models\//, '').trim().toLowerCase();
+                    for (const item of nextList) {
+                        if (String(item.id || '').toLowerCase() === tId) {
+                            item.enabled = payload.enabled !== undefined ? Boolean(payload.enabled) : (item.enabled === false);
+                        }
+                    }
+                }
+                if (payload?.modelContextId && payload?.contextWindow !== undefined) {
+                    const targetMid = String(payload.modelContextId).replace(/^models\//, '').trim().toLowerCase();
+                    const { sanitizeContextWindow } = require('./context_limits.js');
+                    const cleanCw = sanitizeContextWindow(payload.contextWindow);
+                    for (const item of nextList) {
+                        if (String(item.id || '').toLowerCase() === targetMid) {
+                            if (cleanCw > 0) item.contextWindow = cleanCw;
+                            else delete item.contextWindow;
+                        }
+                    }
+                }
+                if (payload?.enableAll === true || payload?.enableAll === false) {
+                    for (const item of nextList) item.enabled = Boolean(payload.enableAll);
+                }
+                const saved = upsertProviderAccount({
+                    id: acc.email,
+                    provider: 'custom_endpoint',
+                    label: payload?.label ? String(payload.label).trim() : acc.label,
+                    baseUrl: acc.base_url || acc.api_url || '',
+                    apiFormat: acc.api_format || 'openai',
+                    providerPreset: acc.provider_preset || 'custom',
+                    apiKey: '',
+                    contextWindow: payload?.contextWindow !== undefined && !payload?.modelContextId ? payload.contextWindow : undefined,
+                    discoveredModels: nextList,
+                });
+                return {
+                    ok: true,
+                    endpoint: sanitizeAccountForClient(saved),
+                    endpoints: listEndpoints(),
+                    models: mgr.store.list(),
+                };
+            }
+            if (pathname === '/api/turbo/custom-models/endpoint/delete' && req.method === 'POST') {
+                const id = String(payload?.id || payload?.email || '').trim();
+                if (!id) return { ok: false, error: 'Endpoint id required' };
+                const allAcc = loadAllAccounts();
+                const existingAcc = allAcc[id.toLowerCase()];
+                if (!existingAcc || getAccountProvider(existingAcc) !== 'custom_endpoint') {
+                    return { ok: false, error: 'Custom endpoint account not found' };
+                }
+                try {
+                    const mar = bindingsMod.requireParentCompat('multi_account_router');
+                    if (mar && typeof mar.removeAccount === 'function') {
+                        mar.removeAccount(existingAcc.email || id);
+                    } else {
+                        const fp = accountsMod.findAccountJsonPath ? accountsMod.findAccountJsonPath(id) : '';
+                        if (fp && fs.existsSync(fp)) fs.unlinkSync(fp);
+                    }
+                } catch (_) {
+                    const fp = accountsMod.findAccountJsonPath ? accountsMod.findAccountJsonPath(id) : '';
+                    if (fp && fs.existsSync(fp)) fs.unlinkSync(fp);
+                }
+                syncCustomModelsJsonFromAccounts();
+                return { ok: true, endpoints: listEndpoints(), models: mgr.store.list() };
+            }
+            if (pathname === '/api/turbo/custom-models' && req.method === 'POST') {
+                if (payload?.policy && typeof payload.policy === 'object') {
+                    setRouterPolicyConfig(payload.policy);
+                }
+                if (payload?.model && typeof payload.model === 'object') {
+                    const saved = await mgr.saveModel(payload.model);
+                    return { ok: true, saved, models: mgr.store.list(), endpoints: listEndpoints() };
+                }
+                if (payload?.name && payload?.provider) {
+                    const saved = await mgr.saveModel(payload);
+                    return { ok: true, saved, models: mgr.store.list(), endpoints: listEndpoints() };
+                }
+                return { ok: true, models: mgr.store.list(), endpoints: listEndpoints(), policy: getRouterPolicyConfig() };
+            }
+            if (pathname === '/api/turbo/custom-models/delete' && req.method === 'POST') {
+                if (!payload?.name) return { ok: false, error: 'Model name required' };
+                mgr.store.delete(payload.name);
+                return { ok: true, models: mgr.store.list(), endpoints: listEndpoints() };
+            }
+            if (pathname === '/api/turbo/custom-models/test' && req.method === 'POST') {
+                const resTest = await mgr.testModel(payload || {});
+                return { ok: Boolean(resTest?.success), ...resTest };
+            }
+            if (pathname === '/api/turbo/custom-models/discover' && req.method === 'POST') {
+                const bodyDisc = { ...(payload || {}) };
+                if (String(bodyDisc.apiKey || '').trim().toLowerCase() === 'none') {
+                    bodyDisc.apiKey = '';
+                } else if (bodyDisc.id && !bodyDisc.apiKey) {
+                    const stored = loadAllAccounts()[String(bodyDisc.id).toLowerCase()];
+                    if (stored?.api_key) bodyDisc.apiKey = stored.api_key;
+                    if (!bodyDisc.apiUrl && (stored?.base_url || stored?.api_url)) bodyDisc.apiUrl = stored.base_url || stored.api_url;
+                    if (!bodyDisc.apiFormat && stored?.api_format) bodyDisc.apiFormat = stored.api_format;
+                    if (!bodyDisc.provider && stored?.provider_preset) bodyDisc.provider = stored.provider_preset;
+                } else if (bodyDisc.id) {
+                    const stored = loadAllAccounts()[String(bodyDisc.id).toLowerCase()];
+                    if (!bodyDisc.apiUrl && (stored?.base_url || stored?.api_url)) bodyDisc.apiUrl = stored.base_url || stored.api_url;
+                    if (!bodyDisc.apiFormat && stored?.api_format) bodyDisc.apiFormat = stored.api_format;
+                    if (!bodyDisc.provider && stored?.provider_preset) bodyDisc.provider = stored.provider_preset;
+                }
+                const resDisc = await mgr.discoverModels(bodyDisc);
+                return { ok: Boolean(resDisc?.success), ...resDisc };
+            }
+            return { ok: false, error: `Unsupported custom-models route: ${pathname}` };
+        })().then((out) => {
+            sendJson(res, out?.ok === false ? 400 : 200, out);
+        }).catch((err) => {
+            sendJson(res, 400, { ok: false, error: err && err.message ? err.message : 'custom-models error' });
         });
         return true;
     }

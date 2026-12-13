@@ -1,0 +1,208 @@
+function persistChatModel(cid, curModel) {
+    if (!cid || isDraftId(cid) || !curModel) return;
+    const b = state.bindings?.[cid];
+    const saved = typeof b === "object" ? b?.model : null;
+    if (curModel === saved) return;
+    lastSavedModels[cid] = curModel;
+    const boundEmail = typeof b === "object" ? b?.email : b;
+    const curEmail = (boundEmail && boundEmail !== "Account") ? boundEmail : getActive()?.email;
+    if (!state.bindings) state.bindings = {};
+    if (typeof state.bindings[cid] === "object") {
+        state.bindings[cid].model = curModel;
+    } else {
+        state.bindings[cid] = { email: state.bindings[cid] || curEmail, model: curModel };
+    }
+    void fetch(apiH() + "/api/multi-account/bind", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cascadeId: cid, email: curEmail, model: curModel })
+    });
+}
+document.addEventListener("pointerdown", (e) => {
+    if (e.target?.closest?.('[data-testid="model-selector-trigger"], [role="menuitem"], [role="option"], [data-radix-collection-item], [data-radix-menu-content], [data-radix-popper-content-wrapper]')) {
+        lastUserModelClickTs = Date.now();
+        lastUserModelClickCid = cascadeId;
+    }
+}, true);
+function scheduleRender() { if (!rTimer) rTimer = setTimeout(() => { rTimer = null; render(); }, 60); } window.__antigravityRenderSelector = scheduleRender;
+document.addEventListener("click", (e) => {
+    if (Date.now() - lastDragEndTs < 250) return;
+    const dd = document.getElementById("agy-acc-dd"), pill = document.getElementById("antigravity-account-pill");
+    if (dd && pill && !pill.contains(e.target) && !dd.contains?.(e.target)) { dd.classList.remove("open"); document.getElementById("agy-flyout")?.classList.remove("visible"); }
+    const isNavClick = Boolean(e.target?.closest?.('[data-testid*="conversation"], [class*="sidebar"], [data-testid="new-conversation-button"], [aria-label*="New Chat" i], [title*="New Chat" i]'));
+    if (isNavClick) {
+        if (e.target.closest('[data-testid="new-conversation-button"], [aria-label*="New Chat" i], [title*="New Chat" i]')) {
+            const cv = document.querySelector('[data-testid="conversation-view"]');
+            if (cv?.dataset?.agyDraftId) delete cv.dataset.agyDraftId;
+            if (cv?.dataset?.agySessionId) delete cv.dataset.agySessionId;
+        }
+        scheduleRender(); setTimeout(() => { scheduleRender(); void fetchState(false); }, 150);
+        return;
+    }
+    if (pill?.contains?.(e.target) || dd?.contains?.(e.target) || isTypingEl(e.target)) return;
+    const cidAtClick = cascadeId;
+    setTimeout(() => {
+        if (isRestoring || cascadeId !== cidAtClick) return;
+        const curModel = window.__antigravityGetSelectedModel?.();
+        persistChatModel(cidAtClick, curModel);
+    }, 350);
+});
+const hookState = (fn) => function() { const r = fn.apply(this, arguments); scheduleRender(); void fetchState(false); return r; };
+if (history.pushState) history.pushState = hookState(history.pushState); if (history.replaceState) history.replaceState = hookState(history.replaceState);
+['popstate', 'hashchange'].forEach(ev => window.addEventListener(ev, () => { scheduleRender(); void fetchState(false); }));
+window.addEventListener('focus', async () => {
+    scheduleRender();
+    await fetchState(false);
+});
+let _lastUiEventSeq = -1;
+let _eventsPollInFlight = false;
+let _lastFailoverToastAt = 0;
+let _lastFailoverToastTo = '';
+async function pollRouterEvents() {
+    if (document.hidden || _eventsPollInFlight) return;
+    _eventsPollInFlight = true;
+    try {
+        const qs = _lastUiEventSeq >= 0 ? `?since=${_lastUiEventSeq}` : '';
+        const r = await fetch(apiH() + "/api/multi-account/events" + qs);
+        const data = await r.json();
+        if (!data?.ok) return;
+        const nextSeq = Number(data.seq || 0);
+        if (_lastUiEventSeq < 0) {
+            _lastUiEventSeq = nextSeq;
+            return;
+        }
+        if (Array.isArray(data.events) && data.events.length > 0) {
+            let failoverTarget = '';
+            for (const ev of data.events) {
+                if (ev.type === 'failover' && ev.fromAccount && ev.toAccount) {
+                    const toLow = String(ev.toAccount).toLowerCase();
+                    const nowMs = Date.now();
+                    const sameRecent = toLow === _lastFailoverToastTo && (nowMs - _lastFailoverToastAt) < 6000;
+                    failoverTarget = ev.toAccount;
+                    if (!sameRecent) {
+                        _lastFailoverToastAt = nowMs;
+                        _lastFailoverToastTo = toLow;
+                        const why = ev.reason ? `${ev.reason}` : `HTTP ${ev.statusCode || 403}`;
+                        const errSuffix = ev.errorId ? ` (${ev.errorId})` : '';
+                        showPromptSwitchNotice(ev.toAccount, true);
+                        toast(`Switched to ${ev.toAccount} (${why})${errSuffix}`, 5200);
+                    }
+                    if (!state.bindings) state.bindings = {};
+                    if (ev.cascadeId && ev.cascadeId !== 'general') {
+                        const prevB = state.bindings[ev.cascadeId];
+                        state.bindings[ev.cascadeId] = typeof prevB === 'object' ? { ...prevB, email: ev.toAccount } : { email: ev.toAccount, model: '' };
+                    }
+                    if (!state.active_default || state.active_default.toLowerCase() === String(ev.fromAccount).toLowerCase()) {
+                        state.active_default = ev.toAccount;
+                        state.bindings.__active_account = ev.toAccount;
+                    }
+                    if (bootLockedEmail && bootLockedEmail.toLowerCase() === String(ev.fromAccount).toLowerCase()) {
+                        bootLockedEmail = ev.toAccount;
+                    }
+                    lastActiveEmail = ev.toAccount;
+                } else if (ev.type === 'model_error' && ev.statusCode === 429) {
+                    const acc = ev.account || 'unknown';
+                    const fromPart = (ev.requestedAccount && ev.requestedAccount !== acc) ? ` [failover from ${ev.requestedAccount}]` : '';
+                    const idPart = ev.errorId ? ` • ${ev.errorId}` : '';
+                    toast(`Quota 429 on ${acc}${fromPart}${idPart}`, 6000);
+                }
+            }
+            if (failoverTarget) render();
+            await fetchState(false);
+        }
+        if (nextSeq > _lastUiEventSeq) _lastUiEventSeq = nextSeq;
+    } catch (_) {
+    } finally {
+        _eventsPollInFlight = false;
+    }
+}
+setInterval(pollRouterEvents, 2500);
+window.addEventListener("resize", () => {
+    updateDdPos();
+    const chipEl = document.getElementById('agy-switch-chip');
+    if (chipEl) positionAbovePromptInput(chipEl, 12);
+    const toastEl = document.getElementById('antigravity-account-toast');
+    if (toastEl && toastEl.style?.opacity === '1') positionAbovePromptInput(toastEl, chipEl ? 48 : 12);
+});
+document.addEventListener("keydown", (e) => {
+    if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.shiftKey) { render(); void fetchState(true); return; }
+    if (!e.ctrlKey && !e.metaKey && !e.altKey) lastTypingTs = Date.now();
+}, { passive: true, capture: true });
+document.addEventListener("input", () => { lastTypingTs = Date.now(); }, { passive: true, capture: true });
+
+let moTimer = null;
+function checkPillAndCascade() {
+    const p = document.getElementById("antigravity-account-pill");
+    if (Date.now() - lastTypingTs < 600 && p && p.isConnected !== false) return;
+    const t = window.__antigravityFindTarget?.();
+    const c = window.__antigravityDetectCascadeId?.(t?.target) || "default";
+    if (!p || !document.body?.contains(p) || (t?.target && p.parentElement !== t.target) || c !== cascadeId) {
+        scheduleRender();
+        if (c !== cascadeId) void fetchState();
+    } else if (!isRestoring && c && !isDraftId(c)) {
+        const curModel = window.__antigravityGetSelectedModel?.();
+        const b = state.bindings?.[c];
+        const saved = typeof b === "object" ? b?.model : null;
+        const userSelectedModelRecently = (lastUserModelClickCid === c) && (Date.now() - lastUserModelClickTs < 3000);
+        if (curModel && curModel !== saved && userSelectedModelRecently) {
+            persistChatModel(c, curModel);
+        }
+    }
+}
+
+try {
+    const mo = new MutationObserver((mutations) => {
+        if (Date.now() - lastTypingTs < 700) {
+            const p = document.getElementById("antigravity-account-pill");
+            if (p && p.isConnected !== false) return;
+        }
+        let isRelevant = false;
+        for (let i = 0; i < mutations.length; i++) {
+            const target = mutations[i].target;
+            if (!target) continue;
+            const el = target.nodeType === 1 ? target : target.parentElement;
+            if (el?.closest?.('textarea, input, [contenteditable], .monaco-editor, [data-lexical-editor], [data-testid*="input"], [role="textbox"], .agy-toast, .agy-usage-flyout, .agy-acc-dropdown, #antigravity-account-pill')) {
+                continue;
+            }
+            isRelevant = true;
+            break;
+        }
+        if (!isRelevant) return;
+
+        if (moTimer) clearTimeout(moTimer);
+        moTimer = setTimeout(() => {
+            moTimer = null;
+            checkPillAndCascade();
+        }, 300);
+    });
+    if (document.body) mo.observe(document.body, { childList: true, subtree: true });
+} catch (_) {}
+
+setInterval(() => {
+    if (document.hidden || Date.now() - lastTypingTs < 1000 || isTypingEl(document.activeElement)) {
+        return;
+    }
+    const p = document.getElementById("antigravity-account-pill");
+    const curC = window.__antigravityDetectCascadeId?.(p) || "default";
+    if (p && p.isConnected !== false && curC === cascadeId) {
+        return;
+    }
+    checkPillAndCascade();
+}, 20000);
+
+window.addEventListener('keydown', (ev) => {
+    if (ev.key !== 'Escape') return;
+    const ddById = typeof document.getElementById === 'function' ? document.getElementById('agy-acc-dd') : null;
+    const flyById = typeof document.getElementById === 'function' ? document.getElementById('agy-flyout') : null;
+    const ddEl = (ddById && ddById.classList?.contains('open')) ? ddById : document.querySelector('#antigravity-account-pill .agy-acc-dropdown.open, .agy-acc-dropdown.open');
+    const flyEl = (flyById && flyById.classList?.contains('visible')) ? flyById : document.querySelector('#antigravity-account-pill .agy-usage-flyout.visible, .agy-usage-flyout.visible');
+    if (ddEl) ddEl.classList.remove('open');
+    if (flyEl) flyEl.classList.remove('visible');
+});
+window.addEventListener('antigravity:account-switched', (ev) => {
+    if (ev?.detail?.reason === 'turbo-modal') {
+        void fetchState(false, false);
+    }
+});
+
+render(); fetchState(false);

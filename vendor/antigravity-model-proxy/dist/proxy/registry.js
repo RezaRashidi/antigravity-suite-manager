@@ -44,13 +44,18 @@ exports.getProviderUrl = getProviderUrl;
 const openai = __importStar(require("./translators/openai"));
 const anthropic = __importStar(require("./translators/anthropic"));
 const google = __importStar(require("./translators/google"));
+const codex = __importStar(require("./translators/codex"));
 const providers_1 = require("../providers");
 function getTranslator(provider, apiFormat) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
+    if (format === 'codex')
+        return codex;
     return format === 'google' ? google : format === 'anthropic' ? anthropic : openai;
 }
 function translateRequest(provider, body, modelName, apiFormat, stateKey) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
+    if (format === 'codex')
+        return codex.mapGeminiToCodex(body, modelName, stateKey);
     if (format === 'google')
         return google.mapGeminiToGoogle(body, modelName);
     if (format === 'anthropic')
@@ -59,6 +64,8 @@ function translateRequest(provider, body, modelName, apiFormat, stateKey) {
 }
 function translateResponse(provider, response, stateKey, apiFormat, toolSchemas) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
+    if (format === 'codex')
+        return codex.mapCodexToGemini(response, stateKey, toolSchemas);
     if (format === 'google')
         return google.mapGoogleToGemini(response, stateKey);
     if (format === 'anthropic')
@@ -67,6 +74,8 @@ function translateResponse(provider, response, stateKey, apiFormat, toolSchemas)
 }
 function translateStreamChunk(provider, chunk, stateKey, apiFormat, streamKey, toolSchemas) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
+    if (format === 'codex')
+        return codex.mapCodexChunkToGemini(chunk, stateKey, streamKey, toolSchemas);
     if (format === 'google')
         return google.mapGoogleChunkToGemini(chunk, stateKey);
     if (format === 'anthropic')
@@ -106,8 +115,18 @@ function getProviderUrl(baseUrl, modelName, isStream, translator) {
         return translator.getGoogleApiUrl(baseUrl, modelName, isStream);
     const url = new URL(baseUrl);
     let pathname = url.pathname.replace(/\/+/g, '/').replace(/\/+$/, '');
+    if (translator === codex) {
+        if (pathname.endsWith('/responses'))
+            return url.toString();
+        pathname = pathname.replace(/\/(?:chat\/completions|completions|messages)$/, '');
+        if (!pathname)
+            pathname = '/v1';
+        pathname += '/responses';
+        url.pathname = pathname;
+        return url.toString();
+    }
     const anthropicFormat = translator === anthropic;
-    pathname = pathname.replace(/\/(?:chat\/completions|completions|messages)$/, '');
+    pathname = pathname.replace(/\/(?:chat\/completions|completions|messages|responses)$/, '');
     if (!pathname)
         pathname = '/v1';
     pathname += anthropicFormat ? '/messages' : '/chat/completions';

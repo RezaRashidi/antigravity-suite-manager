@@ -1,3 +1,4 @@
+const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
@@ -139,7 +140,7 @@ async function run() {
         assert.ok(!bucketXssHtml.includes('<script>alert(1)</script>'), 'Bucket labels must be HTML escaped');
 
         // 8. multi_account_ui.js must not assign innerHTML or relax CSP to wildcard ports
-        const uiCode = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/multi_account_ui.js'), 'utf8');
+        const uiCode = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '../bin/lib/patch/multi_account_ui.js'));
         assert.ok(!uiCode.includes('.innerHTML'), 'multi_account_ui.js must not use innerHTML');
         const ideCode = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/antigravity-multi-account-ide.js'), 'utf8');
         assert.ok(!ideCode.includes('127.0.0.1:*'), 'IDE CSP relaxation must not allow wildcard localhost ports');
@@ -165,6 +166,35 @@ async function run() {
         assert.strictEqual(st, 200);
         assert.strictEqual(JSON.parse(bd).accounts[0].token, undefined);
 
+        // 11. proxy_discovery.js blocks SSRF endpoints (metadata IP, private RFC1918, cleartext)
+        const { probeAntigravityEndpoint } = require('../bin/lib/patch/router/proxy_discovery.js');
+        for (const badUrl of ['http://169.254.169.254/latest/meta-data/', 'https://10.0.0.1/v1', 'https://192.168.1.1/']) {
+            const pRes = await probeAntigravityEndpoint(null, { endpointUrl: badUrl, timeoutMs: 300 });
+            assert.strictEqual(pRes.ok, false);
+            assert.strictEqual(pRes.statusCode, 400);
+            assert.strictEqual(pRes.error, 'Forbidden probe endpoint host');
+        }
+
+        // 12. turbo_api.js rejects non-HTTPS custom download URLs & invalid versions on /api/turbo/apply
+        const turboApi = require('../bin/lib/patch/router/turbo_api.js');
+        const callTurbo = (url, method, bodyObj) => new Promise((resolve) => {
+            let status = 0;
+            let raw = '';
+            const reqMock = { url, method, headers: { host: '127.0.0.1:41999' }, socket: { remoteAddress: '127.0.0.1' } };
+            const resMock = {
+                setHeader: () => {},
+                writeHead: (c) => { status = c; },
+                end: (d) => { raw = String(d || ''); resolve({ status, body: JSON.parse(raw || '{}') }); },
+            };
+            const handled = turboApi.handleTurboApiRequest(reqMock, resMock, JSON.stringify(bodyObj || {}));
+            assert.strictEqual(handled, true);
+        });
+        const badDl = await callTurbo('/api/turbo/apply', 'POST', { target: 'app', mode: 'full', url: 'http://evil.example.org/app.deb' });
+        assert.strictEqual(badDl.status, 400);
+        assert.match(badDl.body.error, /https/i);
+        const badVer = await callTurbo('/api/turbo/apply', 'POST', { target: 'app', mode: 'full', version: '--evil-flag' });
+        assert.strictEqual(badVer.status, 400);
+
         console.log('✓ All Node security hardening tests passed successfully');
     } finally {
         if (srv) srv.close();
@@ -172,7 +202,6 @@ async function run() {
     }
 }
 
-run().catch((err) => {
-    console.error(err);
-    process.exit(1);
+test('Node security hardening: 0600 tokens, redacted responses, origin guard, and audit isolation', async () => {
+    await run();
 });

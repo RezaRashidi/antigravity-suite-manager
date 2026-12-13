@@ -69,12 +69,22 @@ jobs:
           python-version: '3.12'
       - name: Install Gio Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
-      - name: Run Go unit tests
-        run: go test -mod=mod ./...
+      - name: Run Go vet & unit tests (Linux + Windows vet + race)
+        env:
+          ANTIGRAVITY_TEST: '1'
+        run: |
+          go vet -mod=mod ./...
+          GOOS=windows GOARCH=amd64 go vet -mod=mod ./...
+          go test -mod=mod -count=1 ./...
+          go test -race -mod=mod ./internal/accounts ./internal/patcher ./internal/installer ./internal/updater ./internal/backups ./internal/checksums ./internal/proc ./internal/netprobe ./internal/version ./cmd/antigravity-turbo
       - name: Run Node test suite
+        env:
+          ANTIGRAVITY_TEST: '1'
         run: node --test tests/test_*.js
-      - name: Run Python compact engine test
-        run: python3 -m unittest tests/test_patch_target_scoping.py -v
+      - name: Run Python unit test suite
+        env:
+          ANTIGRAVITY_TEST: '1'
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Build Antigravity Turbo binaries (Linux amd64 + Windows amd64/arm64)
         run: |
           mkdir -p release-assets
@@ -119,8 +129,23 @@ jobs:
           name: turbo-linux-arm64
           path: release-assets/*
 
+  test-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: Run Go vet & unit tests on Windows
+        shell: pwsh
+        run: |
+          $env:ANTIGRAVITY_TEST = "1"
+          go vet -mod=mod ./...
+          go test -mod=mod -count=1 ./internal/... ./cmd/...
+
   publish-release:
-    needs: [prepare, build-amd64-and-windows, build-linux-arm64]
+    needs: [prepare, build-amd64-and-windows, build-linux-arm64, test-windows]
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ubuntu-latest
     steps:

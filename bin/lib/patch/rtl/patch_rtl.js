@@ -152,10 +152,20 @@ function patchIde(targetPath) {
     for (const htmlFile of [p.workbenchHtml, p.jetskiHtml]) {
         if (!fs.existsSync(htmlFile)) continue;
         let content = fs.readFileSync(htmlFile, 'utf8');
+        let htmlChanged = false;
         if (content.includes('font-src') && !FONT_SRC_DATA.test(content)) {
             content = content.replace(/(font-src[\s\S]*?'self')/i, '$1\n\t\t\t\t\tdata:');
-            fs.writeFileSync(htmlFile, content, 'utf8');
+            htmlChanged = true;
         }
+        if (content.includes('font-src') && !content.includes('https://fonts.gstatic.com')) {
+            content = content.replace(/(font-src[\s\S]*?(?:data:|'self'))/i, '$1\n\t\t\t\t\thttps://fonts.gstatic.com');
+            htmlChanged = true;
+        }
+        if (content.includes('style-src') && !content.includes('https://fonts.googleapis.com')) {
+            content = content.replace(/(style-src[\s\S]*?'unsafe-inline')/i, '$1\n\t\t\t\t\thttps://fonts.googleapis.com');
+            htmlChanged = true;
+        }
+        if (htmlChanged) fs.writeFileSync(htmlFile, content, 'utf8');
     }
 
     fs.writeFileSync(path.join(p.outDir, 'antigravity_rtl_patch.marker'), `ANTIGRAVITY_SUITE_RTL_PATCH_V1|VER=${getPatchVersion('rtl')}\n`, 'utf8');

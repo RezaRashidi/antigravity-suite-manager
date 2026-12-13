@@ -178,8 +178,7 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                                 try {
                                     const url = new URL(fd.fileUri);
                                     if (url.protocol === 'file:') {
-                                        const fs = require('fs');
-                                        const fileContent = fs.readFileSync(url.pathname.replace(/^\//, '').replace(/\//g, path.sep), 'utf-8');
+                                        const fileContent = (0, utils_1.readSafeLocalFileUri)(fd.fileUri);
                                         partsContent.push(`[File content from ${fd.fileUri}]:\n${fileContent}`);
                                     }
                                     else {
@@ -293,6 +292,22 @@ function parseDSMLToolCalls(text) {
         return null;
     }
 }
+function buildOpenAIUsageMetadata(usage) {
+    if (!usage || typeof usage !== 'object') return undefined;
+    const promptTokenCount = Number(usage.prompt_tokens || usage.input_tokens || 0);
+    const rawOutputTokens = Number(usage.completion_tokens || usage.output_tokens || 0);
+    const thoughtsTokenCount = Number(usage.completion_tokens_details?.reasoning_tokens || usage.output_tokens_details?.reasoning_tokens || 0);
+    const candidatesTokenCount = Math.max(0, rawOutputTokens - thoughtsTokenCount);
+    const cachedContentTokenCount = Number(usage.prompt_tokens_details?.cached_tokens || usage.input_tokens_details?.cached_tokens || 0);
+    const totalTokenCount = Number(usage.total_tokens || (promptTokenCount + rawOutputTokens));
+    return {
+        promptTokenCount,
+        candidatesTokenCount,
+        totalTokenCount,
+        ...(thoughtsTokenCount > 0 ? { thoughtsTokenCount } : {}),
+        ...(cachedContentTokenCount > 0 ? { cachedContentTokenCount } : {}),
+    };
+}
 function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
     const choice = openAiRes.choices?.[0];
     if (choice?.message?.tool_calls && choice.message.tool_calls.length > 0) {
@@ -330,10 +345,10 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
             parts.unshift({ text: choice.message.content });
         return {
             candidates: [{ content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0 }],
-            usageMetadata: {
-                promptTokenCount: openAiRes.usage?.prompt_tokens || 0,
-                candidatesTokenCount: openAiRes.usage?.completion_tokens || 0,
-                totalTokenCount: openAiRes.usage?.total_tokens || 0,
+            usageMetadata: buildOpenAIUsageMetadata(openAiRes.usage) || {
+                promptTokenCount: 0,
+                candidatesTokenCount: 0,
+                totalTokenCount: 0,
             },
         };
     }
@@ -349,10 +364,10 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
             parts.unshift({ text: dsml.cleanText });
         return {
             candidates: [{ content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0 }],
-            usageMetadata: {
-                promptTokenCount: openAiRes.usage?.prompt_tokens || 0,
-                candidatesTokenCount: openAiRes.usage?.completion_tokens || 0,
-                totalTokenCount: openAiRes.usage?.total_tokens || 0,
+            usageMetadata: buildOpenAIUsageMetadata(openAiRes.usage) || {
+                promptTokenCount: 0,
+                candidatesTokenCount: 0,
+                totalTokenCount: 0,
             },
         };
     }
@@ -368,18 +383,23 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
     const finishReason = choice?.finish_reason === 'stop' ? 'STOP' : 'OTHER';
     return {
         candidates: [{ content: { parts, role: 'model' }, finishReason, index: 0 }],
-        usageMetadata: {
-            promptTokenCount: openAiRes.usage?.prompt_tokens || 0,
-            candidatesTokenCount: openAiRes.usage?.completion_tokens || 0,
-            totalTokenCount: openAiRes.usage?.total_tokens || 0,
+        usageMetadata: buildOpenAIUsageMetadata(openAiRes.usage) || {
+            promptTokenCount: 0,
+            candidatesTokenCount: 0,
+            totalTokenCount: 0,
         },
     };
 }
 // ─── STREAM CHUNK: OpenAI → Gemini ────────────────────────────────────────
 function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
+    const chunkUsage = buildOpenAIUsageMetadata(chunk?.usage);
     const choice = chunk.choices?.[0];
-    if (!choice)
+    if (!choice) {
+        if (chunkUsage) {
+            return { content: { parts: [], role: 'model' }, finishReason: 'STOP', index: 0, usageMetadata: chunkUsage };
+        }
         return null;
+    }
     const delta = choice.delta;
     const streamId = streamKey || chunk.id || 'default_stream';
     if (!shared_1.activeStreamContexts.has(streamId)) {
@@ -482,7 +502,7 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
             (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.reasoning, streamId);
         }
         shared_1.activeStreamContexts.delete(streamId);
-        return { content: { parts: text ? [{ text }] : [], role: 'model' }, finishReason: 'STOP', index: 0 };
+        return { content: { parts: text ? [{ text }] : [], role: 'model' }, finishReason: 'STOP', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
     }
     // Only emit tool calls when finishReason signals completion (args are fully accumulated)
     if (finishReason === 'tool_calls') {
@@ -514,10 +534,13 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
             return { functionCall: { name: translated.name, args: translated.args, id: tc.id } };
         });
         shared_1.activeStreamContexts.delete(streamId);
-        return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0 };
+        return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
     }
     if (text) {
-        return { content: { parts: [{ text }], role: 'model' }, finishReason: 'OTHER', index: 0 };
+        return { content: { parts: [{ text }], role: 'model' }, finishReason: 'OTHER', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
+    }
+    if (chunkUsage) {
+        return { content: { parts: [], role: 'model' }, finishReason: 'OTHER', index: 0, usageMetadata: chunkUsage };
     }
     return null;
 }

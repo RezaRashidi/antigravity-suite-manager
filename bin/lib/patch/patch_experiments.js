@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { recordPatchApplied, removePatchRecorded, getPatchVersion } = require('./patch_manifest.js');
+const { assembleUiFile } = require('./ui_parts_loader.js');
 
 const EXP_APP_START = '/* ANTIGRAVITY_SUITE_EXPERIMENTS_START */';
 const EXP_APP_END = '/* ANTIGRAVITY_SUITE_EXPERIMENTS_END */';
@@ -19,7 +20,6 @@ const EXP_SHARED_FILES = [
     'experiments_ui_ide.js',
     'relaunch_helper.js',
     'response_exporter.js',
-    'suite_features_ui.js',
 ];
 
 function stripAppExperimentsHooks(distDir) {
@@ -48,6 +48,7 @@ function patchAppExperiments(unpackedDir) {
         const src = path.join(patchDir, 'experiments', f);
         if (fs.existsSync(src)) fs.copyFileSync(src, path.join(expDest, f));
     }
+    assembleUiFile(path.join(patchDir, 'experiments', 'suite_features_ui.js'), path.join(expDest, 'suite_features_ui.js'));
 
     // Inject UI & console persistence hook into dist/utils.js before win.loadURL(url)
     let utilsCode = fs.readFileSync(utilsPath, 'utf8');
@@ -69,7 +70,7 @@ function patchAppExperiments(unpackedDir) {
 function unpatchAppExperiments(unpackedDir) {
     const distDir = path.join(unpackedDir, 'dist');
     stripAppExperimentsHooks(distDir);
-    for (const f of EXP_SHARED_FILES) {
+    for (const f of [...EXP_SHARED_FILES, 'suite_features_ui.js']) {
         fs.rmSync(path.join(distDir, 'experiments', f), { force: true });
     }
     try {
@@ -96,7 +97,7 @@ function patchIdeExperiments(ideDir) {
 
     fs.copyFileSync(path.join(patchDir, 'experiments_catalog.js'), path.join(outDir, 'experiments_catalog.cjs'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'experiments_ui_ide.js'), path.join(outDir, 'experiments_ui_ide.js'));
-    fs.copyFileSync(path.join(patchDir, 'experiments', 'suite_features_ui.js'), path.join(outDir, 'suite_features_ui.js'));
+    assembleUiFile(path.join(patchDir, 'experiments', 'suite_features_ui.js'), path.join(outDir, 'suite_features_ui.js'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'experiments_ide_main.js'), path.join(outDir, 'antigravity-experiments-main.js'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'relaunch_helper.js'), path.join(outDir, 'relaunch_helper.cjs'));
     fs.copyFileSync(path.join(patchDir, 'experiments', 'response_exporter.js'), path.join(outDir, 'response_exporter.cjs'));

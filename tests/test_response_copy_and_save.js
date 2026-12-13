@@ -17,7 +17,7 @@ const {
 const { patchAppExperiments, patchIdeExperiments, unpatchIdeExperiments } = require(path.join(ROOT, 'bin/lib/patch/patch_experiments.js'));
 
 function loadSuiteFeaturesInSandbox(overrides = {}) {
-    const code = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+    const code = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'));
     const sandbox = {
         window: {},
         document: {

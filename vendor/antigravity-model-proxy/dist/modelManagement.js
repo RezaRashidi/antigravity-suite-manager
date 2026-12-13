@@ -45,6 +45,8 @@ const modelStore_1 = require("./modelStore");
 const providers_1 = require("./providers");
 const googleOAuth_1 = require("./googleOAuth");
 const googleAccounts_1 = require("./googleAccounts");
+const codexOAuth_1 = require("./codexOAuth");
+const codexAccounts_1 = require("./codexAccounts");
 function checkedUrl(value) {
     const url = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
@@ -68,10 +70,13 @@ function requestJson(urlValue, headers = {}, allowUnauthorized = false) {
             else
                 resolve(value);
         };
+        const isHttpsExternal = url.protocol === 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost';
+        const agent = isHttpsExternal ? require('./proxy/proxyAgent').getProxyAgent() : undefined;
         const req = (url.protocol === 'https:' ? https : http).request(url, {
             method: 'GET',
             headers: { Accept: 'application/json', ...headers },
             rejectUnauthorized: !allowUnauthorized,
+            ...(agent ? { agent } : {}),
         }, (res) => {
             const chunks = [];
             let size = 0;
@@ -333,6 +338,20 @@ function createModelManager(directory, codec, openExternal, dependencies = { log
         return model;
     }
     async function discoverModels(input) {
+        if (input.provider === 'codex') {
+            return {
+                success: true,
+                models: codexAccounts_1.CODEX_MODELS.map((m) => ({
+                    id: m.id,
+                    displayName: m.displayName,
+                    contextWindow: m.maxTokens,
+                    maxOutputTokens: m.maxOutputTokens,
+                    supportsThinking: m.supportsThinking,
+                    supportsVision: true,
+                })),
+                status: 200,
+            };
+        }
         if (input.provider === 'google-cloudcode') {
             const saved = input.name ? store.read().find((model) => model.name === input.name) : undefined;
             const accounts = input.googleAccounts || saved?.googleAccounts;
@@ -468,6 +487,71 @@ function createModelManager(directory, codec, openExternal, dependencies = { log
         },
         googlePoolStatus() {
             return { success: true, accounts: (0, googleAccounts_1.getGooglePoolStatus)() };
+        },
+        async codexLogin(options = {}) {
+            const acc = await codexOAuth_1.loginCodexOAuth(options, { openExternal });
+            let routerSaved = null;
+            try {
+                const routerAccounts = require('../router/accounts.js');
+                routerSaved = routerAccounts.upsertProviderAccount({
+                    id: acc.id,
+                    provider: 'codex_oauth',
+                    label: acc.label,
+                    token: { access_token: acc.accessToken, refresh_token: acc.refreshToken, expires_at: acc.expiresAt },
+                    chatgptAccountId: acc.chatgptAccountId,
+                    availableModels: codexAccounts_1.CODEX_MODELS.map((m) => m.id),
+                });
+            } catch (_) {}
+            return {
+                success: true,
+                account: {
+                    id: acc.id,
+                    email: routerSaved?.email || acc.email,
+                    label: acc.label,
+                    provider: 'codex_oauth',
+                    chatgptAccountId: acc.chatgptAccountId,
+                    planType: acc.planType || '',
+                },
+                models: codexAccounts_1.CODEX_MODELS,
+            };
+        },
+        async codexImportCli(customPath) {
+            const imported = codexOAuth_1.importCodexCliAuth(customPath);
+            if (!imported.ok) {
+                return { success: false, error: imported.error };
+            }
+            let routerSaved = null;
+            try {
+                const routerAccounts = require('../router/accounts.js');
+                if (imported.provider === 'codex_oauth') {
+                    routerSaved = routerAccounts.upsertProviderAccount({
+                        id: imported.id,
+                        provider: 'codex_oauth',
+                        label: imported.label,
+                        token: { access_token: imported.accessToken, refresh_token: imported.refreshToken, expires_at: imported.expiresAt },
+                        chatgptAccountId: imported.chatgptAccountId,
+                        availableModels: codexAccounts_1.CODEX_MODELS.map((m) => m.id),
+                    });
+                } else {
+                    routerSaved = routerAccounts.upsertProviderAccount({
+                        id: imported.id,
+                        provider: 'openai_api_key',
+                        label: imported.label,
+                        apiKey: imported.apiKey,
+                        paidMetered: true,
+                    });
+                }
+            } catch (_) {}
+            return {
+                success: true,
+                account: {
+                    id: imported.id,
+                    email: routerSaved?.email || imported.email || imported.id,
+                    label: imported.label,
+                    provider: imported.provider,
+                    chatgptAccountId: imported.chatgptAccountId || '',
+                },
+            };
         },
         async googleTestAccount(input) {
             const previous = resolveGoogleAccount(input);

@@ -1,15 +1,252 @@
 // Multi-Account Router: Telemetry & Live Quota Summaries
-const http = require('http'), fs = require('fs');
+const fs = require('fs');
+const http = require('http');
+const https = require('https');
+const path = require('path');
 const { refreshGoogleToken } = require('./oauth.js');
 const { getAuthenticUserAgent } = require('./ua.js');
 const { bufferedUpstreamRequest } = require('./upstream_http.js');
 const { logTraffic } = require('./bindings.js');
-const { classifyHttpError, markAccountUnhealthy, clearAccountUnhealthy, markAccountBypassed, recordAccountRateLimit, clearAccountRateLimit } = require('./accounts.js');
+const { getAccountProvider, findAccountJsonPath, writeJsonAtomic, saveAccountToDisk, classifyHttpError, markAccountUnhealthy, clearAccountUnhealthy, markAccountBypassed, recordAccountRateLimit, clearAccountRateLimit } = require('./accounts.js');
 const { isGeoOrRegionBlockedTier } = require('./eligibility_middleware.js');
 let _quotaCache = { timestamp: 0, accounts: [] }, _cachedLs = null, _dirCache = {};
 
+function resolveModelProxyDistPath(relPath) {
+    const candidates = [
+        path.join(__dirname, '..', 'modelPatch', relPath),
+        path.join(__dirname, '..', '..', '..', '..', 'vendor', 'antigravity-model-proxy', 'dist', relPath),
+    ];
+    for (const p of candidates) {
+        try { if (fs.existsSync(p)) return p; } catch (_) {}
+    }
+    return null;
+}
+
+function parseCodexWindowBucket(winObj, winKey, fallbackLabel) {
+    if (!winObj || typeof winObj !== 'object') return null;
+    const used = Number(winObj.used_percent ?? winObj.usedPercent);
+    if (!Number.isFinite(used)) return null;
+    const remPct = Math.max(0, Math.min(100, Math.round(100 - used)));
+    let resetIso = '';
+    const resetAt = Number(winObj.reset_at || winObj.resetAt || 0);
+    const resetAfter = Number(winObj.reset_after_seconds || winObj.resetAfterSeconds || 0);
+    const winSec = Number(winObj.limit_window_seconds || winObj.limitWindowSeconds || 0);
+    if (Number.isFinite(resetAt) && resetAt > 1e9) {
+        resetIso = new Date(resetAt > 1e12 ? resetAt : resetAt * 1000).toISOString();
+    } else if (Number.isFinite(resetAfter) && resetAfter > 0) {
+        resetIso = new Date(Date.now() + resetAfter * 1000).toISOString();
+    }
+    const isDaily = winKey === '5h' && ((Number.isFinite(winSec) && winSec >= 72000) || (!winSec && Number.isFinite(resetAfter) && resetAfter >= 72000));
+    const effectiveLabel = isDaily ? '24-Hour Window' : fallbackLabel;
+    return {
+        family: winKey === '5h' ? 'codex_5h' : 'codex_7d',
+        window: winKey,
+        fraction: remPct / 100,
+        percent: remPct,
+        label: effectiveLabel,
+        reset_time: resetIso,
+        description: '',
+        ...(winSec > 0 ? { window_seconds: winSec } : {}),
+    };
+}
+
+function parseCodexBucketsFromUsage(usageJson) {
+    const rl = usageJson?.rate_limit || usageJson;
+    if (!rl || typeof rl !== 'object') return [];
+    const out = [];
+    const b1 = parseCodexWindowBucket(rl.primary_window || rl.primaryWindow, '5h', '5-Hour Window');
+    if (b1) out.push(b1);
+    const b2 = parseCodexWindowBucket(rl.secondary_window || rl.secondaryWindow, 'weekly', 'Weekly Window');
+    if (b2) out.push(b2);
+    return out;
+}
+
+function buildCodexBucketsFromHeaders(headers = {}) {
+    const out = [];
+    const pUsed = Number(headers['x-codex-primary-used-percent']);
+    const pResetSec = Number(headers['x-codex-primary-reset-after-seconds']);
+    const pResetAt = Number(headers['x-codex-primary-reset-at']);
+    if (Number.isFinite(pUsed)) {
+        const b = parseCodexWindowBucket({ used_percent: pUsed, reset_after_seconds: pResetSec, reset_at: pResetAt }, '5h', '5-Hour Window');
+        if (b) out.push(b);
+    }
+    const sUsed = Number(headers['x-codex-secondary-used-percent']);
+    const sResetSec = Number(headers['x-codex-secondary-reset-after-seconds']);
+    const sResetAt = Number(headers['x-codex-secondary-reset-at']);
+    if (Number.isFinite(sUsed)) {
+        const b = parseCodexWindowBucket({ used_percent: sUsed, reset_after_seconds: sResetSec, reset_at: sResetAt }, 'weekly', 'Weekly Window');
+        if (b) out.push(b);
+    }
+    return out;
+}
+
+function persistCodexQuotasDisk(email, buckets, extra = {}) {
+    try {
+        const fp = findAccountJsonPath(email);
+        if (!fp) return;
+        const cur = JSON.parse(fs.readFileSync(fp, 'utf8'));
+        cur.quotas = buckets;
+        cur.quotas_updated_at = new Date().toISOString();
+        if (extra.tier) cur.tier = extra.tier;
+        if (extra.tier_type) cur.tier_type = extra.tier_type;
+        if (extra.plan) cur.plan = extra.plan;
+        writeJsonAtomic(fp, cur);
+    } catch (_) {}
+}
+
+function updateCodexAccountQuotasCache(email, buckets, extra = {}) {
+    if (!email || !Array.isArray(buckets) || !buckets.length) return;
+    const emKey = String(email).toLowerCase();
+    const isExhausted = buckets.some((b) => (b?.fraction ?? 1) <= 0);
+    const updatedAt = new Date().toISOString();
+    const prev = _dirCache[email]?.data || {};
+    const plan = extra?.plan || prev.plan;
+    _dirCache[email] = {
+        ts: Date.now(),
+        data: { ...prev, status: isExhausted ? 'exhausted' : 'ok', buckets, quotas_updated_at: updatedAt, ...(plan ? { plan } : {}) },
+    };
+    if (Array.isArray(_quotaCache.accounts)) {
+        const hit = _quotaCache.accounts.find((a) => a?.email?.toLowerCase() === emKey);
+        if (hit) {
+            hit.quotas = buckets;
+            hit.quotas_updated_at = updatedAt;
+            hit.license_status = isExhausted ? 'exhausted' : 'ok';
+            hit.tier_type = 'Codex';
+            hit.tier = 'ChatGPT Codex';
+            if (plan) hit.plan = plan;
+            delete hit.refresh_error;
+        }
+    }
+    persistCodexQuotasDisk(email, buckets, { tier_type: 'Codex', tier: 'ChatGPT Codex', ...(plan ? { plan } : {}) });
+}
+
+async function fetchCodexAccountQuotas(account, force = false, retried = false) {
+    const em = account?.email || '';
+    if (!em) return { status: 'no_token', buckets: [] };
+    try {
+        if (!require('./addon_gate.js').isAddonPatchEnabled('codex')) {
+            return { status: 'disabled', buckets: account.quotas || [] };
+        }
+    } catch (_) {}
+    const cached = _dirCache[em];
+    if (!force && cached && Array.isArray(cached.data?.buckets) && cached.data.buckets.length > 0 && account.license_status === 'ok' && (Date.now() - cached.ts < 28000)) {
+        return cached.data;
+    }
+    const modPath = resolveModelProxyDistPath('codexAccounts.js');
+    if (!modPath) return { status: 'ok', buckets: cached?.data?.buckets || [] };
+    const codexAccounts = require(modPath);
+    let creds;
+    try {
+        creds = await codexAccounts.ensureFreshCodexCredentials(account, {
+            forceRefresh: Boolean(retried),
+            onRefreshed: (accObj) => { try { saveAccountToDisk(accObj); } catch (_) {} },
+        });
+    } catch (err) {
+        const msg = err?.message || 'Codex token refresh failed';
+        const isPerm = /invalid_grant|invalid_token|revoked|neither access token nor refresh token/i.test(msg);
+        if (isPerm) {
+            markAccountUnhealthy(em, 'auth_failed', msg, undefined, account);
+            return { status: 'auth_failed', message: msg, buckets: [] };
+        }
+        return { status: 'refresh_failed', message: msg, buckets: cached?.data?.buckets || [] };
+    }
+
+    if (!process.env.ANTIGRAVITY_CODEX_USAGE_URL && (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT)) {
+        return { status: 'ok', buckets: cached?.data?.buckets || account.quotas || [], tier_type: 'Codex' };
+    }
+
+    const usageRawUrl = (process.env.ANTIGRAVITY_CODEX_USAGE_URL || 'https://chatgpt.com/backend-api/wham/usage').trim();
+    const res = await new Promise((resolve) => {
+        try {
+            const u = new URL(usageRawUrl);
+            const isHttp = u.protocol === 'http:';
+            const transport = isHttp ? http : https;
+            let agent = null;
+            if (!isHttp) {
+                try {
+                    const oauthPath = resolveModelProxyDistPath('codexOAuth.js');
+                    if (oauthPath) agent = require(oauthPath).resolveCodexProxyAgent();
+                } catch (_) {}
+                if (!agent) {
+                    try { agent = require('./proxy_agent.js').getProxyAgent(); } catch (_) {}
+                }
+            }
+            const reqHdrs = {
+                'Authorization': `Bearer ${creds.accessToken}`,
+                'originator': 'codex_cli_rs',
+                'User-Agent': 'codex_cli_rs/1.0',
+                'Accept': 'application/json',
+            };
+            if (creds.chatgptAccountId) reqHdrs['ChatGPT-Account-Id'] = creds.chatgptAccountId;
+            const req = transport.request(u, { method: 'GET', ...(agent ? { agent } : {}), headers: reqHdrs, timeout: 7000 }, (upRes) => {
+                const chunks = [];
+                upRes.on('data', (c) => chunks.push(c));
+                upRes.on('end', () => {
+                    resolve({ ok: true, statusCode: upRes.statusCode || 500, text: Buffer.concat(chunks).toString('utf8') });
+                });
+            });
+            req.on('timeout', () => { try { req.destroy(new Error('timeout')); } catch (_) {} });
+            req.on('error', (err) => resolve({ ok: false, statusCode: 0, error: err?.message || 'network error', text: '' }));
+            req.end();
+        } catch (err) {
+            resolve({ ok: false, statusCode: 0, error: err?.message || 'url error', text: '' });
+        }
+    });
+    if (res.ok && res.statusCode === 200) {
+        clearAccountUnhealthy(em, { force: true });
+        let parsed = {};
+        try { parsed = JSON.parse(res.text || '{}'); } catch (_) {}
+        const buckets = parseCodexBucketsFromUsage(parsed);
+        const rl = parsed?.rate_limit || {};
+        const isExhausted = Boolean(
+            rl.limit_reached === true ||
+            rl.allowed === false ||
+            (buckets.length > 0 && buckets.some((b) => (b.fraction ?? 1) <= 0))
+        );
+        const primaryResetIso = buckets[0]?.reset_time || '';
+        const out = {
+            status: isExhausted ? 'exhausted' : 'ok',
+            ...(isExhausted ? { message: 'Codex usage limit reached', rate_limit_error: { statusCode: 429, model: '', message: 'Codex usage limit reached', resetTime: primaryResetIso, source: 'quota_refresh', at: new Date().toISOString() } } : {}),
+            buckets,
+            quotas_updated_at: new Date().toISOString(),
+            tier_type: 'Codex',
+            plan: parsed?.plan_type ? `ChatGPT (${parsed.plan_type})` : 'OpenAI Codex',
+        };
+        if (buckets.length > 0) {
+            _dirCache[em] = { ts: Date.now(), data: out };
+            persistCodexQuotasDisk(em, buckets, { tier_type: 'Codex', tier: 'ChatGPT Codex', plan: out.plan });
+        }
+        return out;
+    }
+    if (res.statusCode === 401 && !retried && (account.token?.refresh_token || account.refresh_token)) {
+        if (account.token && typeof account.token === 'object') account.token.expires_at = 1;
+        return await fetchCodexAccountQuotas(account, true, true);
+    }
+    if (res.statusCode === 401 || res.statusCode === 403) {
+        const msg = `Codex session expired or unauthorized (HTTP ${res.statusCode}). Please sign in again.`;
+        markAccountUnhealthy(em, 'auth_failed', msg, undefined, account);
+        return { status: 'auth_failed', message: msg, buckets: [] };
+    }
+    const fallbackBuckets = (cached?.data?.buckets?.length ? cached.data.buckets : null) || account.quotas || [];
+    if (!fallbackBuckets.length) {
+        const errMsg = res.error || (res.statusCode ? `Codex quota HTTP ${res.statusCode}` : 'Could not reach ChatGPT Codex usage endpoint');
+        return { status: 'refresh_failed', message: errMsg, buckets: [], tier_type: 'Codex' };
+    }
+    const softOut = { status: 'ok', buckets: fallbackBuckets, tier_type: 'Codex' };
+    _dirCache[em] = { ts: Date.now(), data: softOut };
+    return softOut;
+}
+
 function findLanguageServerInfo() {
+    if (process.env.ANTIGRAVITY_TEST === '1' && !process.env.ANTIGRAVITY_LS_RUNTIME_PATH) return null;
     if (_cachedLs && (Date.now() - _cachedLs.ts < 300000)) return _cachedLs;
+    try {
+        const discovered = require('./ls_rpc.js').discoverLocalLanguageServer();
+        if (discovered?.port && discovered?.csrf) {
+            _cachedLs = { ports: [Number(discovered.port)], csrf: String(discovered.csrf), ts: Date.now() };
+            return _cachedLs;
+        }
+    } catch (_) {}
     try {
         let lsPort = null;
         try {
@@ -78,7 +315,7 @@ async function fetchLanguageServerTelemetry() {
     const ls = findLanguageServerInfo();
     if (!ls?.ports?.length) return null;
     for (const port of ls.ports) {
-        for (const client of [http, https]) {
+        for (const client of [https, http]) {
             const res = await new Promise((resolve) => {
                 const req = client.request({ hostname: '127.0.0.1', port, method: 'POST', rejectUnauthorized: false, path: '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary', headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': ls.csrf, 'Content-Length': 2 }, timeout: 800 }, (r) => {
                     let d = ''; r.on('data', c => d += c);
@@ -89,6 +326,7 @@ async function fetchLanguageServerTelemetry() {
                         } catch (_) { resolve(null); }
                     });
                 });
+                req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(null); });
                 req.on('error', () => resolve(null));
                 req.write('{}'); req.end();
             });
@@ -101,6 +339,7 @@ async function fetchLanguageServerTelemetry() {
                                 try { resolveLca(JSON.parse(d)?.response || null); } catch (_) { resolveLca(null); }
                             });
                         });
+                        lcaReq.on('timeout', () => { try { lcaReq.destroy(); } catch (_) {} resolveLca(null); });
                         lcaReq.on('error', () => resolveLca(null));
                         lcaReq.write('{}'); lcaReq.end();
                     });
@@ -279,7 +518,14 @@ function parseLoadCodeAssistInfo(rawBody = '', statusCode = 200) {
         out.verifyUrl = String(verifyTier?.validationUrl || verifyTier?.validation_url || '').trim();
     }
 
-    const blocked = rawIneligible.filter(isGeoOrRegionBlockedTier);
+    const blocked = rawIneligible.filter((t) => {
+        if (!isGeoOrRegionBlockedTier(t)) return false;
+        if (!out.hasCurrentTier) return true;
+        const code = String(t.reasonCode || t.reason_code || '').toUpperCase();
+        const msg = String(t.reasonMessage || t.reason_message || t.validationErrorMessage || '');
+        return ['UNKNOWN_LOCATION', 'UNSUPPORTED_LOCATION', 'RESTRICTED_NETWORK', 'GEO_BLOCKED'].includes(code)
+            || /location|region|country/i.test(msg);
+    });
     const scalarGeo = (statusCode === 403 || json.ineligible || json.error?.code === 403 || json.error?.code === 7 || json.error?.status === 'PERMISSION_DENIED')
         && !/verify your account|VALIDATION_REQUIRED/i.test(rawStr);
     if (blocked.length > 0 || scalarGeo) {
@@ -351,6 +597,18 @@ async function warmUpCodeAssist(token, accountKey = 'default') {
 }
 
 async function fetchDirectAccountQuotas(account, force = false, retriedAuth = false) {
+    const prov = getAccountProvider(account);
+    if (prov === 'codex_oauth') return await fetchCodexAccountQuotas(account, force, retriedAuth);
+    if (prov === 'gemini_api_key' || prov === 'openai_api_key' || prov === 'custom_endpoint') {
+        return {
+            status: 'ok',
+            buckets: [],
+            ...(prov === 'custom_endpoint' ? {
+                available_models: Array.isArray(account.available_models) ? account.available_models : [],
+                model_count: Array.isArray(account.available_models) ? account.available_models.length : Number(account.model_count || 0),
+            } : {}),
+        };
+    }
     if (!account?.token) return { status: 'no_token', buckets: [] };
     const em = account.email;
     const cached = _dirCache[em];
@@ -367,7 +625,7 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
         return { status: 'refresh_failed', message: `OAuth refresh failed (${oauthErr || 'network error'})`, buckets: [] };
     }
     let knownProj = String(account.cloudaicompanion_project || '').trim();
-    const shouldCheckLcaFirst = !knownProj || force || account.license_status !== 'ok';
+    const shouldCheckLcaFirst = !knownProj || force || account.license_status !== 'ok' || Boolean(account.is_bypassed);
     let preFetchedLca = null;
     if (shouldCheckLcaFirst) {
         preFetchedLca = await fetchAccountLoadCodeAssist(token, em).catch(() => null);
@@ -654,6 +912,12 @@ async function fetchDirectAccountQuotas(account, force = false, retriedAuth = fa
                     try { markAccountBypassed(em, true); } catch (_) {}
                     logTraffic(`[QUOTA] [${em}] Region block detected (${lca.bypassReason || 'GEO'}) -> Region Bypass enabled`);
                 }
+            } else if (!lca.requiresVerification && (lca.hasCurrentTier || (quotaSummaryOk && data.status === 'ok'))) {
+                data.is_bypassed = false;
+                if (account.is_bypassed) {
+                    try { markAccountBypassed(em, false); } catch (_) {}
+                    logTraffic(`[QUOTA] [${em}] Account eligible without geo-block -> Region Bypass cleared`);
+                }
             }
             data.plan_notice = lca.planNotice || '';
             data.plan_notice_url = lca.planNoticeUrl || '';
@@ -670,7 +934,7 @@ async function forceRefreshLanguageServerQuota() {
     const ls = findLanguageServerInfo();
     if (!ls?.ports?.length) return false;
     for (const port of ls.ports) {
-        for (const client of [http, https]) {
+        for (const client of [https, http]) {
             try {
                 await new Promise((resolve) => {
                     const req = client.request({
@@ -689,6 +953,7 @@ async function forceRefreshLanguageServerQuota() {
                         r.on('data', () => {});
                         r.on('end', resolve);
                     });
+                    req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(); });
                     req.on('error', resolve);
                     req.write(JSON.stringify({ forceRefresh: true }));
                     req.end();
@@ -699,4 +964,4 @@ async function forceRefreshLanguageServerQuota() {
     return true;
 }
 
-module.exports = { _quotaCache, classifyAccountTier, fetchAccountModels, fetchAccountLoadCodeAssist, parseLoadCodeAssistInfo, parseGroupsToBuckets, parseModelsToQuotaBuckets, fetchLanguageServerTelemetry, fetchDirectAccountQuotas, forceRefreshLanguageServerQuota, findLanguageServerInfo };
+module.exports = { _quotaCache, classifyAccountTier, fetchAccountModels, fetchAccountLoadCodeAssist, parseLoadCodeAssistInfo, parseGroupsToBuckets, parseModelsToQuotaBuckets, fetchLanguageServerTelemetry, fetchDirectAccountQuotas, fetchCodexAccountQuotas, buildCodexBucketsFromHeaders, parseCodexBucketsFromUsage, updateCodexAccountQuotasCache, forceRefreshLanguageServerQuota, findLanguageServerInfo };

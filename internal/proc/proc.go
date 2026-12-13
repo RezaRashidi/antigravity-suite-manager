@@ -1,3 +1,4 @@
+// Package proc inspects running Antigravity processes and launches detached replacement instances.
 package proc
 
 import (
@@ -61,11 +62,11 @@ func IsAntigravityRunning(target string) bool {
 		}
 		switch target {
 		case "ide":
-			if strings.Contains(le, "antigravity-ide") || strings.Contains(le, "antigravity ide") || strings.Contains(ln, "antigravity ide") {
+			if strings.Contains(le, "antigravity-ide") || strings.Contains(le, "antigravity ide") || strings.Contains(ln, "antigravity ide") || strings.Contains(le, "/opt/antigravity/") || strings.Contains(le, "/usr/share/antigravity/") {
 				return true
 			}
 		case "app":
-			if strings.Contains(le, "antigravity2") || strings.Contains(le, "antigravity-x64") || (!strings.Contains(le, "ide") && strings.Contains(ln, "antigravity")) {
+			if strings.Contains(le, "antigravity2") || strings.Contains(le, "antigravity-x64") || (!strings.Contains(le, "ide") && !strings.Contains(le, "/opt/antigravity/") && !strings.Contains(le, "/usr/share/antigravity/") && strings.Contains(ln, "antigravity")) {
 				return true
 			}
 		default:
@@ -81,14 +82,18 @@ func Relaunch(waitPID int32, execPath string, args []string) error {
 		WaitExit(waitPID, 15*time.Second)
 		time.Sleep(200 * time.Millisecond)
 	}
-	cleanExec := filepath.Clean(execPath)
-	if cleanExec == "" {
+	if strings.TrimSpace(execPath) == "" {
 		return fmt.Errorf("executable path required")
 	}
+	cleanExec := filepath.Clean(execPath)
 	cmd := exec.Command(cleanExec, args...)
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	configureDetached(cmd)
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

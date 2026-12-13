@@ -335,6 +335,23 @@ async function resolveProbeToken(opts = {}) {
     return null;
 }
 
+const ALLOWED_PROBE_HOSTS = new Set([
+    'daily-cloudcode-pa.googleapis.com',
+    'cloudcode-pa.googleapis.com',
+    'aicode.googleapis.com',
+    'generativelanguage.googleapis.com',
+]);
+
+function isAllowedProbeEndpointUrl(u) {
+    if (!u || !u.hostname) return false;
+    const host = u.hostname.toLowerCase();
+    const isTest = process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
+    if (isTest && (host === '127.0.0.1' || host === 'localhost' || host === '::1')) {
+        return u.protocol === 'http:' || u.protocol === 'https:';
+    }
+    return u.protocol === 'https:' && ALLOWED_PROBE_HOSTS.has(host);
+}
+
 function probeAntigravityEndpoint(proxyUrl, opts = {}) {
     const endpoint = opts.endpointUrl || DEFAULT_ENDPOINT_URL;
     const timeoutMs = Number(opts.timeoutMs || 3500) || 3500;
@@ -362,6 +379,9 @@ function probeAntigravityEndpoint(proxyUrl, opts = {}) {
             u = new URL(endpoint);
         } catch (err) {
             return finish({ ok: false, statusCode: 0, networkError: true, error: err.message });
+        }
+        if (!isAllowedProbeEndpointUrl(u)) {
+            return finish({ ok: false, statusCode: 400, networkError: false, error: 'Forbidden probe endpoint host' });
         }
 
         const isHttps = u.protocol === 'https:';

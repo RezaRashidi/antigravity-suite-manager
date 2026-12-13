@@ -1,8 +1,8 @@
 // Multi-Account Router: Gateway and Facade Module
 const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail } = require('./router/bindings.js');
-const { loadAllAccounts, setPrimaryAccount, ensureHealthyPrimaryTokenFile, isAccountHealthy, markAccountUnhealthy, clearAccountUnhealthy, writeJsonAtomic, getAccountOrder, setAccountOrder: persistAccountOrder, sortAccountsList, isValidEmailIdentifier, sanitizeAccountForClient, getAccountRateLimit, clearAccountRateLimit } = require('./router/accounts.js');
+const { loadAllAccounts, setPrimaryAccount, ensureHealthyPrimaryTokenFile, getAccountProvider, isAccountHealthy, markAccountUnhealthy, clearAccountUnhealthy, writeJsonAtomic, findAccountJsonPath, getAccountOrder, setAccountOrder: persistAccountOrder, sortAccountsList, isValidEmailIdentifier, isValidAccountIdentifier, sanitizeAccountForClient, getAccountRateLimit, clearAccountRateLimit, pickHealthyFallbackAccount } = require('./router/accounts.js');
 const { fetchLanguageServerTelemetry, fetchDirectAccountQuotas, _quotaCache } = require('./router/telemetry.js');
-const { startMultiAccountRouter, setLastCascadeId } = require('./router/server.js');
+const { startMultiAccountRouter, setLastCascadeId, hasOtherActiveGenStream } = require('./router/server.js');
 
 const _refreshPromises = new Map();
 const _lastRefreshByScope = new Map();
@@ -29,7 +29,14 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
     const scopeKey = targetEmail ? String(targetEmail).toLowerCase() : '__all__';
     const lastScopeTs = _lastRefreshByScope.get(scopeKey) || 0;
     if (!force && (Date.now() - lastScopeTs < NON_FORCED_REFRESH_MIN_INTERVAL_MS)) {
-        return;
+        const cachedList = _quotaCache.accounts || [];
+        const cachedTarget = targetEmail
+            ? cachedList.find(a => a?.email?.toLowerCase() === scopeKey)
+            : null;
+        const missingInitialQuotas = targetEmail
+            ? Boolean(cachedTarget && !(cachedTarget.quotas?.length > 0) && getAccountProvider(cachedTarget) === 'codex_oauth')
+            : cachedList.some(a => getAccountProvider(a) === 'codex_oauth' && !(a?.quotas?.length > 0));
+        if (!missingInitialQuotas) return;
     }
     const existing = _refreshPromises.get(scopeKey);
     if (existing) {
@@ -80,9 +87,21 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
             if (!targets.length) return;
 
             const SKIP_BG_UNHEALTHY = new Set(['verify_required', 'tos_violation', 'auth_failed', 'no_license', 'google_blocked']);
-            const refreshTargets = (!targetEmail && !force && targets.length > 1)
-                ? targets.filter(a => !SKIP_BG_UNHEALTHY.has(a.license_status))
-                : targets;
+            const refreshTargets = targets.filter(a => {
+                const prov = getAccountProvider(a);
+                if (prov === 'gemini_api_key' || prov === 'openai_api_key' || prov === 'custom_endpoint') {
+                    a.license_status = 'ok';
+                    delete a.refresh_error;
+                    delete a.license_message;
+                    a.quotas = [];
+                    return false;
+                }
+                if (prov === 'codex_oauth') return true;
+                if (!targetEmail && !force && targets.length > 1) {
+                    return !SKIP_BG_UNHEALTHY.has(a.license_status);
+                }
+                return true;
+            });
 
             const isTestEnv = process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
             const staggerDelayFn = (!isTestEnv && refreshTargets.length > 1)
@@ -103,12 +122,18 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                     ]);
                     const directFailed = direct && (direct.status === 'verify_required' || direct.status === 'tos_violation' || direct.status === 'no_license' || direct.status === 'auth_failed' || direct.status === 'google_blocked' || direct.status === 'forbidden_transient');
                     const hasFreshModels = Boolean(direct && ((direct.available_models && direct.available_models.length > 0) || direct.model_count > 0));
-                    if (direct?.tier_type && !directFailed && hasFreshModels) {
+                    const isDirectCodex = getAccountProvider(acc) === 'codex_oauth';
+                    if (direct?.tier_type && !directFailed && (hasFreshModels || isDirectCodex)) {
                         acc.tier_type = direct.tier_type;
-                        acc.available_models = direct.available_models || [];
-                        acc.available_model_ids = direct.available_model_ids || [];
-                        acc.model_count = direct.model_count || acc.available_models.length;
-                        if (direct.tier_type === 'Paid Pro') {
+                        if (hasFreshModels) {
+                            acc.available_models = direct.available_models || [];
+                            acc.available_model_ids = direct.available_model_ids || [];
+                            acc.model_count = direct.model_count || acc.available_models.length;
+                        }
+                        if (isDirectCodex) {
+                            acc.tier = 'ChatGPT Codex';
+                            acc.plan = direct.plan || acc.plan || 'OpenAI Codex (ChatGPT OAuth)';
+                        } else if (direct.tier_type === 'Paid Pro') {
                             acc.plan = 'Google AI Paid Pro';
                             acc.tier = 'Paid Pro';
                         } else if (direct.tier_type === 'Free Pro') {
@@ -134,14 +159,15 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                             delete acc.plan_notice_url;
                         }
                     }
-                if (direct && (direct.status === 'ok' || direct.status === 'exhausted') && direct.buckets?.length > 0) {
-                    acc.quotas = direct.buckets;
+                const isNonGoogleOk = Boolean(direct && (direct.status === 'ok' || direct.status === 'exhausted') && (acc.provider && acc.provider !== 'google_oauth'));
+                if (direct && (direct.status === 'ok' || direct.status === 'exhausted') && (direct.buckets?.length > 0 || isNonGoogleOk)) {
+                    if (direct.buckets?.length > 0) acc.quotas = direct.buckets;
                     acc.license_status = direct.status === 'exhausted' ? 'exhausted' : 'ok';
                     delete acc.refresh_error; delete acc.verify_url;
                     delete acc.unhealthy_at; delete acc.unhealthy_until; delete acc.unhealthy_token_fp;
                     if (direct.status === 'exhausted') {
                         acc.license_message = direct.message || 'Resource Exhausted (HTTP 429)';
-                        acc.tier = 'Resource Exhausted';
+                        acc.tier = isNonGoogleOk ? (acc.tier || 'ChatGPT Codex') : 'Resource Exhausted';
                     } else {
                         delete acc.license_message;
                     }
@@ -159,9 +185,9 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                         if (!acc.tier_type) acc.tier_type = isPro ? 'Paid Pro' : 'Free';
                     }
                 }
-                if (direct && !directFailed && (direct.tier_type || ((direct.status === 'ok' || direct.status === 'exhausted') && direct.buckets?.length > 0))) {
+                if (direct && !directFailed && (direct.tier_type || ((direct.status === 'ok' || direct.status === 'exhausted') && (direct.buckets?.length > 0 || isNonGoogleOk)))) {
                     try {
-                        const fp = require('path').join(require('./router/bindings.js').ACCOUNTS_DIR, `${acc.email}.json`);
+                        const fp = findAccountJsonPath(acc.email) || require('path').join(require('./router/bindings.js').ACCOUNTS_DIR, `${acc.email}.json`);
                         if (require('fs').existsSync(fp)) {
                             const cur = JSON.parse(require('fs').readFileSync(fp, 'utf8'));
                             if (direct.tier_type) {
@@ -201,7 +227,10 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                             } else if (force && direct.status === 'ok') {
                                 delete cur.rate_limit_error;
                             }
-                            if (acc.quotas?.length) cur.quotas = acc.quotas;
+                            if (acc.quotas?.length) {
+                                cur.quotas = acc.quotas;
+                                cur.quotas_updated_at = acc.quotas_updated_at || new Date().toISOString();
+                            }
                             if (acc.cloudaicompanion_project) cur.cloudaicompanion_project = acc.cloudaicompanion_project;
                             if (acc.is_bypassed !== undefined) cur.is_bypassed = acc.is_bypassed;
                             if (typeof direct.plan_notice === 'string') {
@@ -217,7 +246,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                             writeJsonAtomic(fp, cur);
                         }
                     } catch (_) {}
-                    if ((direct.status === 'ok' || direct.status === 'exhausted') && direct.buckets?.length > 0) return;
+                    if ((direct.status === 'ok' || direct.status === 'exhausted') && (direct.buckets?.length > 0 || (acc.provider && acc.provider !== 'google_oauth'))) return;
                 }
                 if (directFailed) {
                     if (direct.tier_type) {
@@ -246,7 +275,7 @@ async function refreshQuotasAsync(force = false, targetEmail = null) {
                 if (direct?.status === 'exhausted') {
                     acc.license_status = 'exhausted';
                     acc.license_message = direct.message || 'Resource Exhausted (HTTP 429)';
-                    acc.tier = 'Resource Exhausted';
+                    acc.tier = isDirectCodex ? (acc.tier || 'ChatGPT Codex') : 'Resource Exhausted';
                     acc.quotas = direct.buckets || [];
                     if (direct.rate_limit_error) acc.rate_limit_error = direct.rate_limit_error;
                     return;
@@ -328,9 +357,33 @@ function loadAllAccountsWithQuotasSync() {
             if (!em) continue;
             const cachedAcc = cachedByEmail.get(em);
             if (!cachedAcc) {
+                if (['gemini_api_key', 'openai_api_key', 'custom_endpoint'].includes(getAccountProvider(acc)) && (acc.license_status === 'no_token' || acc.refresh_error === 'Refresh failed (no_token)')) {
+                    acc.license_status = 'ok';
+                    delete acc.refresh_error;
+                    delete acc.license_message;
+                }
                 _quotaCache.accounts.push(acc);
                 cachedByEmail.set(em, acc);
             } else {
+                if (['gemini_api_key', 'openai_api_key', 'custom_endpoint'].includes(getAccountProvider(acc))) {
+                    cachedAcc.license_status = 'ok';
+                    delete cachedAcc.refresh_error;
+                    delete cachedAcc.license_message;
+                    if (Array.isArray(acc.available_models)) cachedAcc.available_models = acc.available_models;
+                    if (Array.isArray(acc.discovered_models)) cachedAcc.discovered_models = acc.discovered_models;
+                    if (acc.model_count !== undefined) cachedAcc.model_count = acc.model_count;
+                    if (acc.base_url) cachedAcc.base_url = acc.base_url;
+                    if (acc.api_url) cachedAcc.api_url = acc.api_url;
+                    if (acc.api_format) cachedAcc.api_format = acc.api_format;
+                    if (acc.key_suffix !== undefined) cachedAcc.key_suffix = acc.key_suffix;
+                }
+                if (acc.quotas?.length && (!cachedAcc.quotas?.length || (acc.quotas_updated_at || '') > (cachedAcc.quotas_updated_at || ''))) {
+                    cachedAcc.quotas = acc.quotas;
+                    if (acc.quotas_updated_at) cachedAcc.quotas_updated_at = acc.quotas_updated_at;
+                    if (acc.tier_type) cachedAcc.tier_type = acc.tier_type;
+                    if (acc.tier) cachedAcc.tier = acc.tier;
+                    if (acc.plan) cachedAcc.plan = acc.plan;
+                }
                 if (acc.is_bypassed !== undefined) cachedAcc.is_bypassed = acc.is_bypassed;
                 const liveRl = getAccountRateLimit(acc.email) || acc.rate_limit_error || null;
                 if (liveRl) cachedAcc.rate_limit_error = liveRl;
@@ -397,20 +450,31 @@ async function loadAllAccountsWithQuotas() {
 }
 
 function removeAccount(email) {
-    if (!isValidEmailIdentifier(email)) return false;
+    const okId = (typeof isValidAccountIdentifier === 'function' && isValidAccountIdentifier(email)) || isValidEmailIdentifier(email);
+    if (!okId) return false;
     try {
         const fs = require('fs'), path = require('path');
         const { ACCOUNTS_DIR } = require('./router/bindings.js');
-        const { findPrimaryTokenFiles } = require('./router/accounts.js');
+        const { findPrimaryTokenFiles, sanitizeAccountFilename } = require('./router/accounts.js');
+        const safeName = typeof sanitizeAccountFilename === 'function' ? sanitizeAccountFilename(email) : String(email).replace(/[^a-zA-Z0-9._@-]/g, '_');
         const baseDir = path.resolve(ACCOUNTS_DIR);
-        const target = path.resolve(ACCOUNTS_DIR, `${email}.json`);
-        if (target.startsWith(baseDir + path.sep) && fs.existsSync(target)) fs.unlinkSync(target);
+        let removedAny = false;
 
+        for (const cand of [email, safeName]) {
+            const target = path.resolve(ACCOUNTS_DIR, `${cand}.json`);
+            if (target.startsWith(baseDir + path.sep) && fs.existsSync(target)) {
+                fs.unlinkSync(target);
+                removedAny = true;
+            }
+        }
         try {
+            const lowerEmail = String(email).toLowerCase();
+            const lowerSafe = String(safeName).toLowerCase();
             for (const f of fs.readdirSync(ACCOUNTS_DIR)) {
-                if (f.toLowerCase() === `${email.toLowerCase()}.json`) {
+                const fl = f.toLowerCase();
+                if (fl === `${lowerEmail}.json` || fl === `${lowerSafe}.json`) {
                     const p = path.join(ACCOUNTS_DIR, f);
-                    if (fs.existsSync(p)) fs.unlinkSync(p);
+                    if (fs.existsSync(p)) { fs.unlinkSync(p); removedAny = true; }
                 }
             }
         } catch (_) {}
@@ -423,16 +487,53 @@ function removeAccount(email) {
                     const parts = d.id_token.split('.');
                     if (parts[1]) em = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8')).email;
                 }
-                if (em && em.toLowerCase() === email.toLowerCase()) {
+                if (em && em.toLowerCase() === String(email).toLowerCase()) {
                     fs.unlinkSync(f);
+                    removedAny = true;
                 }
             } catch (_) {}
         }
 
+        try { clearAccountUnhealthy(email, { force: true }); } catch (_) {}
+        try { clearAccountRateLimit(email); } catch (_) {}
         if (_quotaCache?.accounts) {
-            _quotaCache.accounts = _quotaCache.accounts.filter(a => (a.email || '').toLowerCase() !== email.toLowerCase());
+            _quotaCache.accounts = _quotaCache.accounts.filter(a => (a.email || '').toLowerCase() !== String(email).toLowerCase());
         }
-    } catch (_) {}
+        try {
+            const b = getBindings();
+            const emLow = String(email).toLowerCase();
+            const remaining = loadAllAccounts();
+            const nextBest = pickHealthyFallbackAccount(remaining, [], null) || Object.values(remaining)[0]?.email || '';
+            let changedB = false;
+            if ((b.__active_account || '').toLowerCase() === emLow) {
+                if (nextBest) setActiveAccount(nextBest, 'both');
+                else { delete b.__active_account; changedB = true; }
+            }
+            if ((b.__active_app_account || '').toLowerCase() === emLow) {
+                if (nextBest) setActiveAccount(nextBest, 'app');
+                else { delete b.__active_app_account; changedB = true; }
+            }
+            if ((b.__active_ide_account || '').toLowerCase() === emLow) {
+                if (nextBest) setActiveAccount(nextBest, 'ide');
+                else { delete b.__active_ide_account; changedB = true; }
+            }
+            for (const [k, v] of Object.entries(b)) {
+                if (k.startsWith('__')) continue;
+                const valEm = typeof v === 'object' ? v?.email : v;
+                if (String(valEm || '').toLowerCase() === emLow) {
+                    delete b[k];
+                    changedB = true;
+                }
+            }
+            if (changedB) {
+                const { saveBindings } = require('./router/bindings.js');
+                if (typeof saveBindings === 'function') saveBindings(b);
+            }
+        } catch (_) {}
+        return removedAny;
+    } catch (_) {
+        return false;
+    }
 }
 
 module.exports = {
@@ -460,6 +561,7 @@ module.exports = {
     isValidEmailIdentifier,
     sanitizeAccountForClient,
     setLastCascadeId,
+    hasOtherActiveGenStream,
     getActiveAccountEmail: (accounts) => getActiveAccountEmail(accounts || loadAllAccounts()),
     getAuthenticUserAgent: require('./router/ua.js').getAuthenticUserAgent,
     resetProxyAgent: require('./router/proxy_agent.js').resetProxyAgent,

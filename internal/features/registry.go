@@ -1,3 +1,4 @@
+// Package features catalogs Control Center and CLI capabilities with OS compatibility flags.
 package features
 
 import (
@@ -57,10 +58,13 @@ func Catalog() []FeatureSpec {
 	raw := []FeatureSpec{
 		{ID: "paths_shortcuts", Category: "control_center", Label: "Detect, Paths & Shortcuts", Description: "Detect App/IDE, configure paths & Desktop/Menu shortcuts", Platforms: []string{"linux", "windows"}},
 		{ID: "accounts_quotas", Category: "accounts", Label: "Accounts, Quotas & Primary", Description: "View quotas, VERIFY/429 issues, add OAuth, set Primary & bind to App/IDE", Platforms: []string{"linux", "windows"}},
-		{ID: "patches_matrix", Category: "patches", Label: "Core Patches & IDE Checksums", Description: "Apply/unpatch Models, RTL, Selector, Experiments, Turbo UI & sync checksums", Platforms: []string{"linux", "windows"}},
+		{ID: "patches_matrix", Category: "patches", Label: "Core Patches & IDE Checksums", Description: "Apply/unpatch Multi-Account base, add-on extensions (Custom Models, Codex, Gemini Key), RTL & sync checksums", Platforms: []string{"linux", "windows"}},
 		{ID: "window_bounds", Category: "patches", Label: "X11 Window Bounds Fix", Description: "Fixes Electron X11 window position & maximize geometry", Platforms: []string{"linux"}},
 		{ID: "updates_rollback", Category: "updates", Label: "Updates, Downgrade & Self-Update", Description: "Check releases, install/downgrade App/IDE, custom URL & Turbo self-update", Platforms: []string{"linux", "windows"}},
-		{ID: "experiments_models", Category: "patches", Label: "Experiments & Custom Models", Description: "Toggle flags in experiments.json and inspect Custom Models ports", Platforms: []string{"linux", "windows"}},
+		{ID: "custom_models", Category: "addons", Label: "Custom Models (URL Loader)", Description: "Discover & manage OpenAI/Anthropic/Gemini/Gateway endpoints as accounts", Platforms: []string{"linux", "windows"}},
+		{ID: "codex_oauth", Category: "addons", Label: "OpenAI Codex (ChatGPT OAuth)", Description: "ChatGPT OAuth PKCE sign-in, CLI auth import & 5h/weekly quota tracking", Platforms: []string{"linux", "windows"}},
+		{ID: "gemini_key", Category: "addons", Label: "Gemini API Key (BYOK)", Description: "Google AI Studio API keys & Native Language Server BYOK sync", Platforms: []string{"linux", "windows"}},
+		{ID: "experiments_models", Category: "patches", Label: "Experiments & Flags", Description: "Toggle flags in experiments.json and view usage telemetry", Platforms: []string{"linux", "windows"}},
 		{ID: "backups_data", Category: "backups", Label: "Backups, Export/Import & Cleanup", Description: "Create/list/restore archives, clean cache/data & uninstall", Platforms: []string{"linux", "windows"}},
 		{ID: "network_usage", Category: "network", Label: "Proxy, Net Probe, Usage & Benchmark", Description: "Auto/TUN/HTTP/SOCKS5/Direct proxy, latency benchmark & token spend", Platforms: []string{"linux", "windows"}},
 		{ID: "troubleshoot_logs", Category: "errors", Label: "Error IDs & Live Traffic Logs", Description: "Search ERR-YYYYMMDD-XXXXXX reports and inspect traffic/router logs", Platforms: []string{"linux", "windows"}},

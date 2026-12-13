@@ -1,3 +1,4 @@
+const test = require('node:test');
 const zlib = require('zlib');
 const assert = require('assert');
 const fs = require('fs');
@@ -360,9 +361,6 @@ async function runTests() {
     }
 }
 
-runTests().then(() => {
-    process.exit(0);
-}).catch(err => {
-    console.error(err);
-    process.exit(1);
+test('router health, quarantine, cascade extraction, and 403 auto-failover', async () => {
+    await runTests();
 });

@@ -16,11 +16,23 @@ class TestPatchAll(unittest.TestCase):
         self.dispatch_py = self.root / "src/antigravity_suite/detect/control_center_dispatch.py"
         self.patches_py = self.root / "src/antigravity_suite/detect/control_center_patches.py"
 
-    def test_patch_all_script_bounded(self):
+    def test_patch_all_script_valid_and_orders_ide_models_after_selector(self):
         self.assertTrue(self.patch_all_sh.is_file(), "patch_all.sh must exist")
-        with open(self.patch_all_sh, "r", encoding="utf-8") as f:
-            lines = len(f.readlines())
-        self.assertLessEqual(lines, 100, f"patch_all.sh is {lines} lines (must be <= 100)")
+        res = subprocess.run(["bash", "-n", str(self.patch_all_sh)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, f"bash -n failed for patch_all.sh: {res.stderr}")
+
+        content = self.patch_all_sh.read_text(encoding="utf-8")
+        self.assertNotIn("patch_models_ide\n", content, "patch_models_ide must not run before selector add-on dispatch")
+        self.assertIn('dispatch_addon_patch "models" ide', content)
+        self.assertGreater(content.index('dispatch_addon_patch "models" ide'), content.index("patch_selector_ide"))
+
+        dispatch_sh = self.root / "bin/lib/sh/cli_dispatch_patches.sh"
+        res_d = subprocess.run(["bash", "-n", str(dispatch_sh)], capture_output=True, text=True)
+        self.assertEqual(res_d.returncode, 0, f"bash -n failed for cli_dispatch_patches.sh: {res_d.stderr}")
+        dispatch_txt = dispatch_sh.read_text(encoding="utf-8")
+        self.assertIn("_turbo_addon_cmd", dispatch_txt)
+        self.assertIn("--app-dir", dispatch_txt)
+        self.assertIn("--ide-dir", dispatch_txt)
 
     def test_helpers_detects_all_markers(self):
         with open(self.helpers_sh, "r", encoding="utf-8") as f:

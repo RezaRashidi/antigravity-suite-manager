@@ -32,9 +32,9 @@ type transportEntry struct {
 }
 
 type transportPool struct {
-	mu      sync.Mutex
-	entries map[string]*transportEntry
-	order   []string
+	mu                   sync.Mutex
+	entries              map[string]*transportEntry
+	order                []string
 	allowInsecureTestTLS bool
 }
 
@@ -304,6 +304,19 @@ func socks5DialContext(ctx context.Context, dialer *net.Dialer, proxyURL *url.UR
 	return conn, nil
 }
 
+func isLoopbackTargetHost(hostPort string) bool {
+	hostOnly := strings.TrimSpace(strings.ToLower(hostPort))
+	if strings.Contains(hostOnly, ":") {
+		if parsedHost, _, err := net.SplitHostPort(hostOnly); err == nil {
+			hostOnly = parsedHost
+		} else {
+			return false
+		}
+	}
+	hostOnly = strings.Trim(hostOnly, "[]")
+	return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1"
+}
+
 func isAllowedTargetHost(hostPort string, allowTestHosts bool) bool {
 	h := strings.ToLower(strings.TrimSpace(hostPort))
 	if h == "" {
@@ -317,25 +330,16 @@ func isAllowedTargetHost(hostPort string, allowTestHosts bool) bool {
 		}
 		hostOnly = parsedHost
 	}
+	hostOnly = strings.Trim(hostOnly, "[]")
 	if strings.HasSuffix(hostOnly, ".googleapis.com") || hostOnly == "googleapis.com" {
 		return true
 	}
-	if allowTestHosts && (hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1") {
-		return true
-	}
-	return false
+	return allowTestHosts && (hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1")
 }
 
 var hopByHopHeaders = map[string]bool{
-	"connection":          true,
-	"keep-alive":          true,
-	"proxy-authenticate":  true,
-	"proxy-authorization": true,
-	"proxy-connection":    true,
-	"te":                  true,
-	"trailer":             true,
-	"transfer-encoding":   true,
-	"upgrade":             true,
+	"connection": true, "keep-alive": true, "proxy-authenticate": true, "proxy-authorization": true,
+	"proxy-connection": true, "te": true, "trailer": true, "transfer-encoding": true, "upgrade": true,
 }
 
 func randomHexToken(nBytes int) string {
@@ -344,33 +348,13 @@ func randomHexToken(nBytes int) string {
 	return hex.EncodeToString(b)
 }
 
-func main() {
-	tokenFlag := flag.String("token", "", "shared loopback auth token")
-	allowTestFlag := flag.Bool("allow-test-hosts", false, "allow 127.0.0.1/localhost targets (tests only)")
-	flag.Parse()
-
-	authToken := strings.TrimSpace(*tokenFlag)
-	if authToken == "" {
-		authToken = randomHexToken(24)
-	}
-	allowTest := *allowTestFlag || os.Getenv("ANTIGRAVITY_GO_EGRESS_ALLOW_TEST") == "1"
-
-	pool := newTransportPool(allowTest)
-
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
-		os.Exit(1)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+func newEgressHandler(pool *transportPool, authToken string, allowTest bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotToken := r.Header.Get("X-Agy-Egress-Token")
 		if len(gotToken) != len(authToken) || subtle.ConstantTimeCompare([]byte(gotToken), []byte(authToken)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-
 		if r.URL.Path == "/_egress/health" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true}`))
@@ -391,28 +375,20 @@ func main() {
 			http.Error(w, "forbidden target host", http.StatusForbidden)
 			return
 		}
-
 		targetScheme := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Agy-Target-Scheme")))
 		if targetScheme != "http" {
 			targetScheme = "https"
+		} else if !allowTest || !isLoopbackTargetHost(targetHost) {
+			http.Error(w, "plain http forbidden for non-loopback target host", http.StatusForbidden)
+			return
 		}
 
-		accountKey := r.Header.Get("X-Agy-Account-Key")
-		proxyRaw := r.Header.Get("X-Agy-Proxy-Url")
-
-		tr, err := pool.get(accountKey, proxyRaw)
+		tr, err := pool.get(r.Header.Get("X-Agy-Account-Key"), r.Header.Get("X-Agy-Proxy-Url"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-
-		targetURL := &url.URL{
-			Scheme:   targetScheme,
-			Host:     targetHost,
-			Path:     r.URL.Path,
-			RawQuery: r.URL.RawQuery,
-		}
-
+		targetURL := &url.URL{Scheme: targetScheme, Host: targetHost, Path: r.URL.Path, RawQuery: r.URL.RawQuery}
 		var bodyReader io.Reader
 		if r.Body != nil && r.ContentLength != 0 {
 			bodyReader = r.Body
@@ -425,7 +401,6 @@ func main() {
 		if r.ContentLength > 0 {
 			upReq.ContentLength = r.ContentLength
 		}
-
 		for k, vals := range r.Header {
 			lk := strings.ToLower(k)
 			if strings.HasPrefix(lk, "x-agy-") || hopByHopHeaders[lk] || lk == "host" || lk == "content-length" {
@@ -442,10 +417,8 @@ func main() {
 			return
 		}
 		defer resp.Body.Close()
-
 		for k, vals := range resp.Header {
-			lk := strings.ToLower(k)
-			if hopByHopHeaders[lk] {
+			if hopByHopHeaders[strings.ToLower(k)] {
 				continue
 			}
 			for _, v := range vals {
@@ -453,7 +426,6 @@ func main() {
 			}
 		}
 		w.WriteHeader(resp.StatusCode)
-
 		flusher, hasFlusher := w.(http.Flusher)
 		if hasFlusher {
 			flusher.Flush()
@@ -474,22 +446,30 @@ func main() {
 			}
 		}
 	})
+}
 
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 30 * time.Second,
+func main() {
+	tokenFlag := flag.String("token", "", "shared loopback auth token")
+	allowTestFlag := flag.Bool("allow-test-hosts", false, "allow 127.0.0.1/localhost targets (tests only)")
+	flag.Parse()
+
+	authToken := strings.TrimSpace(*tokenFlag)
+	if authToken == "" {
+		authToken = randomHexToken(24)
 	}
-
-	readyPayload, _ := json.Marshal(map[string]any{
-		"port":  port,
-		"token": authToken,
-	})
+	allowTest := *allowTestFlag || os.Getenv("ANTIGRAVITY_GO_EGRESS_ALLOW_TEST") == "1"
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
+		os.Exit(1)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	srv := &http.Server{Handler: newEgressHandler(newTransportPool(allowTest), authToken, allowTest), ReadHeaderTimeout: 30 * time.Second}
+	readyPayload, _ := json.Marshal(map[string]any{"port": port, "token": authToken})
 	bw := bufio.NewWriter(os.Stdout)
 	_, _ = bw.Write(readyPayload)
 	_ = bw.WriteByte('\n')
 	_ = bw.Flush()
-
-	// Exit cleanly when parent Node process closes stdin pipe or terminates.
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -497,7 +477,6 @@ func main() {
 		_ = srv.Shutdown(ctx)
 		os.Exit(0)
 	}()
-
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "serve error: %v\n", err)
 		os.Exit(1)

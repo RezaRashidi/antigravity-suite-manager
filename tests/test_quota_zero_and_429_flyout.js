@@ -1,3 +1,4 @@
+const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -54,6 +55,7 @@ function createMockFlyoutDom() {
     };
 }
 
+test('Proto3 omitted remainingFraction zero-quota, store guard, and HTTP 429 flyout behavior', () => {
 try {
     // 1. Proto3 omitted remainingFraction in groups with resetTime -> 0%
     const futureIso = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
@@ -305,3 +307,4 @@ try {
 } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
 }
+});

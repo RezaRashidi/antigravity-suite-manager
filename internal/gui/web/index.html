@@ -197,9 +197,8 @@
       <div class="row">
         <select id="proxy-mode" style="flex:1">
           <option value="auto">Auto Detect (TUN / System / VPN)</option>
-          <option value="tun">TUN Mode (Direct Kernel Route)</option>
           <option value="manual">Manual Proxy URL</option>
-          <option value="direct">Direct (No Proxy)</option>
+          <option value="direct">Direct (Includes TUN / No Proxy)</option>
         </select>
         <button class="btn" onclick="saveProxy()">Save Proxy</button>
       </div>
@@ -315,7 +314,8 @@ async function refreshAll() {
     ]));
   });
   if (st.proxyConfig) {
-    document.getElementById("proxy-mode").value = st.proxyConfig.mode || "auto";
+    const pm = st.proxyConfig.mode === "tun" ? "direct" : (st.proxyConfig.mode || "auto");
+    document.getElementById("proxy-mode").value = pm;
     document.getElementById("proxy-url").value = st.proxyConfig.url || "";
   }
 

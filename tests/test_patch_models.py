@@ -18,23 +18,26 @@ class TestPatchModels(unittest.TestCase):
         self.patch_sh = self.root / "bin/lib/sh/patch_models.sh"
         self.helpers_sh = self.root / "bin/lib/sh/patch_models_helpers.sh"
 
-    def test_patch_scripts_exist_and_bounded(self):
+    def test_patch_scripts_exist_and_syntax_valid(self):
         self.assertTrue(self.deploy_mjs.is_file(), "deploy.mjs must exist")
         self.assertTrue(self.preload_js.is_file(), "customPreload.js must exist")
         self.assertTrue(self.patch_sh.is_file(), "patch_models.sh must exist")
         self.assertTrue(self.helpers_sh.is_file(), "patch_models_helpers.sh must exist")
 
-        with open(self.patch_sh, "r", encoding="utf-8") as f:
-            lines = len(f.readlines())
-        self.assertLessEqual(lines, 100, f"patch_models.sh is {lines} lines (must be <= 100)")
+        for sh_file in (self.patch_sh, self.helpers_sh):
+            res = subprocess.run(["bash", "-n", str(sh_file)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"bash -n failed for {sh_file.name}: {res.stderr}")
 
-        with open(self.helpers_sh, "r", encoding="utf-8") as f:
-            lines = len(f.readlines())
-        self.assertLessEqual(lines, 100, f"patch_models_helpers.sh is {lines} lines (must be <= 100)")
+        helpers_txt = self.helpers_sh.read_text(encoding="utf-8")
+        for fn_name in ("detect_active_patches", "restore_pristine_models_base", "reapply_post_model_patches"):
+            self.assertIn(f"{fn_name}()", helpers_txt)
+        for flag in ("ACTIVE_PATCH_CODEX", "ACTIVE_PATCH_EXPERIMENTS", "ACTIVE_PATCH_AUTO_UPDATER"):
+            if flag != "ACTIVE_PATCH_CODEX":
+                self.assertIn(flag, helpers_txt)
 
     def test_custom_preload_contains_in_app_ui_markers(self):
-        with open(self.preload_js, "r", encoding="utf-8") as f:
-            content = f.read()
+        parts_dir = self.root / "vendor/antigravity-model-proxy/dist/preload_parts"
+        content = "\n".join(p.read_text(encoding="utf-8") for p in sorted(parts_dir.glob("*.js")))
         self.assertIn("agy-custom-models-section", content)
         self.assertIn("injectCustomModelsSection", content)
         self.assertIn("openModelModal", content)

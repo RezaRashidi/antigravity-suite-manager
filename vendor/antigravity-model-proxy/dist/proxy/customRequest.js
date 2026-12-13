@@ -43,6 +43,7 @@ const crypto_1 = require("crypto");
 const string_decoder_1 = require("string_decoder");
 const providers_1 = require("../providers");
 const googleAccounts_1 = require("../googleAccounts");
+const codexAccounts_1 = require("../codexAccounts");
 const registry = __importStar(require("./registry"));
 const circuitBreaker_1 = require("./circuitBreaker");
 const requestOptions_1 = require("./requestOptions");
@@ -151,7 +152,7 @@ function buildFallbackChain(primary, allModels) {
     return chain;
 }
 /** The sole retry/fallback owner; nothing is retried after any model output was received. */
-async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true) {
+async function runCustomModelRequest(res, primary, originalBody, isStream, allModels, cloudEnvelope = true, hooks = null) {
     const toolSchemas = (0, utils_1.collectToolSchemas)(originalBody);
     const controller = new AbortController();
     const { signal } = controller;
@@ -177,7 +178,14 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 'Cache-Control': 'no-cache',
                 'X-Accel-Buffering': 'no',
             });
-        res.write(`data: ${JSON.stringify(envelope({ candidates: [candidate] }, cloudEnvelope))}\n\n`);
+        const usageMeta = candidate?.usageMetadata;
+        const cleanCand = (candidate && usageMeta) ? (() => { const c = { ...candidate }; delete c.usageMetadata; return c; })() : candidate;
+        const payloadObj = { candidates: [cleanCand], ...(usageMeta ? { usageMetadata: usageMeta } : {}) };
+        const envLine = `data: ${JSON.stringify(envelope(payloadObj, cloudEnvelope))}\n\n`;
+        if (hooks && typeof hooks.onUsageChunk === 'function') {
+            try { hooks.onUsageChunk(envLine); } catch (_) {}
+        }
+        res.write(envLine);
     };
     try {
         const chain = buildFallbackChain(primary, allModels);
@@ -204,6 +212,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 ? (model.googleAccounts || []).filter((account) => account.enabled !== false).length
                 : 0;
             const attemptsAllowed = retries + Math.max(0, accountCount - 1);
+            let omitStreamOptions = false;
             for (let attempt = 0; attempt <= attemptsAllowed; attempt++) {
                 const stateKey = (0, crypto_1.randomUUID)();
                 let request;
@@ -232,12 +241,12 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             Number(originalBody.generationConfig?.maxOutputTokens ||
                                 (model.contextWindow ? Math.min(4000, Math.max(1, Math.floor(model.contextWindow / 4))) : 0));
                         const body = (0, requestOptions_1.trimContext)(originalBody, model.contextWindow, outputBudget);
-                        const effectiveModel = outputBudget ? { ...model, maxOutputTokens: outputBudget } : model;
+                        const effectiveModel = { ...model, ...(outputBudget ? { maxOutputTokens: outputBudget } : {}), ...(omitStreamOptions ? { omitStreamOptions: true } : {}) };
                         payload = (0, requestOptions_1.applyRequestOptions)(registry.translateRequest(model.provider, body, externalName, format, stateKey), effectiveModel, format, isStream);
                         const rawTarget = model.apiUrl || '';
                         let hasSpecificPath = false;
                         try {
-                            hasSpecificPath = /\/(?:chat\/completions|completions|messages|models\/[^/]+:(?:streamGenerateContent|generateContent))$/.test(new URL(rawTarget).pathname);
+                            hasSpecificPath = /\/(?:chat\/completions|completions|messages|responses|models\/[^/]+:(?:streamGenerateContent|generateContent))$/.test(new URL(rawTarget).pathname);
                         } catch (_) {}
                         const target = (cloudCode || (model.rawUrl && hasSpecificPath))
                             ? rawTarget
@@ -246,6 +255,15 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         if (!['http:', 'https:'].includes(url.protocol))
                             throw new Error('Unsupported endpoint protocol');
                         headers = registry.getProviderHeaders(model.provider, cloudCode ? '' : model.apiKey, format);
+                        if (format === 'codex') {
+                            headers['originator'] = 'codex_cli_rs';
+                            if (model.chatgptAccountId) headers['ChatGPT-Account-Id'] = model.chatgptAccountId;
+                            if (!headers.Authorization && typeof model.codexAccount === 'object' && model.codexAccount) {
+                                const creds = await codexAccounts_1.ensureFreshCodexCredentials(model.codexAccount);
+                                headers.Authorization = `Bearer ${creds.accessToken}`;
+                                if (creds.chatgptAccountId) headers['ChatGPT-Account-Id'] = creds.chatgptAccountId;
+                            }
+                        }
                         if (accountLease) {
                             url.pathname = `/v1internal:${isStream ? 'streamGenerateContent' : 'generateContent'}`;
                             url.search = isStream ? '?alt=sse' : '';
@@ -280,7 +298,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     }
                     counts.upstreamAttempts += 1;
                     const upstream = await new Promise((resolve, reject) => {
-                        request = (url.protocol === 'https:' ? https : http).request(url, { method: 'POST', headers, rejectUnauthorized: !model.allowUnauthorized }, resolve);
+                        const isHttpsExternal = url.protocol === 'https:' && url.hostname !== '127.0.0.1' && url.hostname !== 'localhost';
+                        const agent = isHttpsExternal ? require('./proxyAgent').getProxyAgent() : undefined;
+                        request = (url.protocol === 'https:' ? https : http).request(url, { method: 'POST', headers, rejectUnauthorized: !model.allowUnauthorized, ...(agent ? { agent } : {}) }, resolve);
                         request.once('error', reject);
                         request.setTimeout(model.idleTimeout ?? 30000, () => request?.destroy(new UpstreamError('Upstream idle timeout.', 504)));
                         totalTimer = setTimeout(() => request?.destroy(new UpstreamError('Upstream request timeout.', 504)), Math.min(model.timeout ?? 120000, remaining));
@@ -305,6 +325,10 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             } catch (_) {}
                         } catch (_) {}
                         upstream.destroy();
+                        if (status === 400 && format === 'openai' && !omitStreamOptions && /stream_options|include_usage/i.test(errBody)) {
+                            omitStreamOptions = true;
+                            continue;
+                        }
                         const detailMsg = errBody ? `Upstream returned HTTP ${status}: ${errBody}` : `Upstream returned HTTP ${status}.`;
                         throw new UpstreamError(detailMsg, status, status === 408 || status === 429 || status >= 500, retryAfter, status !== 400 && status !== 422);
                     }
@@ -344,9 +368,15 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 chunk.delta?.text ||
                                 chunk.delta?.thinking ||
                                 chunk.delta?.partial_json ||
+                                chunk.type === 'response.output_text.delta' ||
+                                chunk.type === 'response.reasoning_summary_text.delta' ||
+                                chunk.type === 'response.reasoning_text.delta' ||
+                                (chunk.type === 'response.output_item.done' && chunk.item?.type === 'function_call') ||
                                 chunk.candidates?.[0]?.content?.parts?.length)
                                 upstreamOutput = true;
                             if (chunk.type === 'message_stop' ||
+                                chunk.type === 'response.completed' ||
+                                chunk.type === 'response.incomplete' ||
                                 chunk.choices?.[0]?.finish_reason ||
                                 chunk.candidates?.[0]?.finishReason)
                                 terminal = true;
@@ -362,7 +392,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 if (mapped.finishReason && mapped.finishReason !== 'OTHER')
                                     finalReason = true;
                                 // A role-only or empty completion must not commit headers and prevent fallback.
-                                if (emitted)
+                                if (emitted || mapped.usageMetadata)
                                     writeCandidate(mapped);
                             }
                         };
@@ -419,7 +449,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         if (cloudCode && parsed.response)
                             parsed = parsed.response;
                         if ((format === 'openai' && !parsed.choices?.[0]?.message) ||
-                            (format === 'anthropic' && !Array.isArray(parsed.content)))
+                            (format === 'anthropic' && !Array.isArray(parsed.content)) ||
+                            (format === 'codex' && !Array.isArray(parsed.output)))
                             throw new UpstreamError('Upstream returned an invalid completion.');
                         if (parsed.choices?.[0]?.message?.tool_calls?.length) {
                             upstreamOutput = true;
@@ -431,12 +462,20 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         if (!mapped?.candidates?.length)
                             throw new UpstreamError('Upstream returned no candidates.');
                         if (isStream) {
-                            for (const candidate of mapped.candidates)
-                                writeCandidate(candidate);
+                            for (let ci = 0; ci < mapped.candidates.length; ci++) {
+                                const cOut = (ci === mapped.candidates.length - 1 && mapped.usageMetadata)
+                                    ? { ...mapped.candidates[ci], usageMetadata: mapped.usageMetadata }
+                                    : mapped.candidates[ci];
+                                writeCandidate(cOut);
+                            }
                         }
                         else {
+                            const outEnv = JSON.stringify(envelope(mapped, cloudEnvelope));
+                            if (hooks && typeof hooks.onUsageChunk === 'function') {
+                                try { hooks.onUsageChunk(outEnv); } catch (_) {}
+                            }
                             res.writeHead(200, { 'Content-Type': 'application/json' });
-                            res.end(JSON.stringify(envelope(mapped, cloudEnvelope)));
+                            res.end(outEnv);
                         }
                     }
                     circuits.succeed(circuitKey);

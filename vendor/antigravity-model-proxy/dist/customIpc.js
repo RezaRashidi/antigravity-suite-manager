@@ -219,6 +219,8 @@ function registerCustomModelHandlers(getLanguageServerPort) {
     handle('storage:google-login-cancel', manager.googleLoginCancel);
     handle('storage:google-test-account', manager.googleTestAccount);
     handle('storage:google-pool-status', manager.googlePoolStatus);
+    handle('storage:codex-login', manager.codexLogin);
+    handle('storage:codex-import-cli', manager.codexImportCli);
     handle('storage:get-proxy-status', async () => ({ proxy: await (0, proxyAgent_1.detectLocalProxy)() }));
     handle('storage:sync-models', () => syncLanguageServerAndWindows(getLanguageServerPort));
 }

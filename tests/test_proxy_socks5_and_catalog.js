@@ -772,6 +772,21 @@ describe('UI VPN Banner Security & DOM Behavior', () => {
         const modal = doc.getElementById('agy-proxy-modal-backdrop');
         assert.ok(modal, 'SOCKS5/Proxy settings modal must mount in body');
         assert.strictEqual(modal.attrs.dir, 'ltr', 'Proxy settings modal must use LTR English layout');
+        assert.ok(String(modal.className).includes('agy-theme-dark'), 'Proxy settings modal must apply explicit dark theme class when dark');
+        assert.strictEqual(modal.style.colorScheme, 'dark', 'Proxy settings modal must set colorScheme=dark for native select/inputs');
+        const findByTag = (root, tag, out = []) => {
+            if (!root || typeof root !== 'object') return out;
+            if (root.tagName === tag) out.push(root);
+            for (const ch of root.children || []) findByTag(ch, tag, out);
+            return out;
+        };
+        const modeSelect = findByTag(modal, 'SELECT')[0];
+        assert.ok(modeSelect, 'Proxy settings modal must render mode select');
+        const optVals = findByTag(modeSelect, 'OPTION').map((o) => o.value);
+        assert.ok(!optVals.includes('tun'), 'Proxy settings UI must merge TUN into Direct instead of separate tun option');
+        assert.ok(optVals.includes('direct'), 'Proxy settings UI must expose direct option');
+        const directOpt = findByTag(modeSelect, 'OPTION').find((o) => o.value === 'direct');
+        assert.ok(String(directOpt?.textContent || '').includes('TUN'), 'Direct option label must mention TUN route support');
         assert.strictEqual(/[\u0600-\u06FF]/.test(bannerCode), false, 'vpn_banner.js must be strictly English without Persian strings');
     });
 

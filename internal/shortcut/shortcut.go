@@ -1,3 +1,4 @@
+// Package shortcut generates Desktop/Start Menu entries and renders Turbo lightning badge icons.
 package shortcut
 
 import (

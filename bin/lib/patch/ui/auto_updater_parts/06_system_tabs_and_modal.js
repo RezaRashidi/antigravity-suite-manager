@@ -1,0 +1,567 @@
+function renderRtlTab(turboState, nodes) {
+    const ctrl = window.__antigravityRtlController;
+    const st = ctrl ? ctrl.getState() : (turboState?.rtlConfig || { isRTL: true, forceRTL: false, faFont: '', enFont: '', codeFont: '', lh: '1.6', fs: '16', fw: '' });
+    const saveRtlPatch = async (patch) => {
+        if (ctrl) {
+            ctrl.update(patch, true);
+        } else {
+            const r = await postTurbo('rtl', patch);
+            if (r.ok && lastTurboState) lastTurboState.rtlConfig = r.config;
+        }
+        renderModalBody();
+    };
+
+    const makeSwitch = (checked, onClick) => {
+        const sw = domEl('button', { className: 'tb-switch', type: 'button', attrs: { role: 'switch', 'aria-checked': checked ? 'true' : 'false' } }, [domEl('span', { className: 'tb-switch-knob' })]);
+        sw.addEventListener('click', onClick);
+        return sw;
+    };
+
+    const card = domEl('div', { className: 'tb-card' }, [
+        domEl('div', { text: 'RTL Layout & Typography (Alt+R)', style: 'font-weight:700;' }),
+        domEl('div', { text: 'Live Persian/Arabic BiDi formatting and readable font overrides for chat & artifacts.', style: 'font-size:13px;color:var(--tb-muted);' }),
+        domEl('div', { className: 'tb-row' }, [
+            domEl('div', {}, [
+                domEl('div', { text: 'Enable RTL Mode', style: 'font-weight:600;' }),
+                domEl('div', { text: 'Automatically apply RTL direction on Persian/Arabic text blocks', style: 'font-size:13px;color:var(--tb-muted);' }),
+            ]),
+            makeSwitch(st.isRTL !== false, () => saveRtlPatch({ isRTL: st.isRTL === false })),
+        ]),
+        domEl('div', { className: 'tb-row' }, [
+            domEl('div', {}, [
+                domEl('div', { text: 'Force RTL Direction', style: 'font-weight:600;' }),
+                domEl('div', { text: 'Force whole messages RTL while keeping code & tables LTR', style: 'font-size:13px;color:var(--tb-muted);' }),
+            ]),
+            makeSwitch(Boolean(st.forceRTL), () => saveRtlPatch({ forceRTL: !st.forceRTL })),
+        ]),
+    ]);
+
+    const addTextRow = (lbl, key, ph) => {
+        const curVal = Object.prototype.hasOwnProperty.call(rtlFontDrafts, key) ? rtlFontDrafts[key] : (st[key] || '');
+        const inp = domEl('input', { className: 'tb-input', style: 'width:220px;', value: curVal, placeholder: ph, attrs: { 'data-tb-focus': `rtl-${key}` } });
+        inp.addEventListener('input', () => { rtlFontDrafts[key] = inp.value; });
+        const apply = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Apply' });
+        apply.addEventListener('click', () => { delete rtlFontDrafts[key]; void saveRtlPatch({ [key]: inp.value.trim() }); showToast(`Updated ${lbl}`, 'ok'); });
+        card.appendChild(domEl('div', { className: 'tb-row' }, [
+            domEl('span', { text: lbl, style: 'font-weight:500;' }),
+            domEl('div', { style: 'display:flex;gap:6px;' }, [inp, apply]),
+        ]));
+    };
+    addTextRow('FA / AR Font', 'faFont', 'Vazirmatn');
+    addTextRow('EN Font', 'enFont', 'System Default');
+    addTextRow('Code Font', 'codeFont', 'System Monospace');
+
+    const addSelectRow = (lbl, key, opts) => {
+        const sel = domEl('select', { className: 'tb-input', style: 'width:180px;' }, opts.map((o) => {
+            const op = domEl('option', { value: o.value, text: o.label });
+            if (String(st[key] || '') === String(o.value)) op.selected = true;
+            return op;
+        }));
+        sel.addEventListener('change', () => { void saveRtlPatch({ [key]: sel.value }); showToast(`Updated ${lbl}`, 'ok'); });
+        card.appendChild(domEl('div', { className: 'tb-row' }, [domEl('span', { text: lbl, style: 'font-weight:500;' }), sel]));
+    };
+    const fwOpts = ctrl?.getWeightOptions ? ctrl.getWeightOptions() : [{ value: '', label: 'Auto' }, { value: '400', label: 'Regular (400)' }, { value: '500', label: 'Medium (500)' }];
+    const lhOpts = ctrl?.getLineHeightOptions ? ctrl.getLineHeightOptions() : [{ value: '1.5', label: '1.5' }, { value: '1.6', label: '1.6 (Default)' }, { value: '1.8', label: '1.8' }];
+    const fsOpts = ctrl?.getFontSizeOptions ? ctrl.getFontSizeOptions() : [{ value: '14', label: '14px' }, { value: '15', label: '15px' }, { value: '16', label: '16px (Default)' }, { value: '18', label: '18px' }];
+    addSelectRow('Font Weight', 'fw', fwOpts);
+    addSelectRow('Line Height', 'lh', lhOpts);
+    addSelectRow('Font Size', 'fs', fsOpts);
+    nodes.push(card);
+}
+
+function renderFlagsAndUsageTab(turboState, nodes) {
+    const fCtrl = window.__antigravityFlagsController;
+    const catalog = fCtrl?.getCatalog ? fCtrl.getCatalog() : [];
+    const fState = fCtrl?.getState ? fCtrl.getState() : { flags: {}, config: {}, pendingRestart: false };
+    const usage = cliUsageData || turboState?.usageSummary;
+
+    const shareTrigger = resolveShareOpener();
+    const shareQuickBtn = shareTrigger ? domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Share Active Chat' }) : null;
+    if (shareQuickBtn) shareQuickBtn.addEventListener('click', () => { shareTrigger(); });
+    const openHeatBtn = (fCtrl?.openUsage || window.__antigravitySuiteFeatures?.openUsageDashboardModal)
+        ? domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage' })
+        : null;
+    if (openHeatBtn) openHeatBtn.addEventListener('click', () => { closeTurboAndOpenUsage('all'); });
+    const refUseBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh Usage' });
+    refUseBtn.addEventListener('click', async () => {
+        const r = await postTurbo('cli-action', { action: 'usage', args: { range: '7d' } });
+        if (r.ok) { cliUsageData = r.data; renderModalBody(); }
+    });
+
+    const tot = usage?.totals || {};
+    nodes.push(domEl('div', { className: 'tb-card' }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+            domEl('div', {}, [
+                domEl('div', { text: 'Token Usage & Spend (7 Days)', style: 'font-weight:700;' }),
+                domEl('div', { text: `Total Tokens: ${tot.totalTokens || 0} • Estimated Cost: $${Number(tot.costUsd || 0).toFixed(4)} • Calls: ${tot.calls || 0}`, style: 'font-size:13px;color:var(--tb-accent);font-weight:600;margin-top:3px;' }),
+            ]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [shareQuickBtn, refUseBtn, openHeatBtn]),
+        ]),
+    ]));
+
+    const expCard = domEl('div', { className: 'tb-card' }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;' }, [
+            domEl('div', {}, [
+                domEl('div', { text: 'Experiment Flags & Performance Caps', style: 'font-weight:700;' }),
+                domEl('div', { text: 'Consolidated live & boot settings saved to experiments.json.', style: 'font-size:13px;color:var(--tb-muted);' }),
+            ]),
+            fCtrl?.enableRecommended ? (() => {
+                const b = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Enable All Safe' });
+                b.addEventListener('click', () => { fCtrl.enableRecommended(); showToast('Enabled all recommended flags', 'ok'); renderModalBody(); });
+                return b;
+            })() : null,
+        ]),
+    ]);
+
+    if (fState.pendingRestart && fCtrl?.relaunch) {
+        const rb = domEl('button', { className: 'tb-btn warn', type: 'button', text: 'Restart Now' });
+        rb.addEventListener('click', () => fCtrl.relaunch());
+        expCard.appendChild(domEl('div', { className: 'tb-row' }, [
+            domEl('span', { text: 'Boot flag changed — restart required to take effect', style: 'color:var(--tb-amber);font-weight:600;' }),
+            rb,
+        ]));
+    }
+
+    for (const it of catalog) {
+        const on = Boolean(fState.flags[it.id]);
+        const sw = domEl('button', { className: 'tb-switch', type: 'button', attrs: { role: 'switch', 'aria-checked': on ? 'true' : 'false' } }, [domEl('span', { className: 'tb-switch-knob' })]);
+        sw.addEventListener('click', () => {
+            fCtrl.setFlag(it.id, !fState.flags[it.id]);
+            updateButtonVisual();
+            renderModalBody();
+        });
+        expCard.appendChild(domEl('div', { className: 'tb-row' }, [
+            domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', { text: it.label + (it.requiresRestart ? ' (Restart)' : ''), style: 'font-weight:600;' }),
+                it.description ? domEl('div', { text: it.description, style: 'font-size:13px;color:var(--tb-muted);' }) : null,
+            ]),
+            sw,
+        ]));
+    }
+    nodes.push(expCard);
+}
+
+function renderBackupsTab(turboState, nodes) {
+    const manifest = Array.isArray(turboState?.backupManifest) && turboState.backupManifest.length
+        ? turboState.backupManifest
+        : [
+            { id: 'all', label: 'All Data (Full Snapshot)', summary: 'Chats + Accounts + Proxy/Flags + IDE Settings + Gemini Config', paths: [] },
+            { id: 'history', label: 'Chat History Only', summary: 'Conversations, Brain artifacts & Annotations', paths: [] },
+            { id: 'suite', label: 'Suite Configs & Accounts', summary: 'Accounts JSON, proxy_config, experiments, rtl_config, paths.conf', paths: [] },
+            { id: 'app', label: 'App Profile Data', summary: 'Antigravity Electron app settings folder', paths: [] },
+            { id: 'ide', label: 'IDE Settings', summary: 'Antigravity IDE settings.json & keybindings.json', paths: [] },
+        ];
+    const chosen = manifest.find((m) => m.id === selectedBackupCat) || manifest[0];
+
+    const lblIn = domEl('input', { className: 'tb-input', style: 'flex:1;', value: backupLabelVal, placeholder: 'Optional label (default: manual)', attrs: { 'data-tb-focus': 'backup-label-in' } });
+    lblIn.addEventListener('input', () => { backupLabelVal = lblIn.value; });
+    const createBtn = domEl('button', { className: 'tb-btn', type: 'button', text: `Create ${chosen.id.toUpperCase()} Backup` });
+    createBtn.addEventListener('click', async () => {
+        createBtn.disabled = true;
+        const r = await postTurbo('cli-action', { action: 'backups-create', args: { category: chosen.id, label: lblIn.value.trim() || 'manual' } });
+        createBtn.disabled = false;
+        showToast(r.ok ? (r.output || 'Backup archive created') : (r.error || 'Backup failed'), r.ok ? 'ok' : 'err');
+        const lr = await postTurbo('cli-action', { action: 'backups-list' });
+        if (lr.ok) cliBackups = lr.backups || [];
+        renderModalBody();
+    });
+    const listBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh List' });
+    listBtn.addEventListener('click', async () => {
+        const lr = await postTurbo('cli-action', { action: 'backups-list' });
+        if (lr.ok) cliBackups = lr.backups || [];
+        showToast(`Found ${cliBackups.length} backup archive(s)`, 'ok');
+        renderModalBody();
+    });
+
+    const radioGrid = domEl('div', { className: 'tb-grid2' });
+    for (const cat of manifest) {
+        const rc = domEl('button', {
+            type: 'button',
+            className: `tb-radio-card${chosen.id === cat.id ? ' selected' : ''}`,
+        }, [
+            domEl('div', { text: cat.label, style: 'font-weight:700;font-size:14px;' }),
+            domEl('div', { text: cat.summary, style: 'font-size:13px;color:var(--tb-muted);line-height:1.35;' }),
+        ]);
+        rc.addEventListener('click', () => { selectedBackupCat = cat.id; renderModalBody(); });
+        radioGrid.appendChild(rc);
+    }
+
+    nodes.push(domEl('div', { className: 'tb-card' }, [
+        domEl('div', { text: 'Create Safety Backup Archive', style: 'font-weight:700;' }),
+        radioGrid,
+        chosen.paths?.length ? domEl('div', { text: 'Includes: ' + chosen.paths.join('  •  '), style: 'font-size:12.5px;color:var(--tb-muted);word-break:break-all;padding:7px 9px;border-radius:8px;background:var(--tb-sub);' }) : null,
+        domEl('div', { style: 'display:flex;gap:8px;align-items:center;' }, [lblIn, createBtn, listBtn]),
+    ]));
+
+    const archCard = domEl('div', { className: 'tb-card' }, [
+        domEl('div', { text: `Saved Archives (${cliBackups.length})`, style: 'font-weight:700;' }),
+    ]);
+    if (!cliBackups.length) {
+        archCard.appendChild(domEl('div', { text: 'Click "Refresh List" to scan ~/.config/antigravity/backups', style: 'color:var(--tb-muted);font-size:13px;' }));
+    } else {
+        for (const bk of cliBackups.slice(0, 10)) {
+            const kb = Math.max(1, Math.round(Number(bk.size || 0) / 1024));
+            const restBtn = confirmTwiceBtn('restore:' + bk.path, 'Restore', 'Confirm Restore?', 'tb-btn sec', async () => {
+                const r = await postTurbo('cli-action', { action: 'backups-restore', args: { file: bk.path } });
+                showToast(r.ok ? `Restored ${bk.name}` : (r.error || 'Restore failed'), r.ok ? 'ok' : 'err');
+            });
+            archCard.appendChild(domEl('div', { className: 'tb-row' }, [
+                domEl('div', {}, [
+                    domEl('div', { text: `[${bk.category || 'all'}] ${bk.name}`, style: 'font-weight:600;' }),
+                    domEl('div', { text: `${kb} KB • ${bk.modTime || bk.mtime || ''}`, style: 'font-size:13px;color:var(--tb-muted);' }),
+                ]),
+                restBtn,
+            ]));
+        }
+    }
+    nodes.push(archCard);
+
+    const cleanDlBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Clean Download Cache (Safe)' });
+    cleanDlBtn.addEventListener('click', async () => {
+        const r = await postTurbo('cli-action', { action: 'clean-cache' });
+        showToast(r.output || 'Cleaned cached archives', r.ok ? 'ok' : 'err');
+    });
+    const dangerApp = confirmTwiceBtn('clean:app', 'Clean App Cache', 'Confirm Clean App?', 'tb-btn danger', async () => {
+        const r = await postTurbo('cli-action', { action: 'clean-data', args: { scope: 'app', confirm: true } });
+        showToast(r.ok ? 'Cleaned App cache' : (r.error || 'Failed'), r.ok ? 'ok' : 'err');
+    });
+    const dangerHist = confirmTwiceBtn('clean:history', 'Clean History', 'Confirm Wipe History?', 'tb-btn danger', async () => {
+        const r = await postTurbo('cli-action', { action: 'clean-data', args: { scope: 'history', confirm: true } });
+        showToast(r.ok ? 'Cleaned chat history' : (r.error || 'Failed'), r.ok ? 'ok' : 'err');
+    });
+    nodes.push(domEl('div', { className: 'tb-card' }, [
+        domEl('div', { text: 'Cache & Data Maintenance', style: 'font-weight:700;' }),
+        domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [cleanDlBtn, dangerApp, dangerHist]),
+    ]));
+}
+
+function renderNetworkTab(turboState, nodes) {
+    const net = turboState?.net || { tunActive: false, tunNames: [], candidates: [] };
+    const cfg = turboState?.proxyConfig || { mode: 'auto', url: '' };
+    const isWin = String(turboState?.turbo?.os || '').toLowerCase() === 'windows';
+    const displayMode = cfg.mode === 'tun' ? 'DIRECT (TUN)' : String(cfg.mode || 'auto').toUpperCase();
+    const card = domEl('div', { className: 'tb-card' }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;' }, [
+            domEl('span', { text: `Proxy Mode: ${displayMode}`, style: 'font-weight:700;font-size:15px;' }),
+            domEl('span', { className: 'tb-badge', text: net.tunActive ? `TUN Active (${(net.tunNames || []).join(', ')})` : 'No TUN', style: net.tunActive ? 'color:var(--tb-green);' : '' }),
+        ]),
+    ]);
+    const modesRow = domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' });
+    const urlIn = domEl('input', { className: 'tb-input', style: 'flex:1;', value: proxyUrlDraft !== null ? proxyUrlDraft : (cfg.url || ''), placeholder: 'http://127.0.0.1:2070 or socks5://127.0.0.1:1080', attrs: { 'data-tb-focus': 'proxy-url-in' } });
+    urlIn.addEventListener('input', () => { proxyUrlDraft = urlIn.value; });
+    for (const m of ['auto', 'direct', 'http', 'socks5']) {
+        const isActive = m === 'direct' ? (cfg.mode === 'direct' || cfg.mode === 'tun') : (cfg.mode === m);
+        const label = m === 'direct' ? 'DIRECT (INC. TUN)' : m.toUpperCase();
+        const b = domEl('button', { className: isActive ? 'tb-btn' : 'tb-btn sec', type: 'button', text: label });
+        b.addEventListener('click', async () => {
+            proxyUrlDraft = null;
+            await postTurbo('proxy', { mode: m, url: urlIn.value.trim() });
+            showToast(`Proxy mode set to ${label}`, 'ok');
+            await fetchCheck(false);
+        });
+        modesRow.appendChild(b);
+    }
+    const saveBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Save URL' });
+    saveBtn.addEventListener('click', async () => {
+        proxyUrlDraft = null;
+        await postTurbo('proxy', { mode: (cfg.mode === 'direct' || cfg.mode === 'tun') ? 'http' : cfg.mode, url: urlIn.value.trim() });
+        showToast('Saved proxy URL', 'ok');
+        await fetchCheck(false);
+    });
+    const scanBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Scan Ports' });
+    scanBtn.addEventListener('click', async () => {
+        scanBtn.disabled = true;
+        await postTurbo('cli-action', { action: 'net-probe' });
+        scanBtn.disabled = false;
+        await fetchCheck(false);
+        showToast('Scanned local VPN/proxy ports', 'ok');
+    });
+    card.appendChild(modesRow);
+    card.appendChild(domEl('div', { style: 'display:flex;gap:8px;' }, [urlIn, saveBtn, scanBtn]));
+    if (Array.isArray(net.candidates) && net.candidates.length > 0) {
+        for (const c of net.candidates.slice(0, 6)) {
+            const useBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Use' });
+            useBtn.addEventListener('click', async () => {
+                await postTurbo('proxy', { mode: c.url.startsWith('socks') ? 'socks5' : 'http', url: c.url });
+                showToast(`Selected proxy ${c.url}`, 'ok');
+                await fetchCheck(false);
+            });
+            card.appendChild(domEl('div', { className: 'tb-div-row' }, [
+                domEl('span', { text: `${c.label || c.url} (${c.source || ''})`, style: 'font-size:13px;' }),
+                useBtn,
+            ]));
+        }
+    }
+    nodes.push(card);
+
+    // Network & AI Speed Benchmark Card
+    const latBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Latency Bench (Proxy vs Direct)' });
+    latBtn.addEventListener('click', async () => {
+        latBtn.disabled = true;
+        benchOutputText = 'Running Google endpoint latency benchmark...';
+        renderModalBody();
+        const r = await postTurbo('cli-action', { action: 'latency-bench' });
+        latBtn.disabled = false;
+        benchOutputText = r.ok ? (r.output || 'Done') : (r.error || 'Benchmark failed');
+        showToast(r.ok ? 'Latency benchmark complete' : benchOutputText, r.ok ? 'ok' : 'err');
+        renderModalBody();
+    });
+    const fullBenchBtn = !isWin ? domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Full AI Speed Benchmark (Linux)' }) : null;
+    if (fullBenchBtn) {
+        fullBenchBtn.addEventListener('click', async () => {
+            fullBenchBtn.disabled = true;
+            benchOutputText = 'Running full AI speed benchmark (TTFT, Context, LS)...';
+            renderModalBody();
+            const r = await postTurbo('cli-action', { action: 'benchmark' });
+            fullBenchBtn.disabled = false;
+            benchOutputText = r.ok ? (r.output || 'Complete') : (r.error || 'Benchmark failed');
+            showToast(r.ok ? 'Full AI benchmark complete' : benchOutputText, r.ok ? 'ok' : 'err');
+            renderModalBody();
+        });
+    }
+    nodes.push(domEl('div', { className: 'tb-card' }, [
+        domEl('div', { text: 'Network & AI Speed Benchmark', style: 'font-weight:700;font-size:15px;' }),
+        domEl('div', { text: 'Test endpoint RTT through your active proxy/direct connection or measure full AI TTFT speed.', style: 'font-size:12.5px;color:var(--tb-muted);' }),
+        domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [latBtn, fullBenchBtn]),
+        benchOutputText ? domEl('pre', { className: 'tb-pre', text: benchOutputText }) : null,
+    ]));
+}
+
+function renderErrorsTab(nodes) {
+    const searchIn = domEl('input', { className: 'tb-input', style: 'flex:1;', value: errSearchQuery, placeholder: 'Filter by Error ID (ERR-YYYYMMDD-...) or account/model...', attrs: { 'data-tb-focus': 'errors-search' } });
+    searchIn.addEventListener('input', () => { errSearchQuery = searchIn.value; });
+    const findBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Search' });
+    findBtn.addEventListener('click', () => { errSearchQuery = searchIn.value.trim(); void fetchErrors(false); });
+    const clrBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Clear' });
+    clrBtn.addEventListener('click', () => { errSearchQuery = ''; void fetchErrors(false); });
+    const refBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh' });
+    refBtn.addEventListener('click', () => { void fetchErrors(true); });
+    const autoBtn = domEl('button', { className: errAutoEnabled ? 'tb-btn' : 'tb-btn sec', type: 'button', text: errAutoEnabled ? 'Auto 5s: ON' : 'Auto 5s: OFF' });
+    autoBtn.addEventListener('click', () => {
+        errAutoEnabled = !errAutoEnabled;
+        if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; }
+        if (errAutoEnabled) errAutoTimer = setInterval(() => { if (!document.hidden && activeTab === 'errors') void fetchErrors(false); }, 5000);
+        renderModalBody();
+    });
+    searchIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { errSearchQuery = searchIn.value.trim(); void fetchErrors(false); } });
+
+    const listCard = domEl('div', { className: 'tb-card' }, [
+        domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [searchIn, findBtn, clrBtn, refBtn, autoBtn]),
+    ]);
+    if (!errResults.length) {
+        listCard.appendChild(domEl('div', { text: 'No matching errors found. Click ↻ Refresh to reload latest logs.', style: 'color:var(--tb-muted);font-size:13px;' }));
+    } else {
+        for (const er of errResults.slice(0, 15)) {
+            const chainTxt = (er.requestedAccount && er.actualAccount && er.requestedAccount !== er.actualAccount)
+                ? `${er.requestedAccount} -> ${er.actualAccount}`
+                : (er.account || 'N/A');
+            const copyBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Copy' });
+            copyBtn.addEventListener('click', () => {
+                try { navigator.clipboard?.writeText(JSON.stringify(er, null, 2)); showToast(`Copied ${er.errorId || 'error entry'}`, 'ok', 2500); } catch (_) {}
+            });
+            const catBadge = er.category === 'empty_model_output' ? 'EMPTY OUTPUT' : (er.statusCode === 403 ? '403 VERIFY' : `HTTP ${er.statusCode ?? '-'}`);
+            listCard.appendChild(domEl('div', { className: 'tb-row', style: 'align-items:flex-start;background:rgba(242,139,130,0.12);border-color:rgba(242,139,130,0.55);' }, [
+                domEl('div', { style: 'display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;' }, [
+                    domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
+                        domEl('span', { text: er.errorId || 'ERR-LEGACY', style: 'font-weight:700;color:var(--tb-red);font-family:monospace;font-size:14px;' }),
+                        domEl('span', { className: 'tb-badge', text: catBadge, style: 'color:var(--tb-red);' }),
+                        domEl('span', { className: 'tb-badge', text: er.model || 'unknown' }),
+                        domEl('span', { text: er.localTime || er.ts || '', style: 'font-size:13px;color:var(--tb-red);' }),
+                    ]),
+                    domEl('div', { text: `[${chainTxt}] ${er.error || ''}`, style: 'font-size:14px;color:var(--tb-red);word-break:break-word;' }),
+                ]),
+                copyBtn,
+            ]));
+        }
+    }
+    nodes.push(listCard);
+    if (errLogTail) {
+        nodes.push(domEl('div', { className: 'tb-card' }, [
+            domEl('div', { text: 'Live Logs Tail', style: 'font-weight:700;' }),
+            domEl('pre', { className: 'tb-pre', text: errLogTail }),
+        ]));
+    }
+}
+
+function renderModalBody() {
+    const sheet = document.getElementById('suite-turbo-modal-sheet');
+    const body = document.getElementById('suite-turbo-modal-body');
+    if (!body || !sheet) return;
+    const isDark = detectIsDarkTheme();
+    sheet.classList.toggle('tb-dark', isDark);
+    sheet.classList.toggle('tb-light', !isDark);
+
+    const navRow = document.getElementById('suite-turbo-nav');
+    if (navRow) {
+        const appOutCnt = (lastTurboState?.patches?.app || []).filter((p) => p.installed && p.outdated).length;
+        const ideOutCnt = (lastTurboState?.patches?.ide || []).filter((p) => p.installed && p.outdated).length;
+        const totOutCnt = appOutCnt + ideOutCnt;
+        navRow.querySelectorAll('.tb-nav-btn').forEach((b) => {
+            const tid = b.getAttribute('data-tab');
+            b.classList.toggle('active', tid === activeTab);
+            if (tid === 'patches') b.textContent = totOutCnt > 0 ? `Patches & Updates (${totOutCnt})` : 'Patches & Updates';
+        });
+    }
+    const segRow = document.getElementById('suite-turbo-target-seg');
+    if (segRow) segRow.querySelectorAll('.tb-seg-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tgt') === getViewTarget()));
+
+    const prevBodyScroll = body.scrollTop;
+    const actEl = document.activeElement;
+    const focusKey = actEl && body.contains(actEl) ? (actEl.getAttribute('data-tb-focus') || '') : '';
+    const selStart = focusKey && typeof actEl.selectionStart === 'number' ? actEl.selectionStart : null;
+    const selEnd = focusKey && typeof actEl.selectionEnd === 'number' ? actEl.selectionEnd : null;
+    const info = lastInfo || { target: getViewTarget(), currentVersion: 'Unknown', latestVersion: 'Unknown' };
+    const nodes = [];
+    if (activeTab === 'control') renderControlCenterTab(info, lastTurboState, nodes);
+    else if (activeTab === 'accounts') renderAccountsTab(lastTurboState, nodes);
+    else if (activeTab === 'models') renderCustomModelsTab(lastTurboState, nodes);
+    else if (activeTab === 'codex') renderCodexTab(lastTurboState, nodes);
+    else if (activeTab === 'gemini_key') renderGeminiKeyTab(lastTurboState, nodes);
+    else if (activeTab === 'patches') renderPatchesAndUpdatesTab(info, lastTurboState, nodes);
+    else if (activeTab === 'rtl') renderRtlTab(lastTurboState, nodes);
+    else if (activeTab === 'flags') renderFlagsAndUsageTab(lastTurboState, nodes);
+    else if (activeTab === 'backups') renderBackupsTab(lastTurboState, nodes);
+    else if (activeTab === 'network') renderNetworkTab(lastTurboState, nodes);
+    else renderErrorsTab(nodes);
+    body.replaceChildren(...nodes);
+    body.scrollTop = scrollResetPending ? 0 : prevBodyScroll;
+    scrollResetPending = false;
+    if (focusKey) {
+        const safeFocusKey = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+            ? CSS.escape(focusKey)
+            : focusKey.replace(/["\\]/g, '\\$&');
+        const nextEl = body.querySelector(`[data-tb-focus="${safeFocusKey}"]`);
+        if (nextEl && typeof nextEl.focus === 'function') {
+            nextEl.focus({ preventScroll: true });
+            if (selStart !== null && typeof nextEl.setSelectionRange === 'function') {
+                try { nextEl.setSelectionRange(selStart, selEnd ?? selStart); } catch (_) {}
+            }
+        }
+    }
+    renderToastSlot();
+}
+
+function openUpdaterModal() {
+    markBadgeSeen();
+    updateButtonVisual();
+    ensureStyles();
+    if (document.getElementById('suite-turbo-modal-backdrop')) return;
+    if (!viewTarget) viewTarget = detectTarget();
+
+    const seg = domEl('div', { id: 'suite-turbo-target-seg', className: 'tb-seg' });
+    for (const [k, lbl] of [['app', 'App'], ['ide', 'IDE']]) {
+        const sb = domEl('button', { className: `tb-seg-btn${getViewTarget() === k ? ' active' : ''}`, type: 'button', text: lbl, attrs: { 'data-tgt': k } });
+        sb.addEventListener('click', () => { viewTarget = k; renderModalBody(); void fetchCheck(false); });
+        seg.appendChild(sb);
+    }
+
+    const closeBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Done' });
+    const closeModal = () => {
+        stopCodexOAuthPoll();
+        if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
+        if (modalEscapeHandler) { window.removeEventListener('keydown', modalEscapeHandler); modalEscapeHandler = null; }
+        document.getElementById('suite-turbo-modal-backdrop')?.remove();
+    };
+    closeBtn.addEventListener('click', closeModal);
+    modalEscapeHandler = (ev) => { if (ev.key === 'Escape') closeModal(); };
+    window.addEventListener('keydown', modalEscapeHandler);
+
+    const tabs = [
+        ['control', 'Control Center'],
+        ['patches', 'Patches & Updates'],
+        ['accounts', 'Accounts & Quotas'],
+        ['models', 'Custom Models'],
+        ['codex', 'OpenAI Codex'],
+        ['gemini_key', 'Gemini Key'],
+        ['rtl', 'RTL & Reading'],
+        ['flags', 'Flags & Usage'],
+        ['backups', 'Backups & Data'],
+        ['network', 'Network & Proxy'],
+        ['errors', 'Errors & Traffic'],
+    ];
+    const nav = domEl('div', { id: 'suite-turbo-nav', className: 'tb-sidebar' });
+    for (const [id, lbl] of tabs) {
+        const tb = domEl('button', { className: `tb-nav-btn${activeTab === id ? ' active' : ''}`, type: 'button', text: lbl, attrs: { 'data-tab': id } });
+        tb.addEventListener('click', () => {
+            activeTab = id;
+            scrollResetPending = true;
+            renderModalBody();
+            if (id === 'errors') void fetchErrors(false);
+            if (id === 'backups' && !cliBackups.length) {
+                void postTurbo('cli-action', { action: 'backups-list' }).then((lr) => { if (lr.ok) { cliBackups = lr.backups || []; renderModalBody(); } });
+            }
+        });
+        nav.appendChild(tb);
+    }
+
+    const isDark = detectIsDarkTheme();
+    const sheet = domEl('div', {
+        id: 'suite-turbo-modal-sheet',
+        className: isDark ? 'tb-dark' : 'tb-light',
+        attrs: { role: 'dialog', 'aria-modal': 'true', tabindex: '-1' },
+    }, [
+        domEl('div', { className: 'tb-hdr' }, [
+            domEl('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;' }, [
+                buildBoltSvg(16),
+                domEl('span', { text: 'Antigravity Turbo', style: 'font-size:15px;font-weight:700;letter-spacing:-0.01em;' }),
+                seg,
+            ]),
+            domEl('div', { style: 'display:flex;align-items:center;gap:8px;' }, [
+                makeGithubLinkEl('★ Star on GitHub'),
+                closeBtn,
+            ]),
+        ]),
+        domEl('div', { className: 'tb-split' }, [
+            nav,
+            domEl('div', { className: 'tb-main' }, [
+                domEl('div', { id: 'suite-turbo-toast-slot' }),
+                domEl('div', { id: 'suite-turbo-modal-body', className: 'tb-body' }),
+            ]),
+        ]),
+    ]);
+
+    const backdrop = domEl('div', { id: 'suite-turbo-modal-backdrop' }, [sheet]);
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
+    document.body.appendChild(backdrop);
+    renderModalBody();
+    try { sheet.focus({ preventScroll: true }); } catch (_) {}
+    void fetchCheck(false);
+    void fetchShareSummary().then((s) => { if (s && activeTab === 'control') renderModalBody(); });
+}
+
+function startLifecycle() {
+    getOrMountButton();
+    void fetchCheck(false);
+    if (!pollTimer) {
+        pollTimer = setInterval(() => { if (!document.hidden) void fetchCheck(false); }, 6 * 3600 * 1000);
+    }
+    window.addEventListener('suite:flags-updated', () => updateButtonVisual());
+    window.addEventListener('suite:rtl-updated', () => { if (activeTab === 'rtl') renderModalBody(); });
+    window.addEventListener('antigravity:open-turbo-tab', (ev) => {
+        const reqTab = ev?.detail?.tab;
+        if (reqTab) activeTab = String(reqTab);
+        if (ev?.detail?.endpointId) cmManagingEndpointId = String(ev.detail.endpointId);
+        openUpdaterModal();
+        renderModalBody();
+        if (activeTab === 'models') void loadCustomModelsData();
+    });
+    if (typeof MutationObserver === 'function' && (document.body || document.documentElement) && !mountObs) {
+        mountObs = new MutationObserver(() => {
+            if (document.hidden || mountDebounce) return;
+            if (document.getElementById('suite-turbo-topbar-btn')?.isConnected) return;
+            mountDebounce = setTimeout(() => { mountDebounce = null; getOrMountButton(); }, 300);
+        });
+        mountObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    }
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined' && !window.__antigravityAutoUpdaterUiInit && !isGuestOrRemote) {
+    window.__antigravityAutoUpdaterUiInit = true;
+    const openTurboModal = openUpdaterModal;
+    window.__antigravityOpenUpdaterModal = openTurboModal;
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startLifecycle, { once: true });
+    } else {
+        startLifecycle();
+    }
+}

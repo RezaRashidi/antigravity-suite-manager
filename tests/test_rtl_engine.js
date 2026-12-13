@@ -683,6 +683,18 @@ async function invokeWindowLoadUrl(win, url) {
             assert.strictEqual(hidP.getAttribute('dir'), 'rtl', 'Becoming visible must flush deferred RTL scan');
             rtWatcher.disconnect();
 
+            // 7. Vazirmatn Google Fonts CDN fallback (both empty base64 & explicit faFont="Vazirmatn") + Share/IDE CSP verification
+            const noB64BaseCss = styles.buildBaseFontCSS('');
+            assert.ok(noB64BaseCss.includes('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap'), 'Empty fontBase64 base CSS must still include Google Fonts Vazirmatn @import fallback');
+            const dynFallbackCss = styles.buildDynamicCSS({ faFont: 'Vazirmatn', lh: '1.6', fs: '16' }, '');
+            assert.ok(dynFallbackCss.includes('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap'), 'faFont=Vazirmatn without local font must include Google Fonts @import fallback');
+            assert.ok(dynFallbackCss.includes("'UserPersianFont', 'PersianOnlyFont', 'Vazirmatn'"), 'Font stack must preserve PersianOnlyFont + Vazirmatn fallback');
+            const gwHttpSrc = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/router/share_gateway_http.js'), 'utf8');
+            assert.ok(gwHttpSrc.includes("font-src 'self' data: https://fonts.gstatic.com") && gwHttpSrc.includes('https://fonts.googleapis.com'), 'Share Gateway CSP must permit data:, fonts.gstatic.com, and fonts.googleapis.com');
+            const exporter = require('../bin/lib/patch/experiments/response_exporter.js');
+            const expHtml = exporter.markdownToPrintableHtml('سلام دنیا', { fontBase64: '' });
+            assert.ok(expHtml.includes('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap'), 'Printable HTML export must include Google Fonts Vazirmatn link fallback');
+
             console.log('✓ Weighted code-stripped direction detection verified');
             console.log('✓ Streaming chat update while input focused verified');
             console.log('✓ Persian/LTR table column reversal & .md-table-host protection verified');

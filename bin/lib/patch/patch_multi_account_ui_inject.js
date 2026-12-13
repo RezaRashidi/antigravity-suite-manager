@@ -1,6 +1,7 @@
 // Multi-Account Patcher: UI and Styles Injection in utils.js
 const fs = require('fs');
 const path = require('path');
+const { assembleUiFile } = require('./ui_parts_loader.js');
 
 function copyFolderRecursiveSync(source, target) {
     if (!fs.existsSync(target)) fs.mkdirSync(target, { recursive: true });
@@ -28,11 +29,13 @@ function copySubsystemFiles(distDir) {
             if (f === 'multi_account_router.js') {
                 fs.copyFileSync(src, path.join(distDir, 'multi_account_router.cjs'));
                 if (isEsm) {
-                    const esmFacade = `import { createRequire } from 'module';\nconst require = createRequire(import.meta.url);\nconst router = require('./multi_account_router.cjs');\nexport default router;\nexport const {\n    startMultiAccountRouter,\n    loadAllAccounts,\n    loadAllAccountsWithQuotas,\n    loadAllAccountsWithQuotasSync,\n    refreshQuotasAsync,\n    removeAccount,\n    markAccountBypassed,\n    isAccountHealthy,\n    markAccountUnhealthy,\n    clearAccountUnhealthy,\n    isEligibilityRpc,\n    normalizeEligibilityResponse,\n    getBindings,\n    setBinding,\n    setActiveAccount,\n    setPrimaryAccount,\n    getAccountOrder,\n    setAccountOrder,\n    sortAccountsList,\n    isValidEmailIdentifier,\n    sanitizeAccountForClient,\n    setLastCascadeId,\n    getActiveAccountEmail,\n    getAuthenticUserAgent,\n    resetProxyAgent\n} = router;\n`;
+                    const esmFacade = `import { createRequire } from 'module';\nconst require = createRequire(import.meta.url);\nconst router = require('./multi_account_router.cjs');\nexport default router;\nexport const {\n    startMultiAccountRouter,\n    loadAllAccounts,\n    loadAllAccountsWithQuotas,\n    loadAllAccountsWithQuotasSync,\n    refreshQuotasAsync,\n    removeAccount,\n    markAccountBypassed,\n    isAccountHealthy,\n    markAccountUnhealthy,\n    clearAccountUnhealthy,\n    clearAccountRateLimit,\n    isEligibilityRpc,\n    normalizeEligibilityResponse,\n    getBindings,\n    setBinding,\n    setActiveAccount,\n    setPrimaryAccount,\n    ensureHealthyPrimaryTokenFile,\n    getAccountOrder,\n    setAccountOrder,\n    sortAccountsList,\n    isValidEmailIdentifier,\n    sanitizeAccountForClient,\n    setLastCascadeId,\n    hasOtherActiveGenStream,\n    getActiveAccountEmail,\n    getAuthenticUserAgent,\n    resetProxyAgent\n} = router;\n`;
                     fs.writeFileSync(path.join(distDir, 'multi_account_router.js'), esmFacade, 'utf8');
                 } else {
                     fs.copyFileSync(src, path.join(distDir, f));
                 }
+            } else if (f === 'multi_account_ui.js') {
+                assembleUiFile(src, path.join(distDir, f));
             } else if (f === 'experiments_catalog.js' && isEsm) {
                 fs.copyFileSync(src, path.join(distDir, 'experiments_catalog.cjs'));
                 fs.rmSync(path.join(distDir, 'experiments_catalog.js'), { force: true });
@@ -41,9 +44,25 @@ function copySubsystemFiles(distDir) {
             }
         }
     }
-    for (const d of ['router', 'ui']) {
-        const src = path.join(patchDir, d);
-        if (fs.existsSync(src)) copyFolderRecursiveSync(src, path.join(distDir, d));
+    const routerSrc = path.join(patchDir, 'router');
+    if (fs.existsSync(routerSrc)) copyFolderRecursiveSync(routerSrc, path.join(distDir, 'router'));
+    const uiDest = path.join(distDir, 'ui');
+    fs.mkdirSync(uiDest, { recursive: true });
+    for (const uiFile of ['styles.css', 'flyout.js', 'mount.js', 'vpn_banner.js']) {
+        const uSrc = path.join(patchDir, 'ui', uiFile);
+        if (fs.existsSync(uSrc)) fs.copyFileSync(uSrc, path.join(uiDest, uiFile));
+    }
+    const addonRouters = [
+        ['codex_router.js', 'antigravity_codex_patch.marker'],
+        ['gemini_byok.js', 'antigravity_gemini_key_patch.marker'],
+        ['custom_endpoint_router.js', 'antigravity_models_patch.marker'],
+    ];
+    for (const [addonRouter, markerFile] of addonRouters) {
+        if (fs.existsSync(path.join(distDir, markerFile))) continue;
+        const p = path.join(distDir, 'router', addonRouter);
+        if (fs.existsSync(p)) {
+            try { fs.unlinkSync(p); } catch (_) {}
+        }
     }
     const routerPkg = path.join(distDir, 'router', 'package.json');
     try {

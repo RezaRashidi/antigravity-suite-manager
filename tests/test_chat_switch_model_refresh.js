@@ -5,7 +5,7 @@ const vm = require('vm');
 
 async function runTests() {
     console.log('Running Chat Switch Model Refresh Tests...');
-    const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'multi_account_ui.js'), 'utf8');
+    const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'multi_account_ui.js'));
 
     let currentCid = 'chat-aaa-1111';
     let currentSelectedModel = 'Gemini 4 Hydrogen';

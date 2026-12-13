@@ -187,7 +187,7 @@ test('hook and UI patches deduplicate subframe injections and avoid rapid DOM in
         assert.ok(src.includes('webFrameMain'), `${rel} must use webFrameMain.fromId`);
     }
 
-    const suiteUiSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+    const suiteUiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(repoRoot, 'bin/lib/patch/experiments/suite_features_ui.js'));
     assert.ok(suiteUiSrc.includes('registerUiAttachCallback'), 'suite_features_ui.js must use shared MutationObserver attach helper');
     assert.ok(!/setInterval\s*\([^,]+,\s*1200\s*\)|setInterval\s*\([^,]+,\s*1500\s*\)/.test(suiteUiSrc), 'Rapid 1200ms/1500ms UI polling intervals must be removed');
     assert.ok(suiteUiSrc.includes('visibilitychange'), 'Telemetry polling must react to visibilitychange');
@@ -224,7 +224,7 @@ test('hook and UI patches deduplicate subframe injections and avoid rapid DOM in
     assert.ok(expUiAppSrc.includes('waitAttempts > 120'), 'experiments_ui_app waitTimer must cap attempts');
     const expUiIdeSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/experiments/experiments_ui_ide.js'), 'utf8');
     assert.ok(!/setInterval\s*\([^,]+,\s*(?:1500|4500)\s*\)/.test(expUiIdeSrc), 'experiments_ui_ide.js must replace rapid 1.5s/4.5s timers');
-    const shareGwSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/router/share_gateway.js'), 'utf8');
+    const shareGwSrc = fs.readFileSync(path.join(repoRoot, 'bin/lib/patch/router/share_gateway_html.js'), 'utf8');
     assert.ok(!shareGwSrc.includes('setInterval(function(){ enforceRoute(); mountBanner(); }, 1200)'), 'share_gateway.js must not poll guest banner every 1.2s');
 });
 

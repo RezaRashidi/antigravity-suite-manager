@@ -39,22 +39,27 @@ parse_cli_args() {
             gui|turbo) COMMAND="gui"; shift; CMD_ARGS=("$@"); break ;;
             tui) export ANTIGRAVITY_TUI=1; COMMAND="center"; shift; CMD_ARGS=("$@"); break ;;
             classic-menu) COMMAND="classic-menu"; shift; CMD_ARGS=("$@"); break ;;
-            rtl|patch-rtl) COMMAND="rtl"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
+            rtl|patch-rtl) COMMAND="rtl"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             unpatch-rtl) COMMAND="unpatch-rtl"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
-            selector|patch-selector) COMMAND="patch-selector"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
-            unpatch-selector) COMMAND="unpatch-selector"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
-            experiments|patch-experiments|flags) COMMAND="experiments"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
+            selector|patch-selector|patch-accounts) COMMAND="patch-selector"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            unpatch-selector|unpatch-accounts) COMMAND="unpatch-selector"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            patch-codex|codex-patch) COMMAND="patch-codex"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            unpatch-codex) COMMAND="unpatch-codex"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            patch-gemini-key|gemini-key-patch) COMMAND="patch-gemini-key"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            unpatch-gemini-key) COMMAND="unpatch-gemini-key"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            checksums|fix-checksums|patch-checksums) COMMAND="checksums"; shift; CMD_ARGS=("$@"); break ;;
+            experiments|patch-experiments|flags) COMMAND="experiments"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             fork|patch-fork) COMMAND="fork"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             open-ide|patch-open-ide) COMMAND="open-ide"; SUB_COMMAND="app"; shift; CMD_ARGS=("$@"); break ;;
             context-cost|patch-context-cost|cost-patch) COMMAND="context-cost"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
-            unpatch-experiments|unpatch-flags) COMMAND="unpatch-experiments"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
+            unpatch-experiments|unpatch-flags) COMMAND="unpatch-experiments"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             unpatch-fork) COMMAND="unpatch-fork"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             unpatch-open-ide) COMMAND="unpatch-open-ide"; SUB_COMMAND="app"; shift; CMD_ARGS=("$@"); break ;;
             unpatch-context-cost) COMMAND="unpatch-context-cost"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             share|patch-share) COMMAND="share"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             unpatch-share) COMMAND="unpatch-share"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
-            window-bounds|patch-window-bounds|patch-window|fix-window) COMMAND="window-bounds"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
-            unpatch-window-bounds|unpatch-window) COMMAND="unpatch-window-bounds"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
+            window-bounds|patch-window-bounds|patch-window|fix-window) COMMAND="window-bounds"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            unpatch-window-bounds|unpatch-window) COMMAND="unpatch-window-bounds"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             patch-models|models-patch) COMMAND="patch-models"; shift; CMD_ARGS=("$@"); break ;;
             unpatch-models) COMMAND="unpatch-models"; shift; CMD_ARGS=("$@"); break ;;
             patch-updater|updater|auto-updater|patch-auto-updater) COMMAND="patch-updater"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
@@ -63,11 +68,11 @@ parse_cli_args() {
             unpatch-all|all-unpatch|unpatch|restore|revert-patch) COMMAND="unpatch-all"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             clean-data|delete-data|purge-data) COMMAND="clean-data"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
             uninstall) COMMAND="uninstall"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
-            set-icons|icons) COMMAND="set-icons"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
-            update) COMMAND="update"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi ;;
-            update-all) COMMAND="update"; SUB_COMMAND="all"; shift ;;
-            update-app) COMMAND="update"; SUB_COMMAND="app"; shift ;;
-            update-ide) COMMAND="update"; SUB_COMMAND="ide"; shift ;;
+            set-icons|icons) COMMAND="set-icons"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            update) COMMAND="update"; shift; if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then SUB_COMMAND="$1"; shift; fi; CMD_ARGS=("$@"); break ;;
+            update-all) COMMAND="update"; SUB_COMMAND="all"; shift; CMD_ARGS=("$@"); break ;;
+            update-app) COMMAND="update"; SUB_COMMAND="app"; shift; CMD_ARGS=("$@"); break ;;
+            update-ide) COMMAND="update"; SUB_COMMAND="ide"; shift; CMD_ARGS=("$@"); break ;;
             downgrade)
                 COMMAND="downgrade"; shift
                 if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then
@@ -76,28 +81,24 @@ parse_cli_args() {
                         TARGET_DOWNGRADE_VER="$1"; shift
                     fi
                 fi
-                CMD_ARGS=("$@")
                 ;;
             downgrade-all)
                 COMMAND="downgrade"; SUB_COMMAND="all"; shift
                 if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then
                     TARGET_DOWNGRADE_VER="$1"; shift
                 fi
-                CMD_ARGS=("$@")
                 ;;
             downgrade-app)
                 COMMAND="downgrade"; SUB_COMMAND="app"; shift
                 if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then
                     TARGET_DOWNGRADE_VER="$1"; shift
                 fi
-                CMD_ARGS=("$@")
                 ;;
             downgrade-ide)
                 COMMAND="downgrade"; SUB_COMMAND="ide"; shift
                 if [ -n "${1:-}" ] && [[ "$1" != -* ]]; then
                     TARGET_DOWNGRADE_VER="$1"; shift
                 fi
-                CMD_ARGS=("$@")
                 ;;
             update-repo|self-update|update-self|24) COMMAND="update-repo"; shift ;;
             benchmark|bench|speed-test|26) COMMAND="benchmark"; shift; CMD_ARGS=("$@"); break ;;

@@ -1,3 +1,4 @@
+// Package asarutil extracts, inspects, and repacks Electron app.asar archives in Pure Go.
 package asarutil
 
 import (
@@ -5,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"golift.io/asar"
@@ -71,7 +73,9 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 				return nil, err
 			}
 			_ = os.Remove(target)
-			_ = os.Symlink(f.Link, target)
+			if err := os.Symlink(f.Link, target); err != nil && runtime.GOOS != "windows" {
+				return nil, err
+			}
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
@@ -85,10 +89,11 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 			unpackedSet[rel] = true
 			src := filepath.Join(unpackedSrcRoot, filepath.FromSlash(rel))
 			data, err := os.ReadFile(src)
-			if err == nil {
-				if err := os.WriteFile(target, data, mode); err != nil {
-					return nil, err
-				}
+			if err != nil {
+				return nil, fmt.Errorf("read unpacked %s: %w", src, err)
+			}
+			if err := os.WriteFile(target, data, mode); err != nil {
+				return nil, err
 			}
 			continue
 		}

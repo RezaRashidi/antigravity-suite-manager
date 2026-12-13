@@ -180,18 +180,27 @@
                 const col = pct >= 85 ? '#ef4444' : pct >= 65 ? '#f59e0b' : '#3b82f6';
                 bar.appendChild(el('div', `height:100%;width:${pct}%;background:${col};`));
                 popEl.appendChild(bar);
+                const cs = String(d.lastTurnCacheStatus || 'unknown');
+                const lastCacheRow = cs === 'hit'
+                    ? ['Last Turn Cache', `CACHED · ${d.lastTurnCacheHitPct || 0}% (${fmtTok(d.lastTurnCacheReadTokens)} / ${fmtTok(d.lastTurnPromptTokens)})`, '#34d399']
+                    : cs === 'miss'
+                        ? ['Last Turn Cache', `NOT CACHED · 0% (0 / ${fmtTok(d.lastTurnPromptTokens)})`, '#f59e0b']
+                        : cs === 'below_min'
+                            ? ['Last Turn Cache', `<1024 tok (${fmtTok(d.lastTurnPromptTokens)})`, '']
+                            : null;
                 const rows = [
                     ['Model', String(d.model || 'Unknown')],
                     ['Context', `${fmtTok(d.currentContextTokens)} / ${fmtTok(d.contextLimit)}`],
                     ['Input / Cache', `${fmtTok(d.totalInputTokens)} / ${fmtTok(d.totalCacheReadTokens)} (${d.cacheHitPct || 0}%)`],
+                    lastCacheRow,
                     ['Output', fmtTok(d.totalOutputTokens)],
                     ['Session Cost', fmtUsd(d.sessionCostUsd)],
                     ['Cache Saved', fmtUsd(d.cacheSavingsUsd)],
-                ];
-                for (const [k, v] of rows) {
+                ].filter(Boolean);
+                for (const [k, v, valCol] of rows) {
                     popEl.appendChild(el('div', 'display:flex;justify-content:space-between;gap:12px;padding:2px 0;font-size:11.5px;', [
                         el('span', 'opacity:0.7;', k),
-                        el('span', 'font-variant-numeric:tabular-nums;font-weight:500;', v),
+                        el('span', `font-variant-numeric:tabular-nums;font-weight:500;${valCol ? `color:${valCol};` : ''}`, v),
                     ]));
                 }
             }
@@ -452,7 +461,7 @@
                 ctSegs.appendChild(b);
             }
             body.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;padding:2px 0 4px;', [
-                el('span', 'font-size:11px;opacity:0.78;', 'Context Target'),
+                el('span', 'font-size:11px;opacity:0.78;', 'Google Context Target'),
                 ctSegs,
             ]));
 

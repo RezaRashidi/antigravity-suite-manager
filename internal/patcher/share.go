@@ -11,13 +11,24 @@ import (
 var reShareAppUtils = regexp.MustCompile(`[ \t]*/\* ANTIGRAVITY_SUITE_SHARE_START \*/[\s\S]*?/\* ANTIGRAVITY_SUITE_SHARE_END \*/\r?\n?`)
 
 func patchAppShare(distDir, ver string) error {
-	if err := copyEmbeddedFile("bin/lib/patch/ui/share_ui.js", filepath.Join(distDir, "ui", "share_ui.js"), 0o644); err != nil {
+	if err := writeJoinedEmbeddedBundle("share_ui", filepath.Join(distDir, "ui", "share_ui.js"), 0o644); err != nil {
 		return err
 	}
 	if err := copyEmbeddedFile("bin/lib/patch/share_app_hook.js", filepath.Join(distDir, "share_app_hook.js"), 0o644); err != nil {
 		return err
 	}
-	for _, rf := range []string{"share_gateway.js", "ws_proxy.js"} {
+	shareRouterFiles := []string{
+		"share_gateway.js",
+		"share_gateway_store.js",
+		"share_gateway_persist.js",
+		"share_gateway_firewall.js",
+		"share_gateway_security.js",
+		"share_gateway_html.js",
+		"share_gateway_ops.js",
+		"share_gateway_http.js",
+		"ws_proxy.js",
+	}
+	for _, rf := range shareRouterFiles {
 		_ = copyEmbeddedFile("bin/lib/patch/router/"+rf, filepath.Join(distDir, "router", rf), 0o644)
 	}
 	pkgPath := filepath.Join(distDir, "router", "package.json")
@@ -47,7 +58,7 @@ func patchIdeShare(outDir, ver string) error {
 	if err := copyEmbeddedFile("bin/lib/patch/share_ide_main.js", filepath.Join(outDir, "antigravity-share-main.js"), 0o644); err != nil {
 		return err
 	}
-	if err := copyEmbeddedFile("bin/lib/patch/ui/share_ui.js", filepath.Join(outDir, "share_ui.js"), 0o644); err != nil {
+	if err := writeJoinedEmbeddedBundle("share_ui", filepath.Join(outDir, "share_ui.js"), 0o644); err != nil {
 		return err
 	}
 	if err := prependImportIfMissing(filepath.Join(outDir, "main.js"), "import './antigravity-share-main.js';\n"); err != nil {

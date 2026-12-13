@@ -72,9 +72,11 @@ What this does automatically:
 - **In-Prompt Account Dropdown & Drag Reordering**: Pick your active account right next to the model selector inside the chat prompt bar and reorder priority via pointer drag.
 - **Live Quota Display & Smart Failover**: View real-time weekly and 5-hour quota percentages/resets and switch automatically or manually on `403`/`429`.
 
-### 5. 🤖 Custom Models & Third-Party Providers
-- **Bring Your Own AI**: Connect external providers directly into the native Antigravity interface—including Anthropic Claude, OpenAI, DeepSeek, OpenRouter, and local Ollama.
-- **In-App Settings UI**: Add API keys, endpoints, and custom models directly from the Antigravity App settings page or Turbo Control Center.
+### 5. 🤖 Custom Models, OpenAI Codex & Gemini Key (BYOK)
+- **URL-Based Custom Endpoints (`models`)**: Connect OpenAI-compatible, Anthropic, Gemini, OpenRouter, or local Ollama endpoints via auto-discovery, toggle individual models, configure per-endpoint or per-model context windows, and edit or manage providers inline inside the card.
+- **OpenAI Codex (`codex`)**: Authenticate via ChatGPT OAuth PKCE or import `~/.codex/auth.json`, track 5-hour/weekly quota buckets, configure per-account context limits, stream detailed reasoning summaries, and inspect live Prompt Cache status (`HIT`/`MISS`/`BELOW_MIN`).
+- **Gemini API Key (`gemini_key`)**: Add native or custom Developer API Gemini keys with multi-key `429` pool failover, isolated utility-model routing rules, and independent context window limits.
+- **Cross-Provider Isolation**: Active conversations and parallel subagents on different providers keep their model placeholders, utility rules, and context budgets isolated without interrupting other running chats.
 
 ### 6. 🐝 Subagent Swarms with Multi-Account Scaling
 - **Parallel AI Workflows**: When launching autonomous subagents to write code, conduct research, or run background tests, the suite dynamically leases idle connected Google accounts so subagents don't exhaust your main conversation's quota.
@@ -92,9 +94,12 @@ What this does automatically:
 - **X11 Maximize & Resize Viewport Fix (`window_bounds`)**: Standalone App ASAR patch fixing Linux App v2.30+ X11 `BaseWindow` bottom viewport cutoff.
 
 ### 10. ⇄ Internal Smart RTL & Typography Engine (`rtl`)
-- **Zero-Dependency Self-Contained Patch**: First-character RTL detection for Persian/Arabic prose while preserving LTR code blocks, URLs, `@mention` pills, and table hosts (`md-table-host`), plus OS font discovery & typography controls.
+- **Zero-Dependency Self-Contained Patch**: First-character RTL detection for Persian/Arabic prose while preserving LTR code blocks, URLs, `@mention` pills, and table hosts (`md-table-host`), backed by a 3-layer font chain (`local` OS fonts + offline WOFF2 + Google Fonts Vazirmatn CDN) and aligned CSPs across App, IDE, Share Gateway, and HTML exports.
 
-### 11. 🌐 LAN Chat Share, Server Mode & WebSocket Firewall (`share`)
+### 11. 🔌 Strict 12-Patch Decoupling & Keep-Data Default
+- **Independent Add-Ons & Safe Removal**: Base (`selector`) and optional add-ons (`codex`, `gemini_key`, `models`, `rtl`, `experiments`, `fork`, `open_ide`, `context_cost`, `share`, `window_bounds`, `auto_updater`) install, update, and uninstall cleanly without breaking unrelated features; unpatching preserves user data by default unless `--purge-data` (or `Unpatch & Delete Data`) is explicitly chosen.
+
+### 12. 🌐 LAN Chat Share, Server Mode & WebSocket Firewall (`share`)
 - **3-Port Mode Isolation (`42999` / `43000` / `43001`)**: Independent standalone patch for Single Chat Guest Links, Full Access LAN Browser Workspace, and persistent password-authenticated Server Mode with remote Google OAuth Relay.
 
 ---

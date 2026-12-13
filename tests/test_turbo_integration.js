@@ -10,10 +10,16 @@ const ROOT = path.resolve(__dirname, '..');
 
 function mockRes() {
     const out = { statusCode: 200, headers: {}, body: '' };
+    let resolveEnd;
+    const done = new Promise((resolve) => { resolveEnd = resolve; });
     return {
         setHeader(k, v) { out.headers[k.toLowerCase()] = v; },
         writeHead(code, headers) { out.statusCode = code; Object.assign(out.headers, headers || {}); },
-        end(chunk) { if (chunk) out.body += String(chunk); },
+        end(chunk) {
+            if (chunk) out.body += String(chunk);
+            resolveEnd(out);
+        },
+        done,
         out,
     };
 }
@@ -76,7 +82,10 @@ test('/api/turbo/state, /api/turbo/proxy, and /api/turbo/logs respond cleanly on
             api.handleApiRequest({ ...reqBase, url: '/api/turbo/state?target=app', method: 'GET' }, rState, ''),
             true
         );
-        await new Promise((r) => setTimeout(r, 200));
+        await Promise.race([
+            rState.done,
+            new Promise((_, rej) => setTimeout(() => rej(new Error('/api/turbo/state timed out')), 4000)),
+        ]);
         assert.strictEqual(rState.out.statusCode, 200);
         const stateBody = JSON.parse(rState.out.body);
         assert.strictEqual(stateBody.ok, true);
@@ -114,7 +123,7 @@ test('/api/turbo/state, /api/turbo/proxy, and /api/turbo/logs respond cleanly on
 });
 
 test('auto_updater_ui mounts plain borderless Turbo button cleanly in Light/Dark Apple theme', () => {
-    const src = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
+    const src = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
     assert.ok(!/[\u0600-\u06FF]/.test(src), 'auto_updater_ui.js must stay strictly in English');
     assert.ok(!src.includes('⚡'), 'Turbo button must not include emoji');
     assert.ok(src.includes('hover:bg-muted/60'), 'Turbo topbar button must match RTL/Flags styling');
@@ -314,14 +323,14 @@ test('bindings supports Shared App/IDE ON by default and Separate App vs IDE tar
         assert.strictEqual(b.getActiveAccountEmail(accMap, 'ide'), 'user1@example.com');
 
         // UI source includes larger font size, benchmark card, install-if-missing, no Cloud Push/Pull/Wizard
-        const uiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
+        const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
         assert.ok(uiSrc.includes('Latency Bench (Proxy vs Direct)'));
         assert.ok(uiSrc.includes('Shared App & IDE: ON'));
         assert.ok(uiSrc.includes('Update Patches (') && uiSrc.includes('Check Patch Updates') && uiSrc.includes('Apply Patches'));
         assert.ok(uiSrc.includes('Smart Switch Best') && uiSrc.includes('tb-toast-tag') && uiSrc.includes('Dismiss'));
         assert.ok(uiSrc.includes('Not Installed'));
         assert.ok(!uiSrc.includes('Cloud Push') && !uiSrc.includes('Setup Wizard'));
-        const selSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+        const selSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'));
         assert.ok(selSrc.includes('[btnEl].filter(Boolean)') || selSrc.includes('[btnEl, ddEl].filter(Boolean)'), 'Account pill must filter cleanly');
         assert.ok(selSrc.includes('document.body.appendChild(ddEl)') && selSrc.includes('!dd.contains?.(e.target)'), 'Dropdown must portal to body above baseline quota cards');
         assert.ok(!selSrc.includes('agy-acc-email-sub'), 'Account selector list rows must stay single-line without duplicate full-email line');
@@ -335,7 +344,7 @@ test('bindings supports Shared App/IDE ON by default and Separate App vs IDE tar
         assert.ok(cssSrc.includes('z-index: 2147483600') && cssSrc.includes('z-index: 2147483605'), 'Account dropdown and flyout must stack above baseline quota overlays');
         assert.ok(!cssSrc.includes('bottom: 68px;\n    right: 24px;'), 'Account toast must not stay anchored over bottom-right send button');
         assert.ok(uiSrc.includes('LAN Chat Share & Server Mode') && uiSrc.includes('Install Share Patch'));
-        const shareUiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_ui.js'), 'utf8');
+        const shareUiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/share_ui.js'));
         assert.ok(shareUiSrc.includes('suite-share-topbar-btn') && shareUiSrc.includes('suite-ide-share-statusbar-btn'));
         assert.ok(shareUiSrc.includes('__antigravityShareController'));
         const { patchAppShare, unpatchAppShare, patchIdeShare, unpatchIdeShare } = require(path.join(ROOT, 'bin/lib/patch/patch_share.js'));
@@ -479,10 +488,12 @@ test('/api/multi-account/bind stays strictly per-chat and toast positions above 
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-bind-iso-'));
     const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
     const prevTest = process.env.ANTIGRAVITY_TEST;
+    const prevLsRuntime = process.env.ANTIGRAVITY_LS_RUNTIME_PATH;
     process.env.ANTIGRAVITY_ACCOUNTS_DIR = tmp;
     process.env.ANTIGRAVITY_TEST = '1';
+    process.env.ANTIGRAVITY_LS_RUNTIME_PATH = path.join(tmp, 'ls_runtime.json');
     try {
-        for (const rel of ['bindings.js', 'accounts.js', 'api.js', 'server.js']) {
+        for (const rel of ['bindings.js', 'accounts.js', 'api.js', 'server.js', 'gemini_byok.js']) {
             delete require.cache[require.resolve(path.join(ROOT, 'bin/lib/patch/router', rel))];
         }
         const futureIso = new Date(Date.now() + 3600000).toISOString();
@@ -537,13 +548,14 @@ test('/api/multi-account/bind stays strictly per-chat and toast positions above 
     } finally {
         if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
         if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
+        if (prevLsRuntime === undefined) delete process.env.ANTIGRAVITY_LS_RUNTIME_PATH; else process.env.ANTIGRAVITY_LS_RUNTIME_PATH = prevLsRuntime;
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 });
 
 test('selector preserves bound chat on boot, renders gray Paid Pro badge only, and exposes header refresh button', async () => {
     const vm = require('node:vm');
-    const uiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+    const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'));
     const cssSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
 
     assert.match(cssSrc, /\.agy-tier-badge-sm[\s\S]*border:\s*none/);
@@ -741,7 +753,7 @@ test('bindings strips stale default entries and never persists default as chat b
 });
 
 test('auto_updater_ui highlights outdated patches clearly and supports per-patch update action', () => {
-    const uiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
+    const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
     const apiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/router/turbo_api.js'), 'utf8');
     assert.ok(uiSrc.includes('.tb-badge.warn'));
     assert.ok(uiSrc.includes('OUTDATED v${p.installedVersion} -> v${p.latestVersion}'));
@@ -855,8 +867,8 @@ test('usage_live computes per-account models, combined totals, daily bar account
         assert.strictEqual(dashCustLong.totals.totalTokens, 6800);
 
         // UI checks: Quota Pace & 53-week Heatmap removed; custom range & adaptive timeline present
-        const updUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
-        const featUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+        const updUi = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
+        const featUi = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'));
         assert.ok(updUi.includes("Today's Usage & Tokens"));
         assert.ok(updUi.includes('closeTurboAndOpenUsage'));
         assert.ok(updUi.includes('Open Full Usage') && !updUi.includes('Open Full Usage & Heatmap'));
@@ -879,7 +891,10 @@ test('usage_live computes per-account models, combined totals, daily bar account
 });
 
 test('sticky failover binding, agy-fast audit parsing, cache drop separation, and lower optional context caps', () => {
-    const serverSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/router/server.js'), 'utf8');
+    const serverSrc = [
+        fs.readFileSync(path.join(ROOT, 'bin/lib/patch/router/server.js'), 'utf8'),
+        fs.readFileSync(path.join(ROOT, 'bin/lib/patch/router/router_failover.js'), 'utf8'),
+    ].join('\n');
     assert.ok(serverSrc.includes('persistFailoverBinding(boundEmail)'));
     assert.ok(serverSrc.includes('setBinding(cascadeId, nextEmail)'));
 
@@ -1043,7 +1058,7 @@ test('Windows AppData token discovery persists into accounts dir and updater ski
         assert.strictEqual(forcedRes.ok, true);
         assert.strictEqual(spawned, true, 'Expected force=true to execute Force Re-Patch');
 
-        const uiSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'), 'utf8');
+        const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
         assert.ok(uiSrc.includes("'Apply Patches'") && uiSrc.includes("'Force Re-Patch'") && uiSrc.includes("'Unpatched'") && uiSrc.includes('Refresh & Sync Quotas'));
     } finally {
         if (prevHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevHome;
@@ -1111,7 +1126,7 @@ test('TOS_VIOLATION classification, burst 429 cooldown, failover dedup, and appe
         assert.strictEqual(ev1.seq, ev2.seq, 'Duplicate failover event within dedup window must reuse seq');
 
         const flySrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8');
-        const uiSelSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'), 'utf8');
+        const uiSelSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'));
         assert.ok(flySrc.includes('Submit Appeal') && flySrc.includes('TOS DISABLED'));
         assert.ok(uiSelSrc.includes('bootLockedEmail = ev.toAccount') && uiSelSrc.includes('_lastFailoverToastAt'));
 
@@ -1202,7 +1217,7 @@ test('App native .gemini/antigravity token discovery & single Custom Model start
         assert.strictEqual(validateCustomModel(seeded[0]).valid, true);
 
         // 3. Custom Models UI includes Quick Setup Guide
-        const preloadSrc = fs.readFileSync(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/customPreload.js'), 'utf8');
+        const preloadSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'vendor/antigravity-model-proxy/dist/customPreload.js'));
         assert.ok(preloadSrc.includes('Setup Guide'));
         assert.ok(preloadSrc.includes('Sync to Chat'));
     } finally {
@@ -1299,6 +1314,90 @@ test('Bindings reject placeholder Account, native Bearer session registers accou
         if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
         if (prevRealHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevRealHome;
         if (prevAccDir === undefined) delete process.env.ANTIGRAVITY_ACCOUNTS_DIR; else process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
+        if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test('GitHub star allowlist endpoint, IDE JSON release discovery, and in-app App/IDE update UI', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-gh-upd-'));
+    const prevHome = process.env.HOME;
+    const prevRealHome = process.env.REAL_HOME;
+    const prevTest = process.env.ANTIGRAVITY_TEST;
+    try {
+        process.env.HOME = tmp;
+        process.env.REAL_HOME = tmp;
+        process.env.ANTIGRAVITY_TEST = '1';
+
+        const upd = require(path.join(ROOT, 'bin/lib/patch/router/updater.js'));
+        upd.clearUpdaterCacheForTest();
+        const ideRel = await upd.discoverLatestRelease('ide', {
+            force: true,
+            fetchTextFn: async (u) => {
+                if (u.includes('antigravity-ide-auto-updater')) {
+                    return JSON.stringify([{ version: '2.11.0', execution_id: 'abc123' }]);
+                }
+                return '';
+            },
+        });
+        assert.strictEqual(ideRel.version, '2.11.0');
+        assert.ok(ideRel.url.includes('2.11.0-abc123'));
+
+        const { handleTurboApiRequest } = require(path.join(ROOT, 'bin/lib/patch/router/turbo_api.js'));
+        const reqBase = { socket: { remoteAddress: '127.0.0.1' }, headers: {} };
+
+        const rOkUrl = mockRes();
+        assert.strictEqual(
+            handleTurboApiRequest(
+                { ...reqBase, url: '/api/turbo/open-url', method: 'POST' },
+                rOkUrl,
+                JSON.stringify({ url: 'https://github.com/RezaRashidi/antigravity-suite-manager' })
+            ),
+            true
+        );
+        assert.strictEqual(rOkUrl.out.statusCode, 200);
+        const okUrlBody = JSON.parse(rOkUrl.out.body);
+        assert.strictEqual(okUrlBody.ok, true);
+        assert.strictEqual(okUrlBody.dryTest, true);
+
+        const rBadUrl = mockRes();
+        assert.strictEqual(
+            handleTurboApiRequest(
+                { ...reqBase, url: '/api/turbo/open-url', method: 'POST' },
+                rBadUrl,
+                JSON.stringify({ url: 'https://evil.example.org/phish' })
+            ),
+            true
+        );
+        assert.strictEqual(rBadUrl.out.statusCode, 400);
+        assert.strictEqual(JSON.parse(rBadUrl.out.body).ok, false);
+
+        const rApplyIde = mockRes();
+        assert.strictEqual(
+            handleTurboApiRequest(
+                { ...reqBase, url: '/api/turbo/apply', method: 'POST' },
+                rApplyIde,
+                JSON.stringify({ target: 'ide', mode: 'full' })
+            ),
+            true
+        );
+        await new Promise((r) => setTimeout(r, 80));
+        assert.strictEqual(rApplyIde.out.statusCode, 200);
+        const applyIdeBody = JSON.parse(rApplyIde.out.body);
+        assert.strictEqual(applyIdeBody.ok, true);
+        assert.strictEqual(applyIdeBody.target, 'ide');
+        assert.strictEqual(applyIdeBody.mode, 'full');
+        assert.strictEqual(applyIdeBody.status.updating, true);
+
+        const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
+        assert.ok(uiSrc.includes('https://github.com/RezaRashidi/antigravity-suite-manager'));
+        assert.ok(uiSrc.includes('Star on GitHub'));
+        assert.ok(uiSrc.includes('renderProgressBannerCard'));
+        assert.ok(uiSrc.includes('updEngineBtn'));
+        assert.ok(uiSrc.includes('Update IDE'));
+    } finally {
+        if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+        if (prevRealHome === undefined) delete process.env.REAL_HOME; else process.env.REAL_HOME = prevRealHome;
         if (prevTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = prevTest;
         fs.rmSync(tmp, { recursive: true, force: true });
     }

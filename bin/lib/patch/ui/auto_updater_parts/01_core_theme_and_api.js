@@ -1,0 +1,721 @@
+const gwCfg = window.__AGY_SHARE_GATEWAY_CONFIG__;
+const hostName = (typeof location !== 'undefined' && location.hostname) ? String(location.hostname).toLowerCase() : '';
+const isLoopback = !hostName || hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '::1' || hostName === '[::1]';
+const isGuestOrRemote = Boolean(gwCfg?.isGuest || gwCfg?.isRemoteClient || ((location.protocol === 'http:' || location.protocol === 'https:') && !isLoopback));
+
+const getRouterBase = () => window.__AGY_ROUTER_HOST__ || 'http://127.0.0.1:41999';
+const GITHUB_REPO_URL = 'https://github.com/RezaRashidi/antigravity-suite-manager';
+const detectTarget = () => {
+    if (window.__AGY_UPDATER_TARGET__ === 'ide' || window.__AGY_UPDATER_TARGET__ === 'app') return window.__AGY_UPDATER_TARGET__;
+    if (window.__ANTIGRAVITY_SUITE_IDE_EXPERIMENTS_LOADED__ || window.__antigravityMountIdeExperiments) return 'ide';
+    const url = String(location.href || '');
+    if (url.startsWith('vscode-file:') || url.includes('workbench-jetski-agent')) return 'ide';
+    return 'app';
+};
+
+let viewTarget = null;
+let lastInfo = null;
+let lastTurboState = null;
+let lastAccState = null;
+let lastTargetStatuses = { app: null, ide: null };
+let activeTab = 'control';
+let pollTimer = null;
+let fastStatusTimer = null;
+let errAutoTimer = null;
+let errAutoEnabled = false;
+let mountObs = null;
+let mountDebounce = null;
+let busyPatchMap = {};
+let confirmActionMap = {};
+let selectedBackupCat = 'all';
+let backupLabelVal = '';
+let cliOutputText = '';
+let benchOutputText = '';
+let cliBackups = [];
+let cliUsageData = null;
+let lastShareSummary = null;
+let errSearchQuery = '';
+let errResults = [];
+let errLogTail = '';
+let toastMsg = '';
+let toastKind = 'info';
+let toastTimer = null;
+let seenBadgeSig = '';
+let pendingPatchConfirm = null;
+let codexOAuthSession = null;
+let codexOAuthPollTimer = null;
+let nativeByokStatus = null;
+let customModelsData = null;
+let cmDraft = { id: '', provider: 'openai', apiFormat: 'openai', label: '', apiUrl: 'https://api.openai.com/v1/', apiKey: '', keySuffix: '', contextWindow: 0, activate: true, manualOpen: false };
+let cmDiscoveredModels = [];
+let cmManualIdVal = '';
+let cmSearchQuery = '';
+let cmFilterMode = 'all';
+let cmDiscoverBusy = false;
+let cmShowApiKey = false;
+let cmStatusNote = null;
+let cmManagingEndpointId = '';
+let cmManageSearchQuery = '';
+let cmManageFilterMode = 'all';
+let cmManageManualVal = '';
+let cmDiscoverSeq = 0;
+let cmEditEndpointId = '';
+let cmEditDraft = null;
+let cmEditStatusNote = null;
+let cmEditBusy = false;
+let cmEditShowKey = false;
+const cmEndpointNotes = {};
+const cmReloadBusyIds = new Set();
+const cmReloadSeqMap = {};
+let cmArmedDeleteId = '';
+let bgPersistChain = Promise.resolve();
+let gemDraftLabel = '';
+let gemDraftKey = '';
+let gemDraftBase = '';
+let gemDraftPaid = false;
+let gemDraftActivate = true;
+let gemDraftContextWindow = 0;
+
+function parseContextTokensInput(raw) {
+    if (raw === undefined || raw === null || raw === '') return 0;
+    const s = String(raw).trim().toLowerCase();
+    if (!s || s === '0' || s === 'auto' || s === 'default') return 0;
+    let n = s.endsWith('k') ? Math.round(parseFloat(s.slice(0, -1)) * 1000) : (s.endsWith('m') ? Math.round(parseFloat(s.slice(0, -1)) * 1000000) : Math.round(Number(s)));
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(2000000, Math.max(8192, n));
+}
+
+function formatContextTokensLabel(val) {
+    const n = Number(val || 0);
+    if (!n || n <= 0) return 'Default';
+    if (n >= 1000000 && n % 1000000 === 0) return `${n / 1000000}M`;
+    if (n % 1000 === 0) return `${n / 1000}K`;
+    return String(n);
+}
+
+function buildContextWindowControl({ value = 0, defaultLabel = 'Model Default', presets = [0, 64000, 128000, 160000, 200000, 256000, 500000, 1000000], compact = false, title = 'Context Window', onSave }) {
+    let curVal = parseContextTokensInput(value);
+    const presetNums = Array.from(new Set(presets.map((p) => Number(p || 0)))).sort((a, b) => a - b);
+    const isPreset = presetNums.includes(curVal);
+    const wrap = domEl('div', { style: `display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;` });
+    const sel = domEl('select', {
+        className: 'tb-input',
+        style: compact ? 'padding:2px 6px;font-size:11.5px;min-width:96px;height:26px;' : 'padding:4px 8px;font-size:12px;min-width:140px;',
+        title,
+    });
+    for (const p of presetNums) {
+        sel.appendChild(domEl('option', { value: String(p), text: p === 0 ? defaultLabel : formatContextTokensLabel(p) }));
+    }
+    if (!isPreset && curVal > 0) {
+        sel.appendChild(domEl('option', { value: String(curVal), text: `${formatContextTokensLabel(curVal)} (Custom)` }));
+    }
+    sel.appendChild(domEl('option', { value: '__custom__', text: 'Custom...' }));
+    sel.value = String(curVal);
+
+    const custIn = domEl('input', {
+        className: 'tb-input',
+        type: 'text',
+        value: curVal > 0 ? String(curVal) : '',
+        placeholder: 'e.g. 192K',
+        style: compact ? 'display:none;width:72px;padding:2px 6px;font-size:11.5px;height:26px;' : 'display:none;width:88px;padding:4px 8px;font-size:12px;',
+    });
+    const custBtn = domEl('button', {
+        className: 'tb-btn sec',
+        type: 'button',
+        text: 'Set',
+        style: compact ? 'display:none;padding:2px 6px;font-size:11px;height:26px;' : 'display:none;padding:4px 8px;font-size:11.5px;',
+    });
+
+    const commitCustom = async () => {
+        const parsed = parseContextTokensInput(custIn.value);
+        if (custIn.value.trim() && parsed <= 0 && !/^(0|auto|default)$/i.test(custIn.value.trim())) return;
+        curVal = parsed;
+        custIn.style.display = 'none';
+        custBtn.style.display = 'none';
+        const hasOpt = Array.from(sel.options).some((o) => o.value === String(curVal));
+        if (!hasOpt && curVal > 0) {
+            const opt = domEl('option', { value: String(curVal), text: `${formatContextTokensLabel(curVal)} (Custom)` });
+            sel.insertBefore(opt, sel.lastElementChild);
+        }
+        sel.value = String(curVal);
+        if (typeof onSave === 'function') await onSave(curVal);
+    };
+
+    sel.addEventListener('change', async (ev) => {
+        ev.stopPropagation();
+        if (sel.value === '__custom__') {
+            custIn.value = curVal > 0 ? String(curVal) : '';
+            custIn.style.display = '';
+            custBtn.style.display = '';
+            custIn.focus();
+            return;
+        }
+        custIn.style.display = 'none';
+        custBtn.style.display = 'none';
+        curVal = parseContextTokensInput(sel.value);
+        if (typeof onSave === 'function') await onSave(curVal);
+    });
+    custBtn.addEventListener('click', (ev) => { ev.stopPropagation(); void commitCustom(); });
+    custIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); void commitCustom(); } });
+    custIn.addEventListener('click', (ev) => ev.stopPropagation());
+    sel.addEventListener('click', (ev) => ev.stopPropagation());
+    wrap.append(sel, custIn, custBtn);
+    return wrap;
+}
+let codexCbDraft = '';
+let proxyUrlDraft = null;
+const rtlFontDrafts = {};
+let customRelUrlDraft = '';
+const utilityCustomDrafts = {};
+let scrollResetPending = false;
+let cmDelArmTimer = null;
+let modalEscapeHandler = null;
+
+function getActiveEmailForView() {
+    const isShared = (typeof lastAccState?.shared_app_ide === 'boolean')
+        ? lastAccState.shared_app_ide
+        : (lastAccState?.bindings?.__shared_app_ide !== false);
+    const tgt = getViewTarget();
+    if (!isShared && tgt === 'ide') return String(lastAccState?.active_ide || lastAccState?.bindings?.__active_ide_account || lastAccState?.active_default || '').trim();
+    if (!isShared && tgt === 'app') return String(lastAccState?.active_app || lastAccState?.bindings?.__active_app_account || lastAccState?.active_default || '').trim();
+    return String(lastAccState?.active_default || '').trim();
+}
+
+function applyAccountSwitchAndNotify(email, r = null, targetScope = null) {
+    const nextEmail = r?.active_default || r?.active_app || r?.active_ide || r?.email || email;
+    const hostTgt = detectTarget();
+    const isShared = (typeof lastAccState?.shared_app_ide === 'boolean')
+        ? lastAccState.shared_app_ide
+        : (lastAccState?.bindings?.__shared_app_ide !== false);
+    const effScope = targetScope || (isShared ? 'both' : getViewTarget());
+    if (lastAccState && r && !r.skipped) {
+        if (r.active_default) lastAccState.active_default = r.active_default;
+        if (r.active_app) lastAccState.active_app = r.active_app;
+        if (r.active_ide) lastAccState.active_ide = r.active_ide;
+        if (effScope === 'both' || isShared) {
+            if (nextEmail) {
+                lastAccState.active_default = nextEmail;
+                lastAccState.active_app = nextEmail;
+                lastAccState.active_ide = nextEmail;
+            }
+        } else if (effScope === 'app' && !r.active_app && nextEmail) {
+            lastAccState.active_app = nextEmail;
+            if (lastAccState.bindings) lastAccState.bindings.__active_app_account = nextEmail;
+        } else if (effScope === 'ide' && !r.active_ide && nextEmail) {
+            lastAccState.active_ide = nextEmail;
+            if (lastAccState.bindings) lastAccState.bindings.__active_ide_account = nextEmail;
+        }
+    }
+    const matchedAcc = (lastAccState?.accounts || []).find((a) => String(a.email || '').toLowerCase() === String(nextEmail || '').toLowerCase()) || r?.account || null;
+    if (isShared || effScope === 'both' || effScope === hostTgt) {
+        try {
+            window.dispatchEvent(new CustomEvent('antigravity:account-switched', {
+                detail: { email: nextEmail, target: effScope, account: matchedAcc, reason: 'turbo-modal', force: true },
+            }));
+            window.__antigravityRefreshModels?.({ email: nextEmail, target: effScope, account: matchedAcc, force: true });
+        } catch (_) {}
+    }
+}
+
+function stopCodexOAuthPoll() {
+    if (codexOAuthPollTimer) {
+        clearInterval(codexOAuthPollTimer);
+        codexOAuthPollTimer = null;
+    }
+}
+try { seenBadgeSig = (typeof localStorage !== 'undefined' && localStorage.getItem('agy_turbo_seen_badge_sig')) || ''; } catch (_) {}
+
+function getViewTarget() {
+    return viewTarget || detectTarget();
+}
+
+function detectIsDarkTheme() {
+    try {
+        const rootEl = document.documentElement;
+        const bodyEl = document.body;
+        const wb = document.querySelector('.monaco-workbench');
+        if (wb) {
+            if (wb.classList.contains('vs') && !wb.classList.contains('vs-dark')) return false;
+            if (wb.classList.contains('vs-dark') || wb.classList.contains('hc-black')) return true;
+        }
+        if (rootEl?.classList?.contains('light') || bodyEl?.classList?.contains('light') || rootEl?.getAttribute('data-theme') === 'light') return false;
+        if (rootEl?.classList?.contains('dark') || bodyEl?.classList?.contains('dark') || rootEl?.getAttribute('data-theme') === 'dark') return true;
+        const bgSample = getComputedStyle(bodyEl || rootEl).backgroundColor;
+        const m = bgSample && bgSample.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/i);
+        if (m && (m[4] === undefined || Number(m[4]) > 0.1)) {
+            const lum = (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+            return lum < 0.5;
+        }
+    } catch (_) {}
+    return window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)').matches : true;
+}
+
+function domEl(tag, opts, children) {
+    const n = document.createElement(tag);
+    if (opts) {
+        if (opts.id) n.id = opts.id;
+        if (opts.className) n.className = opts.className;
+        if (opts.style && n.style) n.style.cssText = opts.style;
+        if (opts.text !== undefined) n.textContent = String(opts.text);
+        if (opts.type) n.type = opts.type;
+        if (opts.title) n.title = String(opts.title);
+        if (opts.placeholder) n.placeholder = String(opts.placeholder);
+        if (opts.value !== undefined) n.value = String(opts.value);
+        if (opts.disabled !== undefined) n.disabled = Boolean(opts.disabled);
+        if (opts.checked !== undefined) n.checked = Boolean(opts.checked);
+        if (opts.attrs && typeof n.setAttribute === 'function') {
+            for (const [k, v] of Object.entries(opts.attrs)) {
+                if (v !== undefined && v !== null) n.setAttribute(k, String(v));
+            }
+        }
+    }
+    if (Array.isArray(children) && typeof n.appendChild === 'function') {
+        for (const c of children) {
+            if (c === null || c === undefined || c === false) continue;
+            n.appendChild(typeof c === 'string' ? document.createTextNode(c) : c);
+        }
+    }
+    return n;
+}
+
+function buildBoltSvg(sz = 12) {
+    if (typeof document.createElementNS !== 'function') return null;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(sz));
+    svg.setAttribute('height', String(sz));
+    svg.setAttribute('fill', 'currentColor');
+    svg.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', 'M13.5 2L4 14h6.5l-1 8L20 10h-6.5l0-8z');
+    svg.appendChild(p);
+    return svg;
+}
+
+function ensureStyles() {
+    if (document.getElementById('suite-auto-updater-style')) return;
+    const st = document.createElement('style');
+    st.id = 'suite-auto-updater-style';
+    st.textContent = [
+        '.suite-turbo-dot{position:absolute;top:4px;right:4px;width:5px;height:5px;border-radius:50%;background:#1A73E8;display:none;}',
+        '#suite-turbo-topbar-btn.has-update .suite-turbo-dot{display:block;background:#4C8DF6;}',
+        '#suite-turbo-topbar-btn.updating .suite-turbo-dot{display:block;background:#F59E0B;}',
+        '.suite-turbo-ide-btn{position:relative;cursor:pointer!important;padding:0 8px!important;display:inline-flex!important;align-items:center!important;gap:4px!important;font-size:11px!important;height:100%!important;line-height:22px!important;user-select:none!important;text-decoration:none!important;white-space:nowrap!important;color:inherit!important;opacity:.92;}',
+        '.suite-turbo-ide-btn:hover{opacity:1;background:rgba(128,128,128,0.14);}',
+        '.suite-turbo-ide-btn .suite-turbo-dot{position:static;width:5px;height:5px;}',
+        '#suite-turbo-modal-backdrop{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,0.42);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);font-family:system-ui,-apple-system,"Segoe UI","Inter","Noto Sans",sans-serif;}',
+        '#suite-turbo-modal-sheet{--tb-bg:#F8F9FC;--tb-card:#FFFFFF;--tb-sub:#F0F2F7;--tb-alt:#E9EDF5;--tb-track:#E1E6F0;--tb-fg:#1F242D;--tb-muted:#545D6E;--tb-border:#DDE2EC;--tb-accent:#1A73E8;--tb-primary-btn:#1A73E8;--tb-sel-bg:#D3E3FD;--tb-sel-fg:#041E49;--tb-green:#1E8E3E;--tb-amber:#D97706;--tb-red:#D93025;width:920px;max-width:calc(100vw - 24px);height:680px;max-height:90vh;display:flex;flex-direction:column;border-radius:16px;background:var(--tb-bg);color:var(--tb-fg);border:1px solid var(--tb-border);box-shadow:0 24px 64px rgba(0,0,0,0.28);overflow:hidden;font-size:15px;direction:ltr;}',
+        '#suite-turbo-modal-sheet.tb-dark{--tb-bg:#111318;--tb-card:#1C2029;--tb-sub:#161920;--tb-alt:#242936;--tb-track:#2C3242;--tb-fg:#E8EBF2;--tb-muted:#B4BDCE;--tb-border:#2A303D;--tb-accent:#4C8DF6;--tb-primary-btn:#1A73E8;--tb-sel-bg:#1B3258;--tb-sel-fg:#D3E3FD;--tb-green:#34C759;--tb-amber:#F59E0B;--tb-red:#F28B82;background:#111318;color:#E8EBF2;border-color:#2A303D;box-shadow:0 24px 64px rgba(0,0,0,0.68);}',
+        '#suite-turbo-modal-sheet.tb-light{background:#F8F9FC;color:#1F242D;border-color:#DDE2EC;}',
+        '.tb-hdr{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid var(--tb-border);background:var(--tb-sub);flex-shrink:0;}',
+        '.tb-split{display:flex;flex:1;min-height:0;overflow:hidden;}',
+        '.tb-sidebar{width:222px;flex-shrink:0;border-right:1px solid var(--tb-border);padding:12px 10px;display:flex;flex-direction:column;gap:4px;background:var(--tb-sub);overflow-y:auto;}',
+        '.tb-nav-btn{border:none;background:transparent;color:var(--tb-muted);padding:10px 14px;border-radius:999px;font-size:14.5px;font-weight:500;cursor:pointer;text-align:left;white-space:nowrap;transition:all .14s;}',
+        '.tb-nav-btn:hover{color:var(--tb-fg);background:var(--tb-alt);}',
+        '.tb-nav-btn.active{background:var(--tb-sel-bg);color:var(--tb-sel-fg);font-weight:600;}',
+        '.tb-main{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden;position:relative;}',
+        '#suite-turbo-toast-slot{position:absolute;right:18px;bottom:16px;z-index:20;max-width:480px;display:flex;flex-direction:column;gap:8px;pointer-events:none;}',
+        '.tb-toast{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:14px;background:var(--tb-card);border:1.5px solid var(--tb-border);box-shadow:0 12px 32px rgba(0,0,0,0.34);font-size:13.5px;font-weight:600;pointer-events:auto;color:var(--tb-fg);}',
+        '.tb-toast.ok{border-color:var(--tb-green);}',
+        '.tb-toast.err{border-color:var(--tb-red);}',
+        '.tb-toast.warn{border-color:var(--tb-amber);}',
+        '.tb-toast.info{border-color:var(--tb-accent);}',
+        '.tb-toast-tag{font-size:11.5px;padding:3px 9px;border-radius:999px;font-weight:700;flex-shrink:0;}',
+        '.tb-toast.ok .tb-toast-tag{background:rgba(52,199,89,0.16);color:var(--tb-green);}',
+        '.tb-toast.err .tb-toast-tag{background:rgba(242,139,130,0.18);color:var(--tb-red);}',
+        '.tb-toast.warn .tb-toast-tag{background:rgba(245,158,11,0.18);color:var(--tb-amber);}',
+        '.tb-toast.info .tb-toast-tag{background:rgba(76,141,246,0.16);color:var(--tb-accent);}',
+        '.tb-seg{display:inline-flex;padding:3px;border-radius:999px;background:var(--tb-track);border:1px solid var(--tb-border);gap:3px;}',
+        '.tb-seg-btn{border:1px solid transparent;background:transparent;color:var(--tb-muted);padding:6px 15px;border-radius:999px;font-size:14px;font-weight:500;cursor:pointer;transition:all .14s;}',
+        '.tb-seg-btn:hover{color:var(--tb-fg);}',
+        '.tb-seg-btn.active{background:var(--tb-sel-bg);color:var(--tb-sel-fg);border-color:var(--tb-accent);font-weight:600;}',
+        '.tb-body{padding:16px 18px;overflow-y:auto;display:flex;flex-direction:column;gap:13px;flex:1;}',
+        '.tb-card{background:var(--tb-card);border:1px solid var(--tb-border);border-radius:14px;padding:15px;display:flex;flex-direction:column;gap:10px;}',
+        '.tb-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:var(--tb-alt);border:1px solid var(--tb-border);}',
+        '.tb-div-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 2px;border-bottom:1px solid var(--tb-border);}',
+        '.tb-div-row:last-child{border-bottom:none;padding-bottom:2px;}',
+        '.tb-kpi-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;}',
+        '.tb-radio-card{display:flex;flex-direction:column;gap:4px;padding:11px 13px;border-radius:12px;background:var(--tb-card);border:1px solid var(--tb-border);cursor:pointer;text-align:left;}',
+        '.tb-radio-card.selected{border-color:var(--tb-accent);border-width:1.5px;background:var(--tb-sel-bg);color:var(--tb-sel-fg);}',
+        '.tb-grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;}',
+        '.tb-btn{border:none;background:var(--tb-primary-btn);color:#FFFFFF;border-radius:999px;padding:8px 16px;font-size:14px;font-weight:600;cursor:pointer;transition:filter .12s;white-space:nowrap;}',
+        '.tb-btn:hover{filter:brightness(1.08);}',
+        '.tb-btn:disabled{opacity:0.45;cursor:not-allowed;}',
+        '.tb-btn.sec{background:var(--tb-alt);color:var(--tb-fg);border:1px solid var(--tb-border);font-weight:500;}',
+        '.tb-btn.danger{background:rgba(242,139,130,0.16);color:var(--tb-red);border:1px solid rgba(242,139,130,0.34);}',
+        '.tb-btn.warn{background:rgba(245,158,11,0.16);color:var(--tb-amber);border:1px solid rgba(245,158,11,0.4);}',
+        '.tb-input{background:var(--tb-sub);color:var(--tb-fg);border:1px solid var(--tb-border);border-radius:10px;padding:8px 11px;font-size:13px;outline:none;}',
+        '.tb-input:focus{border-color:var(--tb-accent);}',
+        '.tb-switch{position:relative;width:40px;height:22px;border-radius:999px;border:none;background:var(--tb-track);cursor:pointer;padding:0;flex-shrink:0;transition:background .15s;}',
+        '.tb-switch[aria-checked="true"]{background:var(--tb-green);}',
+        '.tb-switch:disabled{opacity:0.45;cursor:wait;}',
+        '.tb-switch-knob{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#FFFFFF;box-shadow:0 1px 2px rgba(0,0,0,0.28);transition:transform .15s;}',
+        '.tb-switch[aria-checked="true"] .tb-switch-knob{transform:translateX(18px);}',
+        '.tb-badge{font-size:12px;padding:3px 10px;border-radius:999px;font-weight:600;background:var(--tb-track);color:var(--tb-muted);white-space:nowrap;}',
+        '.tb-badge.sel{background:var(--tb-primary-btn);color:#FFFFFF;}',
+        '.tb-badge.warn{background:rgba(245,158,11,0.16);color:var(--tb-amber);}',
+        '.tb-field{display:flex;flex-direction:column;gap:4px;min-width:0;}',
+        '.tb-field-lbl{font-size:11.5px;font-weight:600;color:var(--tb-muted);letter-spacing:0.01em;}',
+        '.tb-chip{border:1px solid var(--tb-border);background:var(--tb-sub);color:var(--tb-muted);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap;}',
+        '.tb-chip.active{background:var(--tb-sel-bg);color:var(--tb-sel-fg);border-color:var(--tb-accent);}',
+        '.tb-model-list{max-height:270px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;border:1px solid var(--tb-border);border-radius:10px;padding:7px;background:var(--tb-sub);}',
+        '.tb-model-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:7px;cursor:pointer;background:var(--tb-card);border:1px solid transparent;}',
+        '.tb-model-row:hover{border-color:var(--tb-border);}',
+        '.tb-note{padding:8px 11px;border-radius:10px;font-size:12.5px;line-height:1.4;border:1px solid var(--tb-border);background:var(--tb-sub);}',
+        '.tb-note.ok{border-color:rgba(52,199,89,0.45);background:rgba(52,199,89,0.10);color:var(--tb-green);}',
+        '.tb-note.err{border-color:rgba(242,139,130,0.45);background:rgba(242,139,130,0.10);color:var(--tb-red);}',
+        '.tb-pre{margin:0;padding:11px;border-radius:10px;background:var(--tb-sub);border:1px solid var(--tb-border);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;line-height:1.5;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;}',
+        '@media (max-width:740px){.tb-split{flex-direction:column;}.tb-sidebar{width:100%;flex-direction:row;flex-wrap:wrap;border-right:none;border-bottom:1px solid var(--tb-border);max-height:124px;padding:8px 10px;}.tb-nav-btn{padding:7px 12px;font-size:13.5px;}.tb-kpi-grid{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));}.tb-grid2{grid-template-columns:1fr;}.tb-row,.tb-div-row,.tb-hdr{flex-wrap:wrap;}}',
+        '@media (max-width:520px){.tb-kpi-grid{grid-template-columns:1fr;}.tb-body{padding:12px;}}',
+    ].join('');
+    (document.head || document.documentElement).appendChild(st);
+}
+
+function summarizeToastText(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const firstLine = s.split('\n').map((x) => x.trim()).find(Boolean) || s;
+    return firstLine.length > 115 ? `${firstLine.slice(0, 112)}...` : firstLine;
+}
+
+function showToast(msg, kind = 'ok', autoMs = 5000) {
+    toastMsg = summarizeToastText(msg);
+    toastKind = kind;
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+    const dur = kind === 'err' ? 9000 : (autoMs > 0 ? autoMs : 4500);
+    if (toastMsg) {
+        toastTimer = setTimeout(() => {
+            toastMsg = '';
+            renderToastSlot();
+        }, dur);
+    }
+    renderToastSlot();
+}
+
+function clearToast() {
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+    toastMsg = '';
+    renderToastSlot();
+}
+
+function renderToastSlot() {
+    const slot = document.getElementById('suite-turbo-toast-slot');
+    if (!slot) return;
+    if (!toastMsg) {
+        slot.replaceChildren();
+        return;
+    }
+    const tagLbl = toastKind === 'err' ? 'ERROR' : (toastKind === 'warn' ? 'NOTICE' : (toastKind === 'info' ? 'INFO' : 'OK'));
+    const closeBtn = domEl('button', {
+        type: 'button',
+        className: 'tb-btn sec',
+        text: 'Dismiss',
+        style: 'padding:4px 10px;font-size:12px;',
+        title: 'Dismiss notification',
+    });
+    closeBtn.addEventListener('click', clearToast);
+    slot.replaceChildren(domEl('div', { className: `tb-toast ${toastKind}` }, [
+        domEl('span', { className: 'tb-toast-tag', text: tagLbl }),
+        domEl('span', { text: toastMsg, style: 'flex:1;min-width:0;word-break:break-word;line-height:1.35;' }),
+        closeBtn,
+    ]));
+}
+
+function findTurboMountPoint() {
+    const rtlWrap = document.getElementById('rtl-topbar-wrapper');
+    if (rtlWrap && rtlWrap.parentElement) return { host: rtlWrap.parentElement, before: rtlWrap.nextElementSibling, isIdeStatus: false };
+    const expWrap = document.getElementById('suite-flags-topbar-wrapper');
+    if (expWrap && expWrap.parentElement) return { host: expWrap.parentElement, before: expWrap, isIdeStatus: false };
+    const moreBtn = document.querySelector('[data-testid="titlebar-more-actions"], [data-testid="install-editor"]');
+    if (moreBtn && moreBtn.parentElement) return { host: moreBtn.parentElement, before: moreBtn, isIdeStatus: false };
+    const statusRight = document.querySelector('.part.statusbar .right-items, .part.statusbar .items-container.right-items, [id="workbench.parts.statusbar"] .right-items');
+    if (statusRight) return { host: statusRight, before: statusRight.firstElementChild, isIdeStatus: true };
+    return null;
+}
+
+function getOrMountButton() {
+    ensureStyles();
+    let wrap = document.getElementById('suite-turbo-topbar-wrapper');
+    let btn = document.getElementById('suite-turbo-topbar-btn');
+    if (btn && btn.isConnected) return btn;
+    const place = findTurboMountPoint();
+    if (!place || !place.host) return null;
+
+    if (!wrap) {
+        wrap = domEl('div', {
+            id: 'suite-turbo-topbar-wrapper',
+            style: place.isIdeStatus ? 'display:inline-flex;align-items:center;height:100%;' : 'position:relative;display:inline-flex;align-items:center;app-region:no-drag;',
+        });
+        const bolt = buildBoltSvg(place.isIdeStatus ? 11 : 12);
+        const label = domEl('span', { id: 'suite-turbo-label', text: 'Turbo' });
+        const dot = domEl('span', { className: 'suite-turbo-dot', id: 'suite-turbo-dot' });
+        btn = domEl(place.isIdeStatus ? 'a' : 'button', {
+            id: 'suite-turbo-topbar-btn',
+            type: place.isIdeStatus ? undefined : 'button',
+            className: place.isIdeStatus
+                ? 'statusbar-item right suite-turbo-ide-btn'
+                : 'focus-visible:outline-hidden relative inline-flex cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs transition-colors hover:bg-muted/60',
+            style: place.isIdeStatus ? '' : 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;',
+            title: 'Antigravity Turbo Control Center',
+        }, [bolt, label, dot]);
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            markBadgeSeen();
+            updateButtonVisual();
+            openUpdaterModal();
+        });
+        wrap.appendChild(btn);
+    }
+
+    if (place.before && place.before.parentElement === place.host) {
+        place.host.insertBefore(wrap, place.before);
+    } else {
+        place.host.appendChild(wrap);
+    }
+    return btn;
+}
+
+function computeBadgeSignature() {
+    const info = lastInfo;
+    const upds = lastTurboState?.updaters;
+    const pendingRestart = Boolean(window.__antigravityFlagsController?.getState?.()?.pendingRestart);
+    const appUpd = Boolean(info?.updateAvailable || upds?.app?.updateAvailable);
+    const ideUpd = Boolean(upds?.ide?.updateAvailable);
+    const patchUpd = Boolean(info?.patchUpdateAvailable || upds?.app?.patchUpdateAvailable || upds?.ide?.patchUpdateAvailable);
+    if (!appUpd && !ideUpd && !patchUpd && !pendingRestart) return '';
+    const appV = appUpd ? String(upds?.app?.latestVersion || info?.latestVersion || '1') : '';
+    const ideV = ideUpd ? String(upds?.ide?.latestVersion || '1') : '';
+    return `a:${appV}|i:${ideV}|p:${patchUpd ? 1 : 0}|r:${pendingRestart ? 1 : 0}`;
+}
+
+function markBadgeSeen() {
+    const sig = computeBadgeSignature();
+    if (!sig) return;
+    seenBadgeSig = sig;
+    try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem('agy_turbo_seen_badge_sig', sig);
+    } catch (_) {}
+}
+
+function updateButtonVisual() {
+    const btn = getOrMountButton();
+    if (!btn) return;
+    const info = lastInfo;
+    const st = info && info.status;
+    const badgeSig = computeBadgeSignature();
+    const isUnseenUpdate = Boolean(badgeSig && badgeSig !== seenBadgeSig);
+    btn.classList.remove('has-update', 'updating');
+    if (st && st.updating) {
+        btn.classList.add('updating');
+        btn.title = st.message || 'Turbo update in progress...';
+        return;
+    }
+    if (isUnseenUpdate) {
+        btn.classList.add('has-update');
+        btn.title = 'Antigravity Turbo — Update or Restart pending';
+        return;
+    }
+    btn.title = 'Antigravity Turbo Control Center';
+}
+
+async function fetchShareSummary() {
+    try {
+        const res = await fetch(getRouterBase() + '/api/share/list');
+        if (!res.ok) return null;
+        const j = await res.json();
+        if (j && j.counts) {
+            lastShareSummary = { ...j.counts, serverEnabled: Boolean(j.server?.enabled), url: j.server?.url || '' };
+        } else if (Array.isArray(j?.shares)) {
+            let limited = 0, full = 0;
+            for (const s of j.shares) { if (s?.scope === 'full') full += 1; else limited += 1; }
+            lastShareSummary = { total: limited + full, limited, full, serverEnabled: Boolean(j?.server?.enabled), url: j?.server?.url || '' };
+        }
+        return lastShareSummary;
+    } catch (_) {
+        return null;
+    }
+}
+
+function resolveShareOpener() {
+    const sc = window.__antigravityShareController;
+    if (sc && typeof sc.isShareVisible === 'function' && !sc.isShareVisible()) return null;
+    if (sc && typeof sc.openShare === 'function') return () => sc.openShare();
+    const fc = window.__antigravityFlagsController;
+    if (fc && typeof fc.isShareVisible === 'function' && !fc.isShareVisible()) return null;
+    if (fc && typeof fc.openShare === 'function') return () => fc.openShare();
+    const feat = window.__antigravitySuiteFeatures;
+    if (feat && typeof feat.openShareChatModal === 'function') return () => feat.openShareChatModal();
+    return null;
+}
+
+function getTargetStatus(t) {
+    const k = t === 'ide' ? 'ide' : 'app';
+    return lastTargetStatuses[k]
+        || lastTurboState?.updaters?.[k]?.status
+        || (getViewTarget() === k ? lastInfo?.status : null)
+        || {};
+}
+
+function renderProgressBannerCard(targetKey, st) {
+    const pct = Math.max(4, Math.min(100, Number(st?.progress || 10)));
+    return domEl('div', { className: 'tb-card' }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;font-weight:600;' }, [
+            domEl('span', { text: `[${targetKey.toUpperCase()}] ${st?.message || st?.stage || 'Updating...'}` }),
+            domEl('span', { text: `${pct}%` }),
+        ]),
+        domEl('div', { style: 'height:6px;border-radius:999px;background:var(--tb-sub);overflow:hidden;' }, [
+            domEl('div', { style: `height:100%;width:${pct}%;background:var(--tb-accent);transition:width 0.2s ease;` }),
+        ]),
+    ]);
+}
+
+async function fetchCheck(force) {
+    try {
+        const target = getViewTarget();
+        const q = `?target=${encodeURIComponent(target)}${force ? '&force=1' : ''}`;
+        const [updRes, turboRes, accRes] = await Promise.all([
+            fetch(getRouterBase() + '/api/updater/check' + q),
+            fetch(getRouterBase() + '/api/turbo/state' + q).catch(() => null),
+            fetch(getRouterBase() + '/api/multi-account/state').catch(() => null),
+        ]);
+        if (turboRes && turboRes.ok) {
+            try {
+                lastTurboState = await turboRes.json();
+                if (lastTurboState?.updaters?.app?.status) lastTargetStatuses.app = lastTurboState.updaters.app.status;
+                if (lastTurboState?.updaters?.ide?.status) lastTargetStatuses.ide = lastTurboState.updaters.ide.status;
+            } catch (_) {}
+        }
+        if (accRes && accRes.ok) {
+            try { lastAccState = await accRes.json(); } catch (_) {}
+        }
+        if (updRes && updRes.ok) {
+            const data = await updRes.json();
+            if (data && data.ok) {
+                lastInfo = data;
+                if (data.status) lastTargetStatuses[target] = data.status;
+            }
+        }
+        updateButtonVisual();
+        syncFastPoll();
+        renderModalBody();
+        return lastInfo;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function fetchErrors(refreshNotice = false) {
+    try {
+        const q = String(errSearchQuery || '').trim();
+        const isErrId = /^ERR-/i.test(q);
+        const qs = isErrId ? `?id=${encodeURIComponent(q)}&limit=35` : `?search=${encodeURIComponent(q)}&limit=35`;
+        const res = await fetch(getRouterBase() + '/api/turbo/errors' + qs);
+        const data = await res.json();
+        errResults = Array.isArray(data.errors) ? data.errors : [];
+        if (!errLogTail || q) {
+            const lr = await fetch(getRouterBase() + '/api/turbo/logs?q=' + encodeURIComponent(q));
+            const ld = await lr.json().catch(() => null);
+            errLogTail = data.logText || ld?.text || '';
+        }
+        if (refreshNotice) showToast(`Refreshed ${errResults.length} error log entry(ies)`, 'ok', 3500);
+    } catch (err) {
+        if (refreshNotice) showToast(`Error refresh failed: ${err?.message || 'network'}`, 'err');
+    }
+    renderModalBody();
+}
+
+async function fetchStatusOnly() {
+    try {
+        const cur = getViewTarget();
+        const targets = Array.from(new Set([
+            cur,
+            ...(lastTargetStatuses.app?.updating ? ['app'] : []),
+            ...(lastTargetStatuses.ide?.updating ? ['ide'] : []),
+        ]));
+        const prevAppUpd = Boolean(lastTargetStatuses.app?.updating);
+        const prevIdeUpd = Boolean(lastTargetStatuses.ide?.updating);
+        await Promise.all(targets.map(async (t) => {
+            const res = await fetch(getRouterBase() + `/api/updater/status?target=${encodeURIComponent(t)}`);
+            if (!res.ok) return;
+            const st = await res.json();
+            lastTargetStatuses[t] = st;
+            if (lastTurboState?.updaters?.[t]) lastTurboState.updaters[t].status = st;
+            if (t === cur) {
+                if (lastInfo) lastInfo.status = st;
+                else lastInfo = { target: cur, status: st };
+            }
+        }));
+        const anyUpdating = Boolean(lastTargetStatuses.app?.updating || lastTargetStatuses.ide?.updating);
+        const finishedNow = (prevAppUpd && !lastTargetStatuses.app?.updating) || (prevIdeUpd && !lastTargetStatuses.ide?.updating);
+        updateButtonVisual();
+        renderModalBody();
+        if (finishedNow) {
+            const doneSt = !lastTargetStatuses.app?.updating && prevAppUpd ? lastTargetStatuses.app : lastTargetStatuses.ide;
+            if (doneSt?.error) showToast(doneSt.error, 'err');
+            else if (doneSt?.message) showToast(doneSt.message, 'ok');
+            void fetchCheck(true);
+        }
+        if (!anyUpdating) {
+            stopFastPoll();
+        }
+    } catch (_) {}
+}
+
+function syncFastPoll() {
+    if (lastInfo?.status?.updating || lastTargetStatuses.app?.updating || lastTargetStatuses.ide?.updating) {
+        if (!fastStatusTimer) fastStatusTimer = setInterval(() => { void fetchStatusOnly(); }, 1600);
+    } else {
+        stopFastPoll();
+    }
+}
+
+function stopFastPoll() {
+    if (fastStatusTimer) { clearInterval(fastStatusTimer); fastStatusTimer = null; }
+}
+
+async function postTurbo(pathSuffix, body) {
+    try {
+        const res = await fetch(getRouterBase() + '/api/turbo/' + pathSuffix, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        return await res.json();
+    } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'Request failed' };
+    }
+}
+
+async function getMultiAccount(pathSuffix) {
+    try {
+        const res = await fetch(getRouterBase() + '/api/multi-account/' + pathSuffix, {
+            method: 'GET',
+            cache: 'no-store',
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            return { ok: false, status: res.status, error: data?.error || `HTTP ${res.status}`, ...data };
+        }
+        return data;
+    } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'Request failed' };
+    }
+}
+
+async function postMultiAccount(pathSuffix, body) {
+    try {
+        const res = await fetch(getRouterBase() + '/api/multi-account/' + pathSuffix, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body || {}),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            return { ok: false, status: res.status, error: data?.error || `HTTP ${res.status}`, ...data };
+        }
+        return data;
+    } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : 'Request failed' };
+    }
+}

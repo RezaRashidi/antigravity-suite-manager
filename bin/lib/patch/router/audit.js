@@ -347,6 +347,7 @@ function buildSessionAuditPayload({ cascadeId, rawText, summary, accountEmail, i
             inputTokens: summary?.totalInput || 0,
             cacheReadTokens: summary?.totalCache || 0,
             outputTokens: summary?.totalOutput || 0,
+            thoughtsTokens: summary?.totalThoughts || 0,
             cacheHitPct: summary?.cacheHitPct || 0,
             sessionCostUsd: Math.round((summary?.sessionCost || 0) * 1e6) / 1e6,
             cacheSavingsUsd: Math.round((summary?.cacheSavings || 0) * 1e6) / 1e6,

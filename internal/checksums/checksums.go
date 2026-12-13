@@ -1,3 +1,4 @@
+// Package checksums verifies and updates Antigravity IDE product.json SHA-256 workbench checksums.
 package checksums
 
 import (
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Result represents one entry check in product.json.
@@ -126,7 +128,7 @@ func Sync(ideDir string, dryRun bool) (updated int, total int, err error) {
 			return updated, total, err
 		}
 		outBytes = append(outBytes, '\n')
-		tmp := prodPath + ".tmp"
+		tmp := fmt.Sprintf("%s.%d.%d.tmp", prodPath, os.Getpid(), time.Now().UnixNano())
 		if err := os.WriteFile(tmp, outBytes, 0o644); err != nil {
 			return updated, total, err
 		}

@@ -20,7 +20,7 @@ def get_candidate_gemini_dirs(user_home: Optional[Path] = None) -> List[Path]:
     """Returns candidate Antigravity root directories across Hub, IDE, and custom profiles."""
     home = user_home or get_user_home()
     candidates: List[Path] = []
-    env_dir = os.environ.get("ANTIGRAVITY_GEMINI_DIR")
+    env_dir = os.environ.get("ANTIGRAVITY_GEMINI_DIR") if user_home is None else None
     if env_dir:
         candidates.append(Path(env_dir))
 

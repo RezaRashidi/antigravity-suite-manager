@@ -2,7 +2,20 @@
 // Antigravity Selector & Multi-Account Subsystem Patcher
 const fs = require('fs');
 const path = require('path');
-const { patchMultiAccount, unpatchMultiAccount, patchIdeMultiAccount, unpatchIdeMultiAccount } = require('./lib/patch/patch_multi_account');
+const {
+    patchMultiAccount,
+    unpatchMultiAccount,
+    patchCodexAddon,
+    unpatchCodexAddon,
+    patchGeminiKeyAddon,
+    unpatchGeminiKeyAddon,
+    patchIdeMultiAccount,
+    unpatchIdeMultiAccount,
+    patchIdeCodexAddon,
+    unpatchIdeCodexAddon,
+    patchIdeGeminiKeyAddon,
+    unpatchIdeGeminiKeyAddon,
+} = require('./lib/patch/patch_multi_account');
 
 function ensureKeyringDecoupled() {
     try {
@@ -43,7 +56,9 @@ function ensureKeyringDecoupled() {
 const isUnpatch = process.argv.includes('--unpatch') || process.argv.includes('unpatch');
 const isIde = process.argv.includes('--ide');
 const isApp = process.argv.includes('--app');
-const dir = process.argv.find(a => !a.startsWith('--') && a !== 'unpatch' && !a.endsWith('node') && !a.endsWith('.js'));
+const addonIdx = process.argv.indexOf('--only');
+const onlyAddon = addonIdx >= 0 ? String(process.argv[addonIdx + 1] || '').trim() : (process.argv.includes('--codex') ? 'codex' : (process.argv.includes('--gemini-key') ? 'gemini_key' : 'selector'));
+const dir = process.argv.find((a, idx) => !a.startsWith('--') && a !== 'unpatch' && !a.endsWith('node') && !a.endsWith('.js') && (addonIdx < 0 || idx !== addonIdx + 1));
 
 if (!dir || !fs.existsSync(dir)) {
     console.error('Target directory not specified or does not exist:', dir);
@@ -57,8 +72,16 @@ if (!isUnpatch) {
 const targetIsIde = isIde || (!isApp && fs.existsSync(path.join(dir, 'resources', 'app', 'out')));
 
 if (targetIsIde) {
-    if (isUnpatch) {
+    if (onlyAddon === 'codex') {
+        if (isUnpatch) unpatchIdeCodexAddon(dir);
+        else patchIdeCodexAddon(dir);
+    } else if (onlyAddon === 'gemini_key') {
+        if (isUnpatch) unpatchIdeGeminiKeyAddon(dir);
+        else patchIdeGeminiKeyAddon(dir);
+    } else if (isUnpatch) {
         console.log('[Patch] Unpatching IDE Multi-Account selector in:', dir);
+        unpatchIdeCodexAddon(dir);
+        unpatchIdeGeminiKeyAddon(dir);
         unpatchIdeMultiAccount(dir);
         console.log('[Patch] IDE Multi-Account selector unpatched successfully.');
     } else {
@@ -81,8 +104,16 @@ if (targetIsIde) {
         console.log('[Patch] IDE Multi-Account selector patched successfully.');
     }
 } else {
-    if (isUnpatch) {
+    if (onlyAddon === 'codex') {
+        if (isUnpatch) unpatchCodexAddon(dir);
+        else patchCodexAddon(dir);
+    } else if (onlyAddon === 'gemini_key') {
+        if (isUnpatch) unpatchGeminiKeyAddon(dir);
+        else patchGeminiKeyAddon(dir);
+    } else if (isUnpatch) {
         console.log('[Patch] Unpatching Multi-Account selector in:', dir);
+        unpatchCodexAddon(dir);
+        unpatchGeminiKeyAddon(dir);
         unpatchMultiAccount(dir);
         console.log('[Patch] Multi-Account selector unpatched successfully.');
     } else {

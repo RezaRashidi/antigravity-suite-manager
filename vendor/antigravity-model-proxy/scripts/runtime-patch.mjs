@@ -274,13 +274,45 @@ function patchPreload(vendorBytes, customBytes) {
  * Buffer/string contents. Vendor paths are archive-relative; build paths are
  * relative to dist. The caller separately copies its build into dist/modelPatch.
  */
+const PRELOAD_PART_FILES = [
+  'preload_parts/01_ui_helpers_and_panel.js',
+  'preload_parts/02_gateways_and_models_list.js',
+  'preload_parts/03_model_modal_and_discovery.js',
+  'preload_parts/04_injection_and_fetch_hook.js',
+];
+const PRELOAD_HEADER = [
+  '"use strict";',
+  'Object.defineProperty(exports, "__esModule", { value: true });',
+  'const electron_1 = require("electron");',
+  'const storageAPI = {',
+  "    getCustomModels: () => electron_1.ipcRenderer.invoke('storage:get-custom-models'),",
+  "    saveCustomModel: (model) => electron_1.ipcRenderer.invoke('storage:save-custom-model', model),",
+  "    deleteCustomModel: (name) => electron_1.ipcRenderer.invoke('storage:delete-custom-model', name),",
+  "    testModelConnection: (model) => electron_1.ipcRenderer.invoke('storage:test-model-connection', model),",
+  "    getPresets: () => electron_1.ipcRenderer.invoke('storage:get-provider-presets'),",
+  "    discoverModels: (params) => electron_1.ipcRenderer.invoke('storage:discover-models', params),",
+  "    syncModels: () => electron_1.ipcRenderer.invoke('storage:sync-models'),",
+  '};',
+  "window.addEventListener('DOMContentLoaded', () => {",
+  '',
+].join('\n');
+
+function readCustomPreloadBytes(readBuildFile) {
+  try {
+    const chunks = PRELOAD_PART_FILES.map((part) => readBuildFile(part).toString('utf8'));
+    return Buffer.from(PRELOAD_HEADER + chunks.join('\n\n') + '\n});\n', 'utf8');
+  } catch (_) {
+    return readInput(readBuildFile, 'customPreload.js');
+  }
+}
+
 export function planRuntimePatch(readVendorFile, readBuildFile) {
   return new Map([
     ['dist/main.js', patchMain(readInput(readVendorFile, 'dist/main.js'))],
     ['dist/languageServer.js', patchLanguageServer(readInput(readVendorFile, 'dist/languageServer.js'))],
     [
       'dist/preload.js',
-      patchPreload(readInput(readVendorFile, 'dist/preload.js'), readInput(readBuildFile, 'customPreload.js')),
+      patchPreload(readInput(readVendorFile, 'dist/preload.js'), readCustomPreloadBytes(readBuildFile)),
     ],
   ]);
 }

@@ -69,8 +69,13 @@ func patchIdeContextCost(outDir, ver string) error {
 			src, _ = PatchContextTarget(src)
 			src, _ = PatchDefaultNoProject(src)
 			src, _ = PatchNoGoogleSignIn(src)
-			_ = os.WriteFile(jetskiMain, []byte(src), 0o644)
+			if err := os.WriteFile(jetskiMain, []byte(src), 0o644); err != nil {
+				return err
+			}
 		}
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "antigravity_ide_selector_patch.marker")); err == nil {
+		patchIdeCloudCodeEndpoints(outDir)
 	}
 
 	wbMain := filepath.Join(outDir, "vs", "workbench", "workbench.desktop.main.js")
@@ -93,11 +98,17 @@ func unpatchIdeContextCost(outDir string) {
 			break
 		}
 	}
+	if _, err := os.Stat(filepath.Join(outDir, "antigravity_ide_selector_patch.marker")); err == nil {
+		patchIdeCloudCodeEndpoints(outDir)
+	}
 	wbMain := filepath.Join(outDir, "vs", "workbench", "workbench.desktop.main.js")
 	if raw, err := os.ReadFile(wbMain); err == nil {
 		if restored, cnt := RestoreCostDollarIcon(string(raw)); cnt > 0 {
 			_ = os.WriteFile(wbMain, []byte(restored), 0o644)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "antigravity_fork_patch.marker")); err == nil {
+		PatchIdeConversationForking(filepath.Dir(filepath.Dir(filepath.Dir(outDir))))
 	}
 	_ = os.Remove(filepath.Join(outDir, "antigravity_context_cost_patch.marker"))
 	_ = RemoveManifestRecorded("ide", outDir, "context_cost")

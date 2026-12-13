@@ -1,4 +1,6 @@
 # Build artifacts
+/antigravity-turbo
+/antigravity-turbo.exe
 bin/scale_icon
 *.o
 *.raw

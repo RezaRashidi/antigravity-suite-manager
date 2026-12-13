@@ -60,8 +60,56 @@
         };
     }
 
+    function extractEndpointHost(rawUrl) {
+        const raw = String(rawUrl || '').trim();
+        if (!raw) return 'Custom URL';
+        try { return new URL(raw).host || raw; } catch (_) { return raw; }
+    }
+
+    function getCustomEndpointDetails(acc) {
+        const fullUrl = String(acc?.base_url || acc?.api_url || '').trim() || '-';
+        const host = extractEndpointHost(fullUrl);
+        const fmt = String(acc?.api_format || 'openai').toUpperCase();
+        const disc = Array.isArray(acc?.discovered_models) ? acc.discovered_models : [];
+        const avail = Array.isArray(acc?.available_models) ? acc.available_models : [];
+        const enabledIds = avail.length
+            ? avail
+            : disc.filter((m) => m && m.enabled !== false).map((m) => m.displayName || m.id).filter(Boolean);
+        const totalCount = disc.length > 0 ? disc.length : (enabledIds.length || Number(acc?.model_count || 0));
+        const enabledCount = disc.length > 0
+            ? disc.filter((m) => m && m.enabled !== false).length
+            : (avail.length || Number(acc?.model_count || 0));
+        const keyLabel = acc?.key_suffix ? `••••${acc.key_suffix}` : 'No API Key';
+        return { fullUrl, host, fmt, enabledIds, enabledCount, totalCount, keyLabel };
+    }
+
     function computeFlyoutModel(acc) {
-        const rawEmail = String(acc.email || 'Account');
+        const provider = String(acc?.provider || 'google_oauth');
+        const rawEmail = String(acc.display_email || acc.email || 'Account');
+        const actionEmail = String(acc.email || rawEmail);
+        if (provider === 'codex_oauth' || provider === 'openai_api_key' || provider === 'gemini_api_key' || provider === 'custom_endpoint') {
+            let pLabel = 'OpenAI API Key';
+            if (provider === 'codex_oauth') {
+                pLabel = acc.plan ? String(acc.plan) : 'ChatGPT Codex (OAuth)';
+            } else if (provider === 'gemini_api_key') {
+                pLabel = 'Gemini API Key';
+            } else if (provider === 'custom_endpoint') {
+                const det = getCustomEndpointDetails(acc);
+                pLabel = `${det.fmt} (${det.host})`;
+            }
+            const badgeText = provider === 'codex_oauth' ? 'CODEX' : (provider === 'gemini_api_key' ? 'GEMINI KEY' : (provider === 'custom_endpoint' ? 'CUSTOM' : 'OPENAI KEY'));
+            const keyHint = acc.key_suffix ? `••••${acc.key_suffix}` : '';
+            const rawPlanName = [pLabel, keyHint].filter(Boolean).join(' • ');
+            const modelCount = provider === 'custom_endpoint'
+                ? (() => {
+                    const det = getCustomEndpointDetails(acc);
+                    return det.totalCount > 0 ? `${det.enabledCount} / ${det.totalCount} active` : '0 active';
+                })()
+                : (Number((acc.available_models && acc.available_models.length) || acc.model_count || 0) || 0);
+            const rawErr = String(acc.license_message || acc.refresh_error || '');
+            const errDetail = /no_token/i.test(rawErr) ? '' : rawErr;
+            return { rawEmail, actionEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl: 'https://antigravity.google.com', actionLabel: 'Manage Provider' };
+        }
         const rawPlanName = String(acc.plan || (acc.userTier?.name) || (acc.tier === 'FREE' || acc.tier_type === 'Free' ? 'Free' : (acc.tier === 'PRO' ? 'Google AI Pro' : (acc.tier || 'Free'))));
         let badgeText = 'PRO';
         if (acc.tier === 'Verify Required' || acc.license_status === 'verify_required') badgeText = 'VERIFY';
@@ -79,7 +127,7 @@
         const errDetail = String(acc.license_message || acc.refresh_error || '');
         const safeUrl = sanitizeHttpsUrl(acc.action_url || acc.appeal_url || acc.verify_url || (acc.license_status === 'tos_violation' ? 'https://antigravity.google.com/appeal' : ''));
         const actionLabel = String(acc.action_label || (acc.license_status === 'tos_violation' ? 'Submit Appeal' : (acc.license_status === 'verify_required' ? 'Verify Account' : 'Open Link')));
-        return { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel };
+        return { rawEmail, actionEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel };
     }
 
     function dedupeQuotas(quotas) {
@@ -98,6 +146,21 @@
         return Math.max(0, Math.min(100, Number.isFinite(raw) ? raw : 0));
     }
 
+    function buildGeminiByokQuotaBucket(acc) {
+        const rl = acc?.rate_limit_error && (!acc.rate_limit_error.expiresAtMs || acc.rate_limit_error.expiresAtMs > Date.now()) ? acc.rate_limit_error : null;
+        const untilMs = acc?.unhealthy_until ? Date.parse(acc.unhealthy_until) : NaN;
+        const inCooldown = Boolean(rl || (Number.isFinite(untilMs) && untilMs > Date.now()));
+        const resetRaw = rl?.resetTime || (rl?.expiresAtMs ? new Date(rl.expiresAtMs).toISOString() : '') || (Number.isFinite(untilMs) ? new Date(untilMs).toISOString() : '');
+        return {
+            family: 'gemini',
+            window: '5h',
+            label: inCooldown ? 'API Key Cooldown (429)' : 'API Key Availability',
+            percent: inCooldown ? 0 : 100,
+            fraction: inCooldown ? 0 : 1,
+            ...(resetRaw ? { reset_time: resetRaw } : {}),
+        };
+    }
+
     function renderBucketHtml(b) {
         if (!b) return '';
         const pct = clampPct(b);
@@ -114,8 +177,9 @@
 
     window.__antigravityBuildFlyout = function(acc) {
         if (!acc) return '<div style="padding:10px;font-size:12px;">No account selected</div>';
-        const { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel } = computeFlyoutModel(acc);
+        const { rawEmail, actionEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel } = computeFlyoutModel(acc);
         const email = escHtml(rawEmail);
+        const actionEmailEsc = escHtml(actionEmail || rawEmail);
         const planName = escHtml(rawPlanName);
         const errEsc = escHtml(errDetail);
         const urlEsc = escHtml(safeUrl);
@@ -123,9 +187,21 @@
         const rlAlertHtml = rlNotice
             ? `<div class="agy-usage-alert alert-warning" style="margin-bottom:6px;"><div style="font-weight:600;margin-bottom:2px;">${escHtml(rlNotice.title)}</div><div>${escHtml(rlNotice.detail)}</div></div>`
             : '';
+        const provTypeHtml = String(acc?.provider || 'google_oauth');
         let body = '';
 
-        if (acc.license_status === 'tos_violation' || acc.tier === 'TOS Disabled') {
+        if (provTypeHtml === 'custom_endpoint') {
+            const det = getCustomEndpointDetails(acc);
+            const preview = det.enabledIds.slice(0, 5);
+            const extraCnt = Math.max(0, det.enabledIds.length - preview.length);
+            const chipsHtml = preview.length
+                ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;">${preview.map((m) => `<span style="font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(128,128,128,0.12);border:1px solid var(--agy-dropdown-border);font-family:ui-monospace,monospace;">${escHtml(m)}</span>`).join('')}${extraCnt ? `<span style="font-size:10px;padding:2px 6px;color:var(--agy-dropdown-subtext);">+${extraCnt} more</span>` : ''}</div>`
+                : `<div style="font-size:10.5px;color:#f59e0b;margin-top:6px;">No active models selected — click Manage Models to enable.</div>`;
+            body = `${rlAlertHtml}<div class="agy-usage-group"><div class="agy-group-title">Custom Endpoint (${escHtml(det.fmt)})</div><div class="agy-bucket-box"><div class="agy-bucket-meta"><span>Connection</span><span style="font-weight:600;color:#10b981;">Ready</span></div><div style="font-size:10.5px;color:var(--agy-dropdown-subtext);word-break:break-all;margin-top:2px;">${escHtml(det.fullUrl)}</div><div style="font-size:10.5px;color:var(--agy-dropdown-subtext);margin-top:2px;">Key: ${escHtml(det.keyLabel)}</div>${chipsHtml}</div></div>`;
+        } else if (provTypeHtml === 'gemini_api_key') {
+            const byokBucket = buildGeminiByokQuotaBucket(acc);
+            body = `${rlAlertHtml}<div class="agy-usage-group"><div class="agy-group-title">Gemini Developer API (BYOK)</div>${renderBucketHtml(byokBucket)}</div><div style="font-size:11px;color:var(--agy-dropdown-subtext);padding:6px 0 2px;line-height:1.4;">Direct v1beta API Key with multi-key failover.</div>`;
+        } else if (acc.license_status === 'tos_violation' || acc.tier === 'TOS Disabled') {
             body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:3px;">Service Disabled (TOS Violation)</div><div>${errEsc || 'This service has been disabled in this account for violation of Terms of Service. Submit an appeal to continue.'}</div><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><a class="agy-flyout-verify-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer" data-url="${urlEsc}" style="display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;">Submit Appeal ↗</a><button type="button" class="agy-flyout-copy-url" data-url="${urlEsc}" style="background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;">Copy Appeal Link</button></div></div>`;
         } else if (acc.license_status === 'verify_required' || acc.tier === 'Verify Required') {
             body = `<div class="agy-usage-alert alert-error"><div style="font-weight:600;margin-bottom:3px;">Verification Required</div><div>${errEsc || 'Google requires account verification (HTTP 403). Excluded from automatic routing until verified.'}</div><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><a class="agy-flyout-verify-link" href="${urlEsc}" target="_blank" rel="noopener noreferrer" data-url="${urlEsc}" style="display:inline-block;background:#ef4444;color:#fff;text-decoration:none;padding:3px 8px;border-radius:4px;font-size:10px;font-weight:600;cursor:pointer;">Verify Account ↗</a><button type="button" class="agy-flyout-copy-url" data-url="${urlEsc}" style="background:rgba(255,255,255,0.08);color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;">Copy Link</button></div></div>`;
@@ -144,7 +220,8 @@
             const gemini = uq.filter(q => q.family === 'gemini');
             const argon = uq.filter(q => q.family === 'argon');
             const claude = uq.filter(q => q.family === 'claude');
-            const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude');
+            const codexBuckets = uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d');
+            const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude' && q.family !== 'codex_5h' && q.family !== 'codex_7d');
             const claudeExhausted = claude.some(q => q.fraction === 0);
             let gh = '';
             if (acc.plan_notice) {
@@ -155,7 +232,9 @@
             }
             if (acc.refresh_error) gh += `<div class="agy-usage-alert alert-warning" style="margin-bottom:6px;"><div style="font-weight:600;margin-bottom:1px;">Not Refreshed (Cached)</div><div>${escHtml(acc.refresh_error)}</div></div>`;
             if (rlAlertHtml) gh += rlAlertHtml;
-            if (gemini.length) gh += `<div class="agy-usage-group"><div class="agy-group-title">Gemini Models</div>${gemini.map(renderBucketHtml).join('')}</div>`;
+            if (codexBuckets.length) gh += `<div class="agy-usage-group"><div class="agy-group-title">ChatGPT Codex Limits</div>${codexBuckets.map(renderBucketHtml).join('')}</div>`;
+            if (gemini.length) gh += `<div class="agy-usage-group" style="${codexBuckets.length ? 'margin-top:6px;' : ''}">`;
+            if (gemini.length) gh += `<div class="agy-group-title">Gemini Models</div>${gemini.map(renderBucketHtml).join('')}</div>`;
             if (argon.length) gh += `<div class="agy-usage-group" style="margin-top:6px;"><div class="agy-group-title">Gemini 4 Argon</div>${argon.map(renderBucketHtml).join('')}</div>`;
             if (claude.length) gh += `<div class="agy-usage-group" style="margin-top:6px;"><div class="agy-group-title">Claude and GPT models</div>${claude.map(renderBucketHtml).join('')}</div>`;
             if (claudeExhausted) gh += `<div style="font-size:11px;color:#f59e0b;background:rgba(245,158,11,0.12);padding:5px 8px;border-radius:5px;margin-top:6px;border:1px solid rgba(245,158,11,0.25);line-height:1.3;">Claude 5-hour limit reached. Switch prompt bar dropdown to Gemini models.</div>`;
@@ -171,24 +250,34 @@
             body = `<div style="font-size:11px;color:var(--agy-dropdown-subtext);padding:8px 0;">Loading usage telemetry...</div>`;
         }
 
-        const primBadge = acc.is_primary ? '<div style="font-size:11px;color:#eab308;font-weight:600;margin-top:2px;">★ Primary Account (Native Session)</div>' : '<div style="font-size:11px;opacity:0.6;margin-top:2px;">Secondary Account</div>';
-        const bypassBadge = acc.is_bypassed ? '<div class="agy-bypass-badge" style="display:inline-block;font-size:10px;color:#10b981;background:rgba(16,185,129,0.15);border:1px solid rgba(16,185,129,0.3);padding:1px 6px;border-radius:3px;font-weight:600;margin-top:3px;">Region Bypass</div>' : '';
-        const modelsSummary = modelCount ? `<div style="font-size:11px;color:var(--agy-dropdown-text);background:var(--agy-dropdown-hover);border:1px solid var(--agy-dropdown-border);padding:6px 10px;border-radius:6px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;"><strong style="color:var(--agy-dropdown-text);font-weight:600;">Models:</strong><span style="font-weight:600;color:var(--agy-dropdown-text);">${modelCount}</span></div>` : '';
-        const footer = `<div class="agy-usage-footer" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">${!acc.is_primary ? `<button class="agy-flyout-primary-btn" data-email="${email}" style="background:#3b82f6;color:#fff;border:none;padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;font-weight:600;">⭐ Make Primary</button>` : ''}<button class="agy-flyout-logout-btn" data-email="${email}">Log Out (${email})</button></div>`;
-        const badgeStyle = badgeText === 'PAID PRO' ? 'background:rgba(168,85,247,0.2);color:#c084fc;border:1px solid rgba(168,85,247,0.4);' : (badgeText === 'FREE PRO' ? 'background:rgba(59,130,246,0.2);color:#60a5fa;border:1px solid rgba(59,130,246,0.4);' : (badgeText === 'FREE' ? 'background:rgba(16,185,129,0.16);color:#34d399;border:1px solid rgba(16,185,129,0.35);' : ''));
+        const isCustomEp = provTypeHtml === 'custom_endpoint';
+        const isNonGoogleProv = provTypeHtml !== 'google_oauth';
+        const titleTxt = isCustomEp ? 'Custom Endpoint' : (isNonGoogleProv ? 'Provider Details' : 'Usage limits');
+        const subBadge = acc.is_primary
+            ? '<div style="font-size:11px;color:#eab308;font-weight:600;margin-top:2px;">★ Primary Account (Native Session)</div>'
+            : (isCustomEp
+                ? '<div style="font-size:11px;opacity:0.72;margin-top:2px;">Isolated URL Account • Models load when active</div>'
+                : (isNonGoogleProv ? '<div style="font-size:11px;opacity:0.72;margin-top:2px;">Direct Provider Account</div>' : '<div style="font-size:11px;opacity:0.6;margin-top:2px;">Secondary Account</div>'));
+        const bypassBadge = acc.is_bypassed ? '<div class="agy-bypass-badge" style="display:inline-block;font-size:10px;color:var(--agy-dropdown-subtext,#9ca3af);background:rgba(128,128,128,0.10);border:none;opacity:0.78;padding:1px 6px;border-radius:4px;font-weight:500;margin-top:3px;">Region Bypass</div>' : '';
+        const modelsSummary = modelCount ? `<div style="font-size:11px;color:var(--agy-dropdown-text);background:var(--agy-dropdown-hover);border:1px solid var(--agy-dropdown-border);padding:6px 10px;border-radius:6px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;"><strong style="color:var(--agy-dropdown-text);font-weight:600;">Models:</strong><span style="font-weight:600;color:var(--agy-dropdown-text);">${escHtml(modelCount)}</span></div>` : '';
+        const manageCustomBtn = isCustomEp ? `<button type="button" class="agy-flyout-manage-custom-btn" data-email="${actionEmailEsc}" style="background:#3b82f6;color:#fff;border:none;padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;font-weight:600;">Manage Models</button>` : '';
+        const makePrimBtn = (!acc.is_primary && !isNonGoogleProv) ? `<button class="agy-flyout-primary-btn" data-email="${actionEmailEsc}" style="background:#3b82f6;color:#fff;border:none;padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;font-weight:600;">⭐ Make Primary</button>` : '';
+        const rmLabel = isCustomEp ? `Remove (${email})` : `Log Out (${email})`;
+        const footer = `<div class="agy-usage-footer" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">${manageCustomBtn}${makePrimBtn}<button class="agy-flyout-logout-btn" data-email="${actionEmailEsc}">${rmLabel}</button></div>`;
+        const badgeStyle = 'background:rgba(128,128,128,0.10);color:var(--agy-dropdown-subtext,#9ca3af);border:none;opacity:0.78;';
 
         const REFRESH_SVG_PATH = 'M480-160q-134 0-227-93t-93-227q0-134 93-227t227-93q69 0 132 28.5T720-690v-110h80v280H520v-80h168q-32-56-87.5-88T480-720q-100 0-170 70t-70 170q0 100 70 170t170 70q77 0 139-44t87-116h84q-28 106-114 173t-196 67Z';
         const COPY_SVG_PATH = 'M360-240q-33 0-56.5-23.5T280-320v-480q0-33 23.5-56.5T360-880h360q33 0 56.5 23.5T800-800v480q0 33-23.5 56.5T720-240H360Zm0-80h360v-480H360v480ZM200-80q-33 0-56.5-23.5T120-160v-560h80v560h440v80H200Zm160-240v-480 480Z';
         const refIconCls = acc._isUpdating ? 'agy-spin-icon' : 'agy-refresh-icon';
-        const refreshBtn = `<button type="button" class="agy-flyout-refresh-btn${acc._isUpdating ? ' is-spinning' : ''}" data-email="${email}" title="${acc._isUpdating ? 'Refreshing status &amp; quota' : 'Refresh account quota'}" aria-label="Refresh account quota"><span class="${refIconCls}"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="${REFRESH_SVG_PATH}"/></svg></span></button>`;
+        const refreshBtn = `<button type="button" class="agy-flyout-refresh-btn${acc._isUpdating ? ' is-spinning' : ''}" data-email="${actionEmailEsc}" title="${acc._isUpdating ? 'Refreshing status &amp; quota' : 'Refresh account status'}" aria-label="Refresh account status"><span class="${refIconCls}"><svg viewBox="0 -960 960 960" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="${REFRESH_SVG_PATH}"/></svg></span></button>`;
         const copyIconBtn = `<button type="button" class="agy-flyout-copy-email" data-email="${email}" title="Copy email" aria-label="Copy email"><svg viewBox="0 -960 960 960" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="${COPY_SVG_PATH}"/></svg></button>`;
 
         return `
             <div class="agy-usage-flyout-header">
                 <div>
-                    <div class="agy-usage-title">Usage limits</div>
+                    <div class="agy-usage-title">${titleTxt}</div>
                     <div class="agy-usage-email-sub"><span>${email}</span>${copyIconBtn}<span>•</span><span style="color:var(--agy-accent,#38bdf8);font-weight:600;">${planName}</span></div>
-                    ${primBadge}
+                    ${subBadge}
                     ${bypassBadge}
                 </div>
                 <div class="agy-flyout-header-right">${refreshBtn}<span class="agy-tier-badge" style="${badgeStyle}">${escHtml(badgeText)}</span></div>
@@ -279,14 +368,26 @@
             flyout.replaceChildren(domEl('div', { style: 'padding:10px;font-size:12px;', text: 'No account selected' }));
             return;
         }
-        const { rawEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel } = computeFlyoutModel(acc);
+        const { rawEmail, actionEmail, rawPlanName, badgeText, modelCount, errDetail, safeUrl, actionLabel } = computeFlyoutModel(acc);
+        const targetEmail = actionEmail || rawEmail;
         const nodes = [];
 
         const badgeStyle = 'background:rgba(128,128,128,0.10);color:var(--agy-dropdown-subtext,#9ca3af);border:none;opacity:0.78;';
 
+        const provType = String(acc?.provider || 'google_oauth');
+        const isCustomEpDom = provType === 'custom_endpoint';
+        const isNonGoogleDom = provType !== 'google_oauth';
+        const domTitle = isCustomEpDom ? 'Custom Endpoint' : (isNonGoogleDom ? 'Provider Details' : 'Usage limits');
+        const domSubNote = acc.is_primary
+            ? domEl('div', { style: 'font-size:11px;color:#eab308;font-weight:600;margin-top:2px;', text: '★ Primary Account (Native Session)' })
+            : domEl('div', {
+                style: isNonGoogleDom ? 'font-size:11px;opacity:0.72;margin-top:2px;' : 'font-size:11px;opacity:0.6;margin-top:2px;',
+                text: isCustomEpDom ? 'Isolated URL Account • Models load when active' : (isNonGoogleDom ? 'Direct Provider Account' : 'Secondary Account'),
+            });
+
         nodes.push(domEl('div', { className: 'agy-usage-flyout-header' }, [
             domEl('div', null, [
-                domEl('div', { className: 'agy-usage-title', text: 'Usage limits' }),
+                domEl('div', { className: 'agy-usage-title', text: domTitle }),
                 domEl('div', { className: 'agy-usage-email-sub' }, [
                     domEl('span', { text: rawEmail }),
                     rawEmail ? domEl('button', {
@@ -297,19 +398,17 @@
                     '•',
                     domEl('span', { style: 'color:var(--agy-accent,#38bdf8);font-weight:600;', text: rawPlanName }),
                 ]),
-                acc.is_primary
-                    ? domEl('div', { style: 'font-size:11px;color:#eab308;font-weight:600;margin-top:2px;', text: '★ Primary Account (Native Session)' })
-                    : domEl('div', { style: 'font-size:11px;opacity:0.6;margin-top:2px;', text: 'Secondary Account' }),
+                domSubNote,
                 acc.is_bypassed
                     ? domEl('div', { className: 'agy-bypass-badge', style: 'display:inline-block;font-size:10px;color:var(--agy-dropdown-subtext,#9ca3af);background:rgba(128,128,128,0.10);border:none;opacity:0.78;padding:1px 6px;border-radius:4px;font-weight:500;margin-top:3px;', text: 'Region Bypass' })
                     : null,
             ]),
             domEl('div', { className: 'agy-flyout-header-right' }, [
-                rawEmail ? domEl('button', {
+                targetEmail ? domEl('button', {
                     className: `agy-flyout-refresh-btn${acc._isUpdating ? ' is-spinning' : ''}`,
                     attrs: {
                         type: 'button',
-                        'data-email': rawEmail,
+                        'data-email': targetEmail,
                         title: acc._isUpdating ? 'Refreshing status & quota' : 'Refresh account quota',
                         'aria-label': 'Refresh account quota',
                     },
@@ -332,6 +431,76 @@
             rlEl.style.marginBottom = '6px';
             nodes.push(rlEl);
         };
+
+        if (provType === 'custom_endpoint') {
+            appendRlAlert();
+            const det = getCustomEndpointDetails(acc);
+            const preview = det.enabledIds.slice(0, 5);
+            const extraCnt = Math.max(0, det.enabledIds.length - preview.length);
+            const chipsRow = preview.length
+                ? domEl('div', { style: 'display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;' }, [
+                    ...preview.map((m) => domEl('span', {
+                        style: 'font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(128,128,128,0.12);border:1px solid var(--agy-dropdown-border);font-family:ui-monospace,monospace;',
+                        text: m,
+                    })),
+                    extraCnt ? domEl('span', { style: 'font-size:10px;padding:2px 6px;color:var(--agy-dropdown-subtext);', text: `+${extraCnt} more` }) : null,
+                ])
+                : domEl('div', { style: 'font-size:10.5px;color:#f59e0b;margin-top:6px;', text: 'No active models selected — click Manage Models to enable.' });
+            nodes.push(domEl('div', { className: 'agy-usage-group' }, [
+                domEl('div', { className: 'agy-group-title', text: `Custom Endpoint (${det.fmt})` }),
+                domEl('div', { className: 'agy-bucket-box' }, [
+                    domEl('div', { className: 'agy-bucket-meta' }, [
+                        domEl('span', { text: 'Connection' }),
+                        domEl('span', { style: 'font-weight:600;color:#10b981;', text: 'Ready' }),
+                    ]),
+                    domEl('div', { style: 'font-size:10.5px;color:var(--agy-dropdown-subtext);word-break:break-all;margin-top:2px;', text: det.fullUrl }),
+                    domEl('div', { style: 'font-size:10.5px;color:var(--agy-dropdown-subtext);margin-top:2px;', text: `Key: ${det.keyLabel}` }),
+                    chipsRow,
+                ]),
+            ]));
+            nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
+                domEl('button', {
+                    className: 'agy-flyout-manage-custom-btn',
+                    style: 'background:#3b82f6;color:#fff;border:none;padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;font-weight:600;',
+                    attrs: { type: 'button', 'data-email': targetEmail },
+                    text: 'Manage Models',
+                }),
+                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: `Remove (${rawEmail})` }),
+            ]));
+            flyout.replaceChildren(...nodes);
+            return;
+        } else if (provType === 'gemini_api_key') {
+            appendRlAlert();
+            nodes.push(buildGroupEl('Gemini Developer API (BYOK)', [buildGeminiByokQuotaBucket(acc)], false));
+            nodes.push(domEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);padding:6px 0 8px;line-height:1.4;', text: 'Direct v1beta API Key with multi-key failover.' }));
+            nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
+                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: `Log Out (${rawEmail})` }),
+            ]));
+            flyout.replaceChildren(...nodes);
+            return;
+        }
+        if (provType === 'openai_api_key') {
+            appendRlAlert();
+            nodes.push(domEl('div', { style: 'font-size:11.5px;color:var(--agy-dropdown-subtext);padding:4px 0 8px;line-height:1.45;', text: 'Direct OpenAI Responses API Key active for this account.' }));
+            nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
+                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: `Log Out (${rawEmail})` }),
+            ]));
+            flyout.replaceChildren(...nodes);
+            return;
+        }
+        const codexHasErr = acc.license_status === 'auth_failed' || acc.license_status === 'refresh_failed' || acc.license_status === 'network_error' || Boolean(acc.refresh_error);
+        if (provType === 'codex_oauth' && !(acc.quotas && acc.quotas.length > 0) && !codexHasErr) {
+            appendRlAlert();
+            const codexWaitMsg = acc._isUpdating
+                ? 'Loading ChatGPT Codex usage windows...'
+                : 'ChatGPT Codex OAuth Responses backend active. Hover or click Refresh to load usage windows.';
+            nodes.push(domEl('div', { style: 'font-size:11.5px;color:var(--agy-dropdown-subtext);padding:4px 0 8px;line-height:1.45;', text: codexWaitMsg }));
+            nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
+                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: `Log Out (${rawEmail})` }),
+            ]));
+            flyout.replaceChildren(...nodes);
+            return;
+        }
 
         if (acc.license_status === 'tos_violation' || acc.tier === 'TOS Disabled') {
             nodes.push(buildAlertEl(
@@ -416,10 +585,11 @@
                 nodes.push(noteEl);
             }
             const uq = dedupeQuotas(acc.quotas);
+            const codexBuckets = uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d');
             const gemini = uq.filter(q => q.family === 'gemini');
             const argon = uq.filter(q => q.family === 'argon');
             const claude = uq.filter(q => q.family === 'claude');
-            const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude');
+            const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude' && q.family !== 'codex_5h' && q.family !== 'codex_7d');
             const claudeExhausted = claude.some(q => q.fraction === 0);
             if (acc.refresh_error) {
                 const warn = buildAlertEl('alert-warning', 'Not Refreshed (Cached)', String(acc.refresh_error));
@@ -427,7 +597,8 @@
                 nodes.push(warn);
             }
             appendRlAlert();
-            if (gemini.length) nodes.push(buildGroupEl('Gemini Models', gemini, false));
+            if (codexBuckets.length) nodes.push(buildGroupEl('ChatGPT Codex Limits', codexBuckets, false));
+            if (gemini.length) nodes.push(buildGroupEl('Gemini Models', gemini, codexBuckets.length > 0));
             if (argon.length) nodes.push(buildGroupEl('Gemini 4 Argon', argon, true));
             if (claude.length) nodes.push(buildGroupEl('Claude and GPT models', claude, true));
             if (claudeExhausted) {
@@ -451,16 +622,16 @@
         }
 
         nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
-            !acc.is_primary ? domEl('button', {
+            (!acc.is_primary && provType === 'google_oauth') ? domEl('button', {
                 className: 'agy-flyout-primary-btn',
                 style: 'background:#3b82f6;color:#fff;border:none;padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;font-weight:600;',
                 text: '⭐ Make Primary',
-                attrs: { type: 'button', 'data-email': rawEmail },
+                attrs: { type: 'button', 'data-email': targetEmail },
             }) : null,
             domEl('button', {
                 className: 'agy-flyout-logout-btn',
                 text: `Log Out (${rawEmail})`,
-                attrs: { type: 'button', 'data-email': rawEmail },
+                attrs: { type: 'button', 'data-email': targetEmail },
             }),
         ]));
 
@@ -471,11 +642,27 @@
         if (!flyout) return;
         renderFlyoutDom(flyout, acc);
         flyout.classList.add('visible');
+        if (flyout.style) {
+            flyout.style.maxWidth = 'calc(100vw - 16px)';
+            flyout.style.maxHeight = 'calc(100vh - 20px)';
+            flyout.style.overflowY = 'auto';
+        }
         if (dropdown) {
-            const ddRect = dropdown.getBoundingClientRect(), bOffset = Math.max(10, window.innerHeight - ddRect.bottom);
-            flyout.style.bottom = bOffset + 'px'; flyout.style.top = 'auto';
-            if (ddRect.right + 330 > window.innerWidth) { flyout.style.left = 'auto'; flyout.style.right = (window.innerWidth - ddRect.left + 6) + 'px'; }
-            else { flyout.style.left = (ddRect.right + 6) + 'px'; flyout.style.right = 'auto'; }
+            const ddRect = dropdown.getBoundingClientRect();
+            const vw = window.innerWidth || 1024;
+            const vh = window.innerHeight || 768;
+            const flyW = Math.min(flyout.offsetWidth || 320, vw - 16);
+            const bOffset = Math.max(10, Math.min(vh - 60, vh - ddRect.bottom));
+            flyout.style.bottom = bOffset + 'px';
+            flyout.style.top = 'auto';
+            flyout.style.right = 'auto';
+            const placeRight = ddRect.right + 6;
+            if (placeRight + flyW <= vw - 8) {
+                flyout.style.left = Math.max(8, placeRight) + 'px';
+            } else {
+                const placeLeft = ddRect.left - flyW - 6;
+                flyout.style.left = Math.max(8, Math.min(vw - flyW - 8, placeLeft)) + 'px';
+            }
         }
     };
 })();

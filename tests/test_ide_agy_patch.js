@@ -1,5 +1,6 @@
 'use strict';
 
+const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs');
 const net = require('net');
@@ -270,7 +271,6 @@ async function runTests() {
     console.log('ALL_IDE_AGY_ROUTER_ENV_TESTS_PASSED');
 }
 
-runTests().catch((err) => {
-    console.error(err);
-    process.exit(1);
+test('IDE and Antigravity launcher patches inject router and egress proxy environment', async () => {
+    await runTests();
 });

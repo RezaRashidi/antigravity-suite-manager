@@ -8,6 +8,7 @@
 const fs = require('fs');
 const path = require('path');
 const { recordPatchApplied, removePatchRecorded, getPatchVersion } = require('./patch_manifest.js');
+const { assembleUiFile } = require('./ui_parts_loader.js');
 
 const APP_START = '/* ANTIGRAVITY_SUITE_SHARE_START */';
 const APP_END = '/* ANTIGRAVITY_SUITE_SHARE_END */';
@@ -50,9 +51,20 @@ function patchAppShare(unpackedDir) {
     ensureDir(uiDestDir);
     ensureDir(routerDestDir);
 
-    fs.copyFileSync(path.join(__dirname, 'ui', 'share_ui.js'), path.join(uiDestDir, 'share_ui.js'));
+    assembleUiFile(path.join(__dirname, 'ui', 'share_ui.js'), path.join(uiDestDir, 'share_ui.js'));
     fs.copyFileSync(path.join(__dirname, 'share_app_hook.js'), path.join(distDir, 'share_app_hook.js'));
-    for (const rf of ['share_gateway.js', 'ws_proxy.js']) {
+    const shareRouterFiles = [
+        'share_gateway.js',
+        'share_gateway_store.js',
+        'share_gateway_persist.js',
+        'share_gateway_firewall.js',
+        'share_gateway_security.js',
+        'share_gateway_html.js',
+        'share_gateway_ops.js',
+        'share_gateway_http.js',
+        'ws_proxy.js',
+    ];
+    for (const rf of shareRouterFiles) {
         const src = path.join(__dirname, 'router', rf);
         if (fs.existsSync(src)) fs.copyFileSync(src, path.join(routerDestDir, rf));
     }
@@ -93,7 +105,7 @@ function patchIdeShare(ideDir) {
         throw new Error(`IDE out/main.js not found under ${ideDir}`);
     }
     fs.copyFileSync(path.join(__dirname, 'share_ide_main.js'), path.join(outDir, 'antigravity-share-main.js'));
-    fs.copyFileSync(path.join(__dirname, 'ui', 'share_ui.js'), path.join(outDir, 'share_ui.js'));
+    assembleUiFile(path.join(__dirname, 'ui', 'share_ui.js'), path.join(outDir, 'share_ui.js'));
 
     const mainJsPath = path.join(outDir, 'main.js');
     let mainCode = fs.readFileSync(mainJsPath, 'utf8');

@@ -7,7 +7,7 @@ function runTests() {
     console.log('Running Prompt Input Typing Performance & Isolation Tests...');
 
     // 1. Verify multi_account_ui.js ignores typing / contenteditable mutations
-    const uiCode = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/multi_account_ui.js'), 'utf8');
+    const uiCode = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '../bin/lib/patch/multi_account_ui.js'));
     assert.ok(uiCode.includes('contenteditable'), 'multi_account_ui.js should check for contenteditable');
     assert.ok(uiCode.includes('data-lexical-editor'), 'multi_account_ui.js should check for data-lexical-editor');
     assert.ok(uiCode.includes('monaco-editor'), 'multi_account_ui.js should check for monaco-editor');
@@ -19,6 +19,11 @@ function runTests() {
     console.log('✓ multi_account_ui.js typing mutation filter, renderSig & modal-only refresh verified');
 
     // 1c. Verify verify_url extraction, Free Pro vs Paid Pro tier classification, & error/logged-out/refresh-failed flyout states
+    const _isoTypingDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'agy_typing_iso_'));
+    process.env.ANTIGRAVITY_TEST = '1';
+    process.env.REAL_HOME = _isoTypingDir;
+    process.env.ANTIGRAVITY_ACCOUNTS_DIR = path.join(_isoTypingDir, 'accounts');
+    fs.mkdirSync(process.env.ANTIGRAVITY_ACCOUNTS_DIR, { recursive: true });
     const { classifyHttpError } = require('../bin/lib/patch/router/accounts.js');
     const { classifyAccountTier } = require('../bin/lib/patch/router/telemetry.js');
     const paidTier = classifyAccountTier({

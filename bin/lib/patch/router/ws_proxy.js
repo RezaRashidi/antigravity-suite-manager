@@ -54,17 +54,56 @@ function encodeWsFrame(opcode, payloadBuf, masked = false) {
 }
 
 function createWsFrameParser(onMessage) {
-    let buf = Buffer.alloc(0);
+    const queue = [];
+    let avail = 0;
     let fragOpcode = 0;
     let fragChunks = [];
     let fragBytes = 0;
 
+    const compactFront = (need) => {
+        if (queue.length === 0) return null;
+        if (queue[0].length >= need) return queue[0];
+        const merged = Buffer.concat(queue, avail);
+        queue.length = 0;
+        queue.push(merged);
+        return merged;
+    };
+
+    const peekAt = (idx) => {
+        const front = compactFront(idx + 1);
+        return front[idx];
+    };
+
+    const readU16BE = (off) => {
+        const front = compactFront(off + 2);
+        return front.readUInt16BE(off);
+    };
+
+    const readBigU64BE = (off) => {
+        const front = compactFront(off + 8);
+        return front.readBigUInt64BE(off);
+    };
+
+    const takeBytes = (skip, count) => {
+        const total = skip + count;
+        const front = compactFront(total);
+        const copy = count > 0 ? Buffer.from(front.subarray(skip, total)) : Buffer.alloc(0);
+        if (total === front.length) {
+            queue.shift();
+        } else {
+            queue[0] = front.subarray(total);
+        }
+        avail -= total;
+        return copy;
+    };
+
     return function push(chunk) {
         if (!chunk || chunk.length === 0) return;
-        buf = buf.length === 0 ? Buffer.from(chunk) : Buffer.concat([buf, chunk]);
-        while (buf.length >= 2) {
-            const b0 = buf[0];
-            const b1 = buf[1];
+        queue.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        avail += chunk.length;
+        while (avail >= 2) {
+            const b0 = peekAt(0);
+            const b1 = peekAt(1);
             const fin = (b0 & 0x80) !== 0;
             const opcode = b0 & 0x0f;
             const masked = (b1 & 0x80) !== 0;
@@ -72,12 +111,12 @@ function createWsFrameParser(onMessage) {
             let off = 2;
 
             if (len === 126) {
-                if (buf.length < 4) return;
-                len = buf.readUInt16BE(2);
+                if (avail < 4) return;
+                len = readU16BE(2);
                 off = 4;
             } else if (len === 127) {
-                if (buf.length < 10) return;
-                const big = buf.readBigUInt64BE(2);
+                if (avail < 10) return;
+                const big = readBigU64BE(2);
                 if (big > BigInt(MAX_WS_FRAME_BYTES)) {
                     throw new Error('WebSocket frame exceeds max size');
                 }
@@ -88,18 +127,18 @@ function createWsFrameParser(onMessage) {
                 throw new Error('WebSocket frame exceeds max size');
             }
             const maskLen = masked ? 4 : 0;
-            if (buf.length < off + maskLen + len) return;
+            if (avail < off + maskLen + len) return;
 
-            let payload = buf.subarray(off + maskLen, off + maskLen + len);
+            let payload;
             if (masked) {
-                const maskKey = buf.subarray(off, off + 4);
+                const rawMaskAndPayload = takeBytes(off, maskLen + len);
+                const maskKey = rawMaskAndPayload.subarray(0, 4);
                 const unmasked = Buffer.allocUnsafe(len);
-                for (let i = 0; i < len; i++) unmasked[i] = payload[i] ^ maskKey[i & 3];
+                for (let i = 0; i < len; i++) unmasked[i] = rawMaskAndPayload[4 + i] ^ maskKey[i & 3];
                 payload = unmasked;
             } else {
-                payload = Buffer.from(payload);
+                payload = takeBytes(off, len);
             }
-            buf = buf.subarray(off + maskLen + len);
 
             // Control frames (ping=0x9, pong=0xa, close=0x8) are never fragmented
             if (opcode >= 0x8) {
@@ -262,10 +301,20 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
                 }
                 return;
             }
-            if (decision.filterList && msg.streamId && filteredStreams.size < MAX_TRACKED_STREAMS) {
+            if ((decision.filterList && filteredStreams.size >= MAX_TRACKED_STREAMS)
+                || (decision.filterSummaries && filteredSummaryStreams.size >= MAX_TRACKED_STREAMS)) {
+                sendToClient(0x1, Buffer.from(JSON.stringify({
+                    streamId: msg.streamId,
+                    type: 'end',
+                    statusCode: 429,
+                    error: { code: 'resource_exhausted', message: 'Too many concurrent filtered streams on guest session' },
+                }), 'utf8'));
+                return;
+            }
+            if (decision.filterList && msg.streamId) {
                 filteredStreams.add(msg.streamId);
             }
-            if (decision.filterSummaries && msg.streamId && filteredSummaryStreams.size < MAX_TRACKED_STREAMS) {
+            if (decision.filterSummaries && msg.streamId) {
                 filteredSummaryStreams.add(msg.streamId);
             }
             // Inject real LS CSRF token server-side inside the JSON RPC headers and scrub spoofable headers
@@ -297,28 +346,32 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
         if (opcode === 0xa) return;
 
         if (opcode === 0x1 && (filteredStreams.size > 0 || filteredSummaryStreams.size > 0)) {
+            let msg;
             try {
-                const msg = JSON.parse(payload.toString('utf8'));
-                if (msg && msg.streamId && filteredStreams.has(msg.streamId)) {
-                    if (msg.type === 'data' && msg.payload && typeof filterTrajectoriesObj === 'function') {
-                        msg.payload = filterTrajectoriesObj(msg.payload, share.cascadeId);
-                        sendToClient(0x1, Buffer.from(JSON.stringify(msg), 'utf8'));
-                        return;
-                    }
-                    if (msg.type === 'end') {
-                        filteredStreams.delete(msg.streamId);
-                    }
-                } else if (msg && msg.streamId && filteredSummaryStreams.has(msg.streamId)) {
-                    if (msg.type === 'data' && msg.payload && typeof filterSummariesObj === 'function') {
-                        msg.payload = filterSummariesObj(msg.payload, share.cascadeId, Boolean(share.allowFiles));
-                        sendToClient(0x1, Buffer.from(JSON.stringify(msg), 'utf8'));
-                        return;
-                    }
-                    if (msg.type === 'end') {
-                        filteredSummaryStreams.delete(msg.streamId);
-                    }
+                msg = JSON.parse(payload.toString('utf8'));
+            } catch (_) {
+                // Fail-closed: never forward unparsed text frames while filtered guest streams are active
+                return;
+            }
+            if (msg && msg.streamId && filteredStreams.has(msg.streamId)) {
+                if (msg.type === 'data' && msg.payload && typeof filterTrajectoriesObj === 'function') {
+                    msg.payload = filterTrajectoriesObj(msg.payload, share.cascadeId);
+                    sendToClient(0x1, Buffer.from(JSON.stringify(msg), 'utf8'));
+                    return;
                 }
-            } catch (_) {}
+                if (msg.type === 'end') {
+                    filteredStreams.delete(msg.streamId);
+                }
+            } else if (msg && msg.streamId && filteredSummaryStreams.has(msg.streamId)) {
+                if (msg.type === 'data' && msg.payload && typeof filterSummariesObj === 'function') {
+                    msg.payload = filterSummariesObj(msg.payload, share.cascadeId, Boolean(share.allowFiles));
+                    sendToClient(0x1, Buffer.from(JSON.stringify(msg), 'utf8'));
+                    return;
+                }
+                if (msg.type === 'end') {
+                    filteredSummaryStreams.delete(msg.streamId);
+                }
+            }
         }
         sendToClient(opcode, payload);
     });

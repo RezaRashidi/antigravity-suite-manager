@@ -402,7 +402,7 @@
                 ctWrap.appendChild(b);
             }
             panelBody.appendChild(el('div', { style: 'display:flex;align-items:center;justify-content:space-between;padding:2px 0 6px;' }, [
-                el('span', { style: 'font-size:11px;opacity:0.78;', text: 'Context Target' }),
+                el('span', { style: 'font-size:11px;opacity:0.78;', text: 'Google Context Target' }),
                 ctWrap,
             ]));
 

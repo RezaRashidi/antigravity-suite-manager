@@ -1,6 +1,47 @@
 // Multi-Account Router: Web API and In-Chat Remote Control Interceptor
-const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, isSharedAppIde, setSharedAppIde, logTraffic, requireParentCompat } = require('./bindings.js');
-const { loadAllAccounts, isAccountHealthy, pickHealthyFallbackAccount, isValidEmailIdentifier, sanitizeAccountForClient } = require('./accounts.js');
+const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, logTraffic } = require('./bindings.js');
+const { loadAllAccounts, isAccountHealthy, pickHealthyFallbackAccount } = require('./accounts.js');
+for (const _sub of ['./api_usage.js', './api_accounts.js', './api_providers.js']) {
+    try { delete require.cache[require.resolve(_sub)]; } catch (_) {}
+}
+const { handleUsageAndShareRoutes } = require('./api_usage.js');
+const { handleAccountRoutes } = require('./api_accounts.js');
+const { handleProviderRoutes } = require('./api_providers.js');
+
+function getAppRestartHook() {
+    try {
+        const ls = require('../languageServer.js');
+        if (typeof ls.restartLanguageServer === 'function') return ls.restartLanguageServer;
+    } catch (_) {}
+    return null;
+}
+
+function isLocalLsLive() {
+    try { return Boolean(require('./ls_rpc.js').discoverLocalLanguageServer()); } catch (_) { return false; }
+}
+
+let _lsRefreshPromise = null;
+let _lsRefreshLastAt = 0;
+
+async function refreshLsAvailableModelsIfLive(force = false) {
+    const now = Date.now();
+    if (!force && _lsRefreshPromise) return _lsRefreshPromise;
+    if (!force && (now - _lsRefreshLastAt) < 350) return true;
+    const lsRpc = require('./ls_rpc.js');
+    if (!lsRpc.discoverLocalLanguageServer()) return false;
+    const p = Promise.race([
+        lsRpc.callLanguageServerRpc('GetAvailableModels', { forceRefresh: true }, { timeoutMs: 4500 }),
+        new Promise((resolve) => setTimeout(() => resolve({ ok: false }), 4200)),
+    ]).then((r) => {
+        const ok = Boolean(r && r.ok);
+        if (ok) _lsRefreshLastAt = Date.now();
+        return ok;
+    }).catch(() => false).finally(() => {
+        if (_lsRefreshPromise === p) _lsRefreshPromise = null;
+    });
+    _lsRefreshPromise = p;
+    return p;
+}
 
 function isAllowedOrigin(origin) {
     if (!origin) return true;
@@ -44,6 +85,23 @@ function handleApiRequest(req, res, bodyStr) {
 
     if (url.startsWith('/api/turbo/')) {
         return require('./turbo_api.js').handleTurboApiRequest(req, res, bodyStr);
+    }
+
+    const reqPathOnly = String(url || '').split('?')[0];
+    const isAdminHostRoute = reqPathOnly === '/api/multi-account/proxy-config'
+        || reqPathOnly === '/api/multi-account/proxy-test'
+        || reqPathOnly === '/api/multi-account/proxy-scan'
+        || reqPathOnly === '/api/multi-account/remove'
+        || reqPathOnly === '/api/multi-account/add-provider'
+        || reqPathOnly === '/api/multi-account/native-gemini-key'
+        || reqPathOnly === '/api/multi-account/provider-context'
+        || reqPathOnly.startsWith('/api/multi-account/codex-')
+        || reqPathOnly.startsWith('/api/multi-account/login')
+        || (reqPathOnly === '/api/multi-account/failover-policy' && req.method === 'POST');
+    if (isAdminHostRoute && req.headers?.['x-agy-remote-gateway'] === '1' && req.headers?.['x-agy-share-scope'] !== 'server') {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Host administration route requires Server Mode session or direct local access' }));
+        return true;
     }
 
     if (url.startsWith('/api/updater')) {
@@ -93,213 +151,7 @@ function handleApiRequest(req, res, bodyStr) {
         }
     }
 
-    if (url.startsWith('/api/share')) {
-        try {
-            const sg = require('./share_gateway.js');
-            if (url.startsWith('/api/share/list') && req.method === 'GET') {
-                let cid = '', activeCid = '';
-                try {
-                    const u = new URL(url, 'http://127.0.0.1');
-                    cid = u.searchParams.get('cascadeId') || '';
-                    activeCid = u.searchParams.get('activeCascadeId') || '';
-                } catch (_) {}
-                const mar = requireParentCompat('multi_account_router');
-                const rawAccs = mar.loadAllAccountsWithQuotasSync ? mar.loadAllAccountsWithQuotasSync() : Object.values(loadAllAccounts());
-                const accounts = rawAccs.map(sanitizeAccountForClient).map((a) => ({
-                    email: a.email,
-                    tier: a.tier_type || a.tier || 'PRO',
-                    is_primary: Boolean(a.is_primary),
-                }));
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ...sg.listShares(cid, { activeCascadeId: activeCid }), server: sg.getServerConfig(), accounts }));
-                return true;
-            }
-            if (url.startsWith('/api/share/create') && req.method === 'POST') {
-                const payload = bodyStr ? JSON.parse(bodyStr) : {};
-                const out = sg.createShare(payload);
-                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-                return true;
-            }
-            if (url.startsWith('/api/share/update') && req.method === 'POST') {
-                const payload = bodyStr ? JSON.parse(bodyStr) : {};
-                const out = sg.updateShare(payload.token, payload);
-                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-                return true;
-            }
-            if (url.startsWith('/api/share/revoke') && req.method === 'POST') {
-                const payload = bodyStr ? JSON.parse(bodyStr) : {};
-                const out = sg.revokeShare(payload.token);
-                res.writeHead(out.ok ? 200 : 404, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-                return true;
-            }
-            if (url.startsWith('/api/share/ports') && req.method === 'POST') {
-                const payload = bodyStr ? JSON.parse(bodyStr) : {};
-                const out = sg.updateModePorts(payload);
-                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-                return true;
-            }
-            if (url.startsWith('/api/share/server/config') && req.method === 'GET') {
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, server: sg.getServerConfig(), counts: sg.listShares().counts }));
-                return true;
-            }
-            if (url.startsWith('/api/share/server/update') && req.method === 'POST') {
-                const payload = bodyStr ? JSON.parse(bodyStr) : {};
-                const out = sg.updateServerConfig(payload);
-                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-                return true;
-            }
-            if (url.startsWith('/api/share/server/revoke-sessions') && req.method === 'POST') {
-                const payload = bodyStr ? JSON.parse(bodyStr) : {};
-                const out = sg.revokeAllServerSessions({}, payload.sessionKey || '');
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-                return true;
-            }
-            if (url.startsWith('/api/share/register-ls') && req.method === 'POST') {
-                const ra = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
-                const isLoop = ra === '127.0.0.1' || ra === '::1';
-                const hasBrowserHdr = Boolean(req.headers.origin || req.headers.Origin || req.headers.referer || req.headers['sec-fetch-site']);
-                if (!isLoop || hasBrowserHdr) {
-                    res.writeHead(403, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ ok: false, error: 'Forbidden' }));
-                    return true;
-                }
-                const payload = bodyStr ? JSON.parse(bodyStr) : {};
-                const ok = sg.setBridgeLsAuth(payload);
-                res.writeHead(ok ? 200 : 400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok }));
-                return true;
-            }
-        } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'share api error' }));
-            return true;
-        }
-    }
-
-    if (url.startsWith('/api/experiments')) {
-        try {
-            const exp = require('./experiments.js');
-            if (req.method === 'GET') {
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(exp.getPublicExperimentsPayload()));
-                return true;
-            }
-            if (req.method === 'POST') {
-                const patch = bodyStr ? JSON.parse(bodyStr) : {};
-                const payload = exp.writeExperimentsPatch(patch);
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, ...payload }));
-                return true;
-            }
-        } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'experiments error' }));
-            return true;
-        }
-    }
-
-    if (url.startsWith('/api/usage/pricing')) {
-        try {
-            const pricing = require('./pricing.js');
-            let refresh = false;
-            try { refresh = new URL(url, 'http://127.0.0.1').searchParams.get('refresh') === '1'; } catch (_) {}
-            if (refresh) void pricing.triggerBackgroundRefresh(true);
-            else void pricing.triggerBackgroundRefresh(false);
-            const data = pricing.readCachedPrices();
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ source: data.source, fetchedAt: data.fetchedAt, table: pricing.buildCompactTable(data), models: data.models }));
-        } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: err && err.message ? err.message : 'pricing error' }));
-        }
-        return true;
-    }
-
-    if (url.startsWith('/api/usage/active')) {
-        try {
-            const { getActiveCascadeUsage } = require('./usage_live.js');
-            const pricing = require('./pricing.js');
-            void pricing.triggerBackgroundRefresh(false);
-            let cascadeId = null;
-            try { cascadeId = new URL(url, 'http://127.0.0.1').searchParams.get('cascadeId'); } catch (_) {}
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(getActiveCascadeUsage(cascadeId)));
-        } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: err && err.message ? err.message : 'usage error' }));
-        }
-        return true;
-    }
-
-    if (url.startsWith('/api/usage/dashboard')) {
-        try {
-            const { getMultiAccountDashboard } = require('./usage_live.js');
-            const pricing = require('./pricing.js');
-            void pricing.triggerBackgroundRefresh(false);
-            const u = new URL(url, 'http://127.0.0.1');
-            const range = u.searchParams.get('range') || '7d';
-            const account = u.searchParams.get('account') || 'all';
-            const from = u.searchParams.get('from') || '';
-            const to = u.searchParams.get('to') || '';
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(getMultiAccountDashboard({ range, account, from, to })));
-        } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: err && err.message ? err.message : 'dashboard error' }));
-        }
-        return true;
-    }
-
-    if (url.startsWith('/api/usage/search')) {
-        try {
-            const { searchAllTranscripts } = require('./usage_live.js');
-            const u = new URL(url, 'http://127.0.0.1');
-            const q = u.searchParams.get('q') || '';
-            const limit = Math.min(50, Math.max(1, Number(u.searchParams.get('limit') || 25)));
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(searchAllTranscripts(q, limit)));
-        } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: err && err.message ? err.message : 'search error' }));
-        }
-        return true;
-    }
-
-    if (url.startsWith('/api/usage/abort-stream') && req.method === 'POST') {
-        try {
-            const { abortActiveStream } = require('./server.js');
-            const parsed = bodyStr ? JSON.parse(bodyStr) : {};
-            const cid = parsed && typeof parsed.cascadeId === 'string' ? parsed.cascadeId.trim() : '';
-            const out = abortActiveStream(cid || null);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(out));
-        } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'abort error' }));
-        }
-        return true;
-    }
-
-    if (url.startsWith('/api/usage/audit')) {
-        try {
-            const { getSessionAudit } = require('./usage_live.js');
-            const u = new URL(url, 'http://127.0.0.1');
-            const cid = u.searchParams.get('cascadeId') || '';
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(getSessionAudit(cid)));
-        } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: err && err.message ? err.message : 'audit error' }));
-        }
-        return true;
-    }
+    if (handleUsageAndShareRoutes(req, res, url, bodyStr)) return true;
     if (url.startsWith('/api/multi-account/proxy-status') && req.method === 'GET') {
         try {
             const pd = require('./proxy_discovery.js');
@@ -324,7 +176,7 @@ function handleApiRequest(req, res, bodyStr) {
             extraCandidates: Array.isArray(opts.extraCandidates) ? opts.extraCandidates : undefined,
         }).then((out) => {
             if (out.ok) {
-                try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
+                try { void require('./telemetry.js').forceRefreshLanguageServerQuota().catch(() => {}); } catch (_) {}
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ...out, status: pd.getProxyStatus() }));
@@ -413,7 +265,7 @@ function handleApiRequest(req, res, bodyStr) {
                 });
             scanPromise.then((probeRes) => {
                 if (probeRes?.ok) {
-                    try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
+                    try { void require('./telemetry.js').forceRefreshLanguageServerQuota().catch(() => {}); } catch (_) {}
                 }
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: true, probeResult: probeRes, status: pd.getProxyStatus() }));
@@ -427,362 +279,9 @@ function handleApiRequest(req, res, bodyStr) {
         }
         return true;
     }
-    if (url.startsWith('/api/multi-account/events') && req.method === 'GET') {
-        try {
-            const q = new URL(url, 'http://localhost').searchParams;
-            const el = require('./error_logger.js');
-            const since = Number(q.get('since') || 0) || 0;
-            const out = el.getRouterUiEvents(since);
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify({ ok: true, ...out }));
-        } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err?.message || 'events error' }));
-        }
-        return true;
-    }
-    if (url.startsWith('/api/multi-account/errors') && req.method === 'GET') {
-        try {
-            const q = new URL(url, 'http://localhost').searchParams;
-            const el = require('./error_logger.js');
-            const out = el.readRecentErrors({
-                errorId: q.get('errorId') || q.get('id') || '',
-                search: q.get('search') || q.get('q') || '',
-                model: q.get('model') || '',
-                category: q.get('category') || '',
-                limit: Number(q.get('limit') || 100) || 100,
-            });
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify(out));
-        } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err?.message || 'error log read failed' }));
-        }
-        return true;
-    }
-    if (req.url === '/ui_bundle.js' || req.url === '/api/multi-account/bundle.js') {
-        try {
-            const fs = require('fs'), path = require('path'), b = path.join(__dirname, '..');
-            const css = fs.readFileSync(path.join(b, 'ui', 'styles.css'), 'utf8'), fly = fs.readFileSync(path.join(b, 'ui', 'flyout.js'), 'utf8');
-            const mnt = fs.readFileSync(path.join(b, 'ui', 'mount.js'), 'utf8'), vpn = fs.existsSync(path.join(b, 'ui', 'vpn_banner.js')) ? fs.readFileSync(path.join(b, 'ui', 'vpn_banner.js'), 'utf8') : '', ui = fs.readFileSync(path.join(b, 'multi_account_ui.js'), 'utf8');
-            const out = `(()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(css)};document.head.appendChild(s);})();\n${fly}\n${mnt}\n${vpn}\n${ui}`;
-            res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
-            res.end(out);
-        } catch (e) { res.writeHead(500); res.end('// Bundle error'); }
-        return true;
-    }
-    if (req.url.startsWith('/api/multi-account/state')) {
-        const mar = requireParentCompat('multi_account_router');
-        let wantsRefresh = false, wantsWait = false, wantsForce = false, targetEmail = null;
-        try {
-            const u = new URL(req.url, 'http://127.0.0.1');
-            wantsRefresh = u.searchParams.has('refresh');
-            wantsWait = u.searchParams.get('wait') === '1';
-            wantsForce = u.searchParams.get('force') === '1';
-            targetEmail = u.searchParams.get('email') || null;
-        } catch (_) {
-            wantsRefresh = req.url.includes('refresh');
-            wantsWait = req.url.includes('wait=1');
-            wantsForce = req.url.includes('force=1');
-        }
-        if (wantsRefresh && wantsWait) {
-            const waitTimeoutMs = targetEmail ? 7500 : 4500;
-            Promise.race([mar.refreshQuotasAsync(wantsForce, targetEmail), new Promise(r => setTimeout(r, waitTimeoutMs))])
-                .catch(() => {})
-                .finally(() => {
-                    const rawAccs = mar.loadAllAccountsWithQuotasSync();
-                    const accounts = rawAccs.map(sanitizeAccountForClient), bindings = getBindings();
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({
-                        accounts,
-                        bindings,
-                        shared_app_ide: isSharedAppIde(),
-                        active_default: getActiveAccountEmail(rawAccs, 'app'),
-                        active_app: getActiveAccountEmail(rawAccs, 'app'),
-                        active_ide: getActiveAccountEmail(rawAccs, 'ide'),
-                    }));
-                });
-            return true;
-        }
-        if (wantsRefresh) mar.refreshQuotasAsync(wantsForce, targetEmail).catch(() => {});
-        const rawAccs = mar.loadAllAccountsWithQuotasSync();
-        const accounts = rawAccs.map(sanitizeAccountForClient), bindings = getBindings();
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-            accounts,
-            bindings,
-            shared_app_ide: isSharedAppIde(),
-            active_default: getActiveAccountEmail(rawAccs, 'app'),
-            active_app: getActiveAccountEmail(rawAccs, 'app'),
-            active_ide: getActiveAccountEmail(rawAccs, 'ide'),
-        }));
-        return true;
-    }
-    const getSwitchedAccountSummary = (email) => {
-        if (!email) return null;
-        try {
-            const mar = requireParentCompat('multi_account_router');
-            const list = typeof mar?.loadAllAccountsWithQuotasSync === 'function'
-                ? mar.loadAllAccountsWithQuotasSync()
-                : Object.values(loadAllAccounts());
-            const found = list.find(a => a && a.email && a.email.toLowerCase() === String(email).toLowerCase());
-            if (found && (!found.quotas || !found.quotas.length) && typeof mar?.refreshQuotasAsync === 'function') {
-                void mar.refreshQuotasAsync(false, found.email);
-            }
-            return found ? sanitizeAccountForClient(found) : null;
-        } catch (_) {
-            return null;
-        }
-    };
-    if (req.url === '/api/multi-account/bind' && req.method === 'POST') {
-        try {
-            const data = JSON.parse(bodyStr);
-            let switchedAccount = null;
-            let otherStreaming = false;
-            if (data.cascadeId && data.email) {
-                const accounts = loadAllAccounts();
-                const acc = accounts[data.email.toLowerCase()];
-                const fallback = pickHealthyFallbackAccount(accounts);
-                if (acc && !isAccountHealthy(acc, accounts) && fallback && !data.force) {
-                    logTraffic(`[BIND_SKIP] Ignored bind to unhealthy account [${data.email}] (${acc.license_status || 'unhealthy'})`);
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({
-                        ok: false,
-                        skipped: true,
-                        unhealthy: true,
-                        reason: acc.license_status || 'unhealthy',
-                        message: acc.license_message || acc.license_status || 'Account unhealthy',
-                        active_account: getActiveAccountEmail(accounts),
-                    }));
-                    return true;
-                }
-                setBinding(data.cascadeId, data.email, data.model || null);
-                const s = require('./server.js');
-                const isDraftTarget = !data.cascadeId || data.cascadeId === 'default' || data.cascadeId === '__default__' || String(data.cascadeId).startsWith('draft_') || String(data.cascadeId).startsWith('chat_');
-                otherStreaming = Boolean(s.hasOtherActiveGenStream && s.hasOtherActiveGenStream(data.cascadeId));
-                if (isDraftTarget || data.setGlobalActive === true) {
-                    setActiveAccount(data.email);
-                } else if (data.rememberDefault === true && !otherStreaming) {
-                    setActiveAccount(data.email, 'app');
-                }
-                if (s.setLastCascadeId && !otherStreaming) {
-                    s.setLastCascadeId(data.cascadeId, data.email);
-                }
-                try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
-                switchedAccount = getSwitchedAccountSummary(data.email);
-            }
-            const accountsAfter = loadAllAccounts();
-            const activeDefAfter = getActiveAccountEmail(accountsAfter, 'app');
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                ok: true,
-                account: switchedAccount,
-                active_default: activeDefAfter,
-                active_default_skipped: Boolean(data.rememberDefault && otherStreaming),
-            }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
-        return true;
-    }
-    if (req.url === '/api/multi-account/set-active' && req.method === 'POST') {
-        try {
-            const data = JSON.parse(bodyStr);
-            const targetScope = (data.target === 'app' || data.target === 'ide') ? data.target : 'both';
-            let skipped = false, skipReason = null;
-            if (data.email) {
-                const accounts = loadAllAccounts();
-                const acc = accounts[data.email.toLowerCase()];
-                if (!acc || isAccountHealthy(acc, accounts) || !pickHealthyFallbackAccount(accounts)) {
-                    setActiveAccount(data.email, targetScope);
-                } else {
-                    skipped = true;
-                    skipReason = acc.license_status || 'unhealthy';
-                    logTraffic(`[ACTIVE_SKIP] Ignored set-active for unhealthy account [${data.email}]`);
-                }
-            }
-            if (data.cascadeId && !skipped) {
-                if (data.model) {
-                    setBinding(data.cascadeId, data.email, data.model);
-                }
-                const s = require('./server.js');
-                if (s.setLastCascadeId && (!s.hasOtherActiveGenStream || !s.hasOtherActiveGenStream(data.cascadeId))) {
-                    s.setLastCascadeId(data.cascadeId, data.email);
-                }
-            }
-            let switchedAccount = null;
-            if (!skipped) {
-                try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
-                switchedAccount = getSwitchedAccountSummary(data.email);
-            }
-            const accountsNow = loadAllAccounts();
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(skipped ? { ok: false, skipped: true, unhealthy: true, reason: skipReason } : {
-                ok: true,
-                account: switchedAccount,
-                shared_app_ide: isSharedAppIde(),
-                active_default: getActiveAccountEmail(accountsNow, 'app'),
-                active_app: getActiveAccountEmail(accountsNow, 'app'),
-                active_ide: getActiveAccountEmail(accountsNow, 'ide'),
-            }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
-        return true;
-    }
-    if (req.url === '/api/multi-account/set-shared' && req.method === 'POST') {
-        try {
-            const data = JSON.parse(bodyStr || '{}');
-            const shared = setSharedAppIde(Boolean(data.shared));
-            const accountsNow = loadAllAccounts();
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                ok: true,
-                shared_app_ide: shared,
-                active_default: getActiveAccountEmail(accountsNow, 'app'),
-                active_app: getActiveAccountEmail(accountsNow, 'app'),
-                active_ide: getActiveAccountEmail(accountsNow, 'ide'),
-            }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
-        return true;
-    }
-    if (req.url === '/api/multi-account/smart-switch' && req.method === 'POST') {
-        try {
-            const data = JSON.parse(bodyStr || '{}');
-            const targetScope = (data.target === 'app' || data.target === 'ide') ? data.target : 'both';
-            const accounts = loadAllAccounts();
-            const prevEmail = getActiveAccountEmail(accounts, targetScope === 'ide' ? 'ide' : 'app');
-            const picked = pickHealthyFallbackAccount(accounts, [], null, data.model || null);
-            if (!picked) {
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, error: 'No healthy account with remaining quota available' }));
-                return true;
-            }
-            setActiveAccount(picked, targetScope);
-            try { require('./telemetry.js').forceRefreshLanguageServerQuota(); } catch (_) {}
-            try {
-                const { recordRouterUiEvent } = require('./error_logger.js');
-                if (typeof recordRouterUiEvent === 'function' && picked !== prevEmail) {
-                    recordRouterUiEvent({ type: 'failover', fromAccount: prevEmail, toAccount: picked, reason: 'smart_switch' });
-                }
-            } catch (_) {}
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({
-                ok: true,
-                email: picked,
-                from: prevEmail,
-                shared_app_ide: isSharedAppIde(),
-                active_default: getActiveAccountEmail(accounts, 'app'),
-                active_app: getActiveAccountEmail(accounts, 'app'),
-                active_ide: getActiveAccountEmail(accounts, 'ide'),
-            }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
-        return true;
-    }
-    if (req.url === '/api/multi-account/set-primary' && req.method === 'POST') {
-        try {
-            const data = JSON.parse(bodyStr);
-            if (data.email) {
-                const { setPrimaryAccount } = require('./accounts.js');
-                setPrimaryAccount(data.email);
-            }
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: true }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
-        return true;
-    }
-    if (req.url === '/api/multi-account/reorder' && req.method === 'POST') {
-        try {
-            const data = JSON.parse(bodyStr || '{}');
-            if (!Array.isArray(data.order)) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, error: 'order array required' }));
-                return true;
-            }
-            const mar = requireParentCompat('multi_account_router');
-            const order = mar.setAccountOrder
-                ? mar.setAccountOrder(data.order)
-                : require('./accounts.js').setAccountOrder(data.order);
-            const accounts = mar.loadAllAccountsWithQuotasSync().map(sanitizeAccountForClient);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: true, order, accounts }));
-        } catch (_) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: 'bad json' }));
-        }
-        return true;
-    }
-    if (req.url === '/api/multi-account/remove' && req.method === 'POST') {
-        try {
-            const data = JSON.parse(bodyStr);
-            if (!isValidEmailIdentifier(data.email)) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, error: 'invalid email' }));
-                return true;
-            }
-            requireParentCompat('multi_account_router').removeAccount?.(data.email);
-            res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
-        return true;
-    }
-    if (req.url === '/api/multi-account/login' && req.method === 'POST') {
-        let payload = {};
-        try { payload = bodyStr ? JSON.parse(bodyStr) : {}; } catch (_) {}
-        const wantsRemote = payload?.remote === true || (payload?.remote !== false && req.headers?.['x-agy-remote-client'] === '1');
-        const wantsUrl = wantsRemote || payload?.copyUrl === true || payload?.returnUrl === true;
-        if (wantsUrl) {
-            const oauth = require('./oauth.js');
-            oauth.startRemoteOAuthSession({
-                remote: wantsRemote,
-                openBrowser: !wantsRemote,
-                copyToClipboard: true,
-            }).then((out) => {
-                res.writeHead(out.ok ? 200 : 500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-            }).catch((err) => {
-                res.writeHead(500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'login init failed' }));
-            });
-            return true;
-        }
-        try {
-            const oauth = require('./oauth.js');
-            oauth.startRemoteOAuthSession({ openBrowser: true, copyToClipboard: true }).then((out) => {
-                res.writeHead(out.ok ? 200 : 500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-            }).catch((err) => {
-                res.writeHead(500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'login init failed' }));
-            });
-        } catch (_) { res.writeHead(500); res.end(JSON.stringify({ error: 'login init failed' })); }
-        return true;
-    }
-    if (req.url.startsWith('/api/multi-account/login-status') && req.method === 'GET') {
-        try {
-            const u = new URL(req.url, 'http://127.0.0.1');
-            const sid = u.searchParams.get('sessionId') || '';
-            const out = require('./oauth.js').getRemoteOAuthStatus(sid);
-            res.writeHead(out.ok ? 200 : 404, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(out));
-        } catch (_) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: 'bad request' }));
-        }
-        return true;
-    }
-    if (req.url === '/api/multi-account/login-complete' && req.method === 'POST') {
-        try {
-            const payload = bodyStr ? JSON.parse(bodyStr) : {};
-            const oauth = require('./oauth.js');
-            oauth.completeRemoteOAuthSession(payload.sessionId, payload.callbackInput || payload.url || payload.code).then((out) => {
-                res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
-            }).catch((err) => {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'oauth complete error' }));
-            });
-        } catch (_) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: 'bad json' }));
-        }
-        return true;
-    }
+    const helpers = { getAppRestartHook, isLocalLsLive, refreshLsAvailableModelsIfLive };
+    if (handleAccountRoutes(req, res, url, bodyStr, helpers)) return true;
+    if (handleProviderRoutes(req, res, url, bodyStr, helpers)) return true;
     return false;
 }
 

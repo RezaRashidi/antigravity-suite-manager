@@ -4,7 +4,7 @@ package fonts
 
 import (
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/windows/registry"
@@ -81,9 +81,9 @@ func List() Result {
 	for v := range codeSet {
 		res.Code = append(res.Code, v)
 	}
-	sort.Strings(res.All)
-	sort.Strings(res.FA)
-	sort.Strings(res.EN)
-	sort.Strings(res.Code)
+	slices.Sort(res.All)
+	slices.Sort(res.FA)
+	slices.Sort(res.EN)
+	slices.Sort(res.Code)
 	return res
 }

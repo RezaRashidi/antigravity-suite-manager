@@ -6,7 +6,7 @@ import (
 	"context"
 	"os/exec"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,12 +143,12 @@ func List() Result {
 		for w := range ws {
 			arr = append(arr, w)
 		}
-		sort.Ints(arr)
+		slices.Sort(arr)
 		res.Weights[k] = arr
 	}
-	sort.Strings(res.All)
-	sort.Strings(res.FA)
-	sort.Strings(res.EN)
-	sort.Strings(res.Code)
+	slices.Sort(res.All)
+	slices.Sort(res.FA)
+	slices.Sort(res.EN)
+	slices.Sort(res.Code)
 	return res
 }

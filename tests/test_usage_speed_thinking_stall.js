@@ -461,11 +461,14 @@ test('auto-recover stall catalog defaults, proxy half-open socket cleanup, and U
     assert.equal(catalog.sanitizeExperimentsPayload({ config: { workingStallTimeoutSec: 999 } }).config.workingStallTimeoutSec, 600);
     assert.equal(catalog.sanitizeExperimentsPayload({ config: { workingStallTimeoutSec: 120 } }).config.workingStallTimeoutSec, 120);
 
-    const proxySrc = fs.readFileSync(path.join(__dirname, '../vendor/antigravity-model-proxy/dist/proxy.js'), 'utf8');
+    const proxySrc = [
+        fs.readFileSync(path.join(__dirname, '../vendor/antigravity-model-proxy/dist/proxy.js'), 'utf8'),
+        fs.readFileSync(path.join(__dirname, '../vendor/antigravity-model-proxy/dist/proxy/googleUpstream.js'), 'utf8'),
+    ].join('\n');
     assert.ok(proxySrc.includes('else if (!res.destroyed && !res.writableEnded)'), 'proxyToGoogle must close half-open downstream res when upstream errors or times out post-headers');
 
     const vm = require('vm');
-    const uiSrc = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/experiments/suite_features_ui.js'), 'utf8');
+    const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '../bin/lib/patch/experiments/suite_features_ui.js'));
     const win = {
         addEventListener: () => {},
         dispatchEvent: () => {},
@@ -656,5 +659,26 @@ test('router sticky zero-token retry preserves same account and adaptive 1.5x es
     } finally {
         routerSrv.close();
         upstream.close();
+    }
+});
+
+test('production adaptive watchdog scales zeroToken/hardCap timeouts for deep thinking & concurrent streams', () => {
+    const rw = require('../bin/lib/patch/router/router_watchdog.js');
+    const prevSize = rw.routerState.activeGenStreams.size;
+    try {
+        const single = rw.resolveAdaptiveWatchdogTimeouts('cid-prod-single', { enabled: true, timeoutSec: 100, timeoutMs: 100000 });
+        assert.equal(single.effectiveThinkingMs, 100000);
+        assert.ok(single.thinkingHardCapMs >= 240000, 'Production thinking hard-cap must allow >=240s when thought tokens stream');
+        assert.ok(single.zeroTokenMs >= 75000, 'Production zeroTokenMs baseline must be >=75s');
+
+        rw.routerState.activeGenStreams.set('sub-1', { abort: () => {} });
+        rw.routerState.activeGenStreams.set('sub-2', { abort: () => {} });
+        const conc = rw.resolveAdaptiveWatchdogTimeouts('cid-prod-conc', { enabled: true, timeoutSec: 100, timeoutMs: 100000 });
+        assert.ok(conc.zeroTokenMs > single.zeroTokenMs, 'Concurrent streams must boost zeroToken timeout');
+        assert.ok(conc.thinkingHardCapMs > single.thinkingHardCapMs, 'Concurrent streams must boost thinkingHardCapMs');
+    } finally {
+        rw.routerState.activeGenStreams.delete('sub-1');
+        rw.routerState.activeGenStreams.delete('sub-2');
+        assert.equal(rw.routerState.activeGenStreams.size, prevSize);
     }
 });

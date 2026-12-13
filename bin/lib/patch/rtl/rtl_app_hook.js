@@ -198,9 +198,51 @@ function getSystemFontsAsync() {
 // Kick off non-blocking background discovery once at module load (~40ms)
 void getSystemFontsAsync();
 
+function relaxSessionCspForRtlFonts(webContents) {
+    try {
+        const ses = webContents?.session;
+        if (!ses || ses.__suiteRtlCspHooked || !ses.webRequest?.onHeadersReceived) return;
+        ses.__suiteRtlCspHooked = true;
+        ses.webRequest.onHeadersReceived((details, cb) => {
+            try {
+                const hdrs = details?.responseHeaders;
+                if (!hdrs) return cb({ cancel: false });
+                let changed = false;
+                for (const key of Object.keys(hdrs)) {
+                    if (key.toLowerCase() !== 'content-security-policy') continue;
+                    hdrs[key] = (Array.isArray(hdrs[key]) ? hdrs[key] : [hdrs[key]]).map((val) => {
+                        let s = String(val || '');
+                        if (/\bstyle-src\b/i.test(s) && !/\bstyle-src\s+'none'/i.test(s) && !s.includes('fonts.googleapis.com')) {
+                            s = s.replace(/\bstyle-src\b([^;]*)/i, 'style-src$1 https://fonts.googleapis.com');
+                            changed = true;
+                        }
+                        if (/\bfont-src\b/i.test(s) && !/\bfont-src\s+'none'/i.test(s)) {
+                            if (!s.includes('https://fonts.gstatic.com')) {
+                                s = s.replace(/\bfont-src\b([^;]*)/i, 'font-src$1 https://fonts.gstatic.com');
+                                changed = true;
+                            }
+                            if (!/\bfont-src[^;]*\bdata:/i.test(s)) {
+                                s = s.replace(/\bfont-src\b([^;]*)/i, 'font-src$1 data:');
+                                changed = true;
+                            }
+                        } else if (/\bdefault-src\b/i.test(s) && !/\bfont-src\b/i.test(s) && !/\bstyle-src\s+'none'/i.test(s)) {
+                            s += "; font-src 'self' data: https://fonts.gstatic.com";
+                            changed = true;
+                        }
+                        return s;
+                    });
+                }
+                if (changed) return cb({ responseHeaders: hdrs });
+            } catch (_) {}
+            cb({ cancel: false });
+        });
+    } catch (_) {}
+}
+
 module.exports = function attachAppRtlHook(win) {
     if (!win || !win.webContents || win._antigravitySuiteRtlAttached) return;
     win._antigravitySuiteRtlAttached = true;
+    relaxSessionCspForRtlFonts(win.webContents);
     const bridgeToken = crypto.randomBytes(16).toString('hex');
     const savePrefix = `SAVE_RTL_CONFIG|${bridgeToken}|`;
 

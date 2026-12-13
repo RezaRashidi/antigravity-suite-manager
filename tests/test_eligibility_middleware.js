@@ -1,6 +1,8 @@
+const test = require('node:test');
 const assert = require('assert');
 const { isEligibilityRpc, normalizeEligibilityResponse } = require('../bin/lib/patch/router/eligibility_middleware.js');
 
+test('eligibility middleware normalizes responses and honors endpoint env routing', () => {
 // Test 1: URL detection
 assert.strictEqual(isEligibilityRpc('/v1internal:loadCodeAssist'), true);
 assert.strictEqual(isEligibilityRpc('/v1internal:fetchUserInfo'), true);
@@ -378,9 +380,10 @@ for (const ep of ['/v1internal:loadCodeAssist', '/v1internal:fetchUserInfo', '/v
     assert.strictEqual(r429.modified, true, `429 must normalize for ${ep}`);
     assert.strictEqual(r429.statusCode, 200, `429 must return 200 for ${ep}`);
 }
+});
 
 // Test 8: isEligRpc live router retries 401/429 via healthy fallback account and stays 200 even if no fallback succeeds
-(async () => {
+test('eligibility middleware live failover stays 200 even when all accounts fail', async () => {
     const fsTmp = require('fs');
     const osTmp = require('os');
     const pathTmp = require('path');
@@ -497,4 +500,4 @@ for (const ep of ['/v1internal:loadCodeAssist', '/v1internal:fetchUserInfo', '/v
         if (origTest === undefined) delete process.env.ANTIGRAVITY_TEST; else process.env.ANTIGRAVITY_TEST = origTest;
         fsTmp.rmSync(tmpAccDir, { recursive: true, force: true });
     }
-})().catch((err) => { console.error(err); process.exit(1); });
+});

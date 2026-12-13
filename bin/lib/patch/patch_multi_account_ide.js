@@ -293,4 +293,62 @@ function unpatchIdeMultiAccount(ideDir) {
     try { require('./patch_manifest').removePatchRecorded('ide', outDir, 'selector'); } catch (_) {}
 }
 
-module.exports = { patchIdeMultiAccount, unpatchIdeMultiAccount, patchIdeCloudCodeEndpoints, unpatchIdeCloudCodeEndpoints };
+function patchIdeCodexAddon(ideDir) {
+    const outDir = path.join(ideDir, 'resources/app/out');
+    if (!fs.existsSync(outDir)) return;
+    const mpDistDir = path.resolve(__dirname, '../../../vendor/antigravity-model-proxy/dist');
+    const ideMpDir = path.join(outDir, 'modelPatch');
+    for (const rel of ['codexOAuth.js', 'codexAccounts.js', 'proxy/shared.js', 'proxy/translators/utils.js', 'proxy/translators/codex.js']) {
+        copyFileSafe(path.join(mpDistDir, rel), path.join(ideMpDir, rel));
+    }
+    try {
+        fs.mkdirSync(ideMpDir, { recursive: true });
+        fs.writeFileSync(path.join(ideMpDir, 'package.json'), '{"type":"commonjs"}\n', 'utf8');
+    } catch (_) {}
+    copyFileSafe(path.join(__dirname, 'router/codex_router.js'), path.join(outDir, 'router/codex_router.js'));
+    try {
+        const { recordPatchApplied, getPatchVersion } = require('./patch_manifest');
+        fs.writeFileSync(path.join(outDir, 'antigravity_codex_patch.marker'), `ANTIGRAVITY_SUITE_CODEX_PATCH_V1|VER=${getPatchVersion('codex')}\n`, 'utf8');
+        recordPatchApplied('ide', outDir, 'codex');
+    } catch (_) {}
+}
+
+function unpatchIdeCodexAddon(ideDir) {
+    const outDir = path.join(ideDir, 'resources/app/out');
+    if (!fs.existsSync(outDir)) return;
+    for (const p of [path.join(outDir, 'router/codex_router.js'), path.join(outDir, 'antigravity_codex_patch.marker')]) {
+        if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
+    }
+    try { require('./patch_manifest').removePatchRecorded('ide', outDir, 'codex'); } catch (_) {}
+}
+
+function patchIdeGeminiKeyAddon(ideDir) {
+    const outDir = path.join(ideDir, 'resources/app/out');
+    if (!fs.existsSync(outDir)) return;
+    copyFileSafe(path.join(__dirname, 'router/gemini_byok.js'), path.join(outDir, 'router/gemini_byok.js'));
+    try {
+        const { recordPatchApplied, getPatchVersion } = require('./patch_manifest');
+        fs.writeFileSync(path.join(outDir, 'antigravity_gemini_key_patch.marker'), `ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V1|VER=${getPatchVersion('gemini_key')}\n`, 'utf8');
+        recordPatchApplied('ide', outDir, 'gemini_key');
+    } catch (_) {}
+}
+
+function unpatchIdeGeminiKeyAddon(ideDir) {
+    const outDir = path.join(ideDir, 'resources/app/out');
+    if (!fs.existsSync(outDir)) return;
+    for (const p of [path.join(outDir, 'router/gemini_byok.js'), path.join(outDir, 'antigravity_gemini_key_patch.marker')]) {
+        if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
+    }
+    try { require('./patch_manifest').removePatchRecorded('ide', outDir, 'gemini_key'); } catch (_) {}
+}
+
+module.exports = {
+    patchIdeMultiAccount,
+    unpatchIdeMultiAccount,
+    patchIdeCodexAddon,
+    unpatchIdeCodexAddon,
+    patchIdeGeminiKeyAddon,
+    unpatchIdeGeminiKeyAddon,
+    patchIdeCloudCodeEndpoints,
+    unpatchIdeCloudCodeEndpoints,
+};

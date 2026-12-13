@@ -7,7 +7,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from tests.test_data_manager import (
+from tests.helpers_test_data import (
     get_isolated_workspace,
     get_repo_root,
     get_test_data_dir,

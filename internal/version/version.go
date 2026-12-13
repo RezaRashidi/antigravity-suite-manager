@@ -1,3 +1,4 @@
+// Package version exposes embedded suite version metadata and the local patch registry.
 package version
 
 import (
@@ -12,6 +13,9 @@ import (
 type PatchMeta struct {
 	Label          string            `json:"label"`
 	Description    string            `json:"description,omitempty"`
+	DataLabel      string            `json:"dataLabel,omitempty"`
+	Role           string            `json:"role,omitempty"`
+	Requires       []string          `json:"requires,omitempty"`
 	Version        string            `json:"version"`
 	Platforms      []string          `json:"platforms,omitempty"`
 	TestedVersions map[string]string `json:"testedVersions,omitempty"`

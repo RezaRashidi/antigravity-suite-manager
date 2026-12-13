@@ -1,3 +1,4 @@
+const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
@@ -161,7 +162,7 @@ async function runTests() {
     }
 
     // 3. UI: handleChatModelRestoration awaits active refresh, and passive MutationObserver/interval does not clobber saved model
-    const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'multi_account_ui.js'), 'utf8');
+    const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'multi_account_ui.js'));
     let currentCid = 'chat-paid-1111';
     let currentSelectedModel = 'Gemini 4 Hydrogen (High)';
     const bindCalls = [];
@@ -318,7 +319,6 @@ async function runTests() {
     console.log('✓ All concurrent chats isolation regression tests passed!');
 }
 
-runTests().catch((err) => {
-    console.error(err);
-    process.exit(1);
+test('concurrent chats stay isolated across router bindings and UI selector', async () => {
+    await runTests();
 });

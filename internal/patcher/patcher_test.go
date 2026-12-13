@@ -8,6 +8,7 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/asarutil"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
 func TestPatchAppAndUnpatchRoundTrip(t *testing.T) {
@@ -118,8 +119,8 @@ func TestPatchIDEAndUnpatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PatchIDE failed: %v", err)
 	}
-	if len(applied) != 8 {
-		t.Fatalf("expected 8 IDE patches (models, rtl, selector, experiments, fork, context_cost, share, auto_updater), got %v", applied)
+	if len(applied) != 10 {
+		t.Fatalf("expected 10 IDE patches (models, rtl, selector, codex, gemini_key, experiments, fork, context_cost, share, auto_updater), got %v", applied)
 	}
 	mainRaw, _ := os.ReadFile(filepath.Join(outDir, "main.js"))
 	if !strings.Contains(string(mainRaw), "antigravity-rtl-main.js") || !strings.Contains(string(mainRaw), "antigravity-auto-updater-main.js") || !strings.Contains(string(mainRaw), "antigravity-share-main.js") {
@@ -181,5 +182,168 @@ func TestSinglePatchUnpatchAndTestedVersions(t *testing.T) {
 	}
 	if byID["auto_updater"].TestedVersions["app"] == "" {
 		t.Fatalf("expected TestedVersions populated in InspectTarget, got %+v", byID["auto_updater"])
+	}
+}
+
+func TestModularPatchDependencyPlanAndCascadeUnpatch(t *testing.T) {
+	reg := map[string]version.PatchMeta{
+		"selector":   {Label: "Multi-Account & Router", Role: "base", Targets: []string{"app", "ide"}},
+		"codex":      {Label: "OpenAI Codex", Role: "addon", Requires: []string{"selector"}, Targets: []string{"app", "ide"}},
+		"gemini_key": {Label: "Gemini Key", Role: "addon", Requires: []string{"selector"}, Targets: []string{"app", "ide"}},
+		"models":     {Label: "Custom Models", Role: "addon", Requires: []string{"selector"}, Targets: []string{"app", "ide"}},
+		"rtl":        {Label: "RTL", Role: "standalone", Targets: []string{"app", "ide"}},
+	}
+
+	ordered, autoAdded, err := ResolveApplyPlan(reg, "app", nil, []string{"codex"})
+	if err != nil {
+		t.Fatalf("ResolveApplyPlan failed: %v", err)
+	}
+	if len(autoAdded) != 1 || autoAdded[0] != "selector" {
+		t.Fatalf("expected selector autoAdded, got %v", autoAdded)
+	}
+	if len(ordered) != 2 || ordered[0] != "selector" || ordered[1] != "codex" {
+		t.Fatalf("expected [selector codex] order, got %v", ordered)
+	}
+
+	unpOrder, cascadeAdded := ResolveUnpatchPlan(reg, []string{"selector", "codex", "models"}, []string{"selector"})
+	if len(cascadeAdded) != 2 {
+		t.Fatalf("expected 2 cascade dependents (codex, models), got %v", cascadeAdded)
+	}
+	if unpOrder[len(unpOrder)-1] != "selector" {
+		t.Fatalf("expected dependents unpatched before base selector, got %v", unpOrder)
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", filepath.Join(tmp, "home"))
+	appDir := filepath.Join(tmp, "app")
+	srcDir := filepath.Join(tmp, "src-asar")
+	dist := filepath.Join(srcDir, "dist")
+	if err := os.MkdirAll(filepath.Join(dist, "ideInstall"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(appDir, "resources"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(srcDir, "package.json"), []byte(`{"name":"antigravity","version":"2.39.0","main":"dist/main.js"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "main.js"), []byte("electron_1.app\n    .whenReady()\n    .then(() => {});\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "preload.js"), []byte("const electron_1 = require('electron');\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "lsDefaults.js"), []byte("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com';\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "languageServer.js"), []byte("async function startLanguageServer(port, csrf, options = {}) {\n    const loginShellEnv = await shellEnvReads.take();\n    const args = [...baseArgs()];\n    env['ANTIGRAVITY_SERVER_CSRF_TOKEN'] = csrf;\n}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "ipcHandlers.js"), []byte("function registerIpcHandlers() {\n}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "ideInstall", "constants.js"), []byte("switch(process.platform) { case 'linux': return '/opt/antigravity'; }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "utils.js"), []byte("function setup(baseWin, hubWcv, curtainView, win, url) {\n    const syncHubViewBounds = () => { baseWin.getContentSize(); };\n    syncHubViewBounds(); baseWin.on('resize', syncHubViewBounds); win.off?.('resize', syncHubViewBounds);\n    await win.loadURL(url);\n}\n"), 0o644)
+	asarPath := filepath.Join(appDir, "resources", "app.asar")
+	if err := asarutil.Pack(asarPath, srcDir, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Patching codex alone must auto-install selector prerequisite.
+	appliedCodex, err := PatchApp(appDir, []string{"codex"}, false)
+	if err != nil {
+		t.Fatalf("PatchApp([codex]) failed: %v", err)
+	}
+	if len(appliedCodex) != 2 || appliedCodex[0] != "selector" || appliedCodex[1] != "codex" {
+		t.Fatalf("expected [selector codex] applied, got %v", appliedCodex)
+	}
+
+	// Unpatching codex must keep selector active.
+	if err := UnpatchAppOnly(appDir, []string{"codex"}); err != nil {
+		t.Fatalf("UnpatchAppOnly([codex]) failed: %v", err)
+	}
+	byID := map[string]TargetPatchStatus{}
+	for _, st := range InspectTarget("app", appDir) {
+		byID[st.ID] = st
+	}
+	if byID["codex"].Installed || !byID["selector"].Installed {
+		t.Fatalf("expected codex removed and selector kept installed, got codex=%v selector=%v", byID["codex"].Installed, byID["selector"].Installed)
+	}
+
+	// Re-install gemini_key then unpatch base selector -> must cascade remove gemini_key too.
+	if _, err := PatchApp(appDir, []string{"gemini_key"}, false); err != nil {
+		t.Fatalf("PatchApp([gemini_key]) failed: %v", err)
+	}
+	if err := UnpatchAppOnly(appDir, []string{"selector"}); err != nil {
+		t.Fatalf("UnpatchAppOnly([selector]) cascade failed: %v", err)
+	}
+	byID = map[string]TargetPatchStatus{}
+	for _, st := range InspectTarget("app", appDir) {
+		byID[st.ID] = st
+	}
+	if byID["selector"].Installed || byID["gemini_key"].Installed {
+		t.Fatalf("expected selector and gemini_key cascade unpatched, got selector=%v gemini_key=%v", byID["selector"].Installed, byID["gemini_key"].Installed)
+	}
+}
+
+func TestForceSinglePatchPreservesSiblingsAndIDEUnpatchSelective(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", filepath.Join(tmp, "home"))
+
+	// 1. App: force=true on single patch [rtl] must preserve installed selector sibling.
+	appDir := filepath.Join(tmp, "app")
+	srcDir := filepath.Join(tmp, "src-asar")
+	dist := filepath.Join(srcDir, "dist")
+	if err := os.MkdirAll(filepath.Join(dist, "ideInstall"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(appDir, "resources"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(srcDir, "package.json"), []byte(`{"name":"antigravity","version":"2.39.0","main":"dist/main.js"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "main.js"), []byte("electron_1.app\n    .whenReady()\n    .then(() => {});\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "preload.js"), []byte("const electron_1 = require('electron');\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "lsDefaults.js"), []byte("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com';\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "languageServer.js"), []byte("async function startLanguageServer(port, csrf, options = {}) {\n    const loginShellEnv = await shellEnvReads.take();\n    const args = [...baseArgs()];\n    env['ANTIGRAVITY_SERVER_CSRF_TOKEN'] = csrf;\n}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "ipcHandlers.js"), []byte("function registerIpcHandlers() {\n}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "ideInstall", "constants.js"), []byte("switch(process.platform) { case 'linux': return '/opt/antigravity'; }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "utils.js"), []byte("function setup(baseWin, hubWcv, curtainView, win, url) {\n    const syncHubViewBounds = () => { baseWin.getContentSize(); };\n    syncHubViewBounds(); baseWin.on('resize', syncHubViewBounds); win.off?.('resize', syncHubViewBounds);\n    await win.loadURL(url);\n}\n"), 0o644)
+	if err := asarutil.Pack(filepath.Join(appDir, "resources", "app.asar"), srcDir, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PatchApp(appDir, []string{"selector", "rtl"}, false); err != nil {
+		t.Fatalf("PatchApp initial failed: %v", err)
+	}
+	if _, err := PatchApp(appDir, []string{"rtl"}, true); err != nil {
+		t.Fatalf("PatchApp force [rtl] failed: %v", err)
+	}
+	appByID := map[string]TargetPatchStatus{}
+	for _, s := range InspectTarget("app", appDir) {
+		appByID[s.ID] = s
+	}
+	if !appByID["selector"].Installed || !appByID["rtl"].Installed {
+		t.Fatalf("expected both selector and rtl kept installed after force single-patch, got selector=%v rtl=%v", appByID["selector"].Installed, appByID["rtl"].Installed)
+	}
+
+	// 2. IDE: UnpatchIDEOnly([rtl]) keeps selector; UnpatchIDEOnly([selector]) keeps router/updater.js if auto_updater active.
+	ideDir := filepath.Join(tmp, "ide")
+	outDir := filepath.Join(ideDir, "resources", "app", "out")
+	wbDir := filepath.Join(outDir, "vs", "code", "electron-browser", "workbench")
+	wbJsDir := filepath.Join(outDir, "vs", "workbench")
+	jetskiDir := filepath.Join(outDir, "jetskiAgent")
+	for _, d := range []string{wbDir, wbJsDir, jetskiDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(outDir, "main.js"), []byte(`"out-build/vs/base/common/cloudCode.js"; const a="https://daily-cloudcode-pa.googleapis.com";`+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(jetskiDir, "main.js"), []byte(`x.get("conversationForking")?.enabled??!1;`+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(wbJsDir, "workbench.desktop.main.js"), []byte(`x.get("conversationForking")?.enabled??!1;`+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(wbDir, "workbench.html"), []byte(`<meta content="font-src 'self';">`), 0o644)
+	_ = os.WriteFile(filepath.Join(ideDir, "resources", "app", "product.json"), []byte(`{"ideVersion":"2.10.0","checksums":{"main.js":"stale"}}`), 0o644)
+
+	if _, err := PatchIDE(ideDir, []string{"selector", "auto_updater", "rtl"}, true); err != nil {
+		t.Fatalf("PatchIDE failed: %v", err)
+	}
+	if err := UnpatchIDEOnly(ideDir, []string{"rtl"}); err != nil {
+		t.Fatalf("UnpatchIDEOnly([rtl]) failed: %v", err)
+	}
+	mainAfterRTL, _ := os.ReadFile(filepath.Join(outDir, "main.js"))
+	if strings.Contains(string(mainAfterRTL), "antigravity-rtl-main.js") || !strings.Contains(string(mainAfterRTL), "antigravity-multi-account-ide.js") {
+		t.Fatalf("expected rtl removed and selector preserved in IDE main.js, got: %s", string(mainAfterRTL))
+	}
+	if err := UnpatchIDEOnly(ideDir, []string{"selector"}); err != nil {
+		t.Fatalf("UnpatchIDEOnly([selector]) failed: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(outDir, "router", "updater.js")); statErr != nil {
+		t.Fatalf("expected router/updater.js preserved when auto_updater stays active: %v", statErr)
 	}
 }

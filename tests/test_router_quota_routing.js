@@ -1,3 +1,4 @@
+const test = require('node:test');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -12,6 +13,7 @@ const { startMultiAccountRouter, setLastCascadeId } = require('../bin/lib/patch/
 const { handleApiRequest } = require('../bin/lib/patch/router/api.js');
 const { getBindings, getActiveAccountEmail } = require('../bin/lib/patch/router/bindings.js');
 
+test('router quota routing updates active account, bindings, and bypass state', () => {
 try {
     // Test 1: setLastCascadeId
     setLastCascadeId('test-cascade-123', 'test@example.com');
@@ -60,7 +62,7 @@ try {
     assert.strictEqual(activeInList.is_bypassed, true);
 
     console.log('✓ All router quota routing tests passed successfully');
-    process.exit(0);
 } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
 }
+});
