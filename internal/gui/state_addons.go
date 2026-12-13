@@ -394,7 +394,7 @@ func (s *AppState) handleCodexAndGeminiKeyEvents(gtx layout.Context) {
 				return "", err
 			}
 			_ = accounts.SetActiveTarget(acc.Email, scope)
-			a.codexLabelIn.SetText("")
+			s.postUI(func() { a.codexLabelIn.SetText("") })
 			return "Signed in Codex account: " + acc.Email, nil
 		})
 	}
@@ -426,11 +426,11 @@ func (s *AppState) handleCodexAndGeminiKeyEvents(gtx layout.Context) {
 			defer cancel()
 			_ = accounts.SetNativeGeminiApiKey(ctx, key)
 			st, _ := accounts.GetNativeGeminiApiKeyStatus(ctx)
-			s.mu.Lock()
-			a.nativeStatus = st
-			a.nativeKnown = true
-			a.gemKeyIn.SetText("")
-			s.mu.Unlock()
+			s.postUI(func() {
+				a.nativeStatus = st
+				a.nativeKnown = true
+				a.gemKeyIn.SetText("")
+			})
 			_ = accounts.SetActiveTarget(acc.Email, scope)
 			return "Saved & activated Gemini Key " + acc.Email, nil
 		})
@@ -440,10 +440,10 @@ func (s *AppState) handleCodexAndGeminiKeyEvents(gtx layout.Context) {
 			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			st, err := accounts.GetNativeGeminiApiKeyStatus(ctx)
-			s.mu.Lock()
-			a.nativeStatus = st
-			a.nativeKnown = true
-			s.mu.Unlock()
+			s.postUI(func() {
+				a.nativeStatus = st
+				a.nativeKnown = true
+			})
 			if err != nil {
 				return "Native LS BYOK unavailable (router fallback active)", nil
 			}
@@ -458,10 +458,10 @@ func (s *AppState) handleCodexAndGeminiKeyEvents(gtx layout.Context) {
 				return "", err
 			}
 			st, _ := accounts.GetNativeGeminiApiKeyStatus(ctx)
-			s.mu.Lock()
-			a.nativeStatus = st
-			a.nativeKnown = true
-			s.mu.Unlock()
+			s.postUI(func() {
+				a.nativeStatus = st
+				a.nativeKnown = true
+			})
 			return "Cleared Native LS Gemini Key", nil
 		})
 	}

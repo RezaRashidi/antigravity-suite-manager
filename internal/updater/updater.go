@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +42,9 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 		}
 		rawURL = defaultURL
 	}
+	if err := validateUpdateFetchURL(rawURL); err != nil {
+		return nil, err
+	}
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
@@ -61,6 +66,24 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 		return nil, fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, rawURL)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+}
+
+func validateUpdateFetchURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("invalid URL %q: %w", rawURL, err)
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme == "https" {
+		return nil
+	}
+	if scheme == "http" && os.Getenv("ANTIGRAVITY_TEST") == "1" {
+		h := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+		if ip := net.ParseIP(h); (ip != nil && ip.IsLoopback()) || h == "localhost" {
+			return nil
+		}
+	}
+	return fmt.Errorf("refusing insecure URL scheme %q (expected https)", u.Scheme)
 }
 
 // FetchRemotePatchRegistry downloads the latest patch_versions.json from GitHub main.

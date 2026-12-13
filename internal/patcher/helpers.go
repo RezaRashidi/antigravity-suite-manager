@@ -73,6 +73,14 @@ func copyHostDir(src, dst string) error {
 		}
 		rel, _ := filepath.Rel(src, p)
 		target := filepath.Join(dst, rel)
+		if d.Type()&os.ModeSymlink != 0 {
+			link, rErr := os.Readlink(p)
+			if rErr != nil {
+				return rErr
+			}
+			_ = os.Remove(target)
+			return os.Symlink(link, target)
+		}
 		if d.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}

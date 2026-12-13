@@ -155,9 +155,6 @@ func SyncNativeAccounts() (int, error) {
 			changed = true
 		}
 		if wasBadAuth && (candFresher || (curExp == 0 && (c.RefreshToken != "" || (c.AccessToken != "" && curAcc != c.AccessToken)))) {
-			if c.RefreshToken == "" && curRef != "" {
-				delete(tokMap, "refresh_token")
-			}
 			doc["license_status"] = "ok"
 			delete(doc, "license_message")
 			delete(doc, "unhealthy_at")

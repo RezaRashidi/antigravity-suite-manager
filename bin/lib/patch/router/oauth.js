@@ -366,9 +366,10 @@ function parseOAuthCallbackInput(rawInput) {
                 state: (u.searchParams.get('state') || '').trim(),
                 error: (u.searchParams.get('error') || '').trim(),
                 hasStateParam: u.searchParams.has('state'),
+                isQueryInput: true,
             };
         } catch (_) {
-            return { code: '', state: '', error: 'invalid_url', hasStateParam: false };
+            return { code: '', state: '', error: 'invalid_url', hasStateParam: false, isQueryInput: true };
         }
     }
     if (raw.startsWith('?') || raw.includes('code=') || raw.includes('error=') || raw.includes('state=')) {
@@ -381,6 +382,7 @@ function parseOAuthCallbackInput(rawInput) {
                     state: (qs.get('state') || '').trim(),
                     error: (qs.get('error') || '').trim(),
                     hasStateParam: qs.has('state'),
+                    isQueryInput: true,
                 };
             }
         } catch (_) {}
@@ -388,7 +390,7 @@ function parseOAuthCallbackInput(rawInput) {
     if (/[\s<>'"\\]/.test(raw) || raw.length > 2048) {
         return { code: '', state: '', error: 'invalid_code_format', hasStateParam: false };
     }
-    return { code: raw, state: '', error: '', hasStateParam: false };
+    return { code: raw, state: '', error: '', hasStateParam: false, isQueryInput: false };
 }
 
 async function exchangeOAuthCode(code, redirectUri, options = {}) {
@@ -624,7 +626,7 @@ async function finishRemoteOAuthExchange(sess, parsedInput, options = {}) {
     if (parsedInput.error) {
         return { ok: false, error: `Google OAuth error: ${parsedInput.error}` };
     }
-    if (parsedInput.hasStateParam && !safeTimingEqualStr(parsedInput.state, sess.expectedState)) {
+    if ((options.requireState || parsedInput.hasStateParam || parsedInput.isQueryInput) && (!parsedInput.state || !safeTimingEqualStr(parsedInput.state, sess.expectedState))) {
         return { ok: false, error: 'OAuth state mismatch (CSRF verification failed)' };
     }
     if (!parsedInput.code) {
@@ -692,7 +694,7 @@ function copyTextToSystemClipboard(text, options = {}) {
 }
 
 function openUrlInSystemBrowser(url, options = {}) {
-    if (!url) return false;
+    if (!url || !/^https?:\/\//i.test(String(url).trim())) return false;
     const isTestEnv = (process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT)) && typeof options.spawnFn !== 'function';
     if (isTestEnv) return false;
     const runSpawn = options.spawnFn || spawn;
@@ -703,7 +705,7 @@ function openUrlInSystemBrowser(url, options = {}) {
             return true;
         }
         if (process.platform === 'win32') {
-            const child = runSpawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' });
+            const child = runSpawn('rundll32', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true });
             child?.unref?.();
             return true;
         }
@@ -761,7 +763,7 @@ function startRemoteOAuthSession(options = {}) {
                     return;
                 }
                 const parsed = parseOAuthCallbackInput(u.search);
-                const result = await finishRemoteOAuthExchange(sess, parsed, { ...options, deferServerClose: true });
+                const result = await finishRemoteOAuthExchange(sess, parsed, { ...options, deferServerClose: true, requireState: true });
                 if (result.ok) {
                     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
                     res.end(`<!doctype html><html><body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="text-align:center;background:#1e293b;padding:28px;border-radius:12px;border:1px solid #334155;"><h2>Connected!</h2><p>Successfully authenticated <b>${escapeOAuthHtml(result.email)}</b>.</p><p>You can close this tab and return to Antigravity.</p></div></body></html>`);
@@ -860,6 +862,7 @@ module.exports = {
     parseOAuthCallbackInput,
     startRemoteOAuthSession,
     completeRemoteOAuthSession,
+    finishRemoteOAuthExchange,
     getRemoteOAuthStatus,
     clearRemoteOAuthSessionsForTest,
     copyTextToSystemClipboard,

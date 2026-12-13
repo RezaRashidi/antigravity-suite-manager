@@ -190,6 +190,21 @@ func TestSyncNativeAccountsWindowsAndVscdb(t *testing.T) {
 		t.Fatalf("expected healed account without auth_failed/unhealthy_token_fp, got: %s", string(healedRaw))
 	}
 
+	// Healing auth_failed from candidate without RefreshToken must preserve existing refresh_token.
+	if err := os.WriteFile(healPath, []byte(staleDoc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agAppTokDir, "jetski-standalone-oauth-token"), []byte(`{"email":"revokeduser@example.com","auth_method":"consumer","token":{"access_token":"ya29.only_access","token_type":"Bearer","expiry":"2027-03-01T00:00:00Z"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncNativeAccounts(); err != nil {
+		t.Fatalf("SyncNativeAccounts(preserve rt) failed: %v", err)
+	}
+	preservedRaw, _ := os.ReadFile(healPath)
+	if !strings.Contains(string(preservedRaw), "1//dead") {
+		t.Fatalf("expected existing refresh_token preserved on partial heal, got: %s", string(preservedRaw))
+	}
+
 	// 5. Stale native candidate (older ExpiryTimestamp) must NOT overwrite a fresher account token
 	freshPath := filepath.Join(tmp, ".config", "antigravity", "accounts", "freshoauth@example.com.json")
 	freshDoc := `{"email":"freshoauth@example.com","auth_method":"consumer","license_status":"ok","token":{"access_token":"ya29.fresh_latest","expiry":"2027-06-01T00:00:00Z","expiry_timestamp":1811808000}}`
@@ -241,5 +256,13 @@ func TestWindowsAppStorageAndCredBlobParsing(t *testing.T) {
 	cand16, ok16 := parseWindowsCredBlob("Antigravity-Cred", u16, "", fallback)
 	if !ok16 || cand16.Email != "u16@example.com" || cand16.AccessToken != "ya29.u16" {
 		t.Fatalf("unexpected UTF-16LE CredBlob parse result: ok=%v cand=%+v", ok16, cand16)
+	}
+
+	// Non-Antigravity target JSON & protobuf blobs must be ignored (no cross-app credential import).
+	if _, badJsonOk := parseWindowsCredBlob("LegacyGeneric:target=docker-credential-helpers", blobJSON, "", fallback); badJsonOk {
+		t.Fatalf("expected non-Antigravity target JSON blob to be rejected")
+	}
+	if _, badPbOk := parseWindowsCredBlob("LegacyGeneric:target=other-app", []byte("1//0cForeignRefreshToken"), "", fallback); badPbOk {
+		t.Fatalf("expected non-Antigravity target protobuf blob to be rejected")
 	}
 }

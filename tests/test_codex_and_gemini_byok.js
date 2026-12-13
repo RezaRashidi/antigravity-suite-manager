@@ -245,13 +245,23 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         assert.equal(redacted.key_suffix, '2222');
 
         const all = loadAllAccounts();
+        const gNativeSource = { email: 'native@example.com', provider: 'google_oauth' };
         setRouterPolicyConfig({ allowPaidKeyFailover: false });
         assert.equal(getRouterPolicyConfig().allowPaidKeyFailover, false);
-        assert.equal(pickHealthyFallbackAccount(all, [g1.email], null, 'gemini-4-hydrogen', g1, null, { requireSameProvider: true }), null);
+        // Same-provider failover between API keys must still work even when allowPaidKeyFailover=false
+        assert.equal(
+            pickHealthyFallbackAccount(all, [g1.email], null, 'gemini-4-hydrogen', g1, null, { sourceProvider: 'gemini_api_key', requireSameProvider: true }),
+            g2Paid.email
+        );
+        // Cross-provider failover to a paid key remains blocked when allowPaidKeyFailover=false
+        assert.equal(
+            pickHealthyFallbackAccount(all, [g1.email], null, 'gemini-4-hydrogen', gNativeSource, null, { sourceProvider: 'google_oauth' }),
+            null
+        );
 
         setRouterPolicyConfig({ allowPaidKeyFailover: true });
         assert.equal(
-            pickHealthyFallbackAccount(all, [g1.email], null, 'gemini-4-hydrogen', g1, null, { requireSameProvider: true }),
+            pickHealthyFallbackAccount(all, [g1.email], null, 'gemini-4-hydrogen', gNativeSource, null, { sourceProvider: 'google_oauth' }),
             g2Paid.email
         );
     });

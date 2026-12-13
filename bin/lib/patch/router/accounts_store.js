@@ -184,6 +184,10 @@ function isRateLimitEntryFresh(entry, now = Date.now()) {
     return true;
 }
 
+function sanitizeAccountFilename(em) {
+    return String(em || '').trim().replace(/[^a-zA-Z0-9._@-]/g, '_');
+}
+
 function sanitizeAccountForClient(acc) {
     if (!acc || typeof acc !== 'object') return acc;
     const out = { ...acc };
@@ -209,6 +213,13 @@ function sanitizeAccountForClient(acc) {
     delete out.api_key;
     delete out.apiKey;
     delete out.codex_auth;
+    if (out.custom_headers && typeof out.custom_headers === 'object') {
+        const safeHeaders = {};
+        for (const k of Object.keys(out.custom_headers)) {
+            safeHeaders[k] = '***';
+        }
+        out.custom_headers = safeHeaders;
+    }
     return out;
 }
 
@@ -409,6 +420,7 @@ module.exports = {
     accountSupportsModel,
     isValidEmailIdentifier,
     isValidAccountIdentifier,
+    sanitizeAccountFilename,
     getAccountProvider,
     maskKeySuffix,
     resolveDisplayEmail,

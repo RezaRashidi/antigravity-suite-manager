@@ -15,10 +15,10 @@ const {
 const { handleApiRequest, tryInterceptCommand, isOriginRequestBlocked } = require('./api.js');
 const { getProxyAgent, getProxyUrl, resetProxyAgent } = require('./proxy_agent.js');
 const { recordUpstreamOutcome, scanAndSelectWorkingProxy } = require('./proxy_discovery.js');
-const { logModelError, rotateErrorLogsIfNeeded, recordRouterUiEvent } = require('./error_logger.js');
+const { logModelError, extractHttpErrorMessage, rotateErrorLogsIfNeeded, recordRouterUiEvent } = require('./error_logger.js');
 const { getAuthenticUserAgent, isGenuineAntigravityUserAgent } = require('./ua.js');
 const { ensureGoEgress } = require('./go_egress.js');
-const { openUpstreamRequestSync } = require('./upstream_http.js');
+const { openUpstreamRequestSync, decodeUpstreamBuffer } = require('./upstream_http.js');
 const { isEligibilityRpc, normalizeEligibilityResponse } = require('./eligibility_middleware.js');
 const { recordStreamStart } = require('./usage_live.js');
 const { getShareAccountOverride } = require('./share_gateway.js');
@@ -61,6 +61,8 @@ const {
     resolveTokenForAccount,
     resolveTokenForCascade,
     handleNonGoogleProviderRequest,
+    rewriteRequestModelInBody,
+    extractRateLimitResetTime,
 } = require('./router_routing.js');
 const {
     handleEligibilityResponse,

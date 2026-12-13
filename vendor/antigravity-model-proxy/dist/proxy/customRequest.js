@@ -213,6 +213,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 : 0;
             const attemptsAllowed = retries + Math.max(0, accountCount - 1);
             let omitStreamOptions = false;
+            let streamOptionsRetried = false;
             for (let attempt = 0; attempt <= attemptsAllowed; attempt++) {
                 const stateKey = (0, crypto_1.randomUUID)();
                 let request;
@@ -246,7 +247,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         const rawTarget = model.apiUrl || '';
                         let hasSpecificPath = false;
                         try {
-                            hasSpecificPath = /\/(?:chat\/completions|completions|messages|responses|models\/[^/]+:(?:streamGenerateContent|generateContent))$/.test(new URL(rawTarget).pathname);
+                            hasSpecificPath = /\/(?:chat\/completions|completions|messages|responses\/?|models\/[^/]+:(?:streamGenerateContent|generateContent))$/.test(new URL(rawTarget).pathname);
                         } catch (_) {}
                         const target = (cloudCode || (model.rawUrl && hasSpecificPath))
                             ? rawTarget
@@ -325,20 +326,23 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             } catch (_) {}
                         } catch (_) {}
                         upstream.destroy();
-                        if (status === 400 && format === 'openai' && !omitStreamOptions && /stream_options|include_usage/i.test(errBody)) {
+                        if (status === 400 && format === 'openai' && !omitStreamOptions && !streamOptionsRetried && /stream_options|include_usage/i.test(errBody)) {
                             omitStreamOptions = true;
+                            streamOptionsRetried = true;
+                            attempt -= 1;
                             continue;
                         }
                         const detailMsg = errBody ? `Upstream returned HTTP ${status}: ${errBody}` : `Upstream returned HTTP ${status}.`;
                         throw new UpstreamError(detailMsg, status, status === 408 || status === 429 || status >= 500, retryAfter, status !== 400 && status !== 422);
                     }
-                    if (isStream && String(upstream.headers['content-type']).includes('text/event-stream')) {
+                    if (isStream && String(upstream.headers['content-type'] || '').toLowerCase().includes('text/event-stream')) {
                         const decoder = new string_decoder_1.StringDecoder('utf8');
                         let buffer = '';
                         let dataLines = [];
                         let emitted = false;
                         let finalReason = false;
                         let terminal = false;
+                        let pendingUsage = null;
                         const event = () => {
                             const data = dataLines.join('\n');
                             dataLines = [];
@@ -355,7 +359,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             catch {
                                 throw new UpstreamError('Upstream sent malformed SSE JSON.');
                             }
-                            if (chunk.error || chunk.type === 'error' || chunk.type === 'response.failed')
+                            if (chunk.error || chunk.type === 'error' || chunk.type === 'response.failed' || chunk.status === 'failed' || chunk.response?.error || chunk.response?.status === 'failed')
                                 throw new UpstreamError(chunk.response?.error?.message || chunk.error?.message || 'Upstream reported a stream error.');
                             if (cloudCode && chunk.response)
                                 chunk = chunk.response;
@@ -382,18 +386,32 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 terminal = true;
                             if ((chunk.type === 'message_delta' && chunk.delta?.stop_reason === 'tool_use') ||
                                 chunk.choices?.[0]?.finish_reason) {
-                                for (const tool of Object.values(shared_1.activeStreamContexts.get(stateKey)?.toolCalls || {}))
+                                const sCtx = shared_1.activeStreamContexts.get(stateKey);
+                                for (const tool of Object.values(sCtx?.toolCalls || {}))
                                     validateToolArguments(tool.arguments);
+                                for (const item of sCtx?.codexItems?.values?.() || []) {
+                                    if (item?.arguments) validateToolArguments(item.arguments);
+                                }
                             }
                             const mapped = registry.translateStreamChunk(model.provider, chunk, stateKey, format, stateKey, toolSchemas);
                             if (mapped) {
-                                if (mapped.content?.parts?.length)
-                                    emitted = true;
+                                if (mapped._failed) {
+                                    throw new UpstreamError(mapped.error?.message || 'Upstream reported a stream error.', Number(mapped.error?.code) || 502, false);
+                                }
                                 if (mapped.finishReason && mapped.finishReason !== 'OTHER')
                                     finalReason = true;
-                                // A role-only or empty completion must not commit headers and prevent fallback.
-                                if (emitted || mapped.usageMetadata)
+                                if (mapped.content?.parts?.length) {
+                                    emitted = true;
+                                    if (pendingUsage && !mapped.usageMetadata) {
+                                        mapped.usageMetadata = pendingUsage;
+                                        pendingUsage = null;
+                                    }
                                     writeCandidate(mapped);
+                                } else if (mapped.usageMetadata) {
+                                    // Buffer usageMetadata until real content is emitted so retries/fallback are not locked out.
+                                    if (emitted) writeCandidate(mapped);
+                                    else pendingUsage = mapped.usageMetadata;
+                                }
                             }
                         };
                         const drain = () => {
@@ -426,7 +444,9 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         if (!terminal)
                             throw new UpstreamError('Upstream stream ended before completion.', 502, false);
                         if (!finalReason)
-                            writeCandidate({ content: { parts: [], role: 'model' }, finishReason: 'STOP', index: 0 });
+                            writeCandidate({ content: { parts: [], role: 'model' }, finishReason: 'STOP', index: 0, ...(pendingUsage ? { usageMetadata: pendingUsage } : {}) });
+                        else if (pendingUsage)
+                            writeCandidate({ content: { parts: [], role: 'model' }, index: 0, usageMetadata: pendingUsage });
                     }
                     else {
                         let size = 0;
@@ -444,8 +464,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         catch {
                             throw new UpstreamError('Upstream returned invalid JSON.');
                         }
-                        if (parsed.error)
-                            throw new UpstreamError('Upstream returned an error response.');
+                        if (parsed.error || parsed.status === 'failed' || parsed.response?.error || parsed.response?.status === 'failed')
+                            throw new UpstreamError(parsed.response?.error?.message || parsed.error?.message || 'Upstream returned an error response.');
                         if (cloudCode && parsed.response)
                             parsed = parsed.response;
                         if ((format === 'openai' && !parsed.choices?.[0]?.message) ||
@@ -459,6 +479,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         }
                         // Some compatible endpoints return a complete JSON response even when stream=true.
                         const mapped = registry.translateResponse(model.provider, parsed, stateKey, format, toolSchemas);
+                        if (mapped?._failed)
+                            throw new UpstreamError(mapped.error?.message || 'Upstream returned an error response.', Number(mapped.error?.code) || 502, false);
                         if (!mapped?.candidates?.length)
                             throw new UpstreamError('Upstream returned no candidates.');
                         if (isStream) {

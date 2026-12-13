@@ -319,6 +319,18 @@ function unpatchIdeCodexAddon(ideDir) {
     for (const p of [path.join(outDir, 'router/codex_router.js'), path.join(outDir, 'antigravity_codex_patch.marker')]) {
         if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
     }
+    if (!fs.existsSync(path.join(outDir, 'antigravity_models_patch.marker'))) {
+        const ideMpDir = path.join(outDir, 'modelPatch');
+        for (const rel of ['codexOAuth.js', 'codexAccounts.js', 'proxy/translators/codex.js', 'proxy/translators/utils.js', 'proxy/shared.js']) {
+            const fp = path.join(ideMpDir, rel);
+            if (fs.existsSync(fp)) try { fs.unlinkSync(fp); } catch (_) {}
+        }
+        try {
+            if (fs.existsSync(ideMpDir) && fs.readdirSync(ideMpDir).filter((n) => n !== 'package.json').length === 0) {
+                fs.rmSync(ideMpDir, { recursive: true, force: true });
+            }
+        } catch (_) {}
+    }
     try { require('./patch_manifest').removePatchRecorded('ide', outDir, 'codex'); } catch (_) {}
 }
 

@@ -332,10 +332,30 @@ function isEntryRateLimited(remoteIp) {
     return rec.count >= ENTRY_RATE_MAX_FAILS;
 }
 
+function pruneBoundedRateMap(map, maxEntries, now) {
+    for (const [k, v] of map.entries()) {
+        if (!v || (v.lockUntil && now >= v.lockUntil) || (v.resetAt && now >= v.resetAt && (!v.lockUntil || now >= v.lockUntil))) {
+            map.delete(k);
+        }
+    }
+    // Evict unlocked entries before any actively locked entry so spray floods cannot bypass lockouts
+    if (map.size >= maxEntries) {
+        for (const [k, v] of map.entries()) {
+            if (map.size < maxEntries) break;
+            if (!v || !v.lockUntil || now >= v.lockUntil) map.delete(k);
+        }
+    }
+    while (map.size >= maxEntries) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey === undefined) break;
+        map.delete(oldestKey);
+    }
+}
+
 function recordEntryFailure(remoteIp) {
     const ip = normalizeSocketIp(remoteIp) || 'unknown';
     const now = Date.now();
-    if (gwState.failedEntryAttempts.size > 1000) gwState.failedEntryAttempts.clear();
+    if (gwState.failedEntryAttempts.size >= 1000) pruneBoundedRateMap(gwState.failedEntryAttempts, 900, now);
     const rec = gwState.failedEntryAttempts.get(ip);
     if (!rec || now >= rec.resetAt) {
         gwState.failedEntryAttempts.set(ip, { count: 1, resetAt: now + ENTRY_RATE_WINDOW_MS });
@@ -352,9 +372,6 @@ function isLoopbackSocket(socket) {
 function getEffectiveClientIp(req, socket) {
     const rawIp = normalizeSocketIp(socket?.remoteAddress) || 'unknown';
     if (gwState.serverConfig.trustProxy && isLoopbackSocket(socket)) {
-        const realIp = String(req?.headers?.['x-real-ip'] || '').trim();
-        const normReal = normalizeSocketIp(realIp);
-        if (normReal && net.isIP(normReal)) return normReal;
         const xff = String(req?.headers?.['x-forwarded-for'] || '');
         if (xff) {
             const parts = xff.split(',').map((s) => normalizeSocketIp(s)).filter((s) => s && net.isIP(s));
@@ -363,6 +380,9 @@ function getEffectiveClientIp(req, socket) {
             }
             if (parts.length > 0) return parts[0];
         }
+        const realIp = String(req?.headers?.['x-real-ip'] || '').trim();
+        const normReal = normalizeSocketIp(realIp);
+        if (normReal && net.isIP(normReal)) return normReal;
     }
     return rawIp;
 }
@@ -558,7 +578,7 @@ function checkServerLoginRateLimit(ip, username) {
 
 function recordServerLoginFailure(ip, username) {
     const now = Date.now();
-    if (gwState.loginFailures.size > 2000) gwState.loginFailures.clear();
+    if (gwState.loginFailures.size >= 2000) pruneBoundedRateMap(gwState.loginFailures, 1800, now);
     const ipKey = `ip:${ip}`;
     const ipRec = gwState.loginFailures.get(ipKey);
     if (!ipRec || now >= ipRec.resetAt) {
@@ -586,7 +606,7 @@ function clearServerLoginFailures(ip, username) {
 
 function normalizeLoginNextPath(raw) {
     const s = String(raw || '').trim();
-    if (!s || !s.startsWith('/') || s.startsWith('//') || s.startsWith('/\\') || s.startsWith('/_auth')) return '/';
+    if (!s || /[\x00-\x1f\x7f]/.test(s) || !s.startsWith('/') || s.startsWith('//') || s.startsWith('/\\') || s.startsWith('/_auth')) return '/';
     return s;
 }
 

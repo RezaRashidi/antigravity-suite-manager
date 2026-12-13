@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/app"
@@ -218,6 +219,8 @@ type AppState struct {
 	pendingSnap  *refreshSnapshot
 	pendingUsage *pendingUsageUpdate
 	pendingRem   *pendingRemoteUpdate
+	pendingUIFns []func()
+	errPollBusy  atomic.Bool
 }
 
 func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {

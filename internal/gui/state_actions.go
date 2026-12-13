@@ -183,9 +183,10 @@ func (s *AppState) ApplyPatchToggleWithData(target, patchID string, enable, purg
 		act = "Unpatching + deleting data for"
 	}
 	s.runAsync(fmt.Sprintf("%s %s/%s", act, target, patchID), func() (string, error) {
-		dir := s.ideInfo.Dir
+		appDir, ideDir, _, _ := s.getInstallDirs()
+		dir := ideDir
 		if target == "app" {
-			dir = s.appInfo.Dir
+			dir = appDir
 		}
 		if enable {
 			var err error
@@ -210,8 +211,17 @@ func (s *AppState) ApplyPatchToggleWithData(target, patchID string, enable, purg
 			return "", err
 		}
 		if purgeData && len(purgeIDs) > 0 {
-			n, _ := patcher.PurgePatchData(purgeIDs)
-			return fmt.Sprintf("Unpatched %s on %s and deleted %d saved data item(s)", patchID, strings.ToUpper(target), n), nil
+			sibApp, sibIDE := "", ""
+			if target == "app" {
+				sibIDE = ideDir
+			} else if target == "ide" {
+				sibApp = appDir
+			}
+			purgeIDs = patcher.FilterPurgeIDsForRemainingTargets(purgeIDs, sibApp, sibIDE)
+			if len(purgeIDs) > 0 {
+				n, _ := patcher.PurgePatchData(purgeIDs)
+				return fmt.Sprintf("Unpatched %s on %s and deleted %d saved data item(s)", patchID, strings.ToUpper(target), n), nil
+			}
 		}
 		return fmt.Sprintf("Unpatched %s on %s (saved data kept)", patchID, strings.ToUpper(target)), nil
 	})
@@ -247,15 +257,16 @@ func (s *AppState) UpdateSinglePatch(target, patchID string) {
 			}
 		}
 
+		appDir, ideDir, _, _ := s.getInstallDirs()
 		if target == "ide" {
-			_, err := patcher.PatchIDE(s.ideInfo.Dir, []string{patchID}, false)
+			_, err := patcher.PatchIDE(ideDir, []string{patchID}, false)
 			if err != nil {
 				return "", err
 			}
-			_, _, _ = checksums.Sync(s.ideInfo.Dir, false)
+			_, _, _ = checksums.Sync(ideDir, false)
 			return fmt.Sprintf("Updated %s on IDE cleanly", patchID), nil
 		}
-		_, err := patcher.PatchApp(s.appInfo.Dir, []string{patchID}, false)
+		_, err := patcher.PatchApp(appDir, []string{patchID}, false)
 		if err != nil {
 			return "", err
 		}
@@ -268,9 +279,10 @@ func (s *AppState) InstallTargetVersion(target, verOrURL string, forceDownload b
 	s.runAsync(fmt.Sprintf("Installing %s (%s)", strings.ToUpper(target), verOrURL), func() (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 		defer cancel()
-		dir := s.appInfo.Dir
+		appDir, ideDir, appOv, ideOv := s.getInstallDirs()
+		dir := appDir
 		if target == "ide" {
-			dir = s.ideInfo.Dir
+			dir = ideDir
 		}
 		if strings.TrimSpace(dir) == "" {
 			dir = paths.DefaultInstallDir(target)
@@ -296,7 +308,7 @@ func (s *AppState) InstallTargetVersion(target, verOrURL string, forceDownload b
 		} else {
 			_, err = patcher.PatchApp(dir, nil, true)
 		}
-		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: s.appOv, IDEDir: s.ideOv})
+		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: appOv, IDEDir: ideOv})
 		return fmt.Sprintf("Installed & patched %s v%s", strings.ToUpper(target), rel.Version), err
 	})
 }

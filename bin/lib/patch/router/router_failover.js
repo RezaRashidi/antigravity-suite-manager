@@ -14,7 +14,7 @@ const {
     recordAccountRateLimit,
     getAccountProvider,
 } = require('./accounts.js');
-const { resetProxyAgent } = require('./proxy_agent.js');
+const { getProxyAgent, resetProxyAgent } = require('./proxy_agent.js');
 const { recordUpstreamOutcome } = require('./proxy_discovery.js');
 const { logModelError, extractHttpErrorMessage, recordRouterUiEvent } = require('./error_logger.js');
 const { decodeUpstreamBuffer } = require('./upstream_http.js');

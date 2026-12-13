@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
-from antigravity_suite.usage.pricing import calculate_turn_cost, extract_models_dev_rates, load_price_table, normalize_model_key
+from antigravity_suite.usage.pricing import calculate_turn_cost, extract_models_dev_rates, load_price_table, normalize_model_key, resolve_model_rate
 from antigravity_suite.usage.scanner import scan_usage
 
 
@@ -99,6 +99,16 @@ class TestUsageReport(unittest.TestCase):
             c_haiku = calculate_turn_cost("claude-haiku-4-5-20251001", 1_000_000, 0, 1_000_000, table)
             c_sonnet = calculate_turn_cost("claude-sonnet-4-6", 1_000_000, 0, 1_000_000, table)
             self.assertLess(c_haiku["total_cost"], c_sonnet["total_cost"])
+
+            # Prefix matching must respect dash boundaries and never collapse short names onto -mini/-lite variants
+            r_gpt50 = resolve_model_rate("gpt-50", table)
+            self.assertNotEqual(r_gpt50.get("matched"), "prefix")
+            r_gpt4 = resolve_model_rate("gpt-4", table)
+            self.assertGreaterEqual(r_gpt4["input"], 2.0)
+            r_gem25 = resolve_model_rate("gemini-2.5", table)
+            self.assertGreaterEqual(r_gem25["input"], 0.5)
+            r_argon = resolve_model_rate("gemini-4-argon", table)
+            self.assertAlmostEqual(r_argon["input"], 1.25, places=3)
 
 
 if __name__ == "__main__":

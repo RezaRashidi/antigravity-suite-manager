@@ -327,30 +327,6 @@ function getInjectionScripts() {
     scripts.push(initStateScript);
     scripts.push(bridge);
 
-    const rtlClientPath = path.join(__dirname, 'antigravity-rtl-client.js');
-    if (fs.existsSync(rtlClientPath)) {
-        try {
-            const fontPath = path.join(__dirname, 'Vazirmatn-Variable.woff2');
-            const fontBase64 = fs.existsSync(fontPath) ? fs.readFileSync(fontPath).toString('base64') : '';
-            let rtlCfg = { faFont: '', enFont: '', codeFont: '', lh: '1.6', fs: '16', fw: '', isRTL: true, forceRTL: false };
-            try {
-                const cfgPath = path.join(process.env.REAL_HOME || os.homedir(), '.antigravity-rtl.json');
-                if (fs.existsSync(cfgPath)) {
-                    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-                    for (const k of ['faFont', 'enFont', 'codeFont', 'lh', 'fs', 'fw']) {
-                        if (typeof parsed[k] !== 'string' || !/^[\p{L}\p{N} ._-]{0,64}$/u.test(parsed[k])) delete parsed[k];
-                    }
-                    rtlCfg = { ...rtlCfg, ...parsed };
-                }
-            } catch (_) {}
-            const rtlCode = fs.readFileSync(rtlClientPath, 'utf8')
-                .replaceAll('__FONT_BASE64__', fontBase64)
-                .replaceAll('__RTL_CONFIG__', () => JSON.stringify(rtlCfg))
-                .replaceAll('__SYSTEM_FONTS__', '{"all":[],"fa":[],"en":[],"code":[],"weights":{}}');
-            scripts.push(rtlCode);
-        } catch (_) {}
-    }
-
     for (const s of ['ui/flyout.js', 'ui/mount.js', 'ui/vpn_banner.js', 'multi_account_ui.js']) {
         const sp = path.join(__dirname, s);
         if (fs.existsSync(sp)) {

@@ -81,24 +81,7 @@ function resolveExecutableBinaryPath() {
         return stagedPath;
     }
 
-    // Best-effort compile from go_egress.go if Go toolchain is installed on disk
-    const srcGo = path.join(__dirname, 'go_egress.go');
-    if (!insideAsar && fs.existsSync(srcGo)) {
-        try {
-            fs.mkdirSync(stagedDir, { recursive: true, mode: 0o700 });
-            const res = spawnSync('go', ['build', '-ldflags=-s -w', '-o', stagedPath, srcGo], {
-                timeout: 15000,
-                stdio: 'ignore',
-            });
-            if (res.status === 0 && fs.existsSync(stagedPath)) {
-                if (process.platform !== 'win32') fs.chmodSync(stagedPath, 0o700);
-                _stagedBinCache = stagedPath;
-                return stagedPath;
-            }
-        } catch (_) {}
-    }
-
-    // Fall back to unified multi-call antigravity-turbo binary if staged/installed
+    // Check unified multi-call antigravity-turbo binary first (non-blocking)
     try {
         const turboBin = require('./turbo_bin.js').findTurboBinary();
         if (turboBin && fs.existsSync(turboBin)) {
@@ -106,6 +89,25 @@ function resolveExecutableBinaryPath() {
             return turboBin;
         }
     } catch (_) {}
+
+    // Trigger asynchronous background build from go_egress.go so event loop never freezes
+    const srcGo = path.join(__dirname, 'go_egress.go');
+    if (!insideAsar && fs.existsSync(srcGo) && !resolveExecutableBinaryPath._building) {
+        resolveExecutableBinaryPath._building = true;
+        try {
+            fs.mkdirSync(stagedDir, { recursive: true, mode: 0o700 });
+            const { execFile } = require('child_process');
+            execFile('go', ['build', '-ldflags=-s -w', '-o', stagedPath, srcGo], { timeout: 15000, windowsHide: true }, () => {
+                resolveExecutableBinaryPath._building = false;
+                if (fs.existsSync(stagedPath)) {
+                    try { if (process.platform !== 'win32') fs.chmodSync(stagedPath, 0o700); } catch (_) {}
+                    _stagedBinCache = stagedPath;
+                }
+            });
+        } catch (_) {
+            resolveExecutableBinaryPath._building = false;
+        }
+    }
 
     return null;
 }

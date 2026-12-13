@@ -189,17 +189,28 @@ function setupInjectionObserver() {
     if (!document.body)
         return;
     let pending;
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver((mutations) => {
         if (document.getElementById('agy-custom-models-section'))
             return;
-        if (!document.querySelector('[role="dialog"], [role="tabpanel"], [class*="modal" i], [class*="dialog" i], [class*="settings" i], button[aria-label*="refresh quota" i]'))
+        let hasElementAdd = false;
+        for (let i = 0; i < mutations.length && !hasElementAdd; i++) {
+            const added = mutations[i].addedNodes;
+            for (let j = 0; j < added.length; j++) {
+                if (added[j].nodeType === 1) {
+                    hasElementAdd = true;
+                    break;
+                }
+            }
+        }
+        if (!hasElementAdd || pending)
             return;
-        if (pending)
-            clearTimeout(pending);
         pending = setTimeout(() => {
             pending = undefined;
-            injectCustomModelsSection();
-        }, 150);
+            if (!document.getElementById('agy-custom-models-section') &&
+                document.querySelector('[role="dialog"], [role="tabpanel"], [class*="modal" i], [class*="dialog" i], [class*="settings" i], button[aria-label*="refresh quota" i]')) {
+                injectCustomModelsSection();
+            }
+        }, 120);
     });
     observer.observe(document.body, { childList: true, subtree: true });
     window.addEventListener('pagehide', () => {

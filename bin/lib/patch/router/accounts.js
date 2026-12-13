@@ -28,6 +28,7 @@ const {
     accountSupportsModel,
     isValidEmailIdentifier,
     isValidAccountIdentifier,
+    sanitizeAccountFilename,
     getAccountProvider,
     maskKeySuffix,
     resolveDisplayEmail,
@@ -65,6 +66,46 @@ const {
 } = require('./accounts_health.js');
 
 let _externalPrimaryCache = { key: '', at: 0, files: [], vscdb: [] };
+const _externalTokenFileCache = new Map();
+const _vscdbAccountCache = new Map();
+
+function cloneCachedAcc(doc) {
+    if (!doc || typeof doc !== 'object') return null;
+    return { ...doc, ...(doc.token && typeof doc.token === 'object' ? { token: { ...doc.token } } : {}) };
+}
+
+function readExternalTokenCached(filePath) {
+    try {
+        const st = fs.statSync(filePath);
+        const stamp = `${st.mtimeMs}:${st.size}`;
+        const prev = _externalTokenFileCache.get(filePath);
+        if (prev && prev.stamp === stamp) return cloneCachedAcc(prev.doc);
+        const rawTxt = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+        const doc = JSON.parse(rawTxt);
+        _externalTokenFileCache.set(filePath, { stamp, doc });
+        return cloneCachedAcc(doc);
+    } catch (_) {
+        _externalTokenFileCache.delete(filePath);
+        return null;
+    }
+}
+
+function readVscdbCached(dbPath) {
+    try {
+        const st = fs.statSync(dbPath);
+        let walMtime = 0;
+        try { walMtime = fs.statSync(dbPath + '-wal').mtimeMs; } catch (_) {}
+        const stamp = `${st.mtimeMs}:${st.size}:${walMtime}`;
+        const prev = _vscdbAccountCache.get(dbPath);
+        if (prev && prev.stamp === stamp) return cloneCachedAcc(prev.doc);
+        const doc = readAccountsFromVscdb(dbPath);
+        _vscdbAccountCache.set(dbPath, { stamp, doc });
+        return cloneCachedAcc(doc);
+    } catch (_) {
+        _vscdbAccountCache.delete(dbPath);
+        return null;
+    }
+}
 
 function loadAllAccounts() {
     ensureAccountsDir();
@@ -109,8 +150,8 @@ function loadAllAccounts() {
 
     for (const f of primaryFiles) {
         try {
-            const rawTxt = fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '');
-            const d = JSON.parse(rawTxt);
+            const d = readExternalTokenCached(f);
+            if (!d) continue;
             let em = d.email || d.id_token_email || d.token?.email || extractEmailFromIdToken(d.id_token);
             if (d.token && !d.token.expiry_timestamp && d.token.expiry) {
                 const ms = typeof d.token.expiry === 'number' ? (d.token.expiry > 1e12 ? d.token.expiry : d.token.expiry * 1000) : Date.parse(String(d.token.expiry));
@@ -159,7 +200,7 @@ function loadAllAccounts() {
         } catch (_) {}
     }
     for (const dbPath of vscdbFiles) {
-        const d = readAccountsFromVscdb(dbPath);
+        const d = readVscdbCached(dbPath);
         if (!d || !d.email) continue;
         const em = d.email;
         const k = em.toLowerCase();
@@ -620,6 +661,7 @@ function syncCustomModelsJsonFromAccounts() {
 module.exports = {
     isValidEmailIdentifier,
     isValidAccountIdentifier,
+    sanitizeAccountFilename,
     getAccountProvider,
     resolveDisplayEmail,
     sanitizeAccountForClient,
@@ -633,6 +675,7 @@ module.exports = {
     markAccountBypassed,
     upsertObservedNativeAccount,
     upsertProviderAccount,
+    maskKeySuffix,
     syncCustomModelsJsonFromAccounts,
     getAccountOrder,
     setAccountOrder,

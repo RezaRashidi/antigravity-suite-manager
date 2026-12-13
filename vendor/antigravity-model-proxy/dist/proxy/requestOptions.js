@@ -45,7 +45,7 @@ function applyRequestOptions(payload, model, format, stream) {
     else if (format === 'codex' || format === 'responses') {
         result.stream = stream;
         if (model.reasoningEffort !== undefined && model.reasoningEffort !== 'none') {
-            result.reasoning = { ...(result.reasoning || {}), effort: model.reasoningEffort === 'xhigh' ? 'high' : model.reasoningEffort, summary: 'auto' };
+            result.reasoning = { ...(result.reasoning || {}), effort: model.reasoningEffort, summary: result.reasoning?.summary || 'auto' };
         }
     }
     else {
@@ -56,7 +56,9 @@ function applyRequestOptions(payload, model, format, stream) {
             else
                 result.max_tokens = model.maxOutputTokens;
         }
-        if (format === 'openai' && stream && !('stream_options' in result) && !model.omitStreamOptions)
+        if (model.omitStreamOptions)
+            delete result.stream_options;
+        else if (format === 'openai' && stream && !('stream_options' in result))
             result.stream_options = { include_usage: true };
         if (format === 'openai' && model.reasoningEffort !== undefined)
             result.reasoning_effort = model.reasoningEffort;

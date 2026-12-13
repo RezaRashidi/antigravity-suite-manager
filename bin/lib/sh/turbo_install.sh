@@ -100,16 +100,23 @@ turbo_verify_sha256() {
     local file_path="$1"
     local asset_name="$2"
     local sums_file="$3"
-    [ ! -f "$sums_file" ] && return 0
+    if [ ! -f "$sums_file" ]; then
+        echo "[WARN] Missing SHA256SUMS.txt manifest for ${asset_name}" >&2
+        return 1
+    fi
     local expected actual
     expected=$(awk -v a="$asset_name" '$2==a || $2==("./" a) {print tolower($1); exit}' "$sums_file" 2>/dev/null || true)
-    [ -z "$expected" ] && return 0
+    if [ -z "$expected" ]; then
+        echo "[WARN] No SHA256 entry for ${asset_name} in ${sums_file}" >&2
+        return 1
+    fi
     if command -v sha256sum >/dev/null 2>&1; then
         actual=$(sha256sum "$file_path" | awk '{print tolower($1)}')
     elif command -v shasum >/dev/null 2>&1; then
         actual=$(shasum -a 256 "$file_path" | awk '{print tolower($1)}')
     else
-        return 0
+        echo "[WARN] Neither sha256sum nor shasum found to verify ${asset_name}" >&2
+        return 1
     fi
     if [ "$expected" != "$actual" ]; then
         echo "[WARN] SHA256 mismatch for ${asset_name} (expected ${expected}, got ${actual})" >&2

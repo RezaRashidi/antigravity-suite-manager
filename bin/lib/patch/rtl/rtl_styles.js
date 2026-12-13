@@ -683,7 +683,10 @@
      * Renders zero DOM rows while closed.
      */
     function attachFontAutocomplete(doc, input, kind, getFonts, onSelect, openUpward) {
-        if (!doc || !input) return { close: () => {} };
+        if (!doc || !input) return { close: () => {}, destroy: () => {} };
+        if (typeof input.__agyFontAutoDestroy === 'function') {
+            try { input.__agyFontAutoDestroy(); } catch (_) {}
+        }
 
         let menu = doc.getElementById('ag-rtl-font-menu');
         if (!menu) {
@@ -815,8 +818,16 @@
         if (winObj && winObj.addEventListener) {
             winObj.addEventListener('suite:rtl-fonts-updated', onFontsUpdated);
         }
+        const destroy = () => {
+            close();
+            if (winObj && winObj.removeEventListener) {
+                winObj.removeEventListener('suite:rtl-fonts-updated', onFontsUpdated);
+            }
+            if (input.__agyFontAutoDestroy === destroy) delete input.__agyFontAutoDestroy;
+        };
+        input.__agyFontAutoDestroy = destroy;
 
-        return { close, refresh: () => { if (isMine()) render(); } };
+        return { close, destroy, refresh: () => { if (isMine()) render(); } };
     }
 
     const WEIGHT_LABELS = {

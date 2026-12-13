@@ -158,8 +158,24 @@ func newUnpatchCmd(appDirOv, ideDirOv *string) *cobra.Command {
 				for id := range purgeSet {
 					ids = append(ids, id)
 				}
-				n, _ := patcher.PurgePatchData(ids)
-				fmt.Printf("[OK] Purged %d saved data item(s) for: %s\n", n, strings.Join(ids, ", "))
+				remApp, remIDE := "", ""
+				if target != "all" {
+					if target != "app" {
+						if appInfo := paths.DetectApp(*appDirOv); appInfo.Installed {
+							remApp = appInfo.Dir
+						}
+					}
+					if target != "ide" {
+						if ideInfo := paths.DetectIDE(*ideDirOv); ideInfo.Installed {
+							remIDE = ideInfo.Dir
+						}
+					}
+				}
+				ids = patcher.FilterPurgeIDsForRemainingTargets(ids, remApp, remIDE)
+				if len(ids) > 0 {
+					n, _ := patcher.PurgePatchData(ids)
+					fmt.Printf("[OK] Purged %d saved data item(s) for: %s\n", n, strings.Join(ids, ", "))
+				}
 			}
 			return nil
 		},

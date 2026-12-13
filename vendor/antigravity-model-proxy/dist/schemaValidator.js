@@ -131,8 +131,8 @@ function validateCustomModel(model) {
     if (m.allowUnauthorized !== undefined && typeof m.allowUnauthorized !== 'boolean') {
         return { valid: false, error: 'allowUnauthorized must be a boolean' };
     }
-    if (m.apiFormat !== undefined && !['openai', 'anthropic', 'google', 'codex'].includes(m.apiFormat)) {
-        return { valid: false, error: 'apiFormat must be openai, anthropic, google or codex' };
+    if (m.apiFormat !== undefined && !['openai', 'responses', 'anthropic', 'google', 'codex'].includes(m.apiFormat)) {
+        return { valid: false, error: 'apiFormat must be openai, responses, anthropic, google or codex' };
     }
     if (m.provider === 'google-cloudcode' && m.apiFormat !== undefined && m.apiFormat !== 'google')
         return { valid: false, error: 'Google Cloud Code requires the google API format' };
@@ -140,7 +140,7 @@ function validateCustomModel(model) {
         if (m[field] !== undefined && typeof m[field] !== 'boolean')
             return { valid: false, error: `${field} must be a boolean` };
     }
-    if (m.reasoningEffort !== undefined && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(m.reasoningEffort)) {
+    if (m.reasoningEffort !== undefined && !['none', 'minimal', 'low', 'medium', 'high', 'max', 'xhigh'].includes(m.reasoningEffort)) {
         return { valid: false, error: 'Invalid reasoningEffort' };
     }
     for (const field of ['contextWindow', 'maxOutputTokens', 'thinkingBudget', 'timeout', 'idleTimeout', 'retryBudgetMs', 'maxRetries']) {

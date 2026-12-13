@@ -297,4 +297,64 @@ describe('Router Neon Error Capture & /api/multi-account/errors', () => {
         assert.strictEqual(err503.model, 'gemini-4-neon-high');
         assert.ok(err503.error.includes('No capacity available'));
     });
+
+    it('decodes gzip non-failover HTTP >=400 error responses in server.js without ReferenceError', async () => {
+        const zlib = require('zlib');
+        errorLogger.resetErrorLoggerStateForTest();
+
+        const mockUp = http.createServer((req, res) => {
+            req.resume();
+            req.on('end', () => {
+                const payload = zlib.gzipSync(Buffer.from(JSON.stringify({
+                    error: {
+                        code: 400,
+                        status: 'INVALID_ARGUMENT',
+                        message: 'Gzip bad request body field',
+                    },
+                }), 'utf8'));
+                res.writeHead(400, {
+                    'Content-Type': 'application/json',
+                    'Content-Encoding': 'gzip',
+                });
+                res.end(payload);
+            });
+        });
+
+        await new Promise((r) => mockUp.listen(0, '127.0.0.1', r));
+        cleanups.push(() => closeServerSafe(mockUp));
+
+        setActiveAccount('paid@example.com');
+        const srv = startMultiAccountRouter(0, {
+            allowNewInstance: true,
+            upstreamHost: '127.0.0.1',
+            upstreamPort: mockUp.address().port,
+            upstreamProtocol: 'http:',
+            thinkingWatchdogMs: 0,
+            streamIdleTimeoutMs: 0,
+        });
+        await new Promise((r) => (srv.listening ? r() : srv.once('listening', r)));
+        cleanups.push(() => closeServerSafe(srv));
+
+        const base = `http://127.0.0.1:${srv.address().port}`;
+        const r400 = await httpReq(`${base}/v1internal:fetchAvailableModels`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer dummy' },
+            body: { cascadeId: 'gzip-err-chat-1' },
+        });
+        assert.strictEqual(r400.status, 400);
+
+        // Give upRes.on('end') callback a tick to flush error_logger.
+        await new Promise((r) => setTimeout(r, 30));
+        const apiRes = await httpReq(`${base}/api/multi-account/errors?limit=20`);
+        assert.strictEqual(apiRes.status, 200);
+        const err400 = apiRes.json.errors.find((e) => e.statusCode === 400);
+        assert.ok(err400, 'Expected HTTP 400 error decoded and logged via server.js upRes.on("end")');
+        assert.ok(err400.error.includes('Gzip bad request body field'));
+    });
+
+    it('exports all cross-module symbols imported by router modules (no missing ReferenceError)', () => {
+        const accountsMod = require('../bin/lib/patch/router/accounts.js');
+        assert.strictEqual(typeof accountsMod.maskKeySuffix, 'function');
+        assert.strictEqual(accountsMod.maskKeySuffix('AIzaSy1234567890'), '7890');
+    });
 });

@@ -181,12 +181,14 @@ async function forwardDeveloperApiGenerate(req, res, bodyStr, { account, account
                     }
                 };
                 const onClientClose = () => {
-                    if (!res.writableEnded) {
-                        try { upRes.req?.destroy(); } catch (_) {}
-                        try { upRes.destroy(); } catch (_) {}
-                    }
+                    if (res.writableEnded) return;
+                    try { upRes.req?.destroy(); } catch (_) {}
+                    try { upRes.destroy(); } catch (_) {}
                 };
-                if (req && typeof req.once === 'function') req.once('close', onClientClose);
+                if (res && typeof res.once === 'function') res.once('close', onClientClose);
+                upRes.once?.('end', () => {
+                    if (res && typeof res.removeListener === 'function') res.removeListener('close', onClientClose);
+                });
                 upRes.setEncoding('utf8');
                 upRes.on('data', (chunk) => {
                     sseBuf += chunk;

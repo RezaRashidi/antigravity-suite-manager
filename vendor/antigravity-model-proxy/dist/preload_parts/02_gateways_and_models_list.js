@@ -334,7 +334,8 @@ function openAddGatewayModal() {
     const keyField = field(body, 'API Key / Token', 'agy-newgw-key', '', 'password');
     keyField.placeholder = 'Enter token (e.g. sk-...)';
     const formatField = selectField(body, 'API Format', 'agy-newgw-format', [
-        ['openai', 'OpenAI compatible'],
+        ['openai', 'OpenAI Chat Completions (/v1/chat/completions)'],
+        ['responses', 'OpenAI Responses API (/v1/responses)'],
         ['anthropic', 'Anthropic Messages'],
         ['google', 'Google Gemini'],
     ], 'openai');

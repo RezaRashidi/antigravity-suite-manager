@@ -18,6 +18,8 @@ const {
 const { scanTranscriptSummaryCached } = require('./usage_live_transcripts.js');
 const { readSubagentStats, scanAllSessionsCached } = require('./usage_live_sessions.js');
 
+const _sessionAuditCache = new Map();
+
 function getSessionAudit(cascadeId) {
     const cid = String(cascadeId || '').trim();
     if (!cid) return { error: 'Missing cascadeId' };
@@ -26,14 +28,19 @@ function getSessionAudit(cascadeId) {
     const baseBrain = path.resolve(brainDir);
     const tPath = path.resolve(brainDir, cid, '.system_generated', 'logs', 'transcript.jsonl');
     if (!tPath.startsWith(baseBrain + path.sep)) return { error: 'Invalid cascadeId' };
-    if (!fs.existsSync(tPath)) return { error: 'Transcript not found', cascadeId: cid };
+    let st;
+    try { st = fs.statSync(tPath); } catch (_) { return { error: 'Transcript not found', cascadeId: cid }; }
+    const bindingsMap = loadCascadeBindingsMap();
+    const titlesMap = loadConversationTitlesMap();
+    const auditEmail = bindingsMap[cid] || '';
+    const cacheKey = `${tPath}|${auditEmail}`;
+    const cacheStamp = `${st.mtimeMs}:${st.size}:${titlesMap[cid] || ''}`;
+    const cached = _sessionAuditCache.get(cacheKey);
+    if (cached && cached.stamp === cacheStamp) return cached.payload;
     const pricing = readCachedPrices();
     const contextOverride = readContextTargetOverride();
-    const bindingsMap = loadCascadeBindingsMap();
     const accountsMetaMap = loadAccountsMetaMap();
-    const auditEmail = bindingsMap[cid] || '';
     const sessionMeta = buildSessionAccountMeta(auditEmail, accountsMetaMap);
-    const titlesMap = loadConversationTitlesMap();
     let rawText = '';
     try { rawText = fs.readFileSync(tPath, 'utf8'); } catch (_) { return { error: 'Failed to read transcript', cascadeId: cid }; }
     const summary = scanTranscriptSummaryCached(tPath, pricing, contextOverride, { sessionMeta, accountsMetaMap });
@@ -49,6 +56,11 @@ function getSessionAudit(cascadeId) {
     });
     if (titlesMap[cid]) payload.title = titlesMap[cid];
     payload.subagents = readSubagentStats(brainDir, cid, pricing, bindingsMap, accountsMetaMap);
+    if (_sessionAuditCache.size >= 64) {
+        const oldestKey = _sessionAuditCache.keys().next().value;
+        if (oldestKey !== undefined) _sessionAuditCache.delete(oldestKey);
+    }
+    _sessionAuditCache.set(cacheKey, { stamp: cacheStamp, payload });
     return payload;
 }
 

@@ -29,11 +29,15 @@ func patchAppShare(distDir, ver string) error {
 		"ws_proxy.js",
 	}
 	for _, rf := range shareRouterFiles {
-		_ = copyEmbeddedFile("bin/lib/patch/router/"+rf, filepath.Join(distDir, "router", rf), 0o644)
+		if err := copyEmbeddedFile("bin/lib/patch/router/"+rf, filepath.Join(distDir, "router", rf), 0o644); err != nil {
+			return err
+		}
 	}
 	pkgPath := filepath.Join(distDir, "router", "package.json")
 	if _, err := os.Stat(pkgPath); err != nil {
-		_ = copyEmbeddedFile("bin/lib/patch/router/package.json", pkgPath, 0o644)
+		if cErr := copyEmbeddedFile("bin/lib/patch/router/package.json", pkgPath, 0o644); cErr != nil {
+			return cErr
+		}
 	}
 
 	utilsPath := filepath.Join(distDir, "utils.js")

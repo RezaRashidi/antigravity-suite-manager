@@ -112,54 +112,58 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 			defer cancel()
 			found, err := accounts.DiscoverEndpointModels(ctx, in)
 			if err != nil {
-				s.mu.Lock()
-				if a.cmDiscoverSeq == reqSeq {
-					a.cmManualOpen = true
-					a.cmStatusMsg = fmt.Sprintf("%v — verify URL/Key above or add model IDs manually below.", err)
-					a.cmStatusErr = true
-				}
-				s.mu.Unlock()
+				s.postUI(func() {
+					if a.cmDiscoverSeq == reqSeq {
+						a.cmManualOpen = true
+						a.cmStatusMsg = fmt.Sprintf("%v — verify URL/Key above or add model IDs manually below.", err)
+						a.cmStatusErr = true
+					}
+				})
 				return "", err
 			}
-			s.mu.Lock()
-			if a.cmDiscoverSeq != reqSeq {
-				s.mu.Unlock()
+			msg := fmt.Sprintf("Loaded %d model(s) from URL", len(found))
+			applied := true
+			s.postUI(func() {
+				if a.cmDiscoverSeq != reqSeq {
+					applied = false
+					return
+				}
+				prevEnabled := map[string]bool{}
+				manualKeep := make([]*cmDiscModelRow, 0)
+				seenFound := map[string]bool{}
+				for _, m := range found {
+					seenFound[strings.ToLower(m.ID)] = true
+				}
+				for _, old := range a.cmDiscovered {
+					low := strings.ToLower(old.model.ID)
+					prevEnabled[low] = old.toggle.Value
+					if old.model.Manual && !seenFound[low] {
+						manualKeep = append(manualKeep, old)
+					}
+				}
+				next := make([]*cmDiscModelRow, 0, len(found)+len(manualKeep))
+				next = append(next, manualKeep...)
+				keptCount := 0
+				for _, m := range found {
+					en := true
+					if prev, ok := prevEnabled[strings.ToLower(m.ID)]; ok {
+						en = prev
+						keptCount++
+					}
+					m.Enabled = en
+					next = append(next, &cmDiscModelRow{model: m, toggle: widget.Bool{Value: en}})
+				}
+				a.cmDiscovered = next
+				a.cmManualOpen = true
+				if keptCount > 0 {
+					msg = fmt.Sprintf("Loaded %d model(s) (preserved %d existing selections)", len(found), keptCount)
+				}
+				a.cmStatusMsg = msg
+				a.cmStatusErr = false
+			})
+			if !applied {
 				return "Discarded stale discovery result", nil
 			}
-			prevEnabled := map[string]bool{}
-			manualKeep := make([]*cmDiscModelRow, 0)
-			seenFound := map[string]bool{}
-			for _, m := range found {
-				seenFound[strings.ToLower(m.ID)] = true
-			}
-			for _, old := range a.cmDiscovered {
-				low := strings.ToLower(old.model.ID)
-				prevEnabled[low] = old.toggle.Value
-				if old.model.Manual && !seenFound[low] {
-					manualKeep = append(manualKeep, old)
-				}
-			}
-			next := make([]*cmDiscModelRow, 0, len(found)+len(manualKeep))
-			next = append(next, manualKeep...)
-			keptCount := 0
-			for _, m := range found {
-				en := true
-				if prev, ok := prevEnabled[strings.ToLower(m.ID)]; ok {
-					en = prev
-					keptCount++
-				}
-				m.Enabled = en
-				next = append(next, &cmDiscModelRow{model: m, toggle: widget.Bool{Value: en}})
-			}
-			a.cmDiscovered = next
-			a.cmManualOpen = true
-			msg := fmt.Sprintf("Loaded %d model(s) from URL", len(found))
-			if keptCount > 0 {
-				msg = fmt.Sprintf("Loaded %d model(s) (preserved %d existing selections)", len(found), keptCount)
-			}
-			a.cmStatusMsg = msg
-			a.cmStatusErr = false
-			s.mu.Unlock()
 			return msg, nil
 		})
 	}
@@ -261,9 +265,9 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 			if in.Activate && acc.Email != "" && scope != "both" {
 				_ = accounts.SetActiveTarget(acc.Email, scope)
 			}
-			s.mu.Lock()
-			a.cmResetDraft()
-			s.mu.Unlock()
+			s.postUI(func() {
+				a.cmResetDraft()
+			})
 			return fmt.Sprintf("Saved Custom Account %s (%d models)", acc.Label, acc.ModelCount), nil
 		})
 	}
@@ -329,11 +333,11 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 					APIURL:    targetAcc.APIURL,
 				})
 				if err != nil {
-					s.mu.Lock()
-					if a.cmReloadSeq[targetAcc.Email] == rSeq {
-						row.statusMsg = fmt.Sprintf("Reload failed (%v) — click Edit in this row and retry.", err)
-					}
-					s.mu.Unlock()
+					s.postUI(func() {
+						if a.cmReloadSeq[targetAcc.Email] == rSeq {
+							row.statusMsg = fmt.Sprintf("Reload failed (%v) — click Edit in this row and retry.", err)
+						}
+					})
 					return "", err
 				}
 				merged := mergeInlineDiscoveredModels(targetAcc.DiscoveredModels, mods)

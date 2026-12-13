@@ -163,14 +163,17 @@ async function handleGeminiNativeProxy(req, res, bodyBuf, ctx = {}) {
                 const outHeaders = { ...upRes.headers };
                 delete outHeaders['transfer-encoding'];
                 if (!res.headersSent) res.writeHead(status, outHeaders);
-                const closeUp = () => { try { upRes.destroy(); } catch (_) {} };
-                if (req && typeof req.once === 'function') req.once('close', closeUp);
+                const closeUp = () => {
+                    if (res.writableEnded) return;
+                    try { upRes.destroy(); } catch (_) {}
+                };
+                if (res && typeof res.once === 'function') res.once('close', closeUp);
                 upRes.on('error', () => {
-                    if (req && typeof req.removeListener === 'function') req.removeListener('close', closeUp);
+                    if (res && typeof res.removeListener === 'function') res.removeListener('close', closeUp);
                     try { if (!res.writableEnded) res.end(); } catch (_) {}
                 });
                 upRes.on('end', () => {
-                    if (req && typeof req.removeListener === 'function') req.removeListener('close', closeUp);
+                    if (res && typeof res.removeListener === 'function') res.removeListener('close', closeUp);
                 });
                 upRes.pipe(res);
                 return;

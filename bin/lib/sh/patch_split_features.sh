@@ -110,11 +110,13 @@ dispatch_unpatch_fork_only() {
 
 dispatch_open_ide_only() {
     auto_detect_installations
+    _resolve_patch_target_and_args "$@"
     patch_open_ide_app
 }
 
 dispatch_unpatch_open_ide_only() {
     auto_detect_installations
+    _resolve_patch_target_and_args "$@"
     unpatch_open_ide_app
 }
 

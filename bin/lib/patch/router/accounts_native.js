@@ -239,13 +239,20 @@ function readTokenFromKeyring() {
                 if (!fs.existsSync(targetPath)) {
                     fs.writeFileSync(targetPath, raw, { encoding: 'utf8', mode: 0o600 });
                 }
+                const marker = path.join(rh, '.gemini', 'cache', 'antigravity-keyring-unavailable');
+                if (fs.existsSync(marker)) fs.unlinkSync(marker);
+            } catch (_) {}
+            _keyringCache = { key: rh, at: now, raw };
+            return raw;
+        }
+        // Only write unavailable marker when Python ran cleanly and returned no keyring token.
+        if (res && res.status === 0 && !raw) {
+            try {
                 const cacheDir = path.join(rh, '.gemini', 'cache');
                 fs.mkdirSync(cacheDir, { recursive: true });
                 const marker = path.join(cacheDir, 'antigravity-keyring-unavailable');
                 if (!fs.existsSync(marker)) fs.writeFileSync(marker, '', 'utf8');
             } catch (_) {}
-            _keyringCache = { key: rh, at: now, raw };
-            return raw;
         }
     } catch (_) {}
     return null;

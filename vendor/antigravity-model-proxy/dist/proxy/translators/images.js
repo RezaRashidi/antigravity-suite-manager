@@ -7,6 +7,7 @@ exports.getImageSource = getImageSource;
 /** Image inputs shared by the OpenAI and Anthropic request translators. */
 const fs_1 = require("fs");
 const url_1 = require("url");
+const { assertSafeLocalFilePath } = require("./utils");
 function isImageMimeType(mimeType) {
     return typeof mimeType === 'string' && /^image\//i.test(mimeType.trim());
 }
@@ -99,9 +100,10 @@ function getImageSource(part) {
     if (url.protocol !== 'file:')
         throw new Error('Unsupported image URL. Use a file, HTTP, or HTTPS URL.');
     const localPath = localFilePath(url);
+    const { real } = assertSafeLocalFilePath(localPath, 20 * 1024 * 1024);
     let data;
     try {
-        data = (0, fs_1.readFileSync)(localPath);
+        data = (0, fs_1.readFileSync)(real);
     }
     catch {
         // Filesystem errors include local paths; expose only a safe, actionable message.

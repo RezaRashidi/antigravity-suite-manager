@@ -89,7 +89,7 @@ function attachShareModalLists(m) {
                         if (m.latestData.counts) {
                             const lim = m.latestData.shares.filter((x) => x?.scope !== 'full').length;
                             const ful = m.latestData.shares.filter((x) => x?.scope === 'full').length;
-                            m.latestData.counts = { ...latestData.counts, total: lim + ful, limited: lim, full: ful };
+                            m.latestData.counts = { ...m.latestData.counts, total: lim + ful, limited: lim, full: ful };
                         }
                         m.emitShareCounts(m.latestData);
                         m.renderActiveListSection(m.latestData);

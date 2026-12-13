@@ -1,4 +1,2 @@
 #!/usr/bin/env bash
-# Legacy compatibility wrapper: Native 'Open in IDE' unpatch is merged into Unified Experiments.
-
-unpatch_open_ide_app() { unpatch_experiments_app "$@"; }
+# Legacy compatibility wrapper note: unpatch_open_ide_app is defined canonically in patch_split_features.sh.

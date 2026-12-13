@@ -105,11 +105,18 @@ func pruneBindingsByPrefix(accDir string, prefixes ...string) {
 	}
 }
 
+func patchDataAccountsDir(cfgDir string) string {
+	if v := strings.TrimSpace(os.Getenv("ANTIGRAVITY_ACCOUNTS_DIR")); v != "" {
+		return v
+	}
+	return filepath.Join(cfgDir, "accounts")
+}
+
 // PurgePatchData permanently deletes persisted user accounts, keys, or config files owned by each patch ID.
 // Call this ONLY when the user explicitly chooses to delete data during unpatch.
 func PurgePatchData(patchIDs []string) (int, error) {
 	cfgDir := paths.ConfigDir()
-	accDir := filepath.Join(cfgDir, "accounts")
+	accDir := patchDataAccountsDir(cfgDir)
 	cacheDir := paths.CacheDir()
 	homeDir := paths.HomeDir()
 	selectorPurged := false
@@ -179,20 +186,44 @@ func PurgePatchData(patchIDs []string) (int, error) {
 // ResolveUnpatchPurgeIDs determines the full list of patch IDs (including cascade dependents) whose data should be purged.
 func ResolveUnpatchPurgeIDs(targetKind, installDir string, only []string) []string {
 	reg, _ := version.LoadPatchRegistry()
-	if len(only) == 0 {
-		out := make([]string, 0, len(canonicalPatchOrder))
-		out = append(out, canonicalPatchOrder...)
-		return out
-	}
 	var installed []string
 	for _, st := range InspectTarget(targetKind, installDir) {
 		if st.Installed {
 			installed = append(installed, st.ID)
 		}
 	}
+	if len(only) == 0 {
+		return installed
+	}
 	plan, _ := ResolveUnpatchPlan(reg, installed, only)
 	if len(plan) > 0 {
 		return plan
 	}
 	return only
+}
+
+// FilterPurgeIDsForRemainingTargets drops any patch ID still installed on any remaining target so shared user data survives.
+func FilterPurgeIDsForRemainingTargets(candidateIDs []string, siblingAppDir, siblingIDEDir string) []string {
+	inUse := map[string]bool{}
+	if strings.TrimSpace(siblingAppDir) != "" {
+		for _, st := range InspectTarget("app", siblingAppDir) {
+			if st.Installed {
+				inUse[st.ID] = true
+			}
+		}
+	}
+	if strings.TrimSpace(siblingIDEDir) != "" {
+		for _, st := range InspectTarget("ide", siblingIDEDir) {
+			if st.Installed {
+				inUse[st.ID] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(candidateIDs))
+	for _, id := range candidateIDs {
+		if !inUse[strings.TrimSpace(id)] {
+			out = append(out, id)
+		}
+	}
+	return out
 }

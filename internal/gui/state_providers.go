@@ -168,7 +168,9 @@ func (s *AppState) ruleModelCandidates(mode, accID string) []string {
 }
 
 func (s *AppState) persistPolicyAndNotify(pol accounts.RouterPolicy, okMsg string) {
+	s.mu.Lock()
 	s.prov.policy = pol
+	s.mu.Unlock()
 	s.runAsync("Saving routing policy", func() (string, error) {
 		if err := accounts.WriteRouterPolicy(pol); err != nil {
 			return "", err

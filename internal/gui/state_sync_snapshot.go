@@ -23,6 +23,7 @@ type refreshSnapshot struct {
 	pCfg        ProxyConfig
 	fPol        string
 	rtl         RtlConfig
+	routerPol   accounts.RouterPolicy
 	accSnap     accounts.Snapshot
 	bkList      []backups.BackupEntry
 	errs        []ErrorRecord
@@ -67,7 +68,7 @@ func (s *AppState) collectRefreshSnapshot() *refreshSnapshot {
 	netRep := netprobe.Discover()
 	pCfg := readProxyConfigFile()
 	fPol := readFailoverPolicyFile()
-	s.refreshProviderPolicy()
+	routerPol := accounts.ReadRouterPolicy()
 	rtl := readRtlConfigFile()
 	accSnap := accounts.LoadSnapshot()
 	bkList, _ := backups.List()
@@ -86,6 +87,7 @@ func (s *AppState) collectRefreshSnapshot() *refreshSnapshot {
 		netRep:      netRep,
 		pCfg:        pCfg,
 		fPol:        fPol,
+		routerPol:   routerPol,
 		rtl:         rtl,
 		accSnap:     accSnap,
 		bkList:      bkList,
@@ -96,4 +98,57 @@ func (s *AppState) collectRefreshSnapshot() *refreshSnapshot {
 		m50999:      m50999,
 		refreshedAt: time.Now(),
 	}
+}
+
+func (s *AppState) postUI(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.mu.Lock()
+	win := s.win
+	if win == nil {
+		fn()
+		s.mu.Unlock()
+		return
+	}
+	s.pendingUIFns = append(s.pendingUIFns, fn)
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *AppState) getSelfCheck() updater.SelfCheckResult {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.selfCheck
+}
+
+func (s *AppState) getCLIOutput() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cliOutput
+}
+
+func (s *AppState) getInstallDirs() (appDir, ideDir, appOv, ideOv string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.appInfo.Dir, s.ideInfo.Dir, s.appOv, s.ideOv
+}
+
+func (s *AppState) getProxyURL() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.proxyCfg.URL
+}
+
+// RefreshErrorsOnly reloads only error records and log tails for background polling without full disk/network sweeps.
+func (s *AppState) RefreshErrorsOnly() {
+	s.mu.Lock()
+	errQ := s.lastErrQuery
+	s.mu.Unlock()
+	errs := readErrorRecords(errQ, 40)
+	tail := readTurboLogsTail(errQ)
+	s.postUI(func() {
+		s.errors = errs
+		s.logTail = tail
+	})
 }

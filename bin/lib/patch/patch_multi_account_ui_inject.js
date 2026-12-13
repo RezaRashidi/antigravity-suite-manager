@@ -70,7 +70,25 @@ function copySubsystemFiles(distDir) {
     } catch (_) {}
 }
 
-function unpatchUiInjection(distDir) {
+const ADDON_OWNED_ROUTER_FILES = new Set([
+    'codex_router.js',
+    'gemini_byok.js',
+    'custom_endpoint_router.js',
+    'updater.js',
+    'pricing.js',
+    'share_gateway.js',
+    'share_gateway_store.js',
+    'share_gateway_persist.js',
+    'share_gateway_firewall.js',
+    'share_gateway_security.js',
+    'share_gateway_html.js',
+    'share_gateway_ops.js',
+    'share_gateway_http.js',
+    'ws_proxy.js',
+]);
+const SELECTOR_UI_FILES = ['styles.css', 'flyout.js', 'mount.js', 'vpn_banner.js'];
+
+function stripUtilsUiHooks(distDir) {
     const utilsPath = path.join(distDir, 'utils.js');
     if (fs.existsSync(utilsPath)) {
         let code = fs.readFileSync(utilsPath, 'utf8');
@@ -78,18 +96,49 @@ function unpatchUiInjection(distDir) {
         code = code.replace(/try\s*\{\s*const (?:cssPath|uiCodePath)[\s\S]*?console\.error\('\[MultiAccount\] UI injection error:'[^\n]*\n\s*\}/g, '');
         fs.writeFileSync(utilsPath, code, 'utf8');
     }
+}
+
+function unpatchUiInjection(distDir) {
+    stripUtilsUiHooks(distDir);
     for (const f of ['multi_account_router.js', 'multi_account_router.cjs', 'multi_account_ui.js']) {
         const p = path.join(distDir, f);
         if (fs.existsSync(p)) fs.unlinkSync(p);
     }
-    for (const d of ['router', 'ui']) {
-        const p = path.join(distDir, d);
-        if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
+    const uiDir = path.join(distDir, 'ui');
+    if (fs.existsSync(uiDir)) {
+        for (const f of SELECTOR_UI_FILES) {
+            const p = path.join(uiDir, f);
+            if (fs.existsSync(p)) fs.unlinkSync(p);
+        }
+        try {
+            if (fs.readdirSync(uiDir).length === 0) fs.rmdirSync(uiDir);
+        } catch (_) {}
+    }
+    const routerDir = path.join(distDir, 'router');
+    if (fs.existsSync(routerDir)) {
+        const srcRouterDir = path.join(path.dirname(__filename), 'router');
+        const ownedSelectorFiles = fs.existsSync(srcRouterDir)
+            ? fs.readdirSync(srcRouterDir).filter((n) => !ADDON_OWNED_ROUTER_FILES.has(n) && n !== 'package.json')
+            : [];
+        for (const f of ownedSelectorFiles) {
+            const p = path.join(routerDir, f);
+            if (fs.existsSync(p) && fs.lstatSync(p).isFile()) {
+                try { fs.unlinkSync(p); } catch (_) {}
+            }
+        }
+        try {
+            const rem = fs.readdirSync(routerDir).filter((n) => n !== 'package.json');
+            if (rem.length === 0) {
+                const pkg = path.join(routerDir, 'package.json');
+                if (fs.existsSync(pkg)) fs.unlinkSync(pkg);
+                fs.rmSync(routerDir, { recursive: true, force: true });
+            }
+        } catch (_) {}
     }
 }
 
 function patchUiInjection(distDir) {
-    unpatchUiInjection(distDir);
+    stripUtilsUiHooks(distDir);
     copySubsystemFiles(distDir);
     const utilsPath = path.join(distDir, 'utils.js');
     if (!fs.existsSync(utilsPath)) return;

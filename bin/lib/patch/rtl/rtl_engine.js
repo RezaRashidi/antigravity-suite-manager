@@ -499,7 +499,11 @@
 
         // Artifact card prose summary (any span/p/leaf div outside .pointer-events-none filename row & buttons)
         const cards = queryWithinScope(doc, rootEl, '.artifact-card');
+        if (!updateUiTitles._cardTextCache) updateUiTitles._cardTextCache = new WeakMap();
         for (let i = 0; i < cards.length; i++) {
+            const cardText = String(cards[i].textContent || '');
+            if (updateUiTitles._cardTextCache.get(cards[i]) === cardText) continue;
+            updateUiTitles._cardTextCache.set(cards[i], cardText);
             const cardNodes = queryWithinScope(doc, cards[i], 'span, p, div');
             for (let j = 0; j < cardNodes.length; j++) {
                 const cn = cardNodes[j];
@@ -723,12 +727,20 @@
             if (inputTimer) { clearTimeout(inputTimer); inputTimer = null; }
             const state = getState();
             const active = doc.activeElement;
-            if (active && active.closest && active.closest('[contenteditable="true"], textarea[data-testid="ask-question-writein"]')) {
+            if (active && active.closest) {
                 const target = active.closest('[contenteditable="true"], textarea[data-testid="ask-question-writein"]');
-                updateInputs(doc, target, state.forceRTL, state.isRTL);
-            } else {
-                updateInputs(doc, doc.body, state.forceRTL, state.isRTL);
+                if (target) {
+                    updateInputs(doc, target, state.forceRTL, state.isRTL);
+                    return;
+                }
+                if (active !== doc.body && active !== doc.documentElement) {
+                    if (active.matches && active.matches('input, textarea') && !isExcluded(active)) {
+                        updateInputs(doc, active.parentElement || active, state.forceRTL, state.isRTL);
+                    }
+                    return;
+                }
             }
+            updateInputs(doc, doc.body, state.forceRTL, state.isRTL);
         }
 
         function scheduleInputs() {

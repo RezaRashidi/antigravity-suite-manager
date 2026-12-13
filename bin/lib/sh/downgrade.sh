@@ -166,15 +166,18 @@ downgrade_app() {
     fi
 
     log_info "Re-applying previously applied App patches..."
-    [ "$HAD_APP_MODELS" = true ] && { FORCE_INSTALL=true patch_models_app; }
     [ "$HAD_APP_RTL" = true ] && [ "$SKIP_RTL" != true ] && { FORCE_INSTALL=true patch_rtl_app --force; }
     [ "$HAD_APP_SELECTOR" = true ] && { FORCE_INSTALL=true patch_selector_app; }
+    [ "$HAD_APP_MODELS" = true ] && { FORCE_INSTALL=true dispatch_addon_patch "models" app; }
+    [ "$HAD_APP_CODEX" = true ] && { FORCE_INSTALL=true dispatch_addon_patch "codex" app; }
+    [ "$HAD_APP_GEMINI_KEY" = true ] && { FORCE_INSTALL=true dispatch_addon_patch "gemini_key" app; }
     [ "$HAD_APP_EXPERIMENTS" = true ] && { FORCE_INSTALL=true patch_experiments_app; }
     [ "$HAD_APP_FORK" = true ] && { FORCE_INSTALL=true patch_fork_app; }
     [ "$HAD_APP_OPEN_IDE" = true ] && { FORCE_INSTALL=true patch_open_ide_app; }
     [ "$HAD_APP_CONTEXT_COST" = true ] && { FORCE_INSTALL=true patch_context_cost_app; }
     [ "$HAD_APP_SHARE" = true ] && { FORCE_INSTALL=true patch_share_app; }
     [ "$HAD_APP_WINDOW_BOUNDS" = true ] && { FORCE_INSTALL=true patch_window_bounds_app; }
+    [ "$HAD_APP_AUTO_UPDATER" = true ] && { FORCE_INSTALL=true patch_auto_updater_app; }
 
     log_success "Antigravity App downgrade to v${target_ver} complete."
 }
@@ -258,11 +261,15 @@ downgrade_ide() {
         fi
     fi
     [ "$HAD_IDE_RTL" = true ] && [ "$SKIP_RTL" != true ] && { FORCE_INSTALL=true patch_rtl_ide --force; }
+    [ "$HAD_IDE_MODELS" = true ] && { FORCE_INSTALL=true dispatch_addon_patch "models" ide; }
+    [ "$HAD_IDE_CODEX" = true ] && { FORCE_INSTALL=true dispatch_addon_patch "codex" ide; }
+    [ "$HAD_IDE_GEMINI_KEY" = true ] && { FORCE_INSTALL=true dispatch_addon_patch "gemini_key" ide; }
     [ "$HAD_IDE_EXPERIMENTS" = true ] && { FORCE_INSTALL=true patch_experiments_ide; }
     [ "$HAD_IDE_FORK" = true ] && { FORCE_INSTALL=true patch_fork_ide; }
     [ "$HAD_IDE_CONTEXT_COST" = true ] && { FORCE_INSTALL=true patch_context_cost_ide; }
     [ "$HAD_IDE_SHARE" = true ] && { FORCE_INSTALL=true patch_share_ide; }
-    if [ "$HAD_IDE_SELECTOR" = true ] || [ "$HAD_IDE_RTL" = true ] || [ "$HAD_IDE_EXPERIMENTS" = true ] || [ "$HAD_IDE_FORK" = true ] || [ "$HAD_IDE_CONTEXT_COST" = true ] || [ "$HAD_IDE_SHARE" = true ]; then
+    [ "$HAD_IDE_AUTO_UPDATER" = true ] && { FORCE_INSTALL=true patch_auto_updater_ide; }
+    if [ "$HAD_IDE_SELECTOR" = true ] || [ "$HAD_IDE_RTL" = true ] || [ "$HAD_IDE_MODELS" = true ] || [ "$HAD_IDE_CODEX" = true ] || [ "$HAD_IDE_GEMINI_KEY" = true ] || [ "$HAD_IDE_EXPERIMENTS" = true ] || [ "$HAD_IDE_FORK" = true ] || [ "$HAD_IDE_CONTEXT_COST" = true ] || [ "$HAD_IDE_SHARE" = true ] || [ "$HAD_IDE_AUTO_UPDATER" = true ]; then
         fix_ide_checksums "${IDE_INSTALL_DIR}"
     fi
 

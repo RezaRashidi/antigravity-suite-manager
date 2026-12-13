@@ -46,7 +46,10 @@ exports.fixParamTypes = fixParamTypes;
 exports.translateToolCallToNative = translateToolCallToNative;
 exports.formatTranslatedResponse = formatTranslatedResponse;
 const path = __importStar(require("path"));
-const electron_log_1 = __importDefault(require("electron-log"));
+let electron_log_1 = { default: { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} } };
+try {
+    electron_log_1 = __importDefault(require("electron-log"));
+} catch (_) {}
 function collectToolSchemas(body) {
     const schemas = new Map();
     if (!body || typeof body !== 'object')
@@ -484,7 +487,13 @@ function sanitizeSchemaNode(schema) {
 function fixParamTypes(target) {
     if (!target || typeof target !== 'object')
         return;
-    sanitizeSchemaNode(target);
+    const isSchemaObject = 'type' in target || 'properties' in target || '$schema' in target ||
+        'items' in target || 'anyOf' in target || 'oneOf' in target || 'allOf' in target ||
+        '$defs' in target || 'definitions' in target;
+    if (isSchemaObject) {
+        sanitizeSchemaNode(target);
+        return;
+    }
     for (const key of Object.keys(target)) {
         const val = target[key];
         if (val && typeof val === 'object') {
@@ -620,30 +629,54 @@ function formatTranslatedResponse(translatedInfo, responseData) {
     return typeof responseData === 'string' ? responseData : JSON.stringify(responseData);
 }
 
-function readSafeLocalFileUri(fileUri, maxBytes = 2 * 1024 * 1024) {
+function assertSafeLocalFilePath(rawPath, maxBytes = 10 * 1024 * 1024) {
     const fs = require('fs');
     const pathMod = require('path');
-    const urlMod = require('url');
-    const parsed = new URL(String(fileUri || ''));
-    if (parsed.protocol !== 'file:') {
-        throw new Error('Only file:// URIs supported');
-    }
-    const rawPath = urlMod.fileURLToPath(parsed);
     const real = fs.realpathSync(rawPath);
     const norm = real.replace(/\\/g, '/').toLowerCase();
-    const blockedSegs = ['/.ssh/', '/.gnupg/', '/.aws/', '/.kube/', '/.config/antigravity/', '/.codex/'];
-    if (norm.startsWith('/etc/') || norm.startsWith('/proc/') || norm.startsWith('/sys/') || norm.startsWith('/dev/') || blockedSegs.some((s) => norm.includes(s))) {
+    const blockedSegs = [
+        '/.ssh/', '/.gnupg/', '/.aws/', '/.kube/', '/.docker/',
+        '/.config/antigravity/', '/.config/gcloud/', '/.codex/', '/.gemini/', '/.gemide/',
+    ];
+    if (
+        norm.startsWith('/etc/') || norm.startsWith('/private/etc/') ||
+        norm.startsWith('/private/var/') || norm.startsWith('/proc/') ||
+        norm.startsWith('/sys/') || norm.startsWith('/dev/') ||
+        norm.includes(':/windows/system32/') ||
+        blockedSegs.some((s) => norm.includes(s))
+    ) {
         throw new Error('Access to sensitive system or credential path is blocked');
     }
     const base = pathMod.basename(norm);
-    if (base === '.env' || base.startsWith('.env.') || base === '.netrc' || base === 'id_rsa' || base === 'id_ed25519' || base.endsWith('.pem') || base.endsWith('.key')) {
+    const blockedNames = new Set([
+        '.env', '.netrc', '.npmrc', '.git-credentials', '.pypirc',
+        'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa',
+    ]);
+    if (
+        blockedNames.has(base) || base.startsWith('.env.') ||
+        base.endsWith('.pem') || base.endsWith('.key') ||
+        base.endsWith('.p12') || base.endsWith('.pfx')
+    ) {
         throw new Error('Access to credential file is blocked');
     }
     const st = fs.statSync(real);
     if (!st.isFile() || st.size > maxBytes) {
         throw new Error('Local file missing or exceeds size limit');
     }
+    return { real, size: st.size };
+}
+
+function readSafeLocalFileUri(fileUri, maxBytes = 10 * 1024 * 1024) {
+    const fs = require('fs');
+    const urlMod = require('url');
+    const parsed = new URL(String(fileUri || ''));
+    if (parsed.protocol !== 'file:') {
+        throw new Error('Only file:// URIs supported');
+    }
+    const rawPath = urlMod.fileURLToPath(parsed);
+    const { real } = assertSafeLocalFilePath(rawPath, maxBytes);
     return fs.readFileSync(real, 'utf-8');
 }
+exports.assertSafeLocalFilePath = assertSafeLocalFilePath;
 exports.readSafeLocalFileUri = readSafeLocalFileUri;
 //# sourceMappingURL=utils.js.map

@@ -500,10 +500,10 @@ function isAccountHealthy(accOrEmail, accountsMap = null) {
 }
 
 function isFailoverProviderCompatible(sourceProvider, candidateAcc, allowPaidFailover) {
+    const candProv = getAccountProvider(candidateAcc);
+    if (sourceProvider && candProv === sourceProvider) return true;
     if (!allowPaidFailover && candidateAcc?.paid_metered) return false;
     if (!sourceProvider) return true;
-    const candProv = getAccountProvider(candidateAcc);
-    if (candProv === sourceProvider) return true;
     if (!allowPaidFailover) return false;
     if (sourceProvider === 'google_oauth' && candProv === 'gemini_api_key') return true;
     if (sourceProvider === 'codex_oauth' && candProv === 'openai_api_key') return true;
@@ -574,6 +574,7 @@ module.exports = {
     markAccountUnhealthy,
     clearAccountUnhealthy,
     isAccountHealthy,
+    isFailoverProviderCompatible,
     pickHealthyFallbackAccount,
     recordAccountRateLimit,
     clearAccountRateLimit,

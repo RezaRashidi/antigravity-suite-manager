@@ -95,9 +95,17 @@ function handleApiRequest(req, res, bodyStr) {
         || reqPathOnly === '/api/multi-account/add-provider'
         || reqPathOnly === '/api/multi-account/native-gemini-key'
         || reqPathOnly === '/api/multi-account/provider-context'
+        || reqPathOnly === '/api/multi-account/ls-restart'
+        || reqPathOnly === '/api/multi-account/set-primary'
+        || reqPathOnly === '/api/multi-account/reorder'
+        || reqPathOnly === '/api/multi-account/set-shared'
+        || reqPathOnly === '/api/multi-account/errors'
         || reqPathOnly.startsWith('/api/multi-account/codex-')
         || reqPathOnly.startsWith('/api/multi-account/login')
-        || (reqPathOnly === '/api/multi-account/failover-policy' && req.method === 'POST');
+        || reqPathOnly === '/api/usage/audit'
+        || reqPathOnly === '/api/usage/search'
+        || (reqPathOnly === '/api/multi-account/failover-policy' && req.method === 'POST')
+        || (reqPathOnly.startsWith('/api/experiments') && req.method === 'POST');
     if (isAdminHostRoute && req.headers?.['x-agy-remote-gateway'] === '1' && req.headers?.['x-agy-share-scope'] !== 'server') {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Host administration route requires Server Mode session or direct local access' }));
@@ -108,7 +116,7 @@ function handleApiRequest(req, res, bodyStr) {
         try {
             const ra = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
             const isLoop = !ra || ra === '127.0.0.1' || ra === '::1';
-            if (!isLoop || req.headers?.['x-agy-remote-client'] === '1') {
+            if (!isLoop || req.headers?.['x-agy-remote-gateway'] === '1' || req.headers?.['x-agy-remote-client'] === '1') {
                 res.writeHead(403, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: false, error: 'Loopback access required' }));
                 return true;

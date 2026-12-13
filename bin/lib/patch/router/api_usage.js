@@ -269,15 +269,28 @@ function handleUsageAndShareRoutes(req, res, url, bodyStr) {
     if (req.url === '/ui_bundle.js' || req.url === '/api/multi-account/bundle.js') {
         try {
             const b = path.join(__dirname, '..');
-            const css = fs.readFileSync(path.join(b, 'ui', 'styles.css'), 'utf8');
-            const fly = fs.readFileSync(path.join(b, 'ui', 'flyout.js'), 'utf8');
-            const mnt = fs.readFileSync(path.join(b, 'ui', 'mount.js'), 'utf8');
-            const vpn = fs.existsSync(path.join(b, 'ui', 'vpn_banner.js')) ? fs.readFileSync(path.join(b, 'ui', 'vpn_banner.js'), 'utf8') : '';
-            const { loadUiSource } = require('../ui_parts_loader.js');
-            const ui = loadUiSource(path.join(b, 'multi_account_ui.js'));
-            const out = `(()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(css)};document.head.appendChild(s);})();\n${fly}\n${mnt}\n${vpn}\n${ui}`;
+            const pathsList = [
+                path.join(b, 'ui', 'styles.css'),
+                path.join(b, 'ui', 'flyout.js'),
+                path.join(b, 'ui', 'mount.js'),
+                path.join(b, 'ui', 'vpn_banner.js'),
+                path.join(b, 'multi_account_ui.js'),
+            ];
+            const stamp = pathsList.map((p) => {
+                try { const st = fs.statSync(p); return `${st.mtimeMs}:${st.size}`; } catch (_) { return '0'; }
+            }).join('|');
+            if (!handleUsageAndShareRoutes._uiBundleCache || handleUsageAndShareRoutes._uiBundleCache.stamp !== stamp) {
+                const css = fs.readFileSync(pathsList[0], 'utf8');
+                const fly = fs.readFileSync(pathsList[1], 'utf8');
+                const mnt = fs.readFileSync(pathsList[2], 'utf8');
+                const vpn = fs.existsSync(pathsList[3]) ? fs.readFileSync(pathsList[3], 'utf8') : '';
+                const { loadUiSource } = require('../ui_parts_loader.js');
+                const ui = loadUiSource(pathsList[4]);
+                const out = `(()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(css)};document.head.appendChild(s);})();\n${fly}\n${mnt}\n${vpn}\n${ui}`;
+                handleUsageAndShareRoutes._uiBundleCache = { stamp, out };
+            }
             res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
-            res.end(out);
+            res.end(handleUsageAndShareRoutes._uiBundleCache.out);
         } catch (e) { res.writeHead(500); res.end('// Bundle error'); }
         return true;
     }

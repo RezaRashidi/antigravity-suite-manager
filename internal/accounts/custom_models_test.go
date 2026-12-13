@@ -164,4 +164,17 @@ func TestDiscoverEndpointModelsAllFormatsAndSaveToggleDelete(t *testing.T) {
 	if len(cmDoc2.Models) != 1 || cmDoc2.Models[0]["name"] != "models/manual-keep" {
 		t.Fatalf("expected manual custom model preserved after delete, got %s", string(rawCM2))
 	}
+
+	// readRawAccountAPIKey must reject traversal and honor ANTIGRAVITY_ACCOUNTS_DIR.
+	secretOutside := filepath.Join(tmp, "outside.json")
+	_ = os.WriteFile(secretOutside, []byte(`{"api_key":"leak-secret"}`), 0o600)
+	if got := readRawAccountAPIKey("../../outside"); got != "" {
+		t.Fatalf("expected path traversal blocked in readRawAccountAPIKey, got %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(tmp, ".config", "antigravity", "accounts", "custom-local.json"), []byte(`{"api_key":"scoped-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readRawAccountAPIKey("custom-local"); got != "scoped-key" {
+		t.Fatalf("expected custom-local key under ANTIGRAVITY_ACCOUNTS_DIR, got %q", got)
+	}
 }

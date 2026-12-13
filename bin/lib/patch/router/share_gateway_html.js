@@ -132,6 +132,43 @@ function isRemoteBrowserClient(req, socket) {
     return !ipIsLoopback || !hostIsLoopback;
 }
 
+const _assetFileCache = new Map();
+
+function readCachedAssetBuf(filePath) {
+    try {
+        const st = fs.statSync(filePath);
+        const stamp = `${st.mtimeMs}:${st.size}`;
+        const prev = _assetFileCache.get(filePath);
+        if (prev && prev.stamp === stamp) return prev.buf;
+        const buf = fs.readFileSync(filePath);
+        _assetFileCache.set(filePath, { stamp, buf });
+        return buf;
+    } catch (_) {
+        _assetFileCache.delete(filePath);
+        return null;
+    }
+}
+
+function readCachedAssetUtf8(filePath) {
+    const buf = readCachedAssetBuf(filePath);
+    return buf !== null ? buf.toString('utf8') : null;
+}
+
+function readCachedUiParts(filePath) {
+    try {
+        const st = fs.statSync(filePath);
+        const key = `ui:${filePath}`;
+        const prev = _assetFileCache.get(key);
+        if (prev && prev.stamp === `${st.mtimeMs}:${st.size}`) return prev.text;
+        let text;
+        try { text = require('../ui_parts_loader.js').loadUiSource(filePath); } catch (_) { text = fs.readFileSync(filePath, 'utf8'); }
+        _assetFileCache.set(key, { stamp: `${st.mtimeMs}:${st.size}`, text });
+        return text;
+    } catch (_) {
+        return fs.readFileSync(filePath, 'utf8');
+    }
+}
+
 function serveSuiteAsset(pathname, share, res, req) {
     const distDir = path.join(__dirname, '..');
     const isRemote = isRemoteBrowserClient(req, req?.socket);
@@ -144,8 +181,8 @@ function serveSuiteAsset(pathname, share, res, req) {
     if (pathname === '/_suite/Vazirmatn-Variable.woff2') {
         try {
             const fp = path.join(distDir, 'rtl', 'Vazirmatn-Variable.woff2');
-            if (!fs.existsSync(fp)) return send(404, 'text/plain', 'Font not found');
-            const fontBuf = fs.readFileSync(fp);
+            const fontBuf = readCachedAssetBuf(fp);
+            if (!fontBuf) return send(404, 'text/plain', 'Font not found');
             res.writeHead(200, { 'Content-Type': 'font/woff2', 'Content-Length': fontBuf.length, 'Cache-Control': 'public, max-age=86400' });
             res.end(fontBuf);
             return true;
@@ -159,12 +196,13 @@ function serveSuiteAsset(pathname, share, res, req) {
             const rtlDir = path.join(distDir, 'rtl');
             const parts = ['rtl_engine.js', 'rtl_styles.js', 'rtl_ui_app.js']
                 .map((f) => path.join(rtlDir, f))
-                .filter((p) => fs.existsSync(p))
-                .map((p) => fs.readFileSync(p, 'utf8'));
+                .map((p) => readCachedAssetUtf8(p))
+                .filter((s) => s !== null);
             if (!parts.length) return send(200, 'text/javascript; charset=utf-8', '// RTL bundle not present');
             if (gwState.cachedRtlFontB64 === null) {
                 const fp = path.join(rtlDir, 'Vazirmatn-Variable.woff2');
-                gwState.cachedRtlFontB64 = fs.existsSync(fp) ? fs.readFileSync(fp).toString('base64') : '';
+                const fBuf = readCachedAssetBuf(fp);
+                gwState.cachedRtlFontB64 = fBuf ? fBuf.toString('base64') : '';
             }
             const cfg = loadRtlConfigSafe();
             const isGuest = share.scope !== 'full';
@@ -187,7 +225,7 @@ function serveSuiteAsset(pathname, share, res, req) {
     if (pathname === '/_suite/multi_account.css') {
         try {
             const cssPath = path.join(distDir, 'ui', 'styles.css');
-            const css = fs.existsSync(cssPath) ? fs.readFileSync(cssPath, 'utf8') : '';
+            const css = readCachedAssetUtf8(cssPath) || '';
             return send(200, 'text/css; charset=utf-8', css);
         } catch (_) {
             return send(200, 'text/css; charset=utf-8', '');
@@ -213,13 +251,10 @@ function serveSuiteAsset(pathname, share, res, req) {
     };
   }
 })();`;
-            const readUi = (p) => {
-                try { return require('../ui_parts_loader.js').loadUiSource(p); } catch (_) { return fs.readFileSync(p, 'utf8'); }
-            };
             const files = ['ui/flyout.js', 'ui/mount.js', 'multi_account_ui.js']
                 .map((f) => path.join(distDir, f))
                 .filter((p) => fs.existsSync(p))
-                .map(readUi);
+                .map(readCachedUiParts);
             return send(200, 'text/javascript; charset=utf-8', bridge + '\n;\n' + files.join('\n;\n'));
         } catch (err) {
             return send(500, 'text/javascript; charset=utf-8', `// Multi-account UI error: ${err?.message || ''}`);
@@ -245,11 +280,9 @@ function serveSuiteAsset(pathname, share, res, req) {
             const parts = [];
             parts.push('window.__AGY_ROUTER_HOST__ = window.location.origin;');
             parts.push(`window.__AGY_SHARE_GATEWAY_CONFIG__ = ${safeJsonForScript(gwCfg)};`);
-            const readUi = (p) => {
-                try { return require('../ui_parts_loader.js').loadUiSource(p); } catch (_) { return fs.readFileSync(p, 'utf8'); }
-            };
-            if (fs.existsSync(featPath)) parts.push(readUi(featPath));
-            if (fs.existsSync(uiPath)) parts.push(fs.readFileSync(uiPath, 'utf8'));
+            if (fs.existsSync(featPath)) parts.push(readCachedUiParts(featPath));
+            const uiText = readCachedAssetUtf8(uiPath);
+            if (uiText) parts.push(uiText);
             parts.push(`if (window.__antigravityMountAppExperiments) { window.__antigravityMountAppExperiments(${safeJsonForScript(cat.EXPERIMENT_CATALOG)}, ${safeJsonForScript(cfg)}, ${safeJsonForScript(cfg.flags)}, false, ""); }`);
             return send(200, 'text/javascript; charset=utf-8', parts.join('\n;\n'));
         } catch (err) {

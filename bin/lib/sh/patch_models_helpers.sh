@@ -30,6 +30,7 @@ detect_active_patches() {
     ACTIVE_PATCH_FORK=false; ACTIVE_PATCH_OPEN_IDE=false
     ACTIVE_PATCH_CONTEXT_COST=false; ACTIVE_PATCH_SHARE=false
     ACTIVE_PATCH_AUTO_UPDATER=false
+    ACTIVE_PATCH_CODEX=false; ACTIVE_PATCH_GEMINI_KEY=false
     [ ! -f "$asar" ] && return 0
 
     (grep -qa "ANTIGRAVITY_SUITE_RTL" "$asar" 2>/dev/null || grep -qa "ANTIGRAVITY RTL PATCH" "$asar" 2>/dev/null) && ACTIVE_PATCH_RTL=true
@@ -41,6 +42,8 @@ detect_active_patches() {
     grep -qa "ANTIGRAVITY_SUITE_SHARE_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_SHARE=true
     grep -qa "ANTIGRAVITY_SUITE_AUTO_UPDATER_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_AUTO_UPDATER=true
     grep -qa "ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_WINDOW_BOUNDS=true
+    grep -qa "ANTIGRAVITY_SUITE_CODEX_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_CODEX=true
+    grep -qa "ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH" "$asar" 2>/dev/null && ACTIVE_PATCH_GEMINI_KEY=true
     return 0
 }
 
@@ -89,6 +92,12 @@ reapply_post_model_patches() {
     if [ "$sel" = "true" ]; then
         log_info "Re-applying multi-account selector on top of custom models patch..."
         FORCE_INSTALL=true patch_selector_app >/dev/null 2>&1 || patch_selector_app
+    fi
+    if [ "${ACTIVE_PATCH_CODEX:-false}" = "true" ]; then
+        FORCE_INSTALL=true dispatch_addon_patch "codex" app >/dev/null 2>&1 || dispatch_addon_patch "codex" app
+    fi
+    if [ "${ACTIVE_PATCH_GEMINI_KEY:-false}" = "true" ]; then
+        FORCE_INSTALL=true dispatch_addon_patch "gemini_key" app >/dev/null 2>&1 || dispatch_addon_patch "gemini_key" app
     fi
     if [ "$exp" = "true" ]; then
         log_info "Re-applying Experiment Flags & UI patch on top of custom models patch..."

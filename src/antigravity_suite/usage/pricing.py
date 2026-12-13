@@ -28,6 +28,7 @@ FALLBACK_RATES: Dict[str, Dict[str, Any]] = {
     "gemini-3.5-flash": {"name": "Gemini 3.5 Flash", "input": 0.50, "cache_read": 0.05, "output": 3.00, "context_limit": 1_048_576},
     "gemini-3.8-flash": {"name": "Gemini 3.8 Flash", "input": 0.50, "cache_read": 0.05, "output": 3.00, "context_limit": 1_048_576},
     "gemini-4-carbon": {"name": "Gemini 4 Carbon", "input": 0.50, "cache_read": 0.05, "output": 3.00, "context_limit": 1_048_576},
+    "gemini-4-argon": {"name": "Gemini 4 Argon", "input": 1.25, "cache_read": 0.125, "output": 10.0, "context_limit": 1_048_576},
     "gemini-4-hydrogen": {"name": "Gemini 4 Hydrogen", "input": 2.00, "cache_read": 0.20, "output": 12.0, "context_limit": 1_048_576},
     "gemini-4-neon": {"name": "Gemini 4 Neon", "input": 2.00, "cache_read": 0.20, "output": 12.0, "context_limit": 1_048_576},
     "claude-sonnet-4-5": {"name": "Claude Sonnet 4.5", "input": 3.00, "cache_read": 0.30, "output": 15.0, "context_limit": 200_000},
@@ -216,9 +217,9 @@ def resolve_model_rate(model_name: str, price_table: Dict[str, Any]) -> Dict[str
     if norm in models:
         return {**models[norm], "normalized": norm, "matched": "exact"}
 
-    # Prefix match (handles dot/dash differences like gemini-4-hydrogen vs gemini-4-hydrogen-preview)
+    # Prefix match on dash/version boundary (never match truncated norm against longer variants like -mini/-lite)
     for k in sorted(models.keys(), key=len, reverse=True):
-        if norm.startswith(k) or k.startswith(norm):
+        if norm == k or norm.startswith(k + "-"):
             return {**models[k], "normalized": norm, "matched": "prefix"}
 
     # Family heuristics for uncatalogued Antigravity / Codex / Gateway aliases
@@ -254,6 +255,9 @@ def resolve_model_rate(model_name: str, price_table: Dict[str, Any]) -> Dict[str
         return {**base, "normalized": norm, "matched": "family"}
     if "flash" in norm or "carbon" in norm:
         base = FALLBACK_RATES["gemini-3.8-flash"]
+        return {**base, "normalized": norm, "matched": "family"}
+    if "argon" in norm:
+        base = FALLBACK_RATES["gemini-4-argon"]
         return {**base, "normalized": norm, "matched": "family"}
     if "gemini" in norm or "hydrogen" in norm or "neon" in norm:
         base = FALLBACK_RATES["gemini-4-hydrogen"]

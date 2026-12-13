@@ -132,7 +132,8 @@ function sanitizeErrorText(raw) {
     let s = String(raw);
     s = s.replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]');
     s = s.replace(/("(?:access_token|refresh_token|id_token|token|password|api_key|apiKey)"\s*:\s*")[^"]+"/gi, '$1[REDACTED]"');
-    s = s.replace(/\b(ya29\.[A-Za-z0-9._-]+|AIza[0-9A-Za-z_-]{20,})\b/g, '[REDACTED_TOKEN]');
+    s = s.replace(/([?&](?:key|api_key|token|access_token|refresh_token)=)[^&\s"'`]+/gi, '$1[REDACTED]');
+    s = s.replace(/\b(ya29\.[A-Za-z0-9._-]+|AIza[0-9A-Za-z_-]{20,}|sk-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED_TOKEN]');
     s = s.replace(/(https?|socks5h?|socks4a?|socks):\/\/[^/\s:@]+:[^/\s@]+@/gi, '$1://***:***@');
     return s;
 }
@@ -248,7 +249,7 @@ function logModelError(entry = {}, nowMs = Date.now()) {
             failoverChain: Array.isArray(entry.failoverChain) ? entry.failoverChain.slice(-8) : [],
             statusCode: entry.statusCode !== undefined && entry.statusCode !== null ? Number(entry.statusCode) : null,
             reason: entry.reason ? String(entry.reason) : '',
-            path: entry.path ? String(entry.path) : '',
+            path: entry.path ? sanitizeErrorText(String(entry.path)) : '',
             proxy: proxySafe,
             latencyMs: entry.latencyMs !== undefined && entry.latencyMs !== null ? Math.round(Number(entry.latencyMs)) : null,
             attempt: entry.attempt !== undefined ? Number(entry.attempt) : 1,

@@ -116,8 +116,10 @@ function getProviderUrl(baseUrl, modelName, isStream, translator) {
     const url = new URL(baseUrl);
     let pathname = url.pathname.replace(/\/+/g, '/').replace(/\/+$/, '');
     if (translator === codex) {
-        if (pathname.endsWith('/responses'))
+        if (pathname.endsWith('/responses')) {
+            url.pathname = pathname;
             return url.toString();
+        }
         pathname = pathname.replace(/\/(?:chat\/completions|completions|messages)$/, '');
         if (!pathname)
             pathname = '/v1';

@@ -67,6 +67,18 @@ function unpatchCodexAddon(dir) {
     for (const p of [path.join(distDir, 'router/codex_router.js'), path.join(distDir, 'antigravity_codex_patch.marker')]) {
         if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
     }
+    if (!fs.existsSync(path.join(distDir, 'antigravity_models_patch.marker'))) {
+        const mpDir = path.join(distDir, 'modelPatch');
+        for (const rel of ['codexOAuth.js', 'codexAccounts.js', 'proxy/translators/codex.js', 'proxy/translators/utils.js', 'proxy/shared.js']) {
+            const fp = path.join(mpDir, rel);
+            if (fs.existsSync(fp)) try { fs.unlinkSync(fp); } catch (_) {}
+        }
+        try {
+            if (fs.existsSync(mpDir) && fs.readdirSync(mpDir).filter((n) => n !== 'package.json').length === 0) {
+                fs.rmSync(mpDir, { recursive: true, force: true });
+            }
+        } catch (_) {}
+    }
     try { removePatchRecorded('app', distDir, 'codex'); } catch (_) {}
 }
 

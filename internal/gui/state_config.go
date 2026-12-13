@@ -281,11 +281,11 @@ func readErrorRecords(filter string, limit int) []ErrorRecord {
 		if e.IsDir() || (!strings.HasPrefix(e.Name(), "errors") || !strings.HasSuffix(e.Name(), ".jsonl")) {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(logDir, e.Name()))
-		if err != nil {
+		rawText := readTailLines(filepath.Join(logDir, e.Name()), 0, 512*1024)
+		if rawText == "" {
 			continue
 		}
-		for _, line := range strings.Split(string(raw), "\n") {
+		for _, line := range strings.Split(rawText, "\n") {
 			t := strings.TrimSpace(line)
 			if t == "" {
 				continue
@@ -319,11 +319,11 @@ func readTurboLogsTail(filter string) string {
 	var parts []string
 	for _, name := range []string{"traffic.log", "router.log", "ui_debug.log"} {
 		fp := filepath.Join(paths.ConfigDir(), name)
-		raw, err := os.ReadFile(fp)
-		if err != nil {
+		rawText := readTailLines(fp, 0, 128*1024)
+		if rawText == "" {
 			continue
 		}
-		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		lines := strings.Split(strings.TrimSpace(rawText), "\n")
 		var kept []string
 		for _, ln := range lines {
 			if q == "" || strings.Contains(strings.ToLower(ln), q) {
@@ -334,7 +334,7 @@ func readTurboLogsTail(filter string) string {
 			kept = kept[len(kept)-40:]
 		}
 		if len(kept) > 0 {
-			parts = append(parts, "=== "+name+" ===\n"+strings.Join(kept, "\n"))
+			parts = append(parts, "=== "+name+" ===\n"+sanitizeSensitiveText(strings.Join(kept, "\n")))
 		}
 	}
 	return strings.Join(parts, "\n\n")

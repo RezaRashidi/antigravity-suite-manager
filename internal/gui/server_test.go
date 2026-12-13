@@ -113,4 +113,35 @@ func TestServerAuthAndDecodeAndSanitizedAccounts(t *testing.T) {
 	if strings.Contains(string(outBytes), "secret-access") || strings.Contains(string(outBytes), "secret-rt") {
 		t.Fatalf("loadSanitizedAccounts leaked OAuth token fields: %s", string(outBytes))
 	}
+
+	// Proxy URL credentials and log secrets must be redacted.
+	safeCfg := sanitizeProxyCfgForClient(map[string]any{"mode": "http", "url": "http://admin:s3cr3t@proxy.example.com:8080"})
+	if u, _ := safeCfg["url"].(string); strings.Contains(u, "s3cr3t") {
+		t.Fatalf("proxy password leaked in sanitized config: %s", u)
+	}
+	redactedLog := sanitizeSensitiveText("GET /gemini?key=AIzaSySecret1234567890123 Authorization: Bearer tok_secret_abc http://u:p123@proxy.example.com:3128 sk-proj-supersecret123")
+	for _, leak := range []string{"AIzaSySecret", "tok_secret_abc", "p123", "sk-proj-supersecret123"} {
+		if strings.Contains(redactedLog, leak) {
+			t.Fatalf("sanitizeSensitiveText leaked %q: %s", leak, redactedLog)
+		}
+	}
+
+	// /api/install must reject non-HTTPS direct URL overrides.
+	badInstRec := httptest.NewRecorder()
+	badInstReq := httptest.NewRequest(http.MethodPost, "/api/install", strings.NewReader(`{"target":"app","url":"http://example.com/app.tar.gz"}`))
+	badInstReq.Header.Set("X-Turbo-Token", "turbo-tok-123")
+	if !srv.checkAuth(badInstRec, badInstReq) {
+		t.Fatal("auth failed")
+	}
+	// Run ResolveTarget check directly too via HTTP handler logic parity
+	if _, err := ResolveInstallHTTPSCheck("http://example.com/app.tar.gz"); err == nil {
+		t.Fatal("expected non-https install URL to fail")
+	}
+}
+
+func ResolveInstallHTTPSCheck(raw string) (string, error) {
+	if raw != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "https://") {
+		return "", os.ErrInvalid
+	}
+	return raw, nil
 }

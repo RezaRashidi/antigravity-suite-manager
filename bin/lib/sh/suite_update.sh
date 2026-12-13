@@ -2,8 +2,8 @@
 # Full suite update orchestrator
 
 reapply_detected_app_patches() {
-    if [ "$HAD_APP_MODELS" != true ] && [ "$HAD_APP_RTL" != true ] && \
-       [ "$HAD_APP_SELECTOR" != true ] && [ "$HAD_APP_EXPERIMENTS" != true ] && \
+    if [ "$HAD_APP_MODELS" != true ] && [ "$HAD_APP_CODEX" != true ] && [ "$HAD_APP_GEMINI_KEY" != true ] && \
+       [ "$HAD_APP_RTL" != true ] && [ "$HAD_APP_SELECTOR" != true ] && [ "$HAD_APP_EXPERIMENTS" != true ] && \
        [ "$HAD_APP_FORK" != true ] && [ "$HAD_APP_OPEN_IDE" != true ] && \
        [ "$HAD_APP_CONTEXT_COST" != true ] && [ "$HAD_APP_SHARE" != true ] && \
        [ "$HAD_APP_WINDOW_BOUNDS" != true ] && [ "$HAD_APP_AUTO_UPDATER" != true ]; then
@@ -11,10 +11,6 @@ reapply_detected_app_patches() {
     fi
     terminate_running_app
     log_info "Re-applying previously applied App patches..."
-    if [ "$HAD_APP_MODELS" = true ]; then
-        log_info "Re-applying Custom Models UI patch to App..."
-        FORCE_INSTALL=true patch_models_app
-    fi
     if [ "$HAD_APP_RTL" = true ] && [ "$SKIP_RTL" != true ]; then
         log_info "Re-applying RTL patch to App..."
         FORCE_INSTALL=true patch_rtl_app --force
@@ -22,6 +18,18 @@ reapply_detected_app_patches() {
     if [ "$HAD_APP_SELECTOR" = true ]; then
         log_info "Re-applying Multi-Account Selector to App..."
         FORCE_INSTALL=true patch_selector_app
+    fi
+    if [ "$HAD_APP_MODELS" = true ]; then
+        log_info "Re-applying Custom Models UI patch to App..."
+        FORCE_INSTALL=true dispatch_addon_patch "models" app
+    fi
+    if [ "$HAD_APP_CODEX" = true ]; then
+        log_info "Re-applying OpenAI Codex patch to App..."
+        FORCE_INSTALL=true dispatch_addon_patch "codex" app
+    fi
+    if [ "$HAD_APP_GEMINI_KEY" = true ]; then
+        log_info "Re-applying Gemini API Key patch to App..."
+        FORCE_INSTALL=true dispatch_addon_patch "gemini_key" app
     fi
     if [ "$HAD_APP_EXPERIMENTS" = true ]; then
         log_info "Re-applying Experiment Flags & UI patch to App..."
@@ -55,6 +63,7 @@ reapply_detected_app_patches() {
 
 reapply_detected_ide_patches() {
     if [ "$HAD_IDE_RTL" != true ] && [ "$HAD_IDE_SELECTOR" != true ] && \
+       [ "$HAD_IDE_MODELS" != true ] && [ "$HAD_IDE_CODEX" != true ] && [ "$HAD_IDE_GEMINI_KEY" != true ] && \
        [ "$HAD_IDE_EXPERIMENTS" != true ] && [ "$HAD_IDE_FORK" != true ] && \
        [ "$HAD_IDE_CONTEXT_COST" != true ] && [ "$HAD_IDE_SHARE" != true ] && \
        [ "$HAD_IDE_AUTO_UPDATER" != true ]; then
@@ -69,6 +78,18 @@ reapply_detected_ide_patches() {
     if [ "$HAD_IDE_SELECTOR" = true ]; then
         log_info "Re-applying Multi-Account Selector to IDE..."
         FORCE_INSTALL=true patch_selector_ide
+    fi
+    if [ "$HAD_IDE_MODELS" = true ]; then
+        log_info "Re-applying Custom Models patch to IDE..."
+        FORCE_INSTALL=true dispatch_addon_patch "models" ide
+    fi
+    if [ "$HAD_IDE_CODEX" = true ]; then
+        log_info "Re-applying OpenAI Codex patch to IDE..."
+        FORCE_INSTALL=true dispatch_addon_patch "codex" ide
+    fi
+    if [ "$HAD_IDE_GEMINI_KEY" = true ]; then
+        log_info "Re-applying Gemini API Key patch to IDE..."
+        FORCE_INSTALL=true dispatch_addon_patch "gemini_key" ide
     fi
     if [ "$HAD_IDE_EXPERIMENTS" = true ]; then
         log_info "Re-applying Experiment Flags & UI patch to IDE..."

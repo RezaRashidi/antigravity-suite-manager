@@ -44,6 +44,17 @@ resetUsageLiveCaches();
 function recordStreamStart(cascadeId, requestedModel, meta = {}) {
     if (!cascadeId) return;
     const now = Date.now();
+    if (cacheState.liveTurnStats.size > 200) {
+        const cutoff = now - 30 * 60 * 1000;
+        for (const [k, v] of cacheState.liveTurnStats.entries()) {
+            if (!v || (!v.active && Number(v.updatedAt || 0) < cutoff)) cacheState.liveTurnStats.delete(k);
+        }
+        while (cacheState.liveTurnStats.size > 200) {
+            const oldestKey = cacheState.liveTurnStats.keys().next().value;
+            if (oldestKey === undefined) break;
+            cacheState.liveTurnStats.delete(oldestKey);
+        }
+    }
     const prev = cacheState.liveTurnStats.get(cascadeId) || {};
     const info = normalizeStreamMeta(requestedModel, meta);
     cacheState.liveTurnStats.set(cascadeId, {

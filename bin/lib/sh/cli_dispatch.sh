@@ -107,7 +107,7 @@ dispatch_command() {
         patch-all|apply-all|patch-everything) FORCE_INSTALL=true dispatch_patch_all "${CMD_ARGS[@]}" ;;
         unpatch-all|all-unpatch|unpatch|restore|revert-patch) dispatch_unpatch_all "${CMD_ARGS[@]}" ;;
         traffic|trace|monitor) dispatch_traffic ;;
-        update) dispatch_update ;;
+        update) dispatch_update "${CMD_ARGS[@]}" ;;
         downgrade) dispatch_downgrade "${CMD_ARGS[@]}" ;;
         update-repo|self-update|update-self) update_suite_repo ;;
         restart-services|restart-service|restart-daemon|restart-daemons) restart_suite_services ;;

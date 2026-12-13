@@ -177,11 +177,11 @@ func (s *AppState) handleCustomEndpointInlineEvents(gtx layout.Context, row *cmE
 		em := row.email
 		a.cmDelConfirmID = ""
 		s.runAsync("Deleting "+em, func() (string, error) {
-			if a.cmEditingID == em {
-				s.mu.Lock()
-				a.cmCloseInlineEdit()
-				s.mu.Unlock()
-			}
+			s.postUI(func() {
+				if a.cmEditingID == em {
+					a.cmCloseInlineEdit()
+				}
+			})
 			return "Deleted " + em, accounts.DeleteCustomEndpoint(em)
 		})
 	}
@@ -226,12 +226,12 @@ func (s *AppState) handleCustomEndpointInlineEvents(gtx layout.Context, row *cmE
 			defer cancel()
 			found, err := accounts.DiscoverEndpointModels(ctx, in)
 			if err != nil {
-				s.mu.Lock()
-				if a.cmEditingID == in.ID {
-					a.cmInline.statusMsg = err.Error()
-					a.cmInline.statusErr = true
-				}
-				s.mu.Unlock()
+				s.postUI(func() {
+					if a.cmEditingID == in.ID {
+						a.cmInline.statusMsg = err.Error()
+						a.cmInline.statusErr = true
+					}
+				})
 				return "", err
 			}
 			merged := mergeInlineDiscoveredModels(modsSnap, found)
@@ -243,12 +243,12 @@ func (s *AppState) handleCustomEndpointInlineEvents(gtx layout.Context, row *cmE
 			if isAct && accSaved.Email != "" && scope != "both" {
 				_ = accounts.SetActiveTarget(accSaved.Email, scope)
 			}
-			s.mu.Lock()
-			if a.cmEditingID == in.ID {
-				a.cmInline.statusMsg = fmt.Sprintf("Synced %d model(s) from URL.", len(found))
-				a.cmInline.statusErr = false
-			}
-			s.mu.Unlock()
+			s.postUI(func() {
+				if a.cmEditingID == in.ID {
+					a.cmInline.statusMsg = fmt.Sprintf("Synced %d model(s) from URL.", len(found))
+					a.cmInline.statusErr = false
+				}
+			})
 			return fmt.Sprintf("Synced %d models for %s", len(found), fallbackDash(accSaved.Label)), nil
 		})
 	}
@@ -274,23 +274,23 @@ func (s *AppState) handleCustomEndpointInlineEvents(gtx layout.Context, row *cmE
 			defer cancel()
 			accSaved, err := accounts.SaveCustomEndpoint(ctx, in)
 			if err != nil {
-				s.mu.Lock()
-				if a.cmEditingID == in.ID {
-					a.cmInline.statusMsg = err.Error()
-					a.cmInline.statusErr = true
-				}
-				s.mu.Unlock()
+				s.postUI(func() {
+					if a.cmEditingID == in.ID {
+						a.cmInline.statusMsg = err.Error()
+						a.cmInline.statusErr = true
+					}
+				})
 				return "", err
 			}
 			if isAct && accSaved.Email != "" && scope != "both" {
 				_ = accounts.SetActiveTarget(accSaved.Email, scope)
 			}
-			s.mu.Lock()
-			if a.cmEditingID == in.ID {
-				a.cmCloseInlineEdit()
-			}
-			row.statusMsg = ""
-			s.mu.Unlock()
+			s.postUI(func() {
+				if a.cmEditingID == in.ID {
+					a.cmCloseInlineEdit()
+				}
+				row.statusMsg = ""
+			})
 			return fmt.Sprintf("Updated provider %s", fallbackDash(accSaved.Label)), nil
 		})
 	}

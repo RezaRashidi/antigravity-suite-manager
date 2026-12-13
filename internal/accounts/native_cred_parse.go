@@ -111,7 +111,7 @@ func parseWindowsCredBlob(targetName string, blob []byte, userHint string, fallb
 	}
 
 	for _, txt := range texts {
-		if strings.HasPrefix(txt, "{") {
+		if targetMatchesApp && strings.HasPrefix(txt, "{") {
 			var doc map[string]any
 			if json.Unmarshal([]byte(txt), &doc) == nil && doc != nil {
 				tokMap, _ := doc["token"].(map[string]any)
@@ -178,7 +178,7 @@ func parseWindowsCredBlob(targetName string, blob []byte, userHint string, fallb
 		}
 
 		// Try unified OAuth protobuf base64 stored directly inside Windows Credential Manager.
-		if targetMatchesApp || strings.HasPrefix(txt, "Cg") || strings.Contains(txt, "1//") {
+		if targetMatchesApp && (strings.HasPrefix(txt, "Cg") || strings.Contains(txt, "1//")) {
 			if accTok, tokType, refTok, exp := decodeUnifiedOAuthProtobuf(txt); accTok != "" || refTok != "" {
 				em := pickEmail("")
 				if em != "" {

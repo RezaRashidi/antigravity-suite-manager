@@ -327,8 +327,14 @@ function ensureShareGatewayRunning(port = DEFAULT_SHARE_PORT, options = {}) {
         const srv = http.createServer((req, res) => gwState.requestHandler(req, res, options));
         gwState.extraServers.add(srv);
         srv.once('close', () => gwState.extraServers.delete(srv));
-        srv.on('upgrade', (req, socket, head) => gwState.upgradeHandler(req, socket, head, options));
+        srv.on('upgrade', (req, socket, head) => {
+            Promise.resolve(gwState.upgradeHandler(req, socket, head, options)).catch((err) => {
+                logTraffic(`[SHARE_GW] Upgrade error: ${err && err.message ? err.message : String(err)}`);
+                try { socket?.destroy?.(); } catch (_) {}
+            });
+        });
         srv.on('connection', (sock) => {
+            sock._agyModeScope = options.modeScope || 'any';
             gwState.activeSockets.add(sock);
             sock.on('close', () => gwState.activeSockets.delete(sock));
         });
@@ -356,8 +362,14 @@ function ensureShareGatewayRunning(port = DEFAULT_SHARE_PORT, options = {}) {
     const sockets = new Set();
     const modeOpts = { ...options, modeScope, listenerPort: targetPort };
     const srv = http.createServer((req, res) => gwState.requestHandler(req, res, modeOpts));
-    srv.on('upgrade', (req, socket, head) => gwState.upgradeHandler(req, socket, head, modeOpts));
+    srv.on('upgrade', (req, socket, head) => {
+        Promise.resolve(gwState.upgradeHandler(req, socket, head, modeOpts)).catch((err) => {
+            logTraffic(`[SHARE_GW:${modeScope}] Upgrade error: ${err && err.message ? err.message : String(err)}`);
+            try { socket?.destroy?.(); } catch (_) {}
+        });
+    });
     srv.on('connection', (sock) => {
+        sock._agyModeScope = modeScope;
         sockets.add(sock);
         gwState.activeSockets.add(sock);
         sock.on('close', () => { sockets.delete(sock); gwState.activeSockets.delete(sock); });

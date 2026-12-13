@@ -8,17 +8,20 @@ const { log } = require("./proxyLog");
 const { generateModelPlaceholderId, loadCustomModels } = require("./catalog");
 
 function readVarint(buf, offset) {
-    let result = 0;
-    let shift = 0;
+    let result = 0n;
+    let shift = 0n;
     let bytes = 0;
-    while (offset + bytes < buf.length) {
+    while (offset + bytes < buf.length && bytes < 10) {
         const byte = buf[offset + bytes];
-        result |= (byte & 0x7f) << shift;
+        result |= BigInt(byte & 0x7f) << shift;
         bytes++;
-        if (!(byte & 0x80)) break;
-        shift += 7;
+        if (!(byte & 0x80)) {
+            const val = Number(result & 0xffffffffn) >>> 0;
+            return { value: val, bytes, truncated: false };
+        }
+        shift += 7n;
     }
-    return { value: result >>> 0, bytes };
+    return { value: 0, bytes: 0, truncated: true };
 }
 
 function encodeVarint(value) {
@@ -33,39 +36,52 @@ function encodeVarint(value) {
     return Buffer.from(parts);
 }
 
-function parseProto(buf, offset, end) {
+function parseProtoInternal(buf, offset, end, depth = 0) {
     const fields = [];
-    let pos = offset;
-    while (pos < end) {
+    const limit = Math.min(Math.max(0, end), buf.length);
+    let pos = Math.max(0, offset);
+    if (depth > 32) return { fields, endPos: pos, exact: false };
+    while (pos < limit) {
         const start = pos;
         const tagVarint = readVarint(buf, pos);
+        if (tagVarint.truncated || tagVarint.bytes <= 0) return { fields, endPos: pos, exact: false };
         const tag = tagVarint.value;
         const wireType = tag & 0x07;
         const fieldNum = tag >>> 3;
+        if (fieldNum === 0) return { fields, endPos: pos, exact: false };
         pos += tagVarint.bytes;
         if (wireType === 0) {
             const v = readVarint(buf, pos);
+            if (v.truncated || v.bytes <= 0 || pos + v.bytes > limit) return { fields, endPos: start, exact: false };
             fields.push({ tag, wireType, fieldNum, value: v.value, start, end: pos + v.bytes });
             pos += v.bytes;
         } else if (wireType === 2) {
             const lenVarint = readVarint(buf, pos);
+            if (lenVarint.truncated || lenVarint.bytes <= 0) return { fields, endPos: start, exact: false };
             pos += lenVarint.bytes;
             const len = lenVarint.value;
-            const children = parseProto(buf, pos, pos + len);
-            const hasChildren = children.length > 0;
-            fields.push({ tag, wireType, fieldNum, value: hasChildren ? children : buf.subarray(pos, pos + len), start, end: pos + len });
+            if (len < 0 || pos + len > limit) return { fields, endPos: start, exact: false };
+            const sub = len > 0 ? parseProtoInternal(buf, pos, pos + len, depth + 1) : { fields: [], exact: false };
+            const hasChildren = len > 0 && sub.exact && sub.fields.length > 0;
+            fields.push({ tag, wireType, fieldNum, value: hasChildren ? sub.fields : buf.subarray(pos, pos + len), start, end: pos + len });
             pos += len;
         } else if (wireType === 1) {
+            if (pos + 8 > limit) return { fields, endPos: start, exact: false };
             fields.push({ tag, wireType, fieldNum, value: buf.subarray(pos, pos + 8), start, end: pos + 8 });
             pos += 8;
         } else if (wireType === 5) {
+            if (pos + 4 > limit) return { fields, endPos: start, exact: false };
             fields.push({ tag, wireType, fieldNum, value: buf.subarray(pos, pos + 4), start, end: pos + 4 });
             pos += 4;
         } else {
-            break;
+            return { fields, endPos: start, exact: false };
         }
     }
-    return fields;
+    return { fields, endPos: pos, exact: pos === limit };
+}
+
+function parseProto(buf, offset, end) {
+    return parseProtoInternal(buf, offset, end, 0).fields;
 }
 
 function encodeProtoBuf(fields) {
@@ -166,8 +182,10 @@ function handleGetAvailableModelsProxy(res, reqBody, lsUrl) {
                 try {
                     const flags = responseBuf[0];
                     const msgLen = responseBuf.readUInt32BE(1);
-                    if (5 + msgLen <= responseBuf.length) {
+                    // Only mutate uncompressed gRPC-web data frames (flags === 0) and preserve trailing frames/trailers.
+                    if (flags === 0 && msgLen > 0 && 5 + msgLen <= responseBuf.length) {
                         const msgBody = responseBuf.subarray(5, 5 + msgLen);
+                        const trailing = responseBuf.subarray(5 + msgLen);
                         const parsed = parseProto(msgBody, 0, msgBody.length);
                         const modelTag = findModelEntryFieldTag(parsed);
                         if (modelTag !== null) {
@@ -185,7 +203,7 @@ function handleGetAvailableModelsProxy(res, reqBody, lsUrl) {
                                 const newHeader = Buffer.alloc(5);
                                 newHeader[0] = flags;
                                 newHeader.writeUInt32BE(newMsgBody.length, 1);
-                                modifiedBuf = Buffer.concat([newHeader, newMsgBody]);
+                                modifiedBuf = Buffer.concat([newHeader, newMsgBody, trailing]);
                             }
                         }
                     }

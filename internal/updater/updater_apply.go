@@ -67,41 +67,62 @@ func fetchReleaseSHA256(ctx context.Context, cl *http.Client, assetURL, assetNam
 	if idx <= 0 || strings.TrimSpace(assetName) == "" {
 		return ""
 	}
-	chkURL := assetURL[:idx+1] + "checksums.txt"
-	cCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(cCtx, http.MethodGet, chkURL, nil)
-	if err != nil {
-		return ""
-	}
-	req.Header.Set("User-Agent", "antigravity-turbo/"+version.Current())
-	resp, err := cl.Do(req)
-	if err != nil || resp == nil {
-		return ""
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ""
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && (fields[1] == assetName || strings.HasSuffix(fields[1], "/"+assetName)) {
-			sum := strings.ToLower(strings.TrimSpace(fields[0]))
-			if len(sum) == 64 {
-				return sum
+	baseURL := assetURL[:idx+1]
+	// Release workflow publishes SHA256SUMS.txt; keep checksums.txt fallback only if 404.
+	for _, manifestName := range []string{"SHA256SUMS.txt", "checksums.txt"} {
+		chkURL := baseURL + manifestName
+		if validateUpdateFetchURL(chkURL) != nil {
+			return ""
+		}
+		cCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		req, err := http.NewRequestWithContext(cCtx, http.MethodGet, chkURL, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("User-Agent", "antigravity-turbo/"+version.Current())
+		resp, err := cl.Do(req)
+		if err != nil || resp == nil {
+			cancel()
+			continue
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		status := resp.StatusCode
+		_ = resp.Body.Close()
+		cancel()
+		if status < 200 || status >= 300 || rErr != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && (fields[1] == assetName || strings.HasSuffix(fields[1], "/"+assetName)) {
+				sum := strings.ToLower(strings.TrimSpace(fields[0]))
+				if isHexSHA256(sum) {
+					return sum
+				}
 			}
 		}
 	}
 	return ""
 }
 
+func isHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func verifyFileSHA256(filePath, wantHex string) error {
-	if wantHex == "" {
-		return nil
+	cleanWant := strings.ToLower(strings.TrimSpace(wantHex))
+	if cleanWant == "" {
+		return fmt.Errorf("missing expected SHA-256 checksum for %s", filepath.Base(filePath))
 	}
 	f, err := os.Open(filePath)
 	if err != nil {
@@ -113,8 +134,8 @@ func verifyFileSHA256(filePath, wantHex string) error {
 		return err
 	}
 	got := hex.EncodeToString(h.Sum(nil))
-	if got != strings.ToLower(strings.TrimSpace(wantHex)) {
-		return fmt.Errorf("SHA-256 checksum mismatch: got %s, want %s", got, wantHex)
+	if got != cleanWant {
+		return fmt.Errorf("SHA-256 checksum mismatch: got %s, want %s", got, cleanWant)
 	}
 	return nil
 }
@@ -122,6 +143,9 @@ func verifyFileSHA256(filePath, wantHex string) error {
 func downloadRawBinaryWithProgress(ctx context.Context, assetURL, assetName string, knownSize int64, ver, dstTmp string, report ProgressFn) error {
 	if report == nil {
 		report = func(int, string) {}
+	}
+	if err := validateUpdateFetchURL(assetURL); err != nil {
+		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
 	if err != nil {
@@ -147,6 +171,9 @@ func downloadRawBinaryWithProgress(ctx context.Context, assetURL, assetName stri
 		},
 	}
 	expectedSum := fetchReleaseSHA256(ctx, client, assetURL, assetName)
+	if expectedSum == "" {
+		return fmt.Errorf("missing SHA-256 checksum in release manifest for %s", assetName)
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -272,7 +299,8 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 		srcErr = fmt.Errorf("skipped under ANTIGRAVITY_TEST=1")
 	}
 	if srcErr == nil {
-		if up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src}); err == nil {
+		validator := &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"}
+		if up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src, Validator: validator}); err == nil {
 			if rel, found, detErr := up.DetectLatest(ctx, selfupdate.ParseSlug(RepoSlug)); detErr == nil && found && rel != nil {
 				if isVersionGreater(rel.Version(), cur) && (repoVer == "" || !isVersionGreater(repoVer, rel.Version())) {
 					lowerAsset := strings.ToLower(rel.AssetName)
@@ -282,23 +310,27 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 						if runtime.GOOS == "windows" {
 							tmpDl += ".exe"
 						}
-						if dErr := downloadRawBinaryWithProgress(ctx, rel.AssetURL, rel.AssetName, int64(rel.AssetByteSize), rel.Version(), tmpDl, report); dErr == nil {
-							report(95, "Installing downloaded binary...")
-							if rErr := replaceExeFile(tmpDl, exePath); rErr == nil {
-								SyncSiblingBinaries(exePath)
-								report(100, fmt.Sprintf("Updated to v%s — restarting...", rel.Version()))
-								return &SelfCheckResult{
-									CurrentVersion:   cur,
-									LatestVersion:    rel.Version(),
-									RepoVersion:      repoVer,
-									UpdateAvailable:  false,
-									ReleaseAvailable: true,
-									ReleaseURL:       rel.URL,
-									AssetName:        rel.AssetName,
-								}, nil
-							}
+						dErr := downloadRawBinaryWithProgress(ctx, rel.AssetURL, rel.AssetName, int64(rel.AssetByteSize), rel.Version(), tmpDl, report)
+						if dErr != nil {
 							_ = os.Remove(tmpDl)
+							return nil, fmt.Errorf("release download/verification failed: %w", dErr)
 						}
+						report(95, "Installing downloaded binary...")
+						if rErr := replaceExeFile(tmpDl, exePath); rErr != nil {
+							_ = os.Remove(tmpDl)
+							return nil, fmt.Errorf("failed replacing binary: %w", rErr)
+						}
+						SyncSiblingBinaries(exePath)
+						report(100, fmt.Sprintf("Updated to v%s — restarting...", rel.Version()))
+						return &SelfCheckResult{
+							CurrentVersion:   cur,
+							LatestVersion:    rel.Version(),
+							RepoVersion:      repoVer,
+							UpdateAvailable:  false,
+							ReleaseAvailable: true,
+							ReleaseURL:       rel.URL,
+							AssetName:        rel.AssetName,
+						}, nil
 					}
 					report(35, fmt.Sprintf("Downloading v%s release archive...", rel.Version()))
 					if latest, uErr := up.UpdateSelf(ctx, cur, selfupdate.ParseSlug(RepoSlug)); uErr == nil {
@@ -366,7 +398,10 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 	if srcErr != nil {
 		return nil, srcErr
 	}
-	up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src})
+	up, err := selfupdate.NewUpdater(selfupdate.Config{
+		Source:    src,
+		Validator: &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"},
+	})
 	if err != nil {
 		return nil, err
 	}

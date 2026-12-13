@@ -134,11 +134,21 @@ func installTarball(target, archivePath, destDir string, cb ProgressCallback) er
 			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 				return err
 			}
+			if realParent, err := filepath.EvalSymlinks(filepath.Dir(targetPath)); err == nil {
+				realDest, dErr := filepath.EvalSymlinks(cleanDest)
+				if dErr == nil && !strings.HasPrefix(realParent, realDest+string(filepath.Separator)) && realParent != realDest {
+					return fmt.Errorf("refusing extract through symlinked parent %s", filepath.Dir(targetPath))
+				}
+			}
 			mode := os.FileMode(hdr.Mode)
 			if mode == 0 {
 				mode = 0o644
 			}
-			_ = os.Remove(targetPath)
+			if lfi, err := os.Lstat(targetPath); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
+				_ = os.Remove(targetPath)
+			} else {
+				_ = os.Remove(targetPath)
+			}
 			w, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 			if err != nil {
 				return err

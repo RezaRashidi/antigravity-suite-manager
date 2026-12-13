@@ -573,3 +573,60 @@ func TestRunAsyncCoalescesRapidSameLabelJobs(t *testing.T) {
 		t.Fatalf("expected coalesced trailing execution [first,latest-B], got %q", got)
 	}
 }
+
+func TestGuiConcurrentRefreshLayoutAndWorkersRaceFree(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+
+	st := NewAppState(nil, "", "")
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 8; i++ {
+			st.RefreshSync()
+			st.RefreshErrorsOnly()
+			select {
+			case <-stop:
+				return
+			default:
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 8; i++ {
+			st.postUI(func() {
+				st.addons.nativeKnown = true
+				st.addons.codexLabelIn.SetText("")
+				st.addons.cmStatusMsg = "ok"
+			})
+			st.runAsync("Concurrent worker", func() (string, error) {
+				_, _, _, _ = st.getInstallDirs()
+				return "done", nil
+			})
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		var ops op.Ops
+		gtx := layout.Context{Ops: &ops, Constraints: layout.Exact(image.Pt(1024, 700))}
+		th, pal := NewAppleTheme(true)
+		for i := 0; i < 20; i++ {
+			st.handleEvents(gtx)
+			_ = st.layoutMain(gtx, th, pal)
+			ops.Reset()
+			time.Sleep(3 * time.Millisecond)
+		}
+		close(stop)
+	}()
+	wg.Wait()
+}

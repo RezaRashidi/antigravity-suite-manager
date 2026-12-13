@@ -10,7 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
@@ -130,12 +133,137 @@ func loadSanitizedAccounts() []sanitizedAcct {
 	return out
 }
 
+func sanitizeProxyURLString(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.User == nil {
+		return s
+	}
+	if _, hasPass := u.User.Password(); hasPass {
+		u.User = url.UserPassword(u.User.Username(), "***")
+		return u.String()
+	}
+	return s
+}
+
+func sanitizeProxyCfgForClient(cfg map[string]any) map[string]any {
+	out := make(map[string]any, len(cfg))
+	for k, v := range cfg {
+		out[k] = v
+	}
+	if rawURL, ok := out["url"].(string); ok {
+		out["url"] = sanitizeProxyURLString(rawURL)
+	}
+	return out
+}
+
+func readTailLines(filePath string, maxLines int, maxBytes int64) string {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() <= 0 {
+		return ""
+	}
+	offset := int64(0)
+	if st.Size() > maxBytes {
+		offset = st.Size() - maxBytes
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil || len(buf) == 0 {
+		return ""
+	}
+	text := string(buf)
+	if offset > 0 {
+		if nl := strings.IndexByte(text, '\n'); nl >= 0 {
+			text = text[nl+1:]
+		}
+	}
+	parts := strings.Split(strings.TrimSpace(text), "\n")
+	if maxLines > 0 && len(parts) > maxLines {
+		parts = parts[len(parts)-maxLines:]
+	}
+	return strings.Join(parts, "\n")
+}
+
+var (
+	reLogSecretToken = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}|\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{10,}|ya29\.[0-9A-Za-z_.-]{10,}|1//[0-9A-Za-z_.-]{10,})`)
+	reLogQueryKey    = regexp.MustCompile(`(?i)([?&](?:key|api_key|token|access_token|refresh_token)=)[^&\s"']+`)
+	reLogURLCreds    = regexp.MustCompile(`(?i)(https?|socks5h?|socks4)://([^/\s:@]+):([^/\s@]+)@`)
+)
+
+func sanitizeSensitiveText(s string) string {
+	if s == "" {
+		return ""
+	}
+	out := reLogURLCreds.ReplaceAllString(s, "$1://$2:***@")
+	out = reLogQueryKey.ReplaceAllString(out, "$1[REDACTED]")
+	out = reLogSecretToken.ReplaceAllStringFunc(out, func(m string) string {
+		if strings.HasPrefix(strings.ToLower(m), "bearer ") {
+			return "Bearer [REDACTED]"
+		}
+		return "[REDACTED]"
+	})
+	return out
+}
+
 func readProxyCfg() map[string]any {
 	cfg := map[string]any{"mode": "auto", "url": ""}
 	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
 		_ = json.Unmarshal(raw, &cfg)
 	}
 	return cfg
+}
+
+var csVerifyCache struct {
+	mu      sync.Mutex
+	dir     string
+	modTime int64
+	at      time.Time
+	valid   bool
+}
+
+func cachedChecksumsValid(ideDir string) bool {
+	if ideDir == "" {
+		return false
+	}
+	wb := filepath.Join(ideDir, "resources", "app", "out", "vs", "workbench", "workbench.desktop.main.js")
+	var mtime int64
+	if st, err := os.Stat(wb); err == nil {
+		mtime = st.ModTime().UnixNano()
+	}
+	csVerifyCache.mu.Lock()
+	if csVerifyCache.dir == ideDir && csVerifyCache.modTime == mtime && time.Since(csVerifyCache.at) < 30*time.Second {
+		v := csVerifyCache.valid
+		csVerifyCache.mu.Unlock()
+		return v
+	}
+	csVerifyCache.mu.Unlock()
+	csValid := false
+	if res, err := checksums.Verify(ideDir); err == nil && len(res) > 0 {
+		csValid = true
+		for _, item := range res {
+			if !item.Match {
+				csValid = false
+				break
+			}
+		}
+	}
+	csVerifyCache.mu.Lock()
+	csVerifyCache.dir = ideDir
+	csVerifyCache.modTime = mtime
+	csVerifyCache.at = time.Now()
+	csVerifyCache.valid = csValid
+	csVerifyCache.mu.Unlock()
+	return csValid
 }
 
 func (s *Server) buildState() statePayload {
@@ -150,15 +278,7 @@ func (s *Server) buildState() statePayload {
 	}
 	csValid := false
 	if ideInfo.Installed {
-		if res, err := checksums.Verify(ideInfo.Dir); err == nil && len(res) > 0 {
-			csValid = true
-			for _, item := range res {
-				if !item.Match {
-					csValid = false
-					break
-				}
-			}
-		}
+		csValid = cachedChecksumsValid(ideInfo.Dir)
 	}
 	ideMap := map[string]any{
 		"installed":      ideInfo.Installed,
@@ -173,7 +293,7 @@ func (s *Server) buildState() statePayload {
 		App:         appMap,
 		IDE:         ideMap,
 		Net:         netprobe.Discover(),
-		ProxyConfig: readProxyCfg(),
+		ProxyConfig: sanitizeProxyCfgForClient(readProxyCfg()),
 		Accounts:    loadSanitizedAccounts(),
 		Job:         s.getJob(),
 	}

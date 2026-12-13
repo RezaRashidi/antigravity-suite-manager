@@ -69,6 +69,14 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 			continue
 		}
 		if f.IsLink() {
+			link := filepath.FromSlash(f.Link)
+			if link == "" || filepath.IsAbs(link) {
+				return nil, fmt.Errorf("unsafe absolute symlink target %q in asar", f.Link)
+			}
+			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), link))
+			if !strings.HasPrefix(resolved, cleanDest+string(filepath.Separator)) && resolved != cleanDest {
+				return nil, fmt.Errorf("symlink target %q escapes extract root", f.Link)
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return nil, err
 			}
@@ -80,6 +88,9 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return nil, err
+		}
+		if lfi, err := os.Lstat(target); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(target)
 		}
 		mode := os.FileMode(0o644)
 		if f.Executable {

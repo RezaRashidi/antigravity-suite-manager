@@ -204,7 +204,9 @@ func patchIdeModels(outDir, ver string) error {
 	if err := copyEmbeddedDir("vendor/antigravity-model-proxy/dist", filepath.Join(outDir, "modelPatch")); err != nil {
 		return err
 	}
-	_ = copyEmbeddedFile("bin/lib/patch/router/custom_endpoint_router.js", filepath.Join(outDir, "router", "custom_endpoint_router.js"), 0o644)
+	if err := copyEmbeddedFile("bin/lib/patch/router/custom_endpoint_router.js", filepath.Join(outDir, "router", "custom_endpoint_router.js"), 0o644); err != nil {
+		return err
+	}
 	_ = os.WriteFile(filepath.Join(outDir, "modelPatch", "package.json"), []byte("{\"type\":\"commonjs\"}\n"), 0o644)
 	sp := ideSettingsPath()
 	cfg := map[string]any{}

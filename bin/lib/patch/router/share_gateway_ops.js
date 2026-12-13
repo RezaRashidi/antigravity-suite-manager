@@ -133,10 +133,19 @@ function revokeAllServerSessions(options = {}, targetSessionKey = '') {
             }
         }
         gwState.serverSessions.clear();
-        for (const sock of gwState.activeSockets) {
-            try { sock.destroy(); } catch (_) {}
+        const srvEntry = gwState.modeGateways.get('server');
+        if (srvEntry && srvEntry.sockets) {
+            for (const sock of [...srvEntry.sockets]) {
+                try { sock.destroy(); } catch (_) {}
+            }
+            srvEntry.sockets.clear();
         }
-        gwState.activeSockets.clear();
+        for (const sock of [...gwState.activeSockets]) {
+            if (sock?._agyModeScope === 'server') {
+                try { sock.destroy(); } catch (_) {}
+                gwState.activeSockets.delete(sock);
+            }
+        }
         recordShareHistoryEvent({
             type: 'revoked',
             targetType: 'server',

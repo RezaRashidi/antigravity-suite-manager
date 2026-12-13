@@ -92,7 +92,7 @@ func probeDownloadMeta(ctx context.Context, cl *http.Client, rawURL string) (int
 }
 
 func downloadSegmented(ctx context.Context, cl *http.Client, rawURL, partPath string, total int64, workers int, cb ProgressCallback) error {
-	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
@@ -247,7 +247,7 @@ func downloadSingleStream(ctx context.Context, cl *http.Client, rawURL, partPath
 		return fmt.Errorf("download HTTP %d for %s", resp.StatusCode, rawURL)
 	}
 
-	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}

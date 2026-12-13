@@ -16,6 +16,10 @@ func TestPurgePatchDataSelectiveAndDefaultKeep(t *testing.T) {
 	accDir := filepath.Join(cfgDir, "accounts")
 	cacheDir := filepath.Join(tmpHome, ".cache", "antigravity-suite")
 	gemDir := filepath.Join(tmpHome, ".gemini", "antigravity")
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+	t.Setenv("ANTIGRAVITY_CACHE_DIR", cacheDir)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmpHome, ".cache"))
 	for _, d := range []string{accDir, cacheDir, gemDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
@@ -87,4 +91,54 @@ func TestPurgePatchDataSelectiveAndDefaultKeep(t *testing.T) {
 	if byID["fork"].HasData || byID["open_ide"].HasData || byID["window_bounds"].HasData {
 		t.Fatalf("expected fork/open_ide/window_bounds HasData=false")
 	}
+
+	// ResolveUnpatchPurgeIDs with only==nil must inspect only installed IDs on target, never return all canonical patches.
+	appDir := filepath.Join(tmpHome, "app-dir")
+	ideDir := filepath.Join(tmpHome, "ide-dir")
+	_ = os.MkdirAll(filepath.Join(appDir, "resources"), 0o755)
+	_ = os.MkdirAll(filepath.Join(ideDir, "resources", "app", "out"), 0o755)
+	_ = os.WriteFile(filepath.Join(ideDir, "resources", "app", "out", "antigravity_rtl_patch.marker"), []byte("RTL"), 0o644)
+	_ = os.WriteFile(filepath.Join(ideDir, "resources", "app", "out", "antigravity_codex_patch.marker"), []byte("CODEX"), 0o644)
+	_ = os.WriteFile(filepath.Join(ideDir, "resources", "app", "out", "suite_patches.json"), []byte(`{"patches":{"rtl":{"version":"2.1.6"},"codex":{"version":"1.0.12"}}}`), 0o644)
+	gotEmptyApp := ResolveUnpatchPurgeIDs("app", appDir, nil)
+	if len(gotEmptyApp) != 0 {
+		t.Fatalf("expected empty ResolveUnpatchPurgeIDs for unpatched app, got %v", gotEmptyApp)
+	}
+	// Sibling IDE still has rtl & codex installed: FilterPurgeIDsForRemainingTargets must preserve them.
+	filtered := FilterPurgeIDsForRemainingTargets([]string{"rtl", "codex", "share"}, "", ideDir)
+	if len(filtered) != 1 || filtered[0] != "share" {
+		t.Fatalf("expected only [share] remaining after filtering sibling IDE patches, got %v", filtered)
+	}
+
+	// replaceInStartLanguageServer must not inject __antigravityModelPatchUrl into unrelated functions.
+	lsSample := "async function startLanguageServer() {\n    const args = [...base];\n    return args;\n}\nasync function otherHelper() {\n    const args = [...other];\n    return args;\n}\n"
+	outLs := replaceInStartLanguageServer(lsSample, func(body string) string {
+		return reLsArgsSpreadEnd.ReplaceAllString(body, "$1 /* PATCHED */")
+	})
+	if got := outLs; !containsExactlyOnce(got, "/* PATCHED */") {
+		t.Fatalf("expected patch scoped strictly to startLanguageServer, got:\n%s", got)
+	}
+}
+
+func containsExactlyOnce(hay, needle string) bool {
+	i := 0
+	count := 0
+	for {
+		idx := len(hay)
+		if pos := func() int {
+			for k := i; k <= len(hay)-len(needle); k++ {
+				if hay[k:k+len(needle)] == needle {
+					return k
+				}
+			}
+			return -1
+		}(); pos >= 0 {
+			idx = pos
+			count++
+			i = idx + len(needle)
+		} else {
+			break
+		}
+	}
+	return count == 1
 }

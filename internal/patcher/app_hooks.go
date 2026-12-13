@@ -45,7 +45,9 @@ func patchAppModels(distDir, ver string) error {
 	if err := copyEmbeddedDir("vendor/antigravity-model-proxy/dist", mpDir); err != nil {
 		return err
 	}
-	_ = copyEmbeddedFile("bin/lib/patch/router/custom_endpoint_router.js", filepath.Join(distDir, "router", "custom_endpoint_router.js"), 0o644)
+	if err := copyEmbeddedFile("bin/lib/patch/router/custom_endpoint_router.js", filepath.Join(distDir, "router", "custom_endpoint_router.js"), 0o644); err != nil {
+		return err
+	}
 
 	mainPath := filepath.Join(distDir, "main.js")
 	if raw, err := os.ReadFile(mainPath); err == nil {
@@ -72,7 +74,9 @@ func patchAppModels(distDir, ver string) error {
 				inject := "\n    " + marker + "\n    const __antigravityModelPatchUrl = options.wsl ? undefined : 'http://localhost:' + await require('./modelPatch/proxy').startProxy();\n    if (__antigravityModelPatchUrl && typeof lsDefaults_1 !== 'undefined') {\n        lsDefaults_1.LS_API_SERVER_URL = __antigravityModelPatchUrl;\n        lsDefaults_1.LS_CLOUD_CODE_ENDPOINT = __antigravityModelPatchUrl;\n    }\n"
 				code = code[:m[1]] + inject + code[m[1]:]
 			}
-			code = reLsArgsSpreadEnd.ReplaceAllString(code, `$1
+			// Scope args rewrite strictly to startLanguageServer so out-of-scope functions never hit ReferenceError.
+			code = replaceInStartLanguageServer(code, func(fnBody string) string {
+				return reLsArgsSpreadEnd.ReplaceAllString(fnBody, `$1
         if (__antigravityModelPatchUrl) {
             for (let i = 0; i < args.length; i++) {
                 if (args[i] === '--api_server_url' || args[i] === '--cloud_code_endpoint') {
@@ -81,6 +85,7 @@ func patchAppModels(distDir, ver string) error {
             }
             args.push('--inference_api_server_url', __antigravityModelPatchUrl);
         }`)
+			})
 			if err := os.WriteFile(lsPath, []byte(code), 0o644); err != nil {
 				return err
 			}
@@ -148,6 +153,21 @@ func patchAppRTL(distDir, ver string) error {
 	return RecordManifestApplied("app", distDir, "rtl", ver)
 }
 
+var reNextTopLevelFn = regexp.MustCompile(`\n(?:async\s+)?function\s+`)
+
+func replaceInStartLanguageServer(code string, apply func(string) string) string {
+	loc := reLsFnAnchor.FindStringIndex(code)
+	if loc == nil {
+		return code
+	}
+	rest := code[loc[1]:]
+	endIdx := len(code)
+	if nextFn := reNextTopLevelFn.FindStringIndex(rest); nextFn != nil {
+		endIdx = loc[1] + nextFn[0]
+	}
+	return code[:loc[0]] + apply(code[loc[0]:endIdx]) + code[endIdx:]
+}
+
 func copyEmbeddedCodexRuntime(targetDir string) {
 	mpDir := filepath.Join(targetDir, "modelPatch")
 	for _, rel := range []string{"codexOAuth.js", "codexAccounts.js", "proxy/shared.js", "proxy/translators/utils.js", "proxy/translators/codex.js"} {
@@ -155,7 +175,9 @@ func copyEmbeddedCodexRuntime(targetDir string) {
 		if _, err := os.Stat(dst); err == nil {
 			continue
 		}
-		_ = copyEmbeddedFile("vendor/antigravity-model-proxy/dist/"+rel, dst, 0o644)
+		if err := copyEmbeddedFile("vendor/antigravity-model-proxy/dist/"+rel, dst, 0o644); err != nil {
+			continue
+		}
 	}
 }
 
@@ -188,7 +210,9 @@ func patchAppSelector(distDir, ver string) error {
 		_ = os.Remove(filepath.Join(distDir, "router", addon.routerFile))
 	}
 	for _, uiFile := range []string{"styles.css", "flyout.js", "mount.js", "vpn_banner.js"} {
-		_ = copyEmbeddedFile("bin/lib/patch/ui/"+uiFile, filepath.Join(distDir, "ui", uiFile), 0o644)
+		if err := copyEmbeddedFile("bin/lib/patch/ui/"+uiFile, filepath.Join(distDir, "ui", uiFile), 0o644); err != nil {
+			return err
+		}
 	}
 
 	// utils.js UI injection

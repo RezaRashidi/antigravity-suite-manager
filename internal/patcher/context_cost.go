@@ -13,12 +13,18 @@ func patchAppContextCost(distDir, ver string) error {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(distDir, "experiments_catalog.js")); err != nil {
-		_ = copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", filepath.Join(distDir, "experiments_catalog.js"), 0o644)
+		if cErr := copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", filepath.Join(distDir, "experiments_catalog.js"), 0o644); cErr != nil {
+			return cErr
+		}
 	}
-	_ = copyEmbeddedFile("bin/lib/patch/router/pricing.js", filepath.Join(distDir, "router", "pricing.js"), 0o644)
+	if err := copyEmbeddedFile("bin/lib/patch/router/pricing.js", filepath.Join(distDir, "router", "pricing.js"), 0o644); err != nil {
+		return err
+	}
 	pkgPath := filepath.Join(distDir, "router", "package.json")
 	if _, err := os.Stat(pkgPath); err != nil {
-		_ = copyEmbeddedFile("bin/lib/patch/router/package.json", pkgPath, 0o644)
+		if cErr := copyEmbeddedFile("bin/lib/patch/router/package.json", pkgPath, 0o644); cErr != nil {
+			return cErr
+		}
 	}
 
 	lsPath := filepath.Join(distDir, "languageServer.js")

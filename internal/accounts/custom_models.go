@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/anthropics/anthropic-sdk-go"
 	anthopt "github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/openai/openai-go"
@@ -373,8 +372,19 @@ func discoverModelsRawHTTP(ctx context.Context, client *http.Client, targetURL, 
 }
 
 func readRawAccountAPIKey(email string) string {
-	accDir := filepath.Join(paths.ConfigDir(), "accounts")
-	fp := filepath.Join(accDir, email+".json")
+	rawID := strings.TrimSpace(email)
+	if rawID == "" || strings.ContainsAny(rawID, "/\\") || strings.Contains(rawID, "..") {
+		return ""
+	}
+	accDir := filepath.Clean(AccountsDir())
+	clean := sanitizeAccountFilename(rawID)
+	if clean == "" || clean == "." || clean == ".." {
+		return ""
+	}
+	fp := filepath.Join(accDir, clean+".json")
+	if !strings.HasPrefix(fp, accDir+string(os.PathSeparator)) {
+		return ""
+	}
 	raw, err := os.ReadFile(fp)
 	if err != nil {
 		return ""

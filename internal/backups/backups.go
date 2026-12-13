@@ -207,7 +207,7 @@ func Create(category, label string) (BackupEntry, error) {
 	cat := normalizeSafeCategory(category)
 	lbl := sanitizeLabel(label)
 	dir := filepath.Join(RootDir(), cat)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return BackupEntry{}, err
 	}
 	ts := time.Now().Format("20060102-150405")
@@ -222,12 +222,12 @@ func CreateAtPath(category, outPath string) (BackupEntry, error) {
 	if outPath == "" {
 		return Create(cat, "export")
 	}
-	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o700); err != nil {
 		return BackupEntry{}, err
 	}
 	home := paths.HomeDir()
 	tmp := fmt.Sprintf("%s.%d.%d.tmp", outPath, os.Getpid(), time.Now().UnixNano())
-	f, err := os.Create(tmp)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return BackupEntry{}, err
 	}

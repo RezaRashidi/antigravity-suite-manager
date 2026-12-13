@@ -471,12 +471,25 @@ function hasSensitiveHostPath(bodyBuf, allowedCascadeId, opts = {}) {
         collectJsonStrings(JSON.parse(raw), jsonStrings);
     } catch (_) {}
     const candidates = [raw, ...jsonStrings];
-    const normalizedParts = candidates.map((s) =>
-        safePercentDecodeIterative(s, 2)
+    const normalizedParts = [];
+    for (const s of candidates) {
+        const pre = safePercentDecodeIterative(s, 2)
             .replace(/\\/g, '/')
             .replace(/\/+/g, '/')
-            .replace(/\/\.\//g, '/')
-    );
+            .replace(/\/\.\//g, '/');
+        normalizedParts.push(pre);
+        const norm = path.posix.normalize(pre);
+        if (norm && norm !== pre) normalizedParts.push(norm);
+        // Also normalize individual whitespace/quote tokens in raw bodies containing '..'
+        if (s.includes('..')) {
+            for (const tok of s.split(/[\s"'`]+/)) {
+                if (tok.includes('..')) {
+                    const tokNorm = path.posix.normalize(safePercentDecodeIterative(tok, 2).replace(/\\/g, '/'));
+                    if (tokNorm) normalizedParts.push(tokNorm);
+                }
+            }
+        }
+    }
     const combined = `${raw}\n${normalizedParts.join('\n')}`;
 
     const sensitiveRe = /(?:^|[^a-z0-9_.-])(?:\.config\/antigravity(?:\/accounts)?|antigravity\/(?:local storage|cookies|login data|local state|user\/globalstorage)|accounts\/[^\s"'`]+\.json|jetski-standalone-oauth-token|conversation_summaries\.db|state\.vscdb|\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.pki|\.password-store|\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.bash_history|\.zsh_history|id_rsa|id_ed25519|\/etc\/(?:shadow|gshadow|sudoers|passwd)|\/proc\/(?:self|\d+)\/(?:environ|cmdline|fd)|antigravity_accounts|refresh_token)(?:[^a-z0-9_.-]|$)/i;

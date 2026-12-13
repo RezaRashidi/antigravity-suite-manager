@@ -60,7 +60,7 @@ get_or_download_package() {
     log_info "Downloading ${name} (v${ver}) from: ${url}"
     local tmp_download
     tmp_download=$(mktemp "${CACHE_DIR}/${name}-${ver}.XXXXXX.part")
-    curl -fL --progress-bar "$url" -o "$tmp_download"
+    curl -fL --proto '=https' --tlsv1.2 --progress-bar "$url" -o "$tmp_download"
     if [ ! -f "$tmp_download" ] || [ ! -s "$tmp_download" ]; then
         log_err "Download failed or package is empty for ${name} from ${url}"
         rm -f "$tmp_download"

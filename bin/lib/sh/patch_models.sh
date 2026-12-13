@@ -27,6 +27,7 @@ patch_models_app() {
     local had_rtl="$ACTIVE_PATCH_RTL" had_sel="$ACTIVE_PATCH_SELECTOR"
     local had_win_bounds="$ACTIVE_PATCH_WINDOW_BOUNDS"
     local had_exp="$ACTIVE_PATCH_EXPERIMENTS"
+    local had_fork="$ACTIVE_PATCH_FORK" had_open_ide="$ACTIVE_PATCH_OPEN_IDE"
     local script; script="$(get_models_deploy_script)"
     local sdir; sdir="$(dirname "$(dirname "$script")")"
     export NODE_PATH="${sdir}/node_modules:${REAL_HOME:-$HOME}/.local/node_modules:${NODE_PATH}"
@@ -41,7 +42,7 @@ patch_models_app() {
         [ -f "$orig" ] && cp -f "$orig" "$asar"
         return 1
     fi
-    reapply_post_model_patches "$had_rtl" "$had_sel" "$had_exp" false "$had_win_bounds" "$had_exp"
+    reapply_post_model_patches "$had_rtl" "$had_sel" "$had_fork" "$had_open_ide" "$had_win_bounds" "$had_exp"
     if grep -qa "antigravity-model-patch" "$asar" 2>/dev/null; then
         record_target_patch_manifest "app" "${APP_INSTALL_DIR}" "models" 2>/dev/null || true
         log_success "Custom Models UI injected into Antigravity Settings successfully!"
@@ -72,7 +73,7 @@ unpatch_models_app() {
     detect_active_patches "$asar"
     local had_rtl="$ACTIVE_PATCH_RTL" had_sel="$ACTIVE_PATCH_SELECTOR"
     local had_fork="$ACTIVE_PATCH_FORK" had_open_ide="$ACTIVE_PATCH_OPEN_IDE"
-    local had_win_bounds="$ACTIVE_PATCH_WINDOW_BOUNDS"
+    local had_win_bounds="$ACTIVE_PATCH_WINDOW_BOUNDS" had_exp="$ACTIVE_PATCH_EXPERIMENTS"
     local script; script="$(get_models_deploy_script)"
     local sdir; sdir="$(dirname "$(dirname "$script")")"
     export NODE_PATH="${sdir}/node_modules:${REAL_HOME:-$HOME}/.local/node_modules:${NODE_PATH}"
@@ -88,7 +89,7 @@ unpatch_models_app() {
             return 1
         fi
     fi
-    reapply_post_model_patches "$had_rtl" "$had_sel" "$had_fork" "$had_open_ide" "$had_win_bounds"
+    reapply_post_model_patches "$had_rtl" "$had_sel" "$had_fork" "$had_open_ide" "$had_win_bounds" "$had_exp"
     remove_target_patch_manifest "app" "${APP_INSTALL_DIR}" "models" 2>/dev/null || true
     log_success "In-app Custom Models patch reverted successfully."
 }

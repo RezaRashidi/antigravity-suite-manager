@@ -6,7 +6,7 @@ export interface ProbeParams {
     provider: string;
     apiUrl: string;
     apiKey?: string;
-    apiFormat?: 'openai' | 'responses' | 'anthropic' | 'google';
+    apiFormat?: 'openai' | 'responses' | 'anthropic' | 'google' | 'codex';
     externalModelName?: string;
     allowUnauthorized?: boolean;
     customHeaders?: Record<string, string>;

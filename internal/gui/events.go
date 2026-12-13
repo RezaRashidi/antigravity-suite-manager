@@ -77,7 +77,7 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 		s.themeBool.Value = s.dark
 	}
 	if s.refreshBtn.Clicked(gtx) {
-		if s.selfCheck.UpdateAvailable {
+		if s.getSelfCheck().UpdateAvailable {
 			s.UpdateAndRestartGUI()
 		} else {
 			s.runAsync("Refreshing local status", func() (string, error) {
@@ -162,7 +162,8 @@ func (s *AppState) handleInstanceEvents(gtx layout.Context) {
 		}
 		if s.instShortcutBtn.Clicked(gtx) {
 			s.runAsync("Refreshing Desktop & Menu shortcuts", func() (string, error) {
-				created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: s.appOv, IDEDir: s.ideOv})
+				_, _, appOv, ideOv := s.getInstallDirs()
+				created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv})
 				return fmt.Sprintf("Updated %d shortcut(s)", len(created)), err
 			})
 		}
@@ -222,8 +223,10 @@ func (s *AppState) handleInstanceEvents(gtx layout.Context) {
 	if s.applyDirBtn.Clicked(gtx) {
 		appDir := strings.TrimSpace(s.appDirIn.Text())
 		ideDir := strings.TrimSpace(s.ideDirIn.Text())
+		s.mu.Lock()
 		s.appOv = appDir
 		s.ideOv = ideDir
+		s.mu.Unlock()
 		s.runAsync("Saving App/IDE installation directories", func() (string, error) {
 			if err := paths.SaveInstallOverrides(appDir, ideDir); err != nil {
 				return "", err
@@ -238,7 +241,8 @@ func (s *AppState) handleInstanceEvents(gtx layout.Context) {
 	}
 	if s.shortcutBtn.Clicked(gtx) {
 		s.runAsync("Creating Desktop & Menu shortcuts", func() (string, error) {
-			created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: s.appOv, IDEDir: s.ideOv})
+			_, _, appOv, ideOv := s.getInstallDirs()
+			created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv})
 			return fmt.Sprintf("Created/updated %d shortcut(s)", len(created)), err
 		})
 	}

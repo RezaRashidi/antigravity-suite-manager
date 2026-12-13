@@ -91,7 +91,7 @@ func (s *AppState) layoutCompactTopNav(gtx layout.Context, th *material.Theme, p
 							return t.Layout(gtx)
 						},
 						appleButton(th, pal, &s.themeBtn, map[bool]string{true: "Light", false: "Dark"}[s.dark], false).Layout,
-						appleButton(th, pal, &s.refreshBtn, "Update", s.selfCheck.UpdateAvailable).Layout,
+						appleButton(th, pal, &s.refreshBtn, "Update", s.getSelfCheck().UpdateAvailable).Layout,
 						appleButton(th, pal, &s.githubBtn, "Star GitHub", false).Layout,
 					)
 				})
@@ -192,7 +192,7 @@ func (s *AppState) layoutSidebar(gtx layout.Context, th *material.Theme, pal App
 						)
 					}),
 					layout.Rigid(layout.Spacer{Width: unit.Dp(8)}.Layout),
-					layout.Flexed(1, appleButton(th, pal, &s.refreshBtn, "Update", s.selfCheck.UpdateAvailable).Layout),
+					layout.Flexed(1, appleButton(th, pal, &s.refreshBtn, "Update", s.getSelfCheck().UpdateAvailable).Layout),
 				)
 			}),
 		)
@@ -237,16 +237,17 @@ func (s *AppState) layoutMain(gtx layout.Context, th *material.Theme, pal AppleP
 									return s.layoutErrorsAndTraffic(gtx, th, pal)
 								}
 							}
+							sc := s.getSelfCheck()
 							s.mu.Lock()
 							guiUpd := s.guiUpdating
 							guiPct := s.guiUpdatePct
 							guiStage := s.guiUpdateStage
 							s.mu.Unlock()
-							if !s.selfCheck.UpdateAvailable && !guiUpd {
+							if !sc.UpdateAvailable && !guiUpd {
 								return content(gtx)
 							}
-							latV := fallbackDash(s.selfCheck.LatestVersion)
-							reason := s.selfCheck.Reason
+							latV := fallbackDash(sc.LatestVersion)
+							reason := sc.Reason
 							if reason == "" {
 								reason = fmt.Sprintf("Antigravity Turbo GUI is outdated (installed v%s -> v%s available).", version.Current(), latV)
 							}
@@ -411,7 +412,8 @@ func (s *AppState) layoutEditor(th *material.Theme, pal ApplePalette, ed *widget
 }
 
 func (s *AppState) layoutCliOutputCard(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
-	if strings.TrimSpace(s.cliOutput) == "" {
+	cliOut := s.getCLIOutput()
+	if strings.TrimSpace(cliOut) == "" {
 		return layout.Dimensions{}
 	}
 	return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
@@ -422,7 +424,7 @@ func (s *AppState) layoutCliOutputCard(gtx layout.Context, th *material.Theme, p
 				return layout.Inset{Bottom: unit.Dp(6)}.Layout(gtx, h.Layout)
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				l := withSel(m3Body(th, pal, s.cliOutput), pal, s.sel("cli:out"))
+				l := withSel(m3Body(th, pal, cliOut), pal, s.sel("cli:out"))
 				l.TextSize = unit.Sp(13.5)
 				return l.Layout(gtx)
 			}),

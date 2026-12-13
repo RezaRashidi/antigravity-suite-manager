@@ -53,8 +53,15 @@ function extractProjectFromPath(rawPath) {
 }
 
 function parseIsoMs(ts) {
-    if (typeof ts !== 'string' || !ts.trim()) return 0;
-    const ms = Date.parse(ts.trim());
+    if (typeof ts === 'number') return Number.isFinite(ts) && ts > 0 ? ts : 0;
+    if (typeof ts !== 'string') return 0;
+    const trimmed = ts.trim();
+    if (!trimmed) return 0;
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+        const n = Number(trimmed);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+    }
+    const ms = Date.parse(trimmed);
     return Number.isFinite(ms) ? ms : 0;
 }
 
@@ -382,6 +389,7 @@ function buildSessionAuditPayload({ cascadeId, rawText, summary, accountEmail, i
 }
 
 module.exports = {
+    parseIsoMs,
     extractRowArtifacts,
     buildSessionAuditPayload,
 };

@@ -99,8 +99,9 @@ function openCodexBrowser(authUrl, dependencies = {}) {
         }
     } catch {}
     try {
+        if (!/^https?:\/\//i.test(String(authUrl || "").trim())) return false;
         const { spawn } = require("node:child_process");
-        if (process.platform === "win32") spawn("cmd", ["/c", "start", "", authUrl], { detached: true, stdio: "ignore" }).unref();
+        if (process.platform === "win32") spawn("rundll32", ["url.dll,FileProtocolHandler", authUrl], { detached: true, stdio: "ignore", windowsHide: true }).unref();
         else if (process.platform === "darwin") spawn("open", [authUrl], { detached: true, stdio: "ignore" }).unref();
         else spawn("xdg-open", [authUrl], { detached: true, stdio: "ignore" }).unref();
         return true;
@@ -624,7 +625,9 @@ async function loginCodexOAuth(options = {}, dependencies = {}) {
             if (cb.pathname !== "/auth/callback") return reply(404, "Not found.");
 
             const rxState = cb.searchParams.get("state") || "";
-            if (rxState.length !== state.length || !timingSafeEqual(Buffer.from(rxState), Buffer.from(state))) {
+            const rxBuf = Buffer.from(rxState, "utf8");
+            const stBuf = Buffer.from(state, "utf8");
+            if (!/^[A-Za-z0-9_-]+$/.test(rxState) || rxBuf.length !== stBuf.length || !timingSafeEqual(rxBuf, stBuf)) {
                 return reply(400, "Invalid OAuth state.");
             }
             if (cb.searchParams.has("error")) {

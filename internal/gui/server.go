@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,6 +188,13 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		if !decodeJSONBody(w, r, &req) {
 			return
 		}
+		if rawU := strings.TrimSpace(req.URL); rawU != "" {
+			u, uErr := url.Parse(rawU)
+			if uErr != nil || !strings.EqualFold(u.Scheme, "https") {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "install url must use https://"})
+				return
+			}
+		}
 		ok := s.startJob("Installing "+req.Target, func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 			defer cancel()
@@ -276,7 +284,7 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		if out, err := json.MarshalIndent(cfg, "", "  "); err == nil {
 			_ = os.WriteFile(p, append(out, '\n'), 0o600)
 		}
-		writeJSON(w, 200, cfg)
+		writeJSON(w, 200, sanitizeProxyCfgForClient(cfg))
 	})
 	mux.HandleFunc("/api/shortcut", func(w http.ResponseWriter, r *http.Request) {
 		if !s.checkAuth(w, r) || r.Method != http.MethodPost {
@@ -342,12 +350,8 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		}
 		var lines []string
 		for _, p := range []string{filepath.Join(paths.ConfigDir(), "router.log"), filepath.Join(paths.ConfigDir(), "ui_debug.log")} {
-			if raw, err := os.ReadFile(p); err == nil {
-				parts := strings.Split(strings.TrimSpace(string(raw)), "\n")
-				if len(parts) > 80 {
-					parts = parts[len(parts)-80:]
-				}
-				lines = append(lines, "=== "+filepath.Base(p)+" ===", strings.Join(parts, "\n"))
+			if raw := readTailLines(p, 80, 64*1024); raw != "" {
+				lines = append(lines, "=== "+filepath.Base(p)+" ===", sanitizeSensitiveText(raw))
 			}
 		}
 		writeJSON(w, 200, map[string]string{"text": strings.Join(lines, "\n\n")})

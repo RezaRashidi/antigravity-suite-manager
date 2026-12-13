@@ -256,15 +256,19 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
     let disablePromptCacheKey = false;
     let overrideModel = '';
     let currentAcc = account;
+    let lastProvider = getAccountProvider(account);
+    let lastTargetModel = String(model || parsedBody?.model || '').trim();
 
     for (let attempt = 1; attempt <= MAX_FAILOVER_ATTEMPTS && currentAcc; attempt++) {
         tried.add(currentAcc.email);
         const provider = getAccountProvider(currentAcc);
+        lastProvider = provider;
         const isOpenAIKey = provider === 'openai_api_key';
         let modelSpec = overrideModel
             ? { model: overrideModel, effort: '' }
             : normalizeModelSpecForCodex(model || parsedBody?.model, accounts, currentAcc);
         let targetModel = modelSpec.model;
+        lastTargetModel = targetModel;
         let targetEffort = modelSpec.effort;
         if (!isOpenAIKey && typeof codexAccounts.fetchLiveCodexModels === 'function' && attempt === 1 && !overrideModel) {
             // Avoid sending retired static slugs when live catalog is already known or fetchable quickly
@@ -413,7 +417,7 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                     const settle = (val) => {
                         if (settled) return;
                         settled = true;
-                        if (req && typeof req.removeListener === 'function') req.removeListener('close', onClientClose);
+                        if (res && typeof res.removeListener === 'function') res.removeListener('close', onClientClose);
                         resolveStream(val);
                     };
 
@@ -452,17 +456,16 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                     };
 
                     const onClientClose = () => {
+                        if (res.writableEnded) return;
                         clientAborted = true;
-                        if (!res.writableEnded) {
-                            try { upRes.req?.destroy(); } catch (_) {}
-                            try { upRes.destroy(); } catch (_) {}
-                        }
+                        try { upRes.req?.destroy(); } catch (_) {}
+                        try { upRes.destroy(); } catch (_) {}
                         if (!hasCommittedHeaders) {
                             try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: 'client_closed' }); } catch (_) {}
                             settle({ done: true, clientAborted: true });
                         }
                     };
-                    if (req && typeof req.once === 'function') req.once('close', onClientClose);
+                    if (res && typeof res.once === 'function') res.once('close', onClientClose);
 
                     const flushEvent = () => {
                         if (settled || clientAborted) {
@@ -814,7 +817,7 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
         }
     }
 
-    try { recordStreamEnd(cascadeId, { account: currentAcc?.email || '', provider, model: targetModel, aborted: true, reason: 'exhausted' }); } catch (_) {}
+    try { recordStreamEnd(cascadeId, { account: currentAcc?.email || '', provider: lastProvider, model: lastTargetModel, aborted: true, reason: 'exhausted' }); } catch (_) {}
     if (!res.headersSent) {
         res.writeHead(429, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { code: 429, message: 'All Codex / OpenAI accounts exhausted' } }));

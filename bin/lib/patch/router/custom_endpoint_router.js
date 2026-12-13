@@ -204,6 +204,10 @@ async function forwardCustomEndpointRequest(req, res, bodyStr, options = {}) {
     }
 
     const { runCustomModelRequest } = require(resolveModelProxyPath(path.join('proxy', 'customRequest.js')));
+    let resolveFileData = null;
+    try {
+        ({ resolveFileData } = require(resolveModelProxyPath(path.join('proxy', 'googleUpstream.js'))));
+    } catch (_) {}
     const modelDescriptor = {
         name: `models/${targetModel.id}`,
         displayName: targetModel.displayName || targetModel.id,
@@ -229,6 +233,9 @@ async function forwardCustomEndpointRequest(req, res, bodyStr, options = {}) {
     };
     try { recordStreamStart(cascadeId, targetModel.id, usageMeta); } catch (_) {}
     logTraffic(`[CUSTOM_ENDPOINT] [${account.email}] req=${reqModel || 'default'} -> model=${modelDescriptor.externalModelName} (${modelDescriptor.apiFormat})`);
+    if (typeof resolveFileData === 'function' && innerBody && Array.isArray(innerBody.contents)) {
+        try { await resolveFileData(innerBody, {}); } catch (_) {}
+    }
     try {
         await runCustomModelRequest(res, modelDescriptor, innerBody, isStream, [modelDescriptor], cloudEnvelope, {
             onUsageChunk: (chunkStr) => {

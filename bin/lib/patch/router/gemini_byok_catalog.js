@@ -150,12 +150,21 @@ function bufferStream(stream, limit = 512 * 1024) {
     return new Promise((resolve) => {
         const chunks = [];
         let size = 0;
+        const finish = () => {
+            const raw = Buffer.concat(chunks);
+            try {
+                const { decodeUpstreamBuffer } = require('./upstream_http.js');
+                resolve(decodeUpstreamBuffer(raw, stream?.headers?.['content-encoding']).toString('utf8'));
+            } catch (_) {
+                resolve(raw.toString('utf8'));
+            }
+        };
         stream.on('data', (c) => {
             size += c.length;
             if (size <= limit) chunks.push(c);
         });
-        stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-        stream.on('error', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        stream.on('end', finish);
+        stream.on('error', finish);
     });
 }
 

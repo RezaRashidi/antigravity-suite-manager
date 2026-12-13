@@ -142,4 +142,30 @@ func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
 	if cleaned := CleanExecutablePath(filepath.Join(tmp, "dir", "..", "bin")); filepath.Base(cleaned) != "bin" {
 		t.Fatalf("CleanExecutablePath unexpected: %q", cleaned)
 	}
+
+	// SHA256SUMS.txt must be preferred over checksums.txt and missing checksum must fail-closed.
+	sumsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sums/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(wantHex + "  " + assetName + "\n"))
+		case "/sums/" + assetName, "/none/" + assetName:
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer sumsSrv.Close()
+
+	if got := fetchReleaseSHA256(context.Background(), sumsSrv.Client(), sumsSrv.URL+"/sums/"+assetName, assetName); got != wantHex {
+		t.Fatalf("expected SHA256SUMS.txt match %q, got %q", wantHex, got)
+	}
+	if err := verifyFileSHA256(dlDst, ""); err == nil {
+		t.Fatal("expected fail-closed error when wantHex is empty")
+	}
+	if err := downloadRawBinaryWithProgress(context.Background(), sumsSrv.URL+"/none/"+assetName, assetName, int64(len(payload)), "9.9.9", filepath.Join(tmp, "none.bin"), nil); err == nil {
+		t.Fatal("expected fail-closed error when neither SHA256SUMS.txt nor checksums.txt exists")
+	}
+	if err := validateUpdateFetchURL("http://example.com/SHA256SUMS.txt"); err == nil {
+		t.Fatal("expected non-loopback http:// URL to be rejected")
+	}
 }

@@ -19,7 +19,7 @@ export interface CustomModel {
     enabled?: boolean;
     apiFormat?: import('./providers').ApiFormat;
     fallbackModels?: string[];
-    reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+    reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'max' | 'xhigh';
     thinkingBudget?: number;
     maxOutputTokens?: number;
     contextWindow?: number;

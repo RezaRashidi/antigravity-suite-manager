@@ -15,6 +15,299 @@ on:
         type: boolean
 
 permissions:
+  contents: read
+
+concurrency:
+  group: release-turbo-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      should_release: ${{ steps.meta.outputs.should_release }}
+      auto_bumped: ${{ steps.meta.outputs.auto_bumped }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Resolve version and release flag
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REF_VAL: ${{ github.ref }}
+          GITHUB_REF_NAME_VAL: ${{ github.ref_name }}
+          GITHUB_EVENT_VAL: ${{ github.event_name }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          git fetch --tags origin --force >/dev/null 2>&1 || true
+          BASE_VER="$(tr -d ' \n\r' < VERSION)"
+          AUTO_BUMPED="false"
+
+          # Returns 0 if release complete, 1 if release not found / incomplete, or exits on transient API failure.
+          is_release_complete() {
+            local tag="$1"
+            local out rc=0
+            out="$(gh release view "$tag" --json isDraft,assets 2>&1)" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              if echo "$out" | grep -qiE "release not found|not found|HTTP 404"; then
+                return 1
+              fi
+              echo "::error::Transient error querying GitHub release ${tag}: ${out}" >&2
+              exit 1
+            fi
+            [ -n "$out" ] || return 1
+            python3 -c '
+          import json, sys
+          d = json.loads(sys.argv[1])
+          if d.get("isDraft"):
+              sys.exit(1)
+          names = [a.get("name", "") for a in d.get("assets", [])]
+          has_sums = "SHA256SUMS.txt" in names
+          bins = [n for n in names if n.startswith("antigravity-turbo-")]
+          sys.exit(0 if (has_sums and len(bins) >= 4) else 1)
+          ' "$out"
+          }
+
+          if [[ "${GITHUB_REF_VAL}" == refs/tags/v* ]]; then
+            VER="${BASE_VER}"
+            TAG="${GITHUB_REF_NAME_VAL}"
+            SHOULD_REL="true"
+          elif [[ "${GITHUB_EVENT_VAL}" == "workflow_dispatch" ]]; then
+            VER="${BASE_VER}"
+            TAG="v${VER}"
+            SHOULD_REL="${INPUT_PUBLISH_RELEASE}"
+          else
+            VER="${BASE_VER}"
+            TAG="v${VER}"
+            if ! is_release_complete "${TAG}"; then
+              SHOULD_REL="true"
+            else
+              AHEAD_COUNT=0
+              if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+                AHEAD_COUNT="$(git rev-list --count "refs/tags/${TAG}..HEAD" 2>/dev/null || echo 0)"
+              fi
+              if [ "${AHEAD_COUNT}" -gt 0 ]; then
+                IFS='.' read -r MAJ MIN PAT <<< "${VER}"
+                PAT="${PAT%%[-+]*}"
+                MAJ="${MAJ:-3}"; MIN="${MIN:-0}"; PAT="${PAT:-0}"
+                FOUND_NEXT="false"
+                for ((i=0; i<50; i++)); do
+                  PAT=$((PAT + 1))
+                  CAND_VER="${MAJ}.${MIN}.${PAT}"
+                  CAND_TAG="v${CAND_VER}"
+                  if ! is_release_complete "${CAND_TAG}"; then
+                    VER="${CAND_VER}"
+                    TAG="${CAND_TAG}"
+                    SHOULD_REL="true"
+                    AUTO_BUMPED="true"
+                    FOUND_NEXT="true"
+                    break
+                  fi
+                done
+                if [ "${FOUND_NEXT}" != "true" ]; then
+                  echo "::error::Exceeded max auto-bump search window (50)" >&2
+                  exit 1
+                fi
+              else
+                SHOULD_REL="false"
+              fi
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "should_release=$SHOULD_REL" >> "$GITHUB_OUTPUT"
+          echo "auto_bumped=$AUTO_BUMPED" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=$VER tag=$TAG should_release=$SHOULD_REL auto_bumped=$AUTO_BUMPED"
+
+  build-amd64-and-windows:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sync auto-bumped VERSION for build
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        env:
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+        run: printf '%s\n' "$RELEASE_VER" > VERSION
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install Gio Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
+      - name: Run Go vet & unit tests (Linux + Windows vet + full race suite)
+        env:
+          ANTIGRAVITY_TEST: '1'
+        run: |
+          go vet -mod=mod ./...
+          GOOS=windows GOARCH=amd64 go vet -mod=mod ./...
+          GOOS=windows GOARCH=arm64 go vet -mod=mod ./...
+          go test -mod=mod -count=1 ./...
+          go test -race -count=1 -mod=mod ./...
+      - name: Run Node test suite
+        env:
+          ANTIGRAVITY_TEST: '1'
+        run: node --test tests/test_*.js
+      - name: Run Python unit test suite
+        env:
+          ANTIGRAVITY_TEST: '1'
+          PYTHONPATH: src
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Build Antigravity Turbo binaries (Linux amd64 + Windows amd64/arm64)
+        run: |
+          mkdir -p release-assets
+          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=mod -ldflags="-s -w -X 'gioui.org/app.ID=antigravity-turbo'" -o release-assets/antigravity-turbo-linux-amd64 ./cmd/antigravity-turbo
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=mod -ldflags="-s -w -H windowsgui -X 'gioui.org/app.ID=antigravity-turbo'" -o release-assets/antigravity-turbo-windows-amd64.exe ./cmd/antigravity-turbo
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -mod=mod -ldflags="-s -w -H windowsgui -X 'gioui.org/app.ID=antigravity-turbo'" -o release-assets/antigravity-turbo-windows-arm64.exe ./cmd/antigravity-turbo
+      - name: Optional Authenticode Code Signing (Windows)
+        env:
+          WIN_CODESIGN_PFX_BASE64: ${{ secrets.WIN_CODESIGN_PFX_BASE64 }}
+          WIN_CODESIGN_PASSWORD: ${{ secrets.WIN_CODESIGN_PASSWORD }}
+        run: |
+          if [ -z "${WIN_CODESIGN_PFX_BASE64:-}" ]; then
+            echo "Skipping optional Windows Authenticode signing (secret not configured)."
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends osslsigncode
+          trap 'rm -f /tmp/codesign.pfx' EXIT
+          echo "$WIN_CODESIGN_PFX_BASE64" | base64 -d > /tmp/codesign.pfx
+          for f in release-assets/antigravity-turbo-windows-*.exe; do
+            osslsigncode sign -pkcs12 /tmp/codesign.pfx -pass "$WIN_CODESIGN_PASSWORD" -n "Antigravity Turbo" -i "https://github.com/RezaRashidi/antigravity-suite-manager" -t "https://timestamp.digicert.com" -in "$f" -out "${f}.signed"
+            mv -f "${f}.signed" "$f"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: turbo-amd64-windows
+          path: release-assets/*
+
+  build-linux-arm64:
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sync auto-bumped VERSION for Linux arm64 build
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        env:
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+        run: printf '%s\n' "$RELEASE_VER" > VERSION
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+      - name: Install Gio Linux arm64 dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
+      - name: Vet & Build Linux arm64 binary
+        run: |
+          go vet -mod=mod ./...
+          mkdir -p release-assets
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -mod=mod -ldflags="-s -w -X 'gioui.org/app.ID=antigravity-turbo'" -o release-assets/antigravity-turbo-linux-arm64 ./cmd/antigravity-turbo
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: turbo-linux-arm64
+          path: release-assets/*
+
+  test-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sync auto-bumped VERSION for Windows tests
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        shell: pwsh
+        env:
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+        run: Set-Content -Path VERSION -Value $env:RELEASE_VER -NoNewline
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+      - name: Run Go vet & unit tests on Windows
+        shell: pwsh
+        run: |
+          $env:ANTIGRAVITY_TEST = "1"
+          go vet -mod=mod ./...
+          go test -mod=mod -count=1 ./internal/... ./cmd/...
+
+  publish-release:
+    needs: [prepare, build-amd64-and-windows, build-linux-arm64, test-windows]
+    if: needs.prepare.outputs.should_release == 'true'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          merge-multiple: true
+          path: release-assets
+      - name: Checkout repo for tag & VERSION sync
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: repo-sync
+          fetch-depth: 0
+      - name: Sync release tag and auto-bumped VERSION [skip ci]
+        id: sync
+        env:
+          AUTO_BUMPED: ${{ needs.prepare.outputs.auto_bumped }}
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag_name }}
+          GITHUB_REF_VAL: ${{ github.ref }}
+          CUR_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git -C repo-sync config user.name "github-actions[bot]"
+          git -C repo-sync config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "${AUTO_BUMPED}" = "true" ]; then
+            REMOTE_SHA="$(git -C repo-sync ls-remote origin refs/heads/main | awk '{print $1}')"
+            if [ "$REMOTE_SHA" = "${CUR_SHA}" ]; then
+              printf '%s\n' "${RELEASE_VER}" > repo-sync/VERSION
+              git -C repo-sync add VERSION
+              if ! git -C repo-sync diff --cached --quiet; then
+                git -C repo-sync commit -m "chore(release): record v${RELEASE_VER} in VERSION [skip ci]"
+                git -C repo-sync push origin HEAD:main
+              fi
+            fi
+          fi
+          TARGET_SHA="$(git -C repo-sync rev-parse HEAD)"
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF_VAL}" != refs/tags/v* ]]; then
+            git -C repo-sync tag -f "${RELEASE_TAG}" "$TARGET_SHA"
+            git -C repo-sync push -f origin "refs/tags/${RELEASE_TAG}"
+          fi
+      - name: Generate checksums
+        run: (cd release-assets && sha256sum antigravity-turbo-* > SHA256SUMS.txt)
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag_name }}
+          target_commitish: ${{ steps.sync.outputs.target_sha }}
+          name: Antigravity Turbo ${{ needs.prepare.outputs.tag_name }}
+          files: release-assets/*
+          overwrite_files: true
+          make_latest: true
+          generate_release_notes: true
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release for v$(cat VERSION)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
   contents: write
 
 concurrency:

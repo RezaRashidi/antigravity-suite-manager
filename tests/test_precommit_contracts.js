@@ -216,7 +216,7 @@ test('Precommit contracts: Bash CLI parses patch-codex, checksums, and trailing 
     };
 
     const r1 = runParse('patch-codex ide --force');
-    assert.match(r1, /^CMD=patch-codex\|SUB=ide\|VER=\|YES=false\|FORCE=false\|ARGS=--force$/);
+    assert.match(r1, /^CMD=patch-codex\|SUB=ide\|VER=\|YES=false\|FORCE=true\|ARGS=--force$/);
 
     const r2 = runParse('unpatch-codex app');
     assert.match(r2, /^CMD=unpatch-codex\|SUB=app\|/);

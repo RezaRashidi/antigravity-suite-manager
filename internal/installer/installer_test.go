@@ -119,4 +119,7 @@ func TestDownloadSegmentedAndSingleFallback(t *testing.T) {
 	if sha256.Sum256(rawSingle) != wantSum {
 		t.Fatalf("single-stream download checksum mismatch")
 	}
+	if _, err := ResolveTarget(t.Context(), "app", "http://example.com/pkg.tar.gz", "1.0.0"); err == nil {
+		t.Fatal("expected ResolveTarget to reject non-HTTPS http:// override URL")
+	}
 }

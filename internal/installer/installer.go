@@ -189,7 +189,14 @@ func FetchReleases(ctx context.Context, target string) ([]Release, error) {
 // ResolveTarget picks a Release for version ("", "latest", "prev", exact version, or direct https URL).
 func ResolveTarget(ctx context.Context, target, versionOrURL, currentVer string) (*Release, error) {
 	v := strings.TrimSpace(versionOrURL)
-	if strings.HasPrefix(v, "http://") || strings.HasPrefix(v, "https://") {
+	if strings.Contains(v, "://") {
+		u, err := url.Parse(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid install URL: %w", err)
+		}
+		if !strings.EqualFold(u.Scheme, "https") {
+			return nil, fmt.Errorf("refusing non-HTTPS install URL scheme %q (https required)", u.Scheme)
+		}
 		re := regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
 		ver := "custom"
 		if m := re.FindStringSubmatch(v); len(m) >= 2 {

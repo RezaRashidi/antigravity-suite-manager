@@ -378,6 +378,14 @@ async function handleNonGoogleProviderRequest(ctx) {
                     res.end(outBuf);
                     return;
                 }
+                if (isModelListRpc) {
+                    const emptyCatalog = { userTier: resolvedProvider, models: {}, deprecatedModelIds: {} };
+                    injectCrossProviderHiddenModels(emptyCatalog, resolvedAcc, accountsSnapshot);
+                    const outBuf = Buffer.from(JSON.stringify(emptyCatalog), 'utf8');
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': outBuf.length });
+                    res.end(outBuf);
+                    return;
+                }
             } catch (_) {}
         }
         if (isGen) {
@@ -507,9 +515,12 @@ async function handleNonGoogleProviderRequest(ctx) {
             res.end(quotaBody);
             return;
         }
-        const stubPayload = req.url && req.url.includes('retrieveUserQuota')
-            ? { groups: [] }
-            : { userTier: resolvedProvider, buckets: [] };
+        const isCatalogReq = Boolean(req.url && (req.url.includes('fetchAvailableModels') || req.url.includes('getAvailableModels')));
+        const stubPayload = isCatalogReq
+            ? { userTier: resolvedProvider, models: {}, deprecatedModelIds: {} }
+            : (req.url && req.url.includes('retrieveUserQuota')
+                ? { groups: [] }
+                : { userTier: resolvedProvider, buckets: [] });
         const stub = Buffer.from(JSON.stringify(stubPayload), 'utf8');
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': stub.length });
         res.end(stub);

@@ -76,6 +76,8 @@ const {
 const { handleGatewayRequest } = require('./share_gateway_http.js');
 
 async function handleGatewayUpgrade(req, socket, head, options = {}) {
+    const onEarlySockErr = () => { try { socket.destroy(); } catch (_) {} };
+    if (socket && typeof socket.on === 'function') socket.on('error', onEarlySockErr);
     pruneExpiredShares();
     const modeScope = options.modeScope || 'any';
     const norm = normalizeGatewayUrl(req.url || '/');
@@ -233,6 +235,7 @@ async function handleGatewayUpgrade(req, socket, head, options = {}) {
     };
     upSock.on('error', onUpEnd);
     upSock.on('end', onUpEnd);
+    if (socket && typeof socket.removeListener === 'function') socket.removeListener('error', onEarlySockErr);
     socket.on('error', onSockEnd);
     socket.on('end', onSockEnd);
     socket.on('close', onSockEnd);

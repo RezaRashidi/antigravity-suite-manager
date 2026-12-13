@@ -585,8 +585,15 @@ function handleGatewayRequest(req, res, options = {}) {
                 || pathname === '/api/multi-account/remove'
                 || pathname === '/api/multi-account/add-provider'
                 || pathname === '/api/multi-account/native-gemini-key'
+                || pathname === '/api/multi-account/provider-context'
+                || pathname === '/api/multi-account/ls-restart'
+                || pathname === '/api/multi-account/set-primary'
+                || pathname === '/api/multi-account/reorder'
+                || pathname === '/api/multi-account/errors'
                 || pathname.startsWith('/api/multi-account/codex-')
                 || pathname.startsWith('/api/multi-account/login')
+                || pathname === '/api/usage/audit'
+                || pathname === '/api/usage/search'
                 || (pathname === '/api/multi-account/failover-policy' && req.method === 'POST')
                 || (pathname.startsWith('/api/experiments') && req.method === 'POST');
             if (isAdminOnlyRoute && !share.isServerSession) {

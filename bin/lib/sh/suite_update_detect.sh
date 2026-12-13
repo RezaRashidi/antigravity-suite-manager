@@ -29,6 +29,8 @@ detect_active_app_patches() {
     HAD_APP_RTL=false
     HAD_APP_WINDOW_BOUNDS=false
     HAD_APP_MODELS=false
+    HAD_APP_CODEX=false
+    HAD_APP_GEMINI_KEY=false
     HAD_APP_EXPERIMENTS=false
     HAD_APP_FORK=false
     HAD_APP_OPEN_IDE=false
@@ -65,6 +67,12 @@ detect_active_app_patches() {
     if grep -qa "antigravity-model-patch" "$asar" 2>/dev/null; then
         HAD_APP_MODELS=true
     fi
+    if grep -qa "ANTIGRAVITY_SUITE_CODEX_PATCH" "$asar" 2>/dev/null; then
+        HAD_APP_CODEX=true
+    fi
+    if grep -qa "ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH" "$asar" 2>/dev/null; then
+        HAD_APP_GEMINI_KEY=true
+    fi
     if grep -qa "ANTIGRAVITY_SUITE_AUTO_UPDATER_PATCH_V1" "$asar" 2>/dev/null; then
         HAD_APP_AUTO_UPDATER=true
     fi
@@ -79,6 +87,9 @@ detect_active_ide_patches() {
     local exp_marker="${IDE_INSTALL_DIR}/resources/app/out/antigravity_ide_experiments_patch.marker"
     HAD_IDE_SELECTOR=false
     HAD_IDE_RTL=false
+    HAD_IDE_MODELS=false
+    HAD_IDE_CODEX=false
+    HAD_IDE_GEMINI_KEY=false
     HAD_IDE_EXPERIMENTS=false
     HAD_IDE_FORK=false
     HAD_IDE_CONTEXT_COST=false
@@ -106,6 +117,15 @@ detect_active_ide_patches() {
     fi
     if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_share_patch.marker" ] || ([ -f "$main_js" ] && grep -qa "antigravity-share-main.js" "$main_js" 2>/dev/null); then
         HAD_IDE_SHARE=true
+    fi
+    if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_models_patch.marker" ]; then
+        HAD_IDE_MODELS=true
+    fi
+    if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_codex_patch.marker" ]; then
+        HAD_IDE_CODEX=true
+    fi
+    if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_gemini_key_patch.marker" ]; then
+        HAD_IDE_GEMINI_KEY=true
     fi
     if [ -f "${IDE_INSTALL_DIR}/resources/app/out/antigravity_auto_updater_patch.marker" ] || ([ -f "$main_js" ] && grep -qa "antigravity-auto-updater-main.js" "$main_js" 2>/dev/null); then
         HAD_IDE_AUTO_UPDATER=true

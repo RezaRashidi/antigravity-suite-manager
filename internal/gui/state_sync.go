@@ -39,6 +39,9 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 	s.rtlCfg = snap.rtl
 	s.rtlEnableBool.Value = snap.rtl.IsRTL
 	s.rtlForceBool.Value = snap.rtl.ForceRTL
+	s.prov.policy = snap.routerPol
+	s.prov.paidFailBool.Value = snap.routerPol.AllowPaidKeyFailover
+	s.prov.syncAllRuleEditors()
 	s.accSnapshot = snap.accSnap
 	s.backupsList = snap.bkList
 	s.errors = snap.errs
@@ -179,11 +182,18 @@ func (s *AppState) flushPendingUI() {
 	s.pendingUsage = nil
 	remUpd := s.pendingRem
 	s.pendingRem = nil
+	fns := s.pendingUIFns
+	s.pendingUIFns = nil
 	if usageUpd != nil {
 		s.applyUsageUpdateLocked(usageUpd)
 	}
 	if remUpd != nil {
 		s.applyRemoteUpdateLocked(remUpd)
+	}
+	for _, fn := range fns {
+		if fn != nil {
+			fn()
+		}
 	}
 	s.mu.Unlock()
 	if snap != nil {

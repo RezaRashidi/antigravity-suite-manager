@@ -29,15 +29,17 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 	if s.unpatchAllBtn.Clicked(gtx) {
 		tgt := s.activeTarget
 		s.runAsync("Restoring unpatched "+strings.ToUpper(tgt), func() (string, error) {
+			appDir, ideDir, _, _ := s.getInstallDirs()
 			if tgt == "ide" {
-				return "IDE restored to original", patcher.UnpatchIDE(s.ideInfo.Dir)
+				return "IDE restored to original", patcher.UnpatchIDE(ideDir)
 			}
-			return "App restored to original", patcher.UnpatchApp(s.appInfo.Dir)
+			return "App restored to original", patcher.UnpatchApp(appDir)
 		})
 	}
 	if s.syncChecksumsBtn.Clicked(gtx) {
 		s.runAsync("Verifying IDE product.json checksums", func() (string, error) {
-			u, tot, err := checksums.Sync(s.ideInfo.Dir, false)
+			_, ideDir, _, _ := s.getInstallDirs()
+			u, tot, err := checksums.Sync(ideDir, false)
 			if err != nil {
 				return "", err
 			}
@@ -234,8 +236,9 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	if s.uninstallBtns[0].Clicked(gtx) {
 		if s.armOrConsumeConfirm("unpatch:app", "Click again within 4s to confirm unpatching App & removing shortcuts") {
 			s.runAsync("Unpatching & removing App shortcuts (keeping data)", func() (string, error) {
-				_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, Remove: true, AppDir: s.appOv, IDEDir: s.ideOv})
-				_ = patcher.UnpatchApp(s.appInfo.Dir)
+				appDir, _, appOv, ideOv := s.getInstallDirs()
+				_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, Remove: true, AppDir: appOv, IDEDir: ideOv})
+				_ = patcher.UnpatchApp(appDir)
 				return "Restored unpatched App & removed shortcuts (user data kept)", nil
 			})
 		}
@@ -247,7 +250,8 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	}
 	if s.uninstallBtns[2].Clicked(gtx) {
 		s.runAsync("Restoring IDE & removing shortcuts (keeping data)", func() (string, error) {
-			_ = patcher.UnpatchIDE(s.ideInfo.Dir)
+			_, ideDir, _, _ := s.getInstallDirs()
+			_ = patcher.UnpatchIDE(ideDir)
 			return "Restored unpatched IDE (user data kept)", nil
 		})
 	}
@@ -325,7 +329,7 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	}
 	if s.benchGoBtn.Clicked(gtx) {
 		s.runAsync("Running Pure-Go latency benchmark", func() (string, error) {
-			return runGoNetworkBenchmark(s.proxyCfg.URL)
+			return runGoNetworkBenchmark(s.getProxyURL())
 		})
 	}
 	if s.benchFullBtn.Clicked(gtx) {
@@ -364,7 +368,12 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	if s.errAutoBool.Value && s.section == secErrors {
 		if time.Since(s.lastErrPoll) >= 5*time.Second {
 			s.lastErrPoll = time.Now()
-			go s.RefreshSync()
+			if s.errPollBusy.CompareAndSwap(false, true) {
+				go func() {
+					defer s.errPollBusy.Store(false)
+					s.RefreshErrorsOnly()
+				}()
+			}
 		}
 		gtx.Execute(op.InvalidateCmd{At: s.lastErrPoll.Add(5 * time.Second)})
 	}

@@ -77,7 +77,7 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(withSel(m3Title(th, pal, fmt.Sprintf("App v%s -> v%s   •   IDE v%s -> v%s", fallbackDash(s.appInfo.Version), appLat, fallbackDash(s.ideInfo.Version), ideLat)), pal, s.sel("pu:hdr")).Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(8)}.Layout(gtx, withSel(m3Sub(th, pal, fmt.Sprintf("Turbo Engine v%s (Latest v%s)", version.Current(), fallbackDash(s.selfCheck.LatestVersion))), pal, s.sel("pu:sub")).Layout)
+					return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(8)}.Layout(gtx, withSel(m3Sub(th, pal, fmt.Sprintf("Turbo Engine v%s (Latest v%s)", version.Current(), fallbackDash(s.getSelfCheck().LatestVersion))), pal, s.sel("pu:sub")).Layout)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), acts...)

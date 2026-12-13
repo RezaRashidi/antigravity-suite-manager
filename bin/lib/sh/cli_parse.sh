@@ -111,4 +111,7 @@ parse_cli_args() {
             *) log_err "Unknown argument: $1"; show_help; exit 1 ;;
         esac
     done
+    if [ ${#CMD_ARGS[@]} -gt 0 ]; then
+        apply_trailing_config_flags "${CMD_ARGS[@]}"
+    fi
 }

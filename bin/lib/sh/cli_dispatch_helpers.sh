@@ -11,6 +11,9 @@ dispatch_install() {
 }
 
 dispatch_update() {
+    if [ $# -gt 0 ]; then
+        apply_trailing_config_flags "$@"
+    fi
     auto_detect_installations
     case "${SUB_COMMAND:-all}" in
         app) update_app ;;

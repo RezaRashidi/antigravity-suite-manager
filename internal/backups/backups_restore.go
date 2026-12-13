@@ -52,10 +52,22 @@ func Restore(archivePath string) (int, error) {
 		if !strings.HasPrefix(dst, home+string(os.PathSeparator)) && dst != home {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return restored, err
 		}
-		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777|0o600))
+		if realParent, err := filepath.EvalSymlinks(filepath.Dir(dst)); err == nil {
+			if realHome, hErr := filepath.EvalSymlinks(home); hErr == nil && !strings.HasPrefix(realParent, realHome+string(os.PathSeparator)) && realParent != realHome {
+				continue
+			}
+		}
+		if lfi, err := os.Lstat(dst); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(dst)
+		}
+		mode := os.FileMode(0o600)
+		if hdr.Mode&0o100 != 0 {
+			mode = 0o700
+		}
+		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 		if err != nil {
 			return restored, err
 		}
@@ -92,14 +104,26 @@ func restoreZip(archivePath string) (int, error) {
 		if !strings.HasPrefix(dst, home+string(os.PathSeparator)) && dst != home {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 			return restored, err
+		}
+		if realParent, err := filepath.EvalSymlinks(filepath.Dir(dst)); err == nil {
+			if realHome, hErr := filepath.EvalSymlinks(home); hErr == nil && !strings.HasPrefix(realParent, realHome+string(os.PathSeparator)) && realParent != realHome {
+				continue
+			}
+		}
+		if lfi, err := os.Lstat(dst); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(dst)
 		}
 		rc, err := zf.Open()
 		if err != nil {
 			return restored, err
 		}
-		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(zf.Mode()&0o777|0o600))
+		mode := os.FileMode(0o600)
+		if zf.Mode()&0o100 != 0 {
+			mode = 0o700
+		}
+		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 		if err != nil {
 			_ = rc.Close()
 			return restored, err

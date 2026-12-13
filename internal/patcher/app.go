@@ -73,7 +73,7 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 
 	unpackedDir := filepath.Join(tmpDir, "unpacked")
 	extractSrc := origPath
-	if _, err := os.Stat(extractSrc); err != nil || !force && len(only) > 0 {
+	if _, err := os.Stat(extractSrc); err != nil || (!force && len(only) > 0) {
 		extractSrc = asarPath
 	}
 	// Preserve .unpacked siblings from live app.asar.unpacked when extracting from .orig
@@ -157,9 +157,10 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 		applied = append(applied, "share")
 	}
 	if selected["window_bounds"] {
-		if err := patchAppWindowBounds(distDir, reg["window_bounds"].Version); err == nil {
-			applied = append(applied, "window_bounds")
+		if err := patchAppWindowBounds(distDir, reg["window_bounds"].Version); err != nil {
+			return applied, fmt.Errorf("window_bounds: %w", err)
 		}
+		applied = append(applied, "window_bounds")
 	}
 	if selected["auto_updater"] {
 		if err := patchAppAutoUpdater(distDir, reg["auto_updater"].Version); err != nil {

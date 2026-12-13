@@ -357,8 +357,9 @@ function handleTurboApiRequest(req, res, bodyStr) {
             });
             return true;
         }
-        runTurboJson(['fonts', '--json'], 5000).then((r) => {
-            sendJson(res, 200, { ok: true, fonts: (r.ok && r.data) ? r.data : { all: [], fa: [], en: [], code: [], weights: {} } });
+        execTurboJson(['fonts', '--json'], 5000).then((data) => {
+            const fonts = (data && Array.isArray(data.all)) ? data : { all: [], fa: [], en: [], code: [], weights: {} };
+            sendJson(res, 200, { ok: true, fonts });
         }).catch(() => {
             sendJson(res, 200, { ok: true, fonts: { all: [], fa: [], en: [], code: [], weights: {} } });
         });

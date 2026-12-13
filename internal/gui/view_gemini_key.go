@@ -20,9 +20,12 @@ func (s *AppState) layoutGeminiKeyTab(gtx layout.Context, th *material.Theme, pa
 	}))
 
 	nativeText := "Native LS BYOK: Click Check"
-	if a.nativeKnown {
-		if a.nativeStatus.HasSavedKey {
-			nativeText = fmt.Sprintf("Native LS BYOK: Active (••••%s)", fallbackDash(a.nativeStatus.SavedKeySuffix))
+	s.mu.Lock()
+	nKnown, nStat := a.nativeKnown, a.nativeStatus
+	s.mu.Unlock()
+	if nKnown {
+		if nStat.HasSavedKey {
+			nativeText = fmt.Sprintf("Native LS BYOK: Active (••••%s)", fallbackDash(nStat.SavedKeySuffix))
 		} else {
 			nativeText = "Native LS BYOK: Off (Cloud Code OAuth)"
 		}
