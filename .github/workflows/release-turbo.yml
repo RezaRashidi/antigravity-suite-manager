@@ -84,6 +84,7 @@ jobs:
       - name: Run Python unit test suite
         env:
           ANTIGRAVITY_TEST: '1'
+          PYTHONPATH: src
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
       - name: Build Antigravity Turbo binaries (Linux amd64 + Windows amd64/arm64)
         run: |

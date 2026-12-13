@@ -36,7 +36,10 @@ func TestApplyWindowsShortcutsCreatesLnkWithTarget(t *testing.T) {
 		t.Fatalf("missing desktop shortcut %s: %v", desktopLnk, err)
 	}
 	gotTarget := readWindowsLnkTarget(desktopLnk)
-	if !strings.EqualFold(filepath.Clean(gotTarget), filepath.Clean(turboExe)) {
+	wantInfo, wantErr := os.Stat(turboExe)
+	gotInfo, gotErr := os.Stat(gotTarget)
+	sameTarget := wantErr == nil && gotErr == nil && os.SameFile(wantInfo, gotInfo)
+	if !sameTarget && !strings.EqualFold(filepath.Clean(gotTarget), filepath.Clean(turboExe)) {
 		t.Fatalf("shortcut target = %q, want %q", gotTarget, turboExe)
 	}
 }

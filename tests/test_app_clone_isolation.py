@@ -5,9 +5,12 @@ Tests for creating a second Antigravity App clone with isolated chats and shared
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from antigravity_suite.detect.clones_scan_app import scan_app_clones
 

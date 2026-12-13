@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from antigravity_suite.migration.chat_migrator import (
     check_ide_version,
@@ -24,18 +28,21 @@ class TestChatMigrator(unittest.TestCase):
         self.assertEqual(parse_version_tuple("Unknown"), (0, 0, 0))
 
     def test_check_ide_version(self):
-        with patch("antigravity_suite.migration.chat_migrator.inspect_ide_dir") as mock_insp:
-            mock_insp.return_value = {"version": "2.6.0", "path": "/opt/antigravity-ide"}
-            res = check_ide_version("/opt/antigravity-ide")
-            self.assertEqual(res["version"], "2.6.0")
-            self.assertTrue(res["is_v260_plus"])
-            self.assertTrue(res["supported"])
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_ide = str(Path(tmp) / "antigravity-ide")
+            Path(fake_ide).mkdir()
+            with patch("antigravity_suite.migration.chat_migrator.inspect_ide_dir") as mock_insp:
+                mock_insp.return_value = {"version": "2.6.0", "path": fake_ide}
+                res = check_ide_version(fake_ide)
+                self.assertEqual(res["version"], "2.6.0")
+                self.assertTrue(res["is_v260_plus"])
+                self.assertTrue(res["supported"])
 
-            mock_insp.return_value = {"version": "2.5.5", "path": "/opt/antigravity-ide"}
-            res = check_ide_version("/opt/antigravity-ide")
-            self.assertEqual(res["version"], "2.5.5")
-            self.assertFalse(res["is_v260_plus"])
-            self.assertFalse(res["supported"])
+                mock_insp.return_value = {"version": "2.5.5", "path": fake_ide}
+                res = check_ide_version(fake_ide)
+                self.assertEqual(res["version"], "2.5.5")
+                self.assertFalse(res["is_v260_plus"])
+                self.assertFalse(res["supported"])
 
     def test_plan_migration_detects_unmigrated_chats(self):
         with tempfile.TemporaryDirectory() as tmp:
