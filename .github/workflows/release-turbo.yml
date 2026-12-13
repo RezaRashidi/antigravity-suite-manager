@@ -28,36 +28,90 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       tag_name: ${{ steps.meta.outputs.tag_name }}
       should_release: ${{ steps.meta.outputs.should_release }}
+      auto_bumped: ${{ steps.meta.outputs.auto_bumped }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Resolve version and release flag
         id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VER="$(tr -d ' \n\r' < VERSION)"
-          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          git fetch --tags origin --force >/dev/null 2>&1 || true
+          BASE_VER="$(tr -d ' \n\r' < VERSION)"
+          AUTO_BUMPED="false"
+
+          is_release_complete() {
+            local tag="$1"
+            local json
+            json="$(gh release view "$tag" --json isDraft,assets 2>/dev/null || true)"
+            [ -n "$json" ] || return 1
+            python3 -c '
+          import json, sys
+          d = json.loads(sys.argv[1])
+          if d.get("isDraft"):
+              sys.exit(1)
+          names = [a.get("name", "") for a in d.get("assets", [])]
+          has_sums = "SHA256SUMS.txt" in names
+          bins = [n for n in names if n.startswith("antigravity-turbo-")]
+          sys.exit(0 if (has_sums and len(bins) >= 4) else 1)
+          ' "$json"
+          }
+
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${BASE_VER}"
             TAG="${{ github.ref_name }}"
             SHOULD_REL="true"
           elif [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VER="${BASE_VER}"
             TAG="v${VER}"
             SHOULD_REL="${{ inputs.publish_release }}"
           else
+            VER="${BASE_VER}"
             TAG="v${VER}"
-            if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-              SHOULD_REL="false"
-            else
+            if ! is_release_complete "${TAG}"; then
               SHOULD_REL="true"
+            else
+              AHEAD_COUNT=0
+              if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+                AHEAD_COUNT="$(git rev-list --count "refs/tags/${TAG}..HEAD" 2>/dev/null || echo 0)"
+              fi
+              if [ "${AHEAD_COUNT}" -gt 0 ]; then
+                IFS='.' read -r MAJ MIN PAT <<< "${VER}"
+                PAT="${PAT%%[-+]*}"
+                MAJ="${MAJ:-3}"; MIN="${MIN:-0}"; PAT="${PAT:-0}"
+                while :; do
+                  PAT=$((PAT + 1))
+                  CAND_VER="${MAJ}.${MIN}.${PAT}"
+                  CAND_TAG="v${CAND_VER}"
+                  if ! is_release_complete "${CAND_TAG}"; then
+                    VER="${CAND_VER}"
+                    TAG="${CAND_TAG}"
+                    SHOULD_REL="true"
+                    AUTO_BUMPED="true"
+                    break
+                  fi
+                done
+              else
+                SHOULD_REL="false"
+              fi
             fi
           fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
           echo "should_release=$SHOULD_REL" >> "$GITHUB_OUTPUT"
-          echo "Resolved tag=$TAG should_release=$SHOULD_REL"
+          echo "auto_bumped=$AUTO_BUMPED" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=$VER tag=$TAG should_release=$SHOULD_REL auto_bumped=$AUTO_BUMPED"
 
   build-amd64-and-windows:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Sync auto-bumped VERSION for build
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        run: printf '%s\n' '${{ needs.prepare.outputs.version }}' > VERSION
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
@@ -116,6 +170,9 @@ jobs:
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      - name: Sync auto-bumped VERSION for Linux arm64 build
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        run: printf '%s\n' '${{ needs.prepare.outputs.version }}' > VERSION
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
@@ -135,6 +192,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Sync auto-bumped VERSION for Windows tests
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        shell: pwsh
+        run: Set-Content -Path VERSION -Value '${{ needs.prepare.outputs.version }}' -NoNewline
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
@@ -154,13 +215,40 @@ jobs:
         with:
           merge-multiple: true
           path: release-assets
+      - name: Checkout repo for tag & VERSION sync
+        uses: actions/checkout@v4
+        with:
+          path: repo-sync
+          fetch-depth: 0
+      - name: Sync release tag and auto-bumped VERSION [skip ci]
+        id: sync
+        run: |
+          git -C repo-sync config user.name "github-actions[bot]"
+          git -C repo-sync config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "${{ needs.prepare.outputs.auto_bumped }}" = "true" ]; then
+            REMOTE_SHA="$(git -C repo-sync ls-remote origin refs/heads/main | awk '{print $1}')"
+            if [ "$REMOTE_SHA" = "${{ github.sha }}" ]; then
+              printf '%s\n' '${{ needs.prepare.outputs.version }}' > repo-sync/VERSION
+              git -C repo-sync add VERSION
+              git -C repo-sync commit -m "chore(release): record v${{ needs.prepare.outputs.version }} in VERSION [skip ci]" || true
+              git -C repo-sync push origin HEAD:main || true
+            fi
+          fi
+          TARGET_SHA="$(git -C repo-sync rev-parse HEAD)"
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+          if [[ "${{ github.ref }}" != refs/tags/v* ]]; then
+            git -C repo-sync tag -f "${{ needs.prepare.outputs.tag_name }}" "$TARGET_SHA"
+            git -C repo-sync push -f origin "refs/tags/${{ needs.prepare.outputs.tag_name }}"
+          fi
       - name: Generate checksums
         run: (cd release-assets && sha256sum antigravity-turbo-* > SHA256SUMS.txt)
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ steps.sync.outputs.target_sha }}
           name: Antigravity Turbo ${{ needs.prepare.outputs.tag_name }}
           files: release-assets/*
+          overwrite_files: true
+          make_latest: true
           generate_release_notes: true

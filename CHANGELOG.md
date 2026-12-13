@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.1 - 2026-12-13
+- **OpenAI Responses API (`/v1/responses`) for Custom Models:** Add `responses` format & `OpenAI Responses` preset (`vendor/antigravity-model-proxy`, Control Center, Go CLI/GUI) preserving `originator` strictly for `codex`, `parallel_tool_calls` gating, and `output_text` fallbacks without forcing `temperature: 0.7`.
+- **Share Gateway HTTP/HTTPS Auto-Detection:** Replace hardcoded `https:` upstream assumption across `share_gateway*` and `ls_rpc.js` with cached loopback protocol probing (`resolveUpstreamProtocol`) and EPROTO/WRONG_VERSION_NUMBER auto-retry, plus regression tests without `upstreamProtocol` overrides.
+- **RTL Queued Chats, Live Fonts & Artifact Performance:** Style and BiDi-align queued chat cards (`[data-queued-msg-id]`), add shared live OS font discovery + `data:` URI `@font-face` loading across App/IDE frames (`rtl_host_shared.cjs`, `/api/turbo/rtl-fonts`), optimize huge artifact tables (`>80` cells via CSS inheritance) & 169-turn DOM telemetry observers, and enable right-click file context menus on chat `[data-testid="artifact-card"]` items.
+- **CI & Auto-Release Resilience:** Handle restricted OS directory `PermissionError` in `normalize_workspace_uri` and auto-recover/publish missing or post-fix releases cleanly in `release-turbo.yml`.
+
 ## 3.0.0 - 2026-12-13
 - **Multi-Provider Add-Ons (`codex` & `gemini_key`):** Add ChatGPT Codex OAuth PKCE & `~/.codex/auth.json` CLI import, Codex prompt caching (`prompt_cache_key`, `session_id`, deterministic `call_id` attribution with `HIT`/`MISS`/`BELOW_MIN` live telemetry), detailed reasoning summaries with `400` fallback, protobuf numeric tool-schema coercion (`type: 3 -> integer`), empty-stream failover handling, and native/Developer API Gemini Key pools with `429` failover.
 - **Per-Provider & Per-Model Context Windows + Failover Refresh:** Scope global `contextTarget` to Google OAuth while enabling independent account-level and per-model context window overrides across Codex, Gemini Key, and Custom Endpoints, plus automatic model list refresh and active-plan catalog scoping on router failover.
