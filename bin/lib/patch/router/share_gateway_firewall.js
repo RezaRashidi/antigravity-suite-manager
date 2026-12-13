@@ -380,6 +380,19 @@ const CASCADE_SCOPED_METHODS = new Set([
     'SendStepsToBackground',
     'UpdateConversationAnnotations',
     'ListConversationSidecars',
+    // Interactive & audio chat-write RPCs
+    'SendAudioChunk',
+    'StartNarration',
+    'EndNarration',
+    'SendNarrationTurn',
+    'EndAudioSession',
+    'RecordChatFeedback',
+    'GetModelResponse',
+    'ListBackgroundTasks',
+    'SubscribeToSidecars',
+    'GetCascadeNuxes',
+    'GetWorktreeDiff',
+    'GetBattleWorktreeDiff',
     'ListAgentFiles',
     'ReadAgentFile',
     'GetAgentTeamMetadata',
@@ -453,6 +466,99 @@ function safePercentDecodeIterative(str, passes = 2) {
     return cur;
 }
 
+const SAFE_EPHEMERAL_UUID_KEYS = new Set([
+    'subscriberid',
+    'subscriber_id',
+    'requestid',
+    'request_id',
+    'clientrequestid',
+    'client_request_id',
+    'traceid',
+    'trace_id',
+    'correlationid',
+    'correlation_id',
+    'idempotencykey',
+    'idempotency_key',
+]);
+
+function readProtobufVarint(buf, offset, end) {
+    let val = 0;
+    let shift = 0;
+    let pos = offset;
+    while (pos < end && pos - offset < 10) {
+        const b = buf[pos++];
+        if (shift < 28) val |= (b & 0x7f) << shift;
+        else val += (b & 0x7f) * Math.pow(2, shift);
+        if ((b & 0x80) === 0) return { val, next: pos };
+        shift += 7;
+    }
+    return null;
+}
+
+function scanProtobufMessage(buf, start, end, out, depth) {
+    if (depth > 6 || out.length >= 512 || start >= end) return;
+    let pos = start;
+    while (pos < end && out.length < 512) {
+        const tagRes = readProtobufVarint(buf, pos, end);
+        if (!tagRes || tagRes.val <= 0) break;
+        const wireType = tagRes.val & 0x7;
+        const fieldNum = Math.floor(tagRes.val / 8);
+        if (fieldNum <= 0) break;
+        pos = tagRes.next;
+        if (wireType === 0) {
+            const vRes = readProtobufVarint(buf, pos, end);
+            if (!vRes) break;
+            pos = vRes.next;
+        } else if (wireType === 1) {
+            if (pos + 8 > end) break;
+            pos += 8;
+        } else if (wireType === 2) {
+            const lenRes = readProtobufVarint(buf, pos, end);
+            if (!lenRes || lenRes.val < 0 || lenRes.next + lenRes.val > end) break;
+            const subStart = lenRes.next;
+            const subEnd = subStart + lenRes.val;
+            if (lenRes.val > 0) {
+                const sub = buf.subarray(subStart, subEnd);
+                const str = sub.toString('utf8');
+                if (/[\x20-\x7e\u00a0-\uffff]/.test(str)) {
+                    out.push(str);
+                }
+                scanProtobufMessage(buf, subStart, subEnd, out, depth + 1);
+            }
+            pos = subEnd;
+        } else if (wireType === 5) {
+            if (pos + 4 > end) break;
+            pos += 4;
+        } else {
+            break;
+        }
+    }
+}
+
+function extractProtobufStrings(bodyBuf) {
+    const out = [];
+    if (!bodyBuf) return out;
+    const buf = Buffer.isBuffer(bodyBuf) ? bodyBuf : Buffer.from(String(bodyBuf), 'utf8');
+    if (buf.length === 0) return out;
+    scanProtobufMessage(buf, 0, buf.length, out, 0);
+    // Handle Connect/gRPC-Web 5-byte envelope framing: [flags(1), length(4 BE), payload...]
+    if (buf.length >= 5 && (buf[0] === 0 || buf[0] === 1)) {
+        const frameLen = buf.readUInt32BE(1);
+        if (frameLen > 0 && 5 + frameLen <= buf.length) {
+            scanProtobufMessage(buf, 5, 5 + frameLen, out, 0);
+        }
+    }
+    return out;
+}
+
+function extractPrintableRuns(rawStr, out) {
+    if (!rawStr) return;
+    for (const run of String(rawStr).split(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]+/)) {
+        const t = run.trim();
+        if (t.length >= 3) out.push(t);
+    }
+}
+
 function collectJsonStrings(val, out, depth = 0) {
     if (depth > 8 || out.length > 512) return;
     if (typeof val === 'string') { out.push(val); return; }
@@ -463,6 +569,16 @@ function collectJsonStrings(val, out, depth = 0) {
     }
 }
 
+function collectJsonKeyStrings(val, out, parentKey = '', depth = 0) {
+    if (depth > 8 || out.length > 512) return;
+    if (typeof val === 'string') { out.push({ key: parentKey, value: val }); return; }
+    if (Array.isArray(val)) {
+        for (const item of val) collectJsonKeyStrings(item, out, parentKey, depth + 1);
+    } else if (val && typeof val === 'object') {
+        for (const [k, v] of Object.entries(val)) collectJsonKeyStrings(v, out, k, depth + 1);
+    }
+}
+
 function hasSensitiveHostPath(bodyBuf, allowedCascadeId, opts = {}) {
     if (!bodyBuf || bodyBuf.length === 0) return null;
     const raw = Buffer.isBuffer(bodyBuf) ? bodyBuf.toString('utf8') : String(bodyBuf);
@@ -470,41 +586,59 @@ function hasSensitiveHostPath(bodyBuf, allowedCascadeId, opts = {}) {
     try {
         collectJsonStrings(JSON.parse(raw), jsonStrings);
     } catch (_) {}
-    const candidates = [raw, ...jsonStrings];
+    const protoStrings = extractProtobufStrings(bodyBuf);
+    const printableRuns = [];
+    extractPrintableRuns(raw, printableRuns);
+
+    const candidates = [raw, ...jsonStrings, ...protoStrings, ...printableRuns];
     const normalizedParts = [];
+    const seen = new Set();
+    const pushNorm = (v) => {
+        if (v && !seen.has(v)) {
+            seen.add(v);
+            normalizedParts.push(v);
+        }
+    };
     for (const s of candidates) {
-        const pre = safePercentDecodeIterative(s, 2)
+        const decoded = safePercentDecodeIterative(s, 3);
+        const pre = decoded
             .replace(/\\/g, '/')
             .replace(/\/+/g, '/')
             .replace(/\/\.\//g, '/');
-        normalizedParts.push(pre);
+        pushNorm(pre);
         const norm = path.posix.normalize(pre);
-        if (norm && norm !== pre) normalizedParts.push(norm);
-        // Also normalize individual whitespace/quote tokens in raw bodies containing '..'
-        if (s.includes('..')) {
-            for (const tok of s.split(/[\s"'`]+/)) {
-                if (tok.includes('..')) {
-                    const tokNorm = path.posix.normalize(safePercentDecodeIterative(tok, 2).replace(/\\/g, '/'));
-                    if (tokNorm) normalizedParts.push(tokNorm);
+        if (norm) pushNorm(norm);
+        // Normalize individual tokens split by shell/URL/query/arg delimiters after percent-decoding
+        if (decoded.includes('..') || s.includes('%')) {
+            for (const tok of decoded.split(/[\s"'`;=,:()|&<>]+/)) {
+                if (!tok) continue;
+                const tokDec = safePercentDecodeIterative(tok, 2).replace(/\\/g, '/').replace(/\/+/g, '/');
+                pushNorm(tokDec);
+                if (tokDec.includes('..')) {
+                    pushNorm(path.posix.normalize(tokDec));
                 }
             }
         }
     }
     const combined = `${raw}\n${normalizedParts.join('\n')}`;
 
-    const sensitiveRe = /(?:^|[^a-z0-9_.-])(?:\.config\/antigravity(?:\/accounts)?|antigravity\/(?:local storage|cookies|login data|local state|user\/globalstorage)|accounts\/[^\s"'`]+\.json|jetski-standalone-oauth-token|conversation_summaries\.db|state\.vscdb|\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.pki|\.password-store|\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.bash_history|\.zsh_history|id_rsa|id_ed25519|\/etc\/(?:shadow|gshadow|sudoers|passwd)|\/proc\/(?:self|\d+)\/(?:environ|cmdline|fd)|antigravity_accounts|refresh_token)(?:[^a-z0-9_.-]|$)/i;
+    const sensitiveRe = /(?:^|[^a-z0-9_.-])(?:\.config\/antigravity(?:\/accounts)?|antigravity\/(?:local storage|cookies|login data|local state|user\/globalstorage)|accounts\/[^\s"'`]+\.json|\.gemini\/antigravity\/(?:mcp_config|custom_models)\.json|(?:mcp_config|custom_models)\.json|\.codex\/auth\.json|jetski-standalone-oauth-token|conversation_summaries\.db|state\.vscdb|\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.pki|\.password-store|\.netrc|\.git-credentials|\.npmrc|\.pypirc|\.bash_history|\.zsh_history|id_rsa|id_ed25519|\/etc\/(?:shadow|gshadow|sudoers|passwd)|\/proc\/(?:self|\d+)\/(?:environ|cmdline|fd)|antigravity_accounts|refresh_token)(?:[^a-z0-9_.-]|$)/i;
     const m = combined.match(sensitiveRe);
     if (m) return `sensitive_path:${m[0].trim().slice(0, 48)}`;
 
-    // Prevent using ReadFile/SearchCode to peek into other conversations under ~/.gemini/antigravity/{brain,conversations,annotations}
-    const brainRefRe = /\.gemini\/antigravity\/(?:brain|conversations|annotations)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+    // Prevent using ReadFile/ReadDir/SearchFiles to list root brain/conversations/annotations dirs or peek into other conversations
+    const brainRefRe = /\.gemini\/antigravity\/(?:brain|conversations|annotations)(?:\/([^/\s"'`;=,:()|&<>]+))?/gi;
     const allowedLow = String(allowedCascadeId || '').toLowerCase();
     const subIds = opts.subagentIds || getSubagentIds(allowedCascadeId);
     let bm;
     while ((bm = brainRefRe.exec(combined)) !== null) {
-        const refId = bm[1].toLowerCase();
-        if (refId !== allowedLow && !subIds.has(refId)) {
-            return `cross_chat_path:${refId}`;
+        const nextSeg = (bm[1] || '').toLowerCase();
+        if (!nextSeg) {
+            return 'cross_chat_dir_root';
+        }
+        const cleanSeg = nextSeg.endsWith('.pb') ? nextSeg.slice(0, -3) : nextSeg;
+        if (!allowedLow || (cleanSeg !== allowedLow && !subIds.has(cleanSeg))) {
+            return `cross_chat_path:${nextSeg.slice(0, 48)}`;
         }
     }
     return null;
@@ -587,36 +721,75 @@ function evaluateRpcPermission(urlPath, bodyBuf, share, opts = {}) {
         return { allowed: false, status: 403, reason: `unlisted_method:${method}` };
     }
 
-    // Strict cascadeId scoping on request body UUIDs (works on both JSON and Protobuf UTF-8 fields)
+    // Strict cascadeId scoping on request body UUIDs (handles JSON unicode escapes + Protobuf UTF-8 fields)
     if (CASCADE_SCOPED_METHODS.has(method)) {
-        const text = bodyBuf && bodyBuf.length > 0
-            ? (Buffer.isBuffer(bodyBuf) ? bodyBuf.toString('latin1') : String(bodyBuf))
+        const rawUtf8 = bodyBuf && bodyBuf.length > 0
+            ? (Buffer.isBuffer(bodyBuf) ? bodyBuf.toString('utf8') : String(bodyBuf))
             : '';
-        const found = text.match(UUID_RE) || [];
-        if (found.length === 0 && STRICT_UUID_REQUIRED_METHODS.has(method)) {
-            return { allowed: false, status: 403, reason: `missing_cascade_id:${method}` };
-        }
-        if (found.length > 0) {
-            const allowedId = share.cascadeId.toLowerCase();
-            const subIds = opts.subagentIds || getSubagentIds(share.cascadeId);
-            const foundLow = found.map((u) => u.toLowerCase());
-            const hasAllowed = foundLow.some((u) => u === allowedId || subIds.has(u));
-            if (!hasAllowed) {
-                return { allowed: false, status: 403, reason: `cross_chat_forbidden:${foundLow[0]}` };
+        const allowedId = String(share.cascadeId || '').toLowerCase();
+        const subIds = opts.subagentIds || getSubagentIds(share.cascadeId);
+        const agyBase = path.join(
+            process.env.ANTIGRAVITY_PROFILE_ISOLATED_CHATS === '1' ? os.homedir() : (process.env.REAL_HOME || os.homedir()),
+            '.gemini', 'antigravity'
+        );
+        const isDiskConversationUuid = (low) => {
+            try {
+                return fs.existsSync(path.join(agyBase, 'brain', low))
+                    || fs.existsSync(path.join(agyBase, 'conversations', `${low}.pb`));
+            } catch (_) {
+                return false;
             }
-            // If payload has allowedId plus another UUID (e.g. random browser subscriberId / requestId),
-            // allow ephemeral client UUIDs while strictly blocking any other real conversation UUID on disk.
-            const brainBase = path.join(
-                process.env.ANTIGRAVITY_PROFILE_ISOLATED_CHATS === '1' ? os.homedir() : (process.env.REAL_HOME || os.homedir()),
-                '.gemini', 'antigravity', 'brain'
-            );
-            for (const low of foundLow) {
-                if (low === allowedId || subIds.has(low)) continue;
-                try {
-                    if (fs.existsSync(path.join(brainBase, low))) {
+        };
+
+        let parsedJson = null;
+        if (rawUtf8.trim().startsWith('{') || rawUtf8.trim().startsWith('[')) {
+            try { parsedJson = JSON.parse(rawUtf8); } catch (_) { parsedJson = null; }
+        }
+
+        if (parsedJson && typeof parsedJson === 'object') {
+            const keyVals = [];
+            collectJsonKeyStrings(parsedJson, keyVals);
+            const allPairs = [];
+            for (const { key, value } of keyVals) {
+                const matches = String(value).match(UUID_RE) || [];
+                for (const u of matches) allPairs.push({ key: String(key || '').toLowerCase(), uuid: u.toLowerCase() });
+            }
+            if (allPairs.length === 0 && STRICT_UUID_REQUIRED_METHODS.has(method)) {
+                return { allowed: false, status: 403, reason: `missing_cascade_id:${method}` };
+            }
+            if (allPairs.length > 0) {
+                const hasAllowed = allPairs.some((p) => p.uuid === allowedId || subIds.has(p.uuid));
+                if (!hasAllowed) {
+                    return { allowed: false, status: 403, reason: `cross_chat_forbidden:${allPairs[0].uuid}` };
+                }
+                for (const { key, uuid } of allPairs) {
+                    if (uuid === allowedId || subIds.has(uuid)) continue;
+                    if (!SAFE_EPHEMERAL_UUID_KEYS.has(key) || isDiskConversationUuid(uuid)) {
+                        return { allowed: false, status: 403, reason: `cross_chat_forbidden:${uuid}` };
+                    }
+                }
+            }
+        } else {
+            const protoStrings = extractProtobufStrings(bodyBuf);
+            const textSources = [
+                bodyBuf && bodyBuf.length > 0 ? (Buffer.isBuffer(bodyBuf) ? bodyBuf.toString('latin1') : String(bodyBuf)) : '',
+                ...protoStrings,
+            ].join('\n');
+            const found = textSources.match(UUID_RE) || [];
+            if (found.length === 0 && STRICT_UUID_REQUIRED_METHODS.has(method)) {
+                return { allowed: false, status: 403, reason: `missing_cascade_id:${method}` };
+            }
+            if (found.length > 0) {
+                const foundLow = found.map((u) => u.toLowerCase());
+                const hasAllowed = foundLow.some((u) => u === allowedId || subIds.has(u));
+                if (!hasAllowed) {
+                    return { allowed: false, status: 403, reason: `cross_chat_forbidden:${foundLow[0]}` };
+                }
+                for (const low of foundLow) {
+                    if (low !== allowedId && !subIds.has(low)) {
                         return { allowed: false, status: 403, reason: `cross_chat_forbidden:${low}` };
                     }
-                } catch (_) {}
+                }
             }
         }
     }
@@ -625,18 +798,33 @@ function evaluateRpcPermission(urlPath, bodyBuf, share, opts = {}) {
 }
 
 
-function isBlockedGuestPagePath(pathname) {
-    return (
-        pathname.startsWith('/customizations') ||
-        pathname.startsWith('/sidecars') ||
-        pathname.startsWith('/feeds') ||
-        pathname.startsWith('/chatski-connect') ||
-        pathname.startsWith('/auth/') ||
-        pathname.startsWith('/api/multi-account') ||
-        pathname.startsWith('/api/experiments') ||
-        pathname.startsWith('/api/usage') ||
-        pathname.startsWith('/api/share')
-    );
+function isBlockedGuestPagePath(pathname, share = null) {
+    const p = String(pathname || '');
+    if (
+        p.startsWith('/customizations') ||
+        p.startsWith('/sidecars') ||
+        p.startsWith('/feeds') ||
+        p.startsWith('/chatski-connect') ||
+        p === '/auth' || p.startsWith('/auth/') ||
+        p === '/settings' || p.startsWith('/settings/') ||
+        p === '/debug' || p.startsWith('/debug/') ||
+        p.startsWith('/api/multi-account') ||
+        p.startsWith('/api/experiments') ||
+        p.startsWith('/api/usage') ||
+        p.startsWith('/api/share') ||
+        p.startsWith('/api/turbo') ||
+        p.startsWith('/api/updater')
+    ) {
+        return true;
+    }
+    if (p === '/view' || p.startsWith('/view/') || p === '/forked' || p.startsWith('/forked/')) {
+        const prefixLen = p.startsWith('/view') ? 6 : 8;
+        const reqId = p.length >= prefixLen ? (p.slice(prefixLen).split('/')[0] || '') : '';
+        if (!share || !share.cascadeId || !reqId || reqId !== share.cascadeId) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function filterTrajectoriesObj(parsed, allowedCascadeId) {

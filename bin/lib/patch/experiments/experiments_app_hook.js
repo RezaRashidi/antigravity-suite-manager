@@ -135,7 +135,7 @@ module.exports = function attachAppExperimentsHook(win) {
         } else if (message.startsWith(exportPrefix)) {
             try {
                 const { exportResponseBundle } = require('./response_exporter.js');
-                void exportResponseBundle(message.substring(exportPrefix.length), { BrowserWindow, shell, baseTmp: '/tmp' })
+                void exportResponseBundle(message.substring(exportPrefix.length), { BrowserWindow, shell, baseTmp: os.tmpdir() })
                     .catch((e) => console.error('[Suite Export] Error:', e && e.message ? e.message : String(e)));
             } catch (e) {
                 console.error('[Suite Export] Load error:', e && e.message ? e.message : String(e));
@@ -161,7 +161,9 @@ module.exports = function attachAppExperimentsHook(win) {
             const cfg = loadConfig();
             const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
             const routerHost = `http://127.0.0.1:${routerPort}`;
-            const boot = `window.__AGY_ROUTER_HOST__ = ${JSON.stringify(routerHost)};\n${getUiCode()}\n;\nif (window.__antigravityMountAppExperiments) { window.__antigravityMountAppExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe)}, ${JSON.stringify(bridgeToken)}); }`;
+            let tokBoot = '';
+            try { tokBoot = require('../router/api_session.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
+            const boot = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(routerHost)};\n${getUiCode()}\n;\nif (window.__antigravityMountAppExperiments) { window.__antigravityMountAppExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe)}, ${JSON.stringify(bridgeToken)}); }`;
             if (typeof target.executeJavaScript === 'function') {
                 void target.executeJavaScript(boot).catch(() => {});
             }

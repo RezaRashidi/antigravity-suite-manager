@@ -1,8 +1,10 @@
 package gui
 
 import (
+	"strings"
 	"time"
 
+	"gioui.org/widget"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
@@ -54,8 +56,7 @@ func (s *AppState) collectRefreshSnapshot() *refreshSnapshot {
 	remoteMap := s.remotePatches
 	appOv, ideOv := s.appOv, s.ideOv
 	errQ := s.lastErrQuery
-	hasWin := s.win != nil
-	if !hasWin && errQ == "" {
+	if s.isDirectHeadlessUI() && errQ == "" {
 		errQ = s.errSearchIn.Text()
 	}
 	s.mu.Unlock()
@@ -104,14 +105,88 @@ func (s *AppState) postUI(fn func()) {
 	if fn == nil {
 		return
 	}
-	s.mu.Lock()
-	win := s.win
-	if win == nil {
+	if s.isDirectHeadlessUI() {
+		s.mu.Lock()
 		fn()
 		s.mu.Unlock()
 		return
 	}
+	s.mu.Lock()
 	s.pendingUIFns = append(s.pendingUIFns, fn)
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func summarizeToastText(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for _, ln := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(ln)
+		if t != "" {
+			if len(t) > 115 {
+				return t[:112] + "..."
+			}
+			return t
+		}
+	}
+	return s
+}
+
+func (s *AppState) setBanner(msg, errMsg string, running bool) {
+	kind := "info"
+	if errMsg != "" {
+		kind = "error"
+	} else if !running && msg != "" {
+		kind = "success"
+	}
+	s.setToast(kind, msg, errMsg, running)
+}
+
+func (s *AppState) setToastLocked(kind, msg, errMsg string, running bool) {
+	s.toastKind = kind
+	s.jobBanner = summarizeToastText(msg)
+	s.jobErr = summarizeToastText(errMsg)
+	if running {
+		s.jobRunning = true
+	} else if s.activeJobLabel == "" && len(s.jobQueue) == 0 {
+		s.jobRunning = false
+	}
+	if !running {
+		if errMsg != "" {
+			s.toastKind = "error"
+			s.toastExpires = time.Now().Add(9 * time.Second)
+		} else if s.jobBanner != "" {
+			if kind == "warning" {
+				s.toastExpires = time.Now().Add(5 * time.Second)
+			} else {
+				s.toastExpires = time.Now().Add(4500 * time.Millisecond)
+			}
+		} else {
+			s.toastExpires = time.Time{}
+		}
+	} else {
+		s.toastKind = "info"
+		s.toastExpires = time.Time{}
+	}
+}
+
+func (s *AppState) setToast(kind, msg, errMsg string, running bool) {
+	s.mu.Lock()
+	s.setToastLocked(kind, msg, errMsg, running)
+	s.publishSnapshotLocked()
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *AppState) dismissBanner() {
+	s.mu.Lock()
+	s.jobBanner = ""
+	s.jobErr = ""
+	s.toastKind = ""
+	s.toastExpires = time.Time{}
+	s.publishSnapshotLocked()
 	s.mu.Unlock()
 	s.invalidate()
 }
@@ -150,5 +225,6 @@ func (s *AppState) RefreshErrorsOnly() {
 	s.postUI(func() {
 		s.errors = errs
 		s.logTail = tail
+		s.errCopyBtns = make([]widget.Clickable, len(errs))
 	})
 }

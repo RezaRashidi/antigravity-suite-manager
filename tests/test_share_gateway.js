@@ -122,22 +122,22 @@ test('LAN Share Gateway enforces single-chat isolation, guest permissions, accou
         assert.ok(setCookie.includes('HttpOnly'), 'Share cookie must be HttpOnly');
         const cookieHdr = setCookie.split(';')[0];
 
-        // 4. HTML load on /c/<cascadeId> rewrites upstream to / (200, never 404), injects guest overlay + RTL, never leaks real LS CSRF
+        // 4. HTML load on /c/<cascadeId> parses cleanly in JSDOM, hides sidebar selectors, injects RTL, never leaks real LS CSRF
         const htmlRes = await reqHttp(gwPort, 'GET', `/c/${ALLOWED_CID}`, { Cookie: cookieHdr });
         assert.equal(htmlRes.status, 200);
-        assert.ok(htmlRes.body.includes('agy-guest-share-style'));
-        assert.ok(htmlRes.body.includes('[data-testid="sidebar-split"] > :first-child'), 'Must hide Antigravity sidebar-split first pane');
-        assert.ok(htmlRes.body.includes('[data-testid="sidebar-popover-backdrop"]'), 'Must hide responsive modal sidebar drawer');
-        assert.ok(htmlRes.body.includes('[data-testid="conversation-list-sidebar"]'), 'Must hide conversation-list-sidebar');
-        assert.ok(!htmlRes.body.includes('[class*="sidebar"]'), 'Must not use greedy [class*="sidebar"] selector that hides Tailwind bg-sidebar elements');
-        assert.ok(!htmlRes.body.includes("localStorage.setItem('agy_session_csrf_token'"), 'Must not clobber localStorage CSRF token of other tabs');
-        assert.ok(!htmlRes.body.includes('🎁'), 'Must strip Jetbox gift emoji favicon from browser tab');
-        assert.ok(!htmlRes.body.includes('<title>Jetski Web</title>'), 'Must replace Jetski Web page title');
-        assert.ok(htmlRes.body.includes('<title>Sprint Review - Antigravity</title>'), 'Must show real share chat title in tab title');
-        assert.ok(htmlRes.body.includes('/_suite/rtl.js'));
-        assert.ok(!htmlRes.body.includes('/_suite/multi_account.js'), 'Guest must not receive multi-account UI');
-        assert.ok(htmlRes.body.includes('guest-proxy-session'));
-        assert.ok(!htmlRes.body.includes(REAL_LS_CSRF), 'Real LS CSRF token must never leak to guest');
+        const { JSDOM } = require(path.resolve(__dirname, '../runtime-ts/node_modules/jsdom'));
+        const gDoc = new JSDOM(htmlRes.body).window.document;
+        assert.equal(gDoc.title, 'Sprint Review - Antigravity');
+        const gScripts = Array.from(gDoc.querySelectorAll('script')).map((s) => s.getAttribute('src') || s.textContent || '').join('\n');
+        assert.match(gScripts, /agy-guest-share-style/);
+        assert.match(gScripts, /\[data-testid="sidebar-split"\]\s*>\s*:first-child/);
+        assert.match(gScripts, /\[data-testid="sidebar-popover-backdrop"\]/);
+        assert.match(gScripts, /\[data-testid="conversation-list-sidebar"\]/);
+        assert.ok(!/\[class\*="sidebar"\]/.test(gScripts));
+        assert.match(gScripts, /\/_suite\/rtl\.js/);
+        assert.ok(!/\/_suite\/multi_account\.js/.test(gScripts), 'Guest must not receive multi-account UI');
+        assert.ok(!/localStorage\.setItem\('agy_session_csrf_token'/.test(gScripts));
+        assert.ok(!htmlRes.body.includes(REAL_LS_CSRF) && !htmlRes.body.includes('🎁'), 'Real LS CSRF and gift emoji must never leak to guest');
 
         // Guest gets RTL asset (200) but is blocked from multi-account & experiments bundles (403)
         assert.equal((await reqHttp(gwPort, 'GET', '/_suite/rtl.js', { Cookie: cookieHdr })).status, 200);
@@ -239,16 +239,15 @@ test('LAN Share Gateway enforces single-chat isolation, guest permissions, accou
 
         const fullHtml = await reqHttp(gwPort, 'GET', '/', { Cookie: fullCookie });
         assert.equal(fullHtml.status, 200);
-        assert.ok(fullHtml.body.includes('crypto.randomUUID'), 'Must polyfill crypto.randomUUID for plain HTTP LAN');
-        assert.ok(fullHtml.body.includes('/_suite/rtl.js'), 'Full Access must include RTL patch');
-        assert.ok(fullHtml.body.includes('/_suite/multi_account.js'), 'Full Access must include Multi-Account selector patch');
-        assert.ok(fullHtml.body.includes('/_suite/experiments.js'), 'Full Access must include Experiments/Suite Features patch');
-        assert.ok(!fullHtml.body.includes('guest-proxy-session'), 'Full Access uses minted session token via /auth, not dummy CSRF');
-        assert.ok(!fullHtml.body.includes('window.nativeStorage'), 'Must not inject broken Electron nativeStorage stub');
-        assert.ok(!fullHtml.body.includes('agy-guest-share-style'), 'Full Access must not hide sidebar');
-        assert.ok(!fullHtml.body.includes('🎁'), 'Full Access must also replace Jetbox gift emoji favicon');
-        assert.ok(fullHtml.body.includes('<title>Antigravity</title>'), 'Full Access must clean Jetski Web title');
-        assert.ok(!fullHtml.body.includes(REAL_LS_CSRF), 'Real LS CSRF must still never leak');
+        const fDoc = new JSDOM(fullHtml.body).window.document;
+        assert.equal(fDoc.title, 'Antigravity');
+        assert.equal(fDoc.getElementById('agy-guest-share-style'), null, 'Full Access must not hide sidebar');
+        const fScriptSrcs = Array.from(fDoc.querySelectorAll('script[src]')).map((s) => s.getAttribute('src'));
+        assert.ok(fScriptSrcs.some((s) => /\/_suite\/rtl\.js/.test(s)));
+        assert.ok(fScriptSrcs.some((s) => /\/_suite\/multi_account\.js/.test(s)));
+        assert.ok(fScriptSrcs.some((s) => /\/_suite\/experiments\.js/.test(s)));
+        assert.match(fullHtml.body, /crypto\.randomUUID/);
+        assert.ok(!/guest-proxy-session|window\.nativeStorage|🎁/.test(fullHtml.body) && !fullHtml.body.includes(REAL_LS_CSRF));
 
         assert.equal((await reqHttp(gwPort, 'GET', '/_suite/rtl.js', { Cookie: fullCookie })).status, 200);
         assert.equal((await reqHttp(gwPort, 'GET', '/_suite/multi_account.js', { Cookie: fullCookie })).status, 200);
@@ -259,7 +258,9 @@ test('LAN Share Gateway enforces single-chat isolation, guest permissions, accou
         assert.equal((await reqHttp(gwPort, 'POST', '/exa.language_server_pb.LanguageServerService/RunCommand', { Cookie: fullCookie, 'Content-Type': 'application/json' }, '{}')).status, 200);
         assert.equal((await reqHttp(gwPort, 'GET', '/auth/mint', { Cookie: fullCookie })).status, 403);
         assert.equal((await reqHttp(gwPort, 'GET', '/api/share/register-ls', { Cookie: fullCookie })).status, 403);
-        // Full Access allows /api/share/list when allowShare=true (default) and blocks it once toggled OFF
+        // Full Access defaults allowShare=false (fail-closed) and allows /api/share/list only when toggled ON
+        assert.equal((await reqHttp(gwPort, 'GET', '/api/share/list', { Cookie: fullCookie })).status, 403);
+        shareGw.updateShare(fullCreated.share.token, { allowShare: true });
         const faListOn = await reqHttp(gwPort, 'GET', '/api/share/list', { Cookie: fullCookie });
         assert.equal(faListOn.status, 200);
         const faListJson = JSON.parse(faListOn.body);

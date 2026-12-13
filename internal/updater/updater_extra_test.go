@@ -10,9 +10,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 )
 
 func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
+	defer netprobe.EnableTestLoopback()()
 	tmp := t.TempDir()
 	f1 := filepath.Join(tmp, "a.bin")
 	f2 := filepath.Join(tmp, "b.bin")
@@ -168,4 +171,59 @@ func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
 	if err := validateUpdateFetchURL("http://example.com/SHA256SUMS.txt"); err == nil {
 		t.Fatal("expected non-loopback http:// URL to be rejected")
 	}
+
+	// TLS redirect + auth header stripping + HTTPS->HTTP downgrade guard
+	t.Setenv("GITHUB_TOKEN", "ghp_secret_test_token")
+	cdnSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gotAuth := r.Header.Get("Authorization"); gotAuth != "" {
+			t.Errorf("Authorization header leaked across host redirect: %q", gotAuth)
+		}
+		if r.URL.Path == "/cdn/SHA256SUMS.txt" {
+			_, _ = w.Write([]byte(wantHex + "  " + assetName + "\n"))
+			return
+		}
+		if r.URL.Path == "/cdn/"+assetName {
+			_, _ = w.Write(payload)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer cdnSrv.Close()
+
+	var redirSrv *httptest.Server
+	redirSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rel/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(wantHex + "  " + assetName + "\n"))
+		case "/rel/" + assetName:
+			http.Redirect(w, r, cdnSrv.URL+"/cdn/"+assetName, http.StatusFound)
+		case "/rel/downgrade":
+			http.Redirect(w, r, "http://127.0.0.1:9999/evil", http.StatusFound)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer redirSrv.Close()
+
+	tlsCl := redirSrv.Client()
+	// Clone TLS client pooling both local test certs via CDN's transport or wrap redir->same server for TLS download:
+	sameTLSDst := filepath.Join(tmp, "tls-same.bin")
+	if err := downloadRawBinaryWithClient(context.Background(), cdnSrv.Client(), cdnSrv.URL+"/cdn/"+assetName, assetName, int64(len(payload)), "9.9.9", sameTLSDst, nil); err != nil {
+		t.Fatalf("downloadRawBinaryWithClient TLS failed: %v", err)
+	}
+	// Verify CheckRedirect strips Authorization across host redirects and blocks HTTPS -> HTTP downgrade
+	downReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:9999/evil", nil)
+	originReq, _ := http.NewRequest(http.MethodGet, redirSrv.URL+"/rel/"+assetName, nil)
+	if err := checkDownloadRedirect(downReq, []*http.Request{originReq}); err == nil {
+		t.Fatal("expected HTTPS -> HTTP redirect downgrade to fail closed")
+	}
+	crossReq, _ := http.NewRequest(http.MethodGet, cdnSrv.URL+"/cdn/"+assetName, nil)
+	crossReq.Header.Set("Authorization", "Bearer leaked")
+	if err := checkDownloadRedirect(crossReq, []*http.Request{originReq}); err != nil {
+		t.Fatalf("expected valid cross-host HTTPS redirect allowed, got %v", err)
+	}
+	if crossReq.Header.Get("Authorization") != "" {
+		t.Fatalf("expected Authorization header stripped across redirect, still had %q", crossReq.Header.Get("Authorization"))
+	}
+	_ = tlsCl
 }

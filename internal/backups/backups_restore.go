@@ -12,6 +12,12 @@ import (
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
+)
+
+const (
+	maxBackupEntryBytes int64 = 256 * 1024 * 1024
+	maxBackupTotalBytes int64 = 2 * 1024 * 1024 * 1024
 )
 
 // Restore safely restores files from a backup .tar.gz / .tgz / .zip into the user's home directory (blocking path traversal and symlinks).
@@ -31,7 +37,11 @@ func Restore(archivePath string) (int, error) {
 	defer gr.Close()
 	tr := tar.NewReader(gr)
 	home := filepath.Clean(paths.HomeDir())
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return 0, err
+	}
 	restored := 0
+	budget := maxBackupTotalBytes
 
 	for {
 		hdr, err := tr.Next()
@@ -45,39 +55,28 @@ func Restore(archivePath string) (int, error) {
 			continue
 		}
 		cleanRel := filepath.Clean(filepath.FromSlash(hdr.Name))
-		if filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
+		if cleanRel == "" || cleanRel == "." || filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
 			continue
 		}
 		dst := filepath.Join(home, cleanRel)
-		if !strings.HasPrefix(dst, home+string(os.PathSeparator)) && dst != home {
+		if !safefs.IsWithinDir(home, dst) {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		if err := safefs.EnsureSafeDir(home, filepath.Dir(dst), 0o700); err != nil {
 			return restored, err
-		}
-		if realParent, err := filepath.EvalSymlinks(filepath.Dir(dst)); err == nil {
-			if realHome, hErr := filepath.EvalSymlinks(home); hErr == nil && !strings.HasPrefix(realParent, realHome+string(os.PathSeparator)) && realParent != realHome {
-				continue
-			}
 		}
 		if lfi, err := os.Lstat(dst); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
 			_ = os.Remove(dst)
+		}
+		if hdr.Size < 0 || hdr.Size > maxBackupEntryBytes || hdr.Size > budget {
+			return restored, fmt.Errorf("backup entry %s size %d exceeds restore limit", hdr.Name, hdr.Size)
 		}
 		mode := os.FileMode(0o600)
 		if hdr.Mode&0o100 != 0 {
 			mode = 0o700
 		}
-		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
+		if _, err := safefs.WriteStreamAtomic(dst, tr, mode, maxBackupEntryBytes, &budget); err != nil {
 			return restored, err
-		}
-		_, copyErr := io.Copy(outF, io.LimitReader(tr, 256*1024*1024))
-		closeErr := outF.Close()
-		if copyErr != nil {
-			return restored, copyErr
-		}
-		if closeErr != nil {
-			return restored, closeErr
 		}
 		restored++
 	}
@@ -91,29 +90,31 @@ func restoreZip(archivePath string) (int, error) {
 	}
 	defer zr.Close()
 	home := filepath.Clean(paths.HomeDir())
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return 0, err
+	}
 	restored := 0
+	budget := maxBackupTotalBytes
 	for _, zf := range zr.File {
 		if zf.FileInfo().IsDir() || zf.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
 		cleanRel := filepath.Clean(filepath.FromSlash(zf.Name))
-		if filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
+		if cleanRel == "" || cleanRel == "." || filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
 			continue
 		}
 		dst := filepath.Join(home, cleanRel)
-		if !strings.HasPrefix(dst, home+string(os.PathSeparator)) && dst != home {
+		if !safefs.IsWithinDir(home, dst) {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		if err := safefs.EnsureSafeDir(home, filepath.Dir(dst), 0o700); err != nil {
 			return restored, err
-		}
-		if realParent, err := filepath.EvalSymlinks(filepath.Dir(dst)); err == nil {
-			if realHome, hErr := filepath.EvalSymlinks(home); hErr == nil && !strings.HasPrefix(realParent, realHome+string(os.PathSeparator)) && realParent != realHome {
-				continue
-			}
 		}
 		if lfi, err := os.Lstat(dst); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
 			_ = os.Remove(dst)
+		}
+		if zf.UncompressedSize64 > uint64(maxBackupEntryBytes) || zf.UncompressedSize64 > uint64(budget) {
+			return restored, fmt.Errorf("backup zip entry %s size %d exceeds restore limit", zf.Name, zf.UncompressedSize64)
 		}
 		rc, err := zf.Open()
 		if err != nil {
@@ -123,19 +124,10 @@ func restoreZip(archivePath string) (int, error) {
 		if zf.Mode()&0o100 != 0 {
 			mode = 0o700
 		}
-		outF, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
-			_ = rc.Close()
-			return restored, err
-		}
-		_, copyErr := io.Copy(outF, io.LimitReader(rc, 256*1024*1024))
+		_, copyErr := safefs.WriteStreamAtomic(dst, rc, mode, maxBackupEntryBytes, &budget)
 		_ = rc.Close()
-		closeErr := outF.Close()
 		if copyErr != nil {
 			return restored, copyErr
-		}
-		if closeErr != nil {
-			return restored, closeErr
 		}
 		restored++
 	}

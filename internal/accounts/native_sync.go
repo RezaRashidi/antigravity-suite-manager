@@ -152,6 +152,7 @@ func SyncNativeAccounts() (int, error) {
 		}
 		if c.AccessToken != "" && (curAcc == "" || (curAcc != c.AccessToken && (candFresher || (wasBadAuth && curExp == 0)))) {
 			tokMap["access_token"] = c.AccessToken
+			curAcc = c.AccessToken
 			changed = true
 		}
 		if wasBadAuth && (candFresher || (curExp == 0 && (c.RefreshToken != "" || (c.AccessToken != "" && curAcc != c.AccessToken)))) {
@@ -424,6 +425,9 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 	}
 	if accTok == "" && refTok == "" {
 		return nativeAccountCandidate{}, false
+	}
+	if exp > 1e12 {
+		exp /= 1000
 	}
 	return nativeAccountCandidate{
 		Email:           em,

@@ -123,8 +123,10 @@ function handleProviderRoutes(req, res, url, bodyStr, helpers) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: false, error: `Unsupported provider: ${provider}` }));
         })().catch((err) => {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err?.message || 'add-provider failed' }));
+            if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err?.message || 'add-provider failed' }));
+            }
         });
         return true;
     }
@@ -157,8 +159,10 @@ function handleProviderRoutes(req, res, url, bodyStr, helpers) {
             res.writeHead(sess.ok ? 200 : 400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify(sess));
         })().catch((err) => {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err?.message || 'codex-login failed' }));
+            if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err?.message || 'codex-login failed' }));
+            }
         });
         return true;
     }
@@ -190,8 +194,10 @@ function handleProviderRoutes(req, res, url, bodyStr, helpers) {
             res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
             res.end(JSON.stringify(out));
         })().catch((err) => {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err?.message || 'codex-login-complete failed' }));
+            if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err?.message || 'codex-login-complete failed' }));
+            }
         });
         return true;
     }
@@ -288,8 +294,10 @@ function handleProviderRoutes(req, res, url, bodyStr, helpers) {
             res.writeHead(setOut.ok ? 200 : 400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ...setOut, restarted, deferred }));
         })().catch((err) => {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, supported: false, error: err?.message || 'native-gemini-key error' }));
+            if (!res.headersSent) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, supported: false, error: err?.message || 'native-gemini-key error' }));
+            }
         });
         return true;
     }
@@ -314,8 +322,10 @@ function handleProviderRoutes(req, res, url, bodyStr, helpers) {
             res.writeHead(out?.ok ? 200 : 500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify(out || { ok: true }));
         })().catch((err) => {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err?.message || 'ls-restart error' }));
+            if (!res.headersSent) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err?.message || 'ls-restart error' }));
+            }
         });
         return true;
     }
@@ -331,13 +341,15 @@ function handleProviderRoutes(req, res, url, bodyStr, helpers) {
                 ...(wantsUrl ? { remote: wantsRemote, openBrowser: !wantsRemote } : { openBrowser: true }),
                 copyToClipboard: true,
             }).then((out) => {
+                if (res.headersSent) return;
                 res.writeHead(out.ok ? 200 : 500, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(out));
             }).catch((err) => {
+                if (res.headersSent) return;
                 res.writeHead(500, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'login init failed' }));
             });
-        } catch (_) { res.writeHead(500); res.end(JSON.stringify({ error: 'login init failed' })); }
+        } catch (_) { if (!res.headersSent) { res.writeHead(500); res.end(JSON.stringify({ error: 'login init failed' })); } }
         return true;
     }
 
@@ -360,15 +372,19 @@ function handleProviderRoutes(req, res, url, bodyStr, helpers) {
             const payload = bodyStr ? JSON.parse(bodyStr) : {};
             const oauth = require('./oauth.js');
             oauth.completeRemoteOAuthSession(payload.sessionId, payload.callbackInput || payload.url || payload.code).then((out) => {
+                if (res.headersSent) return;
                 res.writeHead(out.ok ? 200 : 400, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify(out));
             }).catch((err) => {
+                if (res.headersSent) return;
                 res.writeHead(400, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'oauth complete error' }));
             });
         } catch (_) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: 'bad json' }));
+            if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: 'bad json' }));
+            }
         }
         return true;
     }

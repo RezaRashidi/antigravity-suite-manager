@@ -49,8 +49,12 @@ async function run() {
         assert.strictEqual(isAllowedOrigin('https://evil.example'), false);
         assert.strictEqual(isAllowedOrigin('null'), false);
 
-        const httpReq = (urlPath, method, headers = {}, body = '') => new Promise((resolve, reject) => {
-            const req = http.request({ host: '127.0.0.1', port: addr.port, path: urlPath, method, headers }, (res) => {
+        const httpReq = (urlPath, method, headers = {}, body = '', opts = {}) => new Promise((resolve, reject) => {
+            const finalHeaders = { ...headers };
+            if (!opts.omitToken && !finalHeaders['X-Agy-Session-Token'] && srv?.sessionToken) {
+                finalHeaders['X-Agy-Session-Token'] = srv.sessionToken;
+            }
+            const req = http.request({ host: '127.0.0.1', port: addr.port, path: urlPath, method, headers: finalHeaders }, (res) => {
                 let data = '';
                 res.on('data', c => data += c);
                 res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
@@ -59,6 +63,15 @@ async function run() {
             if (body) req.write(body);
             req.end();
         });
+
+        // Missing or wrong session token MUST return 401 Unauthorized, and spoofed gateway header MUST fail closed
+        const unauthRes = await httpReq('/api/multi-account/state', 'GET', {}, '', { omitToken: true });
+        assert.strictEqual(unauthRes.status, 401, 'Missing X-Agy-Session-Token must return 401');
+        const spoofGwRes = await httpReq('/api/turbo/state', 'GET', {
+            'X-Agy-Remote-Gateway': '1',
+            'X-Agy-Share-Scope': 'server',
+        }, '', { omitToken: true });
+        assert.ok(spoofGwRes.status === 401 || spoofGwRes.status === 403, 'Spoofed x-agy-remote-gateway + server scope must be blocked');
 
         // Disallowed origin rejected with 403 and no CORS wildcard
         const evilRes = await httpReq('/api/multi-account/state', 'GET', { Origin: 'https://evil.example' });
@@ -158,7 +171,7 @@ async function run() {
         let st = 0;
         let bd = '';
         const h = handleApiRequest(
-            { url: '/api/multi-account/state', method: 'GET', headers: {} },
+            { url: '/api/multi-account/state', method: 'GET', headers: { 'x-agy-session-token': srv.sessionToken } },
             { setHeader: () => {}, writeHead: (c) => { st = c; }, end: (s) => { bd = s; } },
             ''
         );
@@ -180,7 +193,7 @@ async function run() {
         const callTurbo = (url, method, bodyObj) => new Promise((resolve) => {
             let status = 0;
             let raw = '';
-            const reqMock = { url, method, headers: { host: '127.0.0.1:41999' }, socket: { remoteAddress: '127.0.0.1' } };
+            const reqMock = { url, method, headers: { host: '127.0.0.1:41999', 'x-agy-session-token': srv.sessionToken }, socket: { remoteAddress: '127.0.0.1' } };
             const resMock = {
                 setHeader: () => {},
                 writeHead: (c) => { status = c; },

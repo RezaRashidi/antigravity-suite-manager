@@ -47,6 +47,7 @@ exports.mapGeminiToolsToAnthropic = mapGeminiToolsToAnthropic;
 const path = __importStar(require("path"));
 const electron_log_1 = __importDefault(require("electron-log"));
 const utils_1 = require("./utils");
+const images_1 = require("./images");
 const shared_1 = require("../shared");
 const modelUtils_1 = require("../modelUtils");
 // ─── REQUEST: Gemini → Anthropic ──────────────────────────────────────────
@@ -98,7 +99,7 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName) {
                 if (hasFunctionCall && item.role === 'model') {
                     const contentBlocks = [];
                     for (const p of item.parts) {
-                        if (p.text)
+                        if (p.text && !p.thought)
                             contentBlocks.push({ type: 'text', text: p.text });
                         if (p.functionCall) {
                             const callId = p.functionCall.id || 'call_' + Math.random().toString(36).slice(2, 10);
@@ -112,13 +113,15 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName) {
                                 originalName = translatedInfo.originalName;
                                 originalArgs = { CommandLine: translatedInfo.cmd, Cwd: translatedInfo.cwd };
                             }
+                            let parsedInput = originalArgs || {};
+                            if (typeof originalArgs === 'string') {
+                                try { parsedInput = JSON.parse(originalArgs || '{}'); } catch (_) { parsedInput = {}; }
+                            }
                             contentBlocks.push({
                                 type: 'tool_use',
                                 id: callId,
                                 name: originalName,
-                                input: typeof originalArgs === 'string'
-                                    ? JSON.parse(originalArgs)
-                                    : originalArgs,
+                                input: parsedInput,
                             });
                         }
                     }
@@ -157,40 +160,58 @@ function mapGeminiToAnthropic(geminiBody, modelName, stateKey = modelName) {
                 }
                 else {
                     const roleStr = item.role === 'model' ? 'assistant' : item.role || 'user';
-                    let content = '';
-                    if (item.parts) {
-                        const partsContent = [];
-                        for (const p of item.parts) {
-                            if (p.text) {
-                                partsContent.push(p.text);
-                            }
-                            else if (p.fileData) {
-                                const fd = p.fileData;
-                                try {
-                                    const url = new URL(fd.fileUri);
-                                    if (url.protocol === 'file:') {
-                                        partsContent.push(`[File:\n${(0, utils_1.readSafeLocalFileUri)(fd.fileUri)}\n]`);
-                                    }
-                                    else {
-                                        partsContent.push(`[File: ${fd.fileUri} (${fd.mimeType})]`);
-                                    }
-                                }
-                                catch {
-                                    partsContent.push(`[File: ${fd.fileUri} (${fd.mimeType})]`);
-                                }
-                            }
-                            else if (p.inlineData) {
-                                const id = p.inlineData;
-                                partsContent.push(`[${id.mimeType}: ${id.data}]`);
+                    const parts = item.parts || [];
+                    if (roleStr !== 'system') {
+                        (0, images_1.assertUserImageParts)(parts, roleStr);
+                    }
+                    const contentBlocks = [];
+                    let hasImage = false;
+                    for (const p of parts) {
+                        if (p.text) {
+                            if (roleStr === 'assistant' && p.thought) continue;
+                            contentBlocks.push({ type: 'text', text: p.text });
+                        }
+                        else if (roleStr !== 'assistant' && (0, images_1.hasImagePart)(p)) {
+                            const src = (0, images_1.getImageSource)(p);
+                            if (src) {
+                                hasImage = true;
+                                contentBlocks.push({
+                                    type: 'image',
+                                    source: src.type === 'url'
+                                        ? { type: 'url', url: src.url }
+                                        : { type: 'base64', media_type: src.media_type, data: src.data },
+                                });
                             }
                         }
-                        content = partsContent.join('\n');
+                        else if (p.fileData) {
+                            const fd = p.fileData;
+                            try {
+                                const url = new URL(fd.fileUri);
+                                if (url.protocol === 'file:') {
+                                    contentBlocks.push({ type: 'text', text: `[File:\n${(0, utils_1.readSafeLocalFileUri)(fd.fileUri)}\n]` });
+                                }
+                                else {
+                                    contentBlocks.push({ type: 'text', text: `[File: ${fd.fileUri} (${fd.mimeType})]` });
+                                }
+                            }
+                            catch {
+                                contentBlocks.push({ type: 'text', text: `[File: ${fd.fileUri} (${fd.mimeType})]` });
+                            }
+                        }
+                        else if (p.inlineData) {
+                            const id = p.inlineData;
+                            contentBlocks.push({ type: 'text', text: `[Inline data: ${id.mimeType}, length: ${(id.data || '').length} chars]` });
+                        }
                     }
                     if (roleStr === 'system') {
-                        system = (system || '') + '\n' + content;
+                        const sysPart = contentBlocks.map((b) => b.text || '').join('\n');
+                        system = (system ? system + '\n' : '') + sysPart;
+                    }
+                    else if (hasImage) {
+                        messages.push({ role: roleStr, content: contentBlocks });
                     }
                     else {
-                        messages.push({ role: roleStr, content });
+                        messages.push({ role: roleStr, content: contentBlocks.map((b) => b.text || '').join('\n') });
                     }
                 }
             }
@@ -252,26 +273,29 @@ function mapAnthropicToGemini(anthRes, modelName, toolSchemas) {
             });
         }
     }
+    const u = anthRes.usage || {};
+    const inp = Number(u.input_tokens || 0);
+    const cacheRead = Number(u.cache_read_input_tokens || 0);
+    const cacheCreate = Number(u.cache_creation_input_tokens || 0);
+    const out = Number(u.output_tokens || 0);
+    const usageMetadata = {
+        promptTokenCount: inp + cacheRead + cacheCreate,
+        candidatesTokenCount: out,
+        totalTokenCount: inp + cacheRead + cacheCreate + out,
+        ...(cacheRead > 0 ? { cachedContentTokenCount: cacheRead } : {}),
+    };
     if (functionCalls.length > 0) {
         return {
             candidates: [
                 { content: { parts: [...parts, ...functionCalls], role: 'model' }, finishReason: 'TOOL_CALL', index: 0 },
             ],
-            usageMetadata: {
-                promptTokenCount: anthRes.usage?.input_tokens || 0,
-                candidatesTokenCount: anthRes.usage?.output_tokens || 0,
-                totalTokenCount: (anthRes.usage?.input_tokens || 0) + (anthRes.usage?.output_tokens || 0),
-            },
+            usageMetadata,
         };
     }
     const finishReason = anthRes.stop_reason === 'end_turn' ? 'STOP' : anthRes.stop_reason === 'max_tokens' ? 'MAX_TOKENS' : 'OTHER';
     return {
         candidates: [{ content: { parts, role: 'model' }, finishReason, index: 0 }],
-        usageMetadata: {
-            promptTokenCount: anthRes.usage?.input_tokens || 0,
-            candidatesTokenCount: anthRes.usage?.output_tokens || 0,
-            totalTokenCount: (anthRes.usage?.input_tokens || 0) + (anthRes.usage?.output_tokens || 0),
-        },
+        usageMetadata,
     };
 }
 // ─── STREAM CHUNK: Anthropic SSE → Gemini ─────────────────────────────────
@@ -287,7 +311,7 @@ function mapAnthropicChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
         const u = chunk.message?.usage;
         if (u) {
             context.usage = {
-                inputTokens: Number(u.input_tokens || 0),
+                inputTokens: Number(u.input_tokens || 0) + Number(u.cache_creation_input_tokens || 0),
                 cacheReadTokens: Number(u.cache_read_input_tokens || 0),
             };
         }
@@ -352,6 +376,7 @@ function mapAnthropicChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
                 (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.toolCallIds, modelName);
                 const translated = (0, utils_1.translateToolCallToNative)(tc.name, args, toolSchemas);
                 if (translated.name !== tc.name) {
+                    translated.args = (0, utils_1.normalizeToolArgs)(translated.name, translated.args, toolSchemas);
                     shared_1.translatedToolCalls.set(tc.id, {
                         originalName: tc.name,
                         translatedName: translated.name,
@@ -365,13 +390,18 @@ function mapAnthropicChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
             shared_1.activeStreamContexts.delete(streamId);
             return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0, ...(usageMetadata ? { usageMetadata } : {}) };
         }
+        if (delta?.stop_reason === 'max_tokens') {
+            context.stopReason = 'MAX_TOKENS';
+            return { content: { parts: [], role: 'model' }, finishReason: 'MAX_TOKENS', index: 0, ...(usageMetadata ? { usageMetadata } : {}) };
+        }
         if (usageMetadata) {
             return { content: { parts: [], role: 'model' }, finishReason: 'OTHER', index: 0, usageMetadata };
         }
     }
     if (type === 'message_stop') {
+        const finalReason = context.stopReason || 'STOP';
         shared_1.activeStreamContexts.delete(streamId);
-        return { content: { parts: [], role: 'model' }, finishReason: 'STOP', index: 0 };
+        return { content: { parts: [], role: 'model' }, finishReason: finalReason, index: 0 };
     }
     return null;
 }

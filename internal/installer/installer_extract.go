@@ -12,6 +12,13 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
+)
+
+const (
+	maxTarEntryBytes int64 = 2 * 1024 * 1024 * 1024
+	maxTarTotalBytes int64 = 4 * 1024 * 1024 * 1024
 )
 
 // InstallPackage extracts a .tar.gz (Linux) or runs silent installer .exe (Windows) into destDir.
@@ -91,8 +98,8 @@ func installTarball(target, archivePath, destDir string, cb ProgressCallback) er
 	defer gz.Close()
 
 	tr := tar.NewReader(gz)
-	copyBuf := make([]byte, 256*1024)
 	cleanDest := filepath.Clean(destDir)
+	budget := maxTarTotalBytes
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -108,56 +115,38 @@ func installTarball(target, archivePath, destDir string, cb ProgressCallback) er
 		}
 		rel := filepath.FromSlash(parts[1])
 		targetPath := filepath.Join(cleanDest, rel)
-		if !strings.HasPrefix(targetPath, cleanDest+string(filepath.Separator)) && targetPath != cleanDest {
+		if !safefs.IsWithinDir(cleanDest, targetPath) {
 			continue
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(targetPath, os.FileMode(hdr.Mode)|0o755); err != nil {
+			dirMode := (os.FileMode(hdr.Mode) & os.ModePerm) | 0o755
+			if err := safefs.EnsureSafeDir(cleanDest, targetPath, dirMode); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
-			link := filepath.FromSlash(hdr.Linkname)
-			if filepath.IsAbs(link) {
-				continue
-			}
-			resolved := filepath.Clean(filepath.Join(filepath.Dir(targetPath), link))
-			if !strings.HasPrefix(resolved, cleanDest+string(filepath.Separator)) && resolved != cleanDest {
+			if err := safefs.ValidateSafeSymlinkTarget(cleanDest, targetPath, hdr.Linkname); err != nil {
 				continue
 			}
 			_ = os.Remove(targetPath)
-			_ = os.MkdirAll(filepath.Dir(targetPath), 0o755)
 			if err := os.Symlink(hdr.Linkname, targetPath); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+			if err := safefs.EnsureSafeDir(cleanDest, filepath.Dir(targetPath), 0o755); err != nil {
 				return err
 			}
-			if realParent, err := filepath.EvalSymlinks(filepath.Dir(targetPath)); err == nil {
-				realDest, dErr := filepath.EvalSymlinks(cleanDest)
-				if dErr == nil && !strings.HasPrefix(realParent, realDest+string(filepath.Separator)) && realParent != realDest {
-					return fmt.Errorf("refusing extract through symlinked parent %s", filepath.Dir(targetPath))
-				}
+			if hdr.Size < 0 || hdr.Size > maxTarEntryBytes || hdr.Size > budget {
+				return fmt.Errorf("tar entry %s size %d exceeds extraction budget", hdr.Name, hdr.Size)
 			}
-			mode := os.FileMode(hdr.Mode)
+			mode := os.FileMode(hdr.Mode) & os.ModePerm
 			if mode == 0 {
 				mode = 0o644
 			}
 			if lfi, err := os.Lstat(targetPath); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
 				_ = os.Remove(targetPath)
-			} else {
-				_ = os.Remove(targetPath)
 			}
-			w, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-			if err != nil {
-				return err
-			}
-			if _, err := io.CopyBuffer(w, tr, copyBuf); err != nil {
-				_ = w.Close()
-				return err
-			}
-			if err := w.Close(); err != nil {
+			if _, err := safefs.WriteStreamAtomic(targetPath, tr, mode, maxTarEntryBytes, &budget); err != nil {
 				return err
 			}
 		}

@@ -597,13 +597,15 @@ describe('Router Upstream Eligibility Fallback, UA Rewrite & Proxy HTTP API', ()
         const apiEpUrl = `http://127.0.0.1:${apiMockEndpoint.address().port}/v1internal:fetchAvailableModels`;
         const apiProxyUrl = `http://127.0.0.1:${apiHttpProxy.address().port}`;
 
-        const stRes = await httpRequestJson(`${base}/api/multi-account/proxy-status`);
+        const stRes = await httpRequestJson(`${base}/api/multi-account/proxy-status`, {
+            headers: { 'X-Agy-Session-Token': routerSrv.sessionToken },
+        });
         assert.strictEqual(stRes.status, 200);
         assert.strictEqual(stRes.json.vpnStatus, 'vpn_disconnected');
 
         const testRes = await httpRequestJson(`${base}/api/multi-account/proxy-test`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': routerSrv.sessionToken },
             body: { mode: 'http', url: apiProxyUrl, endpointUrl: apiEpUrl },
         });
         assert.strictEqual(testRes.status, 200);
@@ -612,7 +614,7 @@ describe('Router Upstream Eligibility Fallback, UA Rewrite & Proxy HTTP API', ()
 
         const scanApiRes = await httpRequestJson(`${base}/api/multi-account/proxy-scan`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': routerSrv.sessionToken },
             body: { allowDirect: false, switchToAuto: true, endpointUrl: apiEpUrl, extraCandidates: [{ url: apiProxyUrl, source: 'api-test' }] },
         });
         assert.strictEqual(scanApiRes.status, 200);
@@ -622,14 +624,14 @@ describe('Router Upstream Eligibility Fallback, UA Rewrite & Proxy HTTP API', ()
 
         const badCfg = await httpRequestJson(`${base}/api/multi-account/proxy-config`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': routerSrv.sessionToken },
             body: { mode: 'vless' },
         });
         assert.strictEqual(badCfg.status, 400, 'Unsupported modes like vless must be rejected cleanly');
 
         const okDirectCfg = await httpRequestJson(`${base}/api/multi-account/proxy-config`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': routerSrv.sessionToken },
             body: { mode: 'socks5', host: '127.0.0.1', port: 10809, endpointUrl: apiEpUrl },
         });
         assert.strictEqual(okDirectCfg.status, 200);
@@ -866,7 +868,7 @@ describe('UI VPN Banner Security & DOM Behavior', () => {
 
         const testTun = await httpRequestJson(`${base}/api/multi-account/proxy-test`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': routerSrv.sessionToken },
             body: { mode: 'tun', endpointUrl: epUrl },
         });
         assert.strictEqual(testTun.status, 200);
@@ -874,7 +876,7 @@ describe('UI VPN Banner Security & DOM Behavior', () => {
 
         const saveTun = await httpRequestJson(`${base}/api/multi-account/proxy-config`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': routerSrv.sessionToken },
             body: { mode: 'tun', endpointUrl: epUrl },
         });
         assert.strictEqual(saveTun.status, 200);

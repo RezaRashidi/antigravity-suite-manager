@@ -74,6 +74,10 @@ function unpatchCodexAddon(dir) {
             if (fs.existsSync(fp)) try { fs.unlinkSync(fp); } catch (_) {}
         }
         try {
+            const translatorsDir = path.join(mpDir, 'proxy', 'translators');
+            if (fs.existsSync(translatorsDir) && fs.readdirSync(translatorsDir).length === 0) fs.rmdirSync(translatorsDir);
+            const proxyDir = path.join(mpDir, 'proxy');
+            if (fs.existsSync(proxyDir) && fs.readdirSync(proxyDir).length === 0) fs.rmdirSync(proxyDir);
             if (fs.existsSync(mpDir) && fs.readdirSync(mpDir).filter((n) => n !== 'package.json').length === 0) {
                 fs.rmSync(mpDir, { recursive: true, force: true });
             }
@@ -86,7 +90,10 @@ function patchGeminiKeyAddon(dir) {
     const distDir = path.join(dir, 'dist');
     if (!fs.existsSync(distDir)) return;
     fs.mkdirSync(path.join(distDir, 'router'), { recursive: true });
-    fs.copyFileSync(path.join(__dirname, 'router/gemini_byok.js'), path.join(distDir, 'router/gemini_byok.js'));
+    for (const f of ['gemini_byok.js', 'gemini_byok_catalog.js', 'gemini_byok_native.js']) {
+        const src = path.join(__dirname, 'router', f);
+        if (fs.existsSync(src)) fs.copyFileSync(src, path.join(distDir, 'router', f));
+    }
     try {
         fs.writeFileSync(path.join(distDir, 'antigravity_gemini_key_patch.marker'), `ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V1|VER=${getPatchVersion('gemini_key')}\n`, 'utf8');
         recordPatchApplied('app', distDir, 'gemini_key');
@@ -96,7 +103,12 @@ function patchGeminiKeyAddon(dir) {
 function unpatchGeminiKeyAddon(dir) {
     const distDir = path.join(dir, 'dist');
     if (!fs.existsSync(distDir)) return;
-    for (const p of [path.join(distDir, 'router/gemini_byok.js'), path.join(distDir, 'antigravity_gemini_key_patch.marker')]) {
+    for (const p of [
+        path.join(distDir, 'router/gemini_byok.js'),
+        path.join(distDir, 'router/gemini_byok_catalog.js'),
+        path.join(distDir, 'router/gemini_byok_native.js'),
+        path.join(distDir, 'antigravity_gemini_key_patch.marker'),
+    ]) {
         if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
     }
     try { removePatchRecorded('app', distDir, 'gemini_key'); } catch (_) {}

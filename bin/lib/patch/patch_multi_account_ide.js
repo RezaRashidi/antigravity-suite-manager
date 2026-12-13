@@ -2,7 +2,6 @@
 const fs = require('fs');
 const path = require('path');
 const { patchUiInjection, unpatchUiInjection } = require('./patch_multi_account_ui_inject');
-const { patchIdeConversationForking, unpatchIdeConversationForking } = require('./patch_conversation_forking');
 const { patchIdeAgyExtension, unpatchIdeAgyExtension } = require('./patch_ide_agy');
 
 function copyFileSafe(src, dst) {
@@ -260,7 +259,6 @@ function patchIdeMultiAccount(ideDir) {
     patchIdeCloudCodeEndpoints(outDir);
     patchIdeLanguageServer(ideDir);
     patchIdeAgyExtension(ideDir);
-    patchIdeConversationForking(ideDir);
     const marker = path.join(outDir, 'antigravity_ide_selector_patch.marker');
     try {
         const { recordPatchApplied, getPatchVersion } = require('./patch_manifest');
@@ -286,7 +284,6 @@ function unpatchIdeMultiAccount(ideDir) {
     if (fs.existsSync(hookDst)) fs.unlinkSync(hookDst);
     unpatchIdeLanguageServer(ideDir);
     unpatchIdeAgyExtension(ideDir);
-    unpatchIdeConversationForking(ideDir);
 
     const marker = path.join(outDir, 'antigravity_ide_selector_patch.marker');
     if (fs.existsSync(marker)) fs.unlinkSync(marker);
@@ -326,6 +323,10 @@ function unpatchIdeCodexAddon(ideDir) {
             if (fs.existsSync(fp)) try { fs.unlinkSync(fp); } catch (_) {}
         }
         try {
+            const translatorsDir = path.join(ideMpDir, 'proxy', 'translators');
+            if (fs.existsSync(translatorsDir) && fs.readdirSync(translatorsDir).length === 0) fs.rmdirSync(translatorsDir);
+            const proxyDir = path.join(ideMpDir, 'proxy');
+            if (fs.existsSync(proxyDir) && fs.readdirSync(proxyDir).length === 0) fs.rmdirSync(proxyDir);
             if (fs.existsSync(ideMpDir) && fs.readdirSync(ideMpDir).filter((n) => n !== 'package.json').length === 0) {
                 fs.rmSync(ideMpDir, { recursive: true, force: true });
             }
@@ -337,7 +338,9 @@ function unpatchIdeCodexAddon(ideDir) {
 function patchIdeGeminiKeyAddon(ideDir) {
     const outDir = path.join(ideDir, 'resources/app/out');
     if (!fs.existsSync(outDir)) return;
-    copyFileSafe(path.join(__dirname, 'router/gemini_byok.js'), path.join(outDir, 'router/gemini_byok.js'));
+    for (const f of ['gemini_byok.js', 'gemini_byok_catalog.js', 'gemini_byok_native.js']) {
+        copyFileSafe(path.join(__dirname, 'router', f), path.join(outDir, 'router', f));
+    }
     try {
         const { recordPatchApplied, getPatchVersion } = require('./patch_manifest');
         fs.writeFileSync(path.join(outDir, 'antigravity_gemini_key_patch.marker'), `ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V1|VER=${getPatchVersion('gemini_key')}\n`, 'utf8');
@@ -348,7 +351,12 @@ function patchIdeGeminiKeyAddon(ideDir) {
 function unpatchIdeGeminiKeyAddon(ideDir) {
     const outDir = path.join(ideDir, 'resources/app/out');
     if (!fs.existsSync(outDir)) return;
-    for (const p of [path.join(outDir, 'router/gemini_byok.js'), path.join(outDir, 'antigravity_gemini_key_patch.marker')]) {
+    for (const p of [
+        path.join(outDir, 'router/gemini_byok.js'),
+        path.join(outDir, 'router/gemini_byok_catalog.js'),
+        path.join(outDir, 'router/gemini_byok_native.js'),
+        path.join(outDir, 'antigravity_gemini_key_patch.marker'),
+    ]) {
         if (fs.existsSync(p)) try { fs.unlinkSync(p); } catch (_) {}
     }
     try { require('./patch_manifest').removePatchRecorded('ide', outDir, 'gemini_key'); } catch (_) {}

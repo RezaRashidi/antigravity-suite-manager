@@ -56,8 +56,9 @@ test('Precommit contracts: /api/turbo/state & /api/turbo/proxy redaction + /gemi
         await new Promise((r) => srv.once('listening', r));
         const port = srv.address().port;
         const req = makeHttpRequester(port);
+        const hdr = { 'X-Agy-Session-Token': srv.sessionToken };
 
-        const stateRes = await req('/api/turbo/state?target=app');
+        const stateRes = await req('/api/turbo/state?target=app', 'GET', '', hdr);
         assert.equal(stateRes.status, 200);
         assert.ok(!stateRes.body.includes('super-secret-pw'), '/api/turbo/state leaked proxy password');
         assert.ok(!stateRes.body.includes('sk-topsecret-custom-key'), '/api/turbo/state leaked api_key');
@@ -67,7 +68,7 @@ test('Precommit contracts: /api/turbo/state & /api/turbo/proxy redaction + /gemi
         const proxyRes = await req('/api/turbo/proxy', 'POST', JSON.stringify({
             mode: 'http',
             url: 'http://bob:another-secret-pass@127.0.0.1:8899',
-        }), { 'Content-Type': 'application/json' });
+        }), { 'Content-Type': 'application/json', ...hdr });
         assert.equal(proxyRes.status, 200);
         assert.ok(!proxyRes.body.includes('another-secret-pass'), '/api/turbo/proxy leaked proxy password');
 

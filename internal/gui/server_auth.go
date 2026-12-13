@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
@@ -77,7 +77,10 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 }
 
 func (s *Server) checkAuth(w http.ResponseWriter, r *http.Request) bool {
-	got := r.Header.Get("X-Turbo-Token")
+	got := strings.TrimSpace(r.Header.Get("X-Agy-Session-Token"))
+	if got == "" {
+		got = strings.TrimSpace(r.Header.Get("X-Turbo-Token"))
+	}
 	if len(got) != len(s.token) || subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return false
@@ -134,19 +137,35 @@ func loadSanitizedAccounts() []sanitizedAcct {
 }
 
 func sanitizeProxyURLString(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
+	return netprobe.RedactProxyURL(raw)
+}
+
+func preserveMaskedProxyPassword(existingRaw, incomingRaw string) string {
+	in := strings.TrimSpace(incomingRaw)
+	if in == "" {
 		return ""
 	}
-	u, err := url.Parse(s)
-	if err != nil || u.User == nil {
-		return s
+	nu, err := url.Parse(in)
+	if err != nil || nu.User == nil {
+		return in
 	}
-	if _, hasPass := u.User.Password(); hasPass {
-		u.User = url.UserPassword(u.User.Username(), "***")
-		return u.String()
+	pass, hasPass := nu.User.Password()
+	if !hasPass || pass != "***" {
+		return in
 	}
-	return s
+	ou, oErr := url.Parse(strings.TrimSpace(existingRaw))
+	if oErr != nil || ou.User == nil {
+		return in
+	}
+	oldPass, hasOld := ou.User.Password()
+	if !hasOld {
+		return in
+	}
+	if nu.User.Username() == "" || nu.User.Username() == ou.User.Username() {
+		nu.User = url.UserPassword(nu.User.Username(), oldPass)
+		return nu.String()
+	}
+	return in
 }
 
 func sanitizeProxyCfgForClient(cfg map[string]any) map[string]any {
@@ -194,25 +213,8 @@ func readTailLines(filePath string, maxLines int, maxBytes int64) string {
 	return strings.Join(parts, "\n")
 }
 
-var (
-	reLogSecretToken = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}|\b(sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{10,}|ya29\.[0-9A-Za-z_.-]{10,}|1//[0-9A-Za-z_.-]{10,})`)
-	reLogQueryKey    = regexp.MustCompile(`(?i)([?&](?:key|api_key|token|access_token|refresh_token)=)[^&\s"']+`)
-	reLogURLCreds    = regexp.MustCompile(`(?i)(https?|socks5h?|socks4)://([^/\s:@]+):([^/\s@]+)@`)
-)
-
 func sanitizeSensitiveText(s string) string {
-	if s == "" {
-		return ""
-	}
-	out := reLogURLCreds.ReplaceAllString(s, "$1://$2:***@")
-	out = reLogQueryKey.ReplaceAllString(out, "$1[REDACTED]")
-	out = reLogSecretToken.ReplaceAllStringFunc(out, func(m string) string {
-		if strings.HasPrefix(strings.ToLower(m), "bearer ") {
-			return "Bearer [REDACTED]"
-		}
-		return "[REDACTED]"
-	})
-	return out
+	return redact.Text(s)
 }
 
 func readProxyCfg() map[string]any {

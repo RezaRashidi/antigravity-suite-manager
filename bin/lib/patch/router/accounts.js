@@ -163,7 +163,10 @@ function loadAllAccounts() {
                 if (!accounts[k]) {
                     accounts[k] = d;
                     try {
-                        writeJsonAtomic(path.join(getAccountsDir(), `${em}.json`), accounts[k]);
+                        const safe = sanitizeAccountFilename(em);
+                        if (safe && safe !== '.' && safe !== '..') {
+                            writeJsonAtomic(path.join(getAccountsDir(), `${safe}.json`), accounts[k]);
+                        }
                     } catch (_) {}
                 } else {
                     const hadPrim = Boolean(accounts[k].is_primary);
@@ -192,7 +195,10 @@ function loadAllAccounts() {
                     if (d.auth_method && isPrim) accounts[k].auth_method = d.auth_method;
                     if ((isPrim && !hadPrim) || tokenChanged || (isPrim && authChanged)) {
                         try {
-                            writeJsonAtomic(path.join(getAccountsDir(), `${em}.json`), accounts[k]);
+                            const safe = sanitizeAccountFilename(em);
+                            if (safe && safe !== '.' && safe !== '..') {
+                                writeJsonAtomic(path.join(getAccountsDir(), `${safe}.json`), accounts[k]);
+                            }
                         } catch (_) {}
                     }
                 }
@@ -208,7 +214,10 @@ function loadAllAccounts() {
             d.is_primary = !Object.values(accounts).some((a) => a && a.is_primary);
             accounts[k] = d;
             try {
-                writeJsonAtomic(path.join(getAccountsDir(), `${em}.json`), accounts[k]);
+                const safe = sanitizeAccountFilename(em);
+                if (safe && safe !== '.' && safe !== '..') {
+                    writeJsonAtomic(path.join(getAccountsDir(), `${safe}.json`), accounts[k]);
+                }
             } catch (_) {}
         } else if (d.token) {
             const curTok = accounts[k].token || {};
@@ -224,7 +233,10 @@ function loadAllAccounts() {
                     : { ...curTok, ...d.token };
                 if (d.name && !accounts[k].name) accounts[k].name = d.name;
                 try {
-                    writeJsonAtomic(path.join(getAccountsDir(), `${em}.json`), accounts[k]);
+                    const safe = sanitizeAccountFilename(em);
+                    if (safe && safe !== '.' && safe !== '..') {
+                        writeJsonAtomic(path.join(getAccountsDir(), `${safe}.json`), accounts[k]);
+                    }
                 } catch (_) {}
             }
         }

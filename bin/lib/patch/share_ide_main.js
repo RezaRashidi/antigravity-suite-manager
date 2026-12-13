@@ -4,11 +4,13 @@
  */
 import { app } from 'electron';
 import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const requireCjs = createRequire(import.meta.url);
 
 let _cachedUiCode = null;
 function getShareUiCode() {
@@ -32,7 +34,9 @@ app.on('browser-window-created', (_event, win) => {
             const uiCode = getShareUiCode();
             if (!uiCode) return;
             const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
-            const payload = `window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\n${uiCode}`;
+            let tokBoot = '';
+            try { tokBoot = requireCjs('./router/api_session.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
+            const payload = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\n${uiCode}`;
             if (typeof target.executeJavaScript === 'function') {
                 await target.executeJavaScript(payload);
             }

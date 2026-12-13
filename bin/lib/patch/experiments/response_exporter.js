@@ -440,7 +440,7 @@ async function exportResponseBundle(rawPayload, deps = {}) {
         throw new Error('Markdown exceeds size limit');
     }
     const title = String(data?.title || 'Antigravity Response').slice(0, 120);
-    const baseTmp = deps.baseTmp || '/tmp';
+    const baseTmp = deps.baseTmp || os.tmpdir();
     const openFolder = deps.openFolder !== false;
 
     const exportDir = buildSafeExportDir(baseTmp, title);

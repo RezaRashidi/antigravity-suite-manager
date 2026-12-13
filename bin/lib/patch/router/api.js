@@ -1,6 +1,8 @@
 // Multi-Account Router: Web API and In-Chat Remote Control Interceptor
+const path = require('path');
 const { getBindings, setBinding, setActiveAccount, getActiveAccountEmail, logTraffic } = require('./bindings.js');
 const { loadAllAccounts, isAccountHealthy, pickHealthyFallbackAccount } = require('./accounts.js');
+const { isSessionAuthorized } = require('./api_session.js');
 for (const _sub of ['./api_usage.js', './api_accounts.js', './api_providers.js']) {
     try { delete require.cache[require.resolve(_sub)]; } catch (_) {}
 }
@@ -43,21 +45,72 @@ async function refreshLsAvailableModelsIfLive(force = false) {
     return p;
 }
 
+function isAllowedHostHeader(req) {
+    const headers = req && req.headers ? req.headers : {};
+    const host = headers.host || headers.Host;
+    if (!host) return req?.httpVersion !== '1.1';
+    const rawHost = String(host).trim().toLowerCase();
+    if (/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/.test(rawHost)) return true;
+    // Allow local model-proxy forwarders (:50998/:50999) sending Google upstream Host headers on non-API RPCs without browser Origin.
+    const origin = headers.origin || headers.Origin || '';
+    const url = String(req?.url || '');
+    const isLocalControl = url.startsWith('/api/') || url === '/ui_bundle.js' || url.startsWith('/s/');
+    if (!origin && !isLocalControl && /^(?:daily-cloudcode-pa|cloudcode-pa|generativelanguage|aicode|oauth2)\.googleapis\.com(?::\d{1,5})?$/.test(rawHost)) {
+        return true;
+    }
+    return false;
+}
+
 function isAllowedOrigin(origin) {
     if (!origin) return true;
     const o = String(origin).trim();
     if (!o || o.toLowerCase() === 'null') return false;
-    return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(o)
+    return /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(o)
         || /^vscode-(?:file|webview):\/\//i.test(o)
         || /^app:\/\//i.test(o);
 }
 
+function isTrustedMutationOrigin(origin, req) {
+    if (!origin) return true;
+    const o = String(origin).trim();
+    if (/^(?:vscode-(?:file|webview)|app):\/\//i.test(o)) return true;
+    if (!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(o)) return false;
+    try {
+        const u = new URL(o);
+        const origPort = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
+        const hostHdr = String(req?.headers?.host || req?.headers?.Host || '').trim();
+        const hostMatch = hostHdr.match(/:(\d{1,5})$/);
+        const hostPort = hostMatch ? Number(hostMatch[1]) : (Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999);
+        if (origPort === hostPort || origPort === 50998 || origPort === 50999) return true;
+        if (req?.headers?.['x-agy-remote-gateway'] === '1' && isSessionAuthorized(req)) return true;
+        try {
+            const lsInfo = require('./ls_rpc.js').discoverLocalLanguageServer();
+            if (lsInfo && Number(lsInfo.port) === origPort) return true;
+        } catch (_) {}
+        try {
+            const { gwState } = require('./share_gateway_store.js');
+            const mp = gwState?.modePorts || {};
+            if (origPort === Number(mp.chat) || origPort === Number(mp.full) || origPort === Number(mp.server)) return true;
+        } catch (_) {}
+        return false;
+    } catch (_) {
+        return false;
+    }
+}
+
 function isOriginRequestBlocked(req) {
+    if (!isAllowedHostHeader(req)) return true;
     const headers = req && req.headers ? req.headers : {};
     const origin = headers.origin || headers.Origin || '';
     if (origin && !isAllowedOrigin(origin)) return true;
     const secFetchSite = String(headers['sec-fetch-site'] || '').toLowerCase();
-    if (secFetchSite === 'cross-site' && (!origin || !isAllowedOrigin(origin))) return true;
+    if (secFetchSite === 'cross-site') return true;
+    const method = String(req?.method || 'GET').toUpperCase();
+    const url = String(req?.url || '');
+    const isPrivilegedApi = url.startsWith('/api/turbo') || url.startsWith('/api/updater') || url.startsWith('/api/share');
+    if (origin && (isPrivilegedApi || (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS'))) {
+        if (!isTrustedMutationOrigin(origin, req)) return true;
+    }
     return false;
 }
 
@@ -65,11 +118,26 @@ function applyCorsHeaders(req, res) {
     const headers = req && req.headers ? req.headers : {};
     const origin = headers.origin || headers.Origin || '';
     if (origin && isAllowedOrigin(origin)) {
+        const trustedMut = isTrustedMutationOrigin(origin, req);
+        const url = String(req?.url || '');
+        const isPrivilegedApi = url.startsWith('/api/turbo') || url.startsWith('/api/updater') || url.startsWith('/api/share');
+        if (isPrivilegedApi && !trustedMut) return;
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Methods', trustedMut ? 'GET, POST, OPTIONS' : 'GET, HEAD, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     }
+}
+
+function redactProbeResult(pa, resObj) {
+    if (!resObj || typeof resObj !== 'object') return resObj;
+    const redact = pa && typeof pa.redactProxyCredentials === 'function' ? pa.redactProxyCredentials : ((s) => s);
+    const clone = { ...resObj };
+    if (clone.proxyUrl) clone.proxyUrl = redact(clone.proxyUrl);
+    if (Array.isArray(clone.results)) {
+        clone.results = clone.results.map((r) => (r && typeof r === 'object' && r.proxyUrl) ? { ...r, proxyUrl: redact(r.proxyUrl) } : r);
+    }
+    return clone;
 }
 
 function handleApiRequest(req, res, bodyStr) {
@@ -83,39 +151,68 @@ function handleApiRequest(req, res, bodyStr) {
     applyCorsHeaders(req, res);
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return true; }
 
-    if (url.startsWith('/api/turbo/')) {
-        return require('./turbo_api.js').handleTurboApiRequest(req, res, bodyStr);
+    const rawPathOnly = String(url || '').split('?')[0];
+    let decodedPathOnly = rawPathOnly;
+    try {
+        decodedPathOnly = decodeURIComponent(rawPathOnly);
+    } catch (_) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid request path encoding' }));
+        return true;
     }
+    if (decodedPathOnly.includes('\0') || decodedPathOnly.includes('\\') || /(?:^|\/)\.\.(?:\/|$)/.test(decodedPathOnly) || /(?:^|\/)\.\.(?:\/|$)/.test(rawPathOnly)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Invalid request path' }));
+        return true;
+    }
+    const normPath = path.posix.normalize(decodedPathOnly).replace(/\/+$/, '') || '/';
+    const matchesPrefix = (p, prefix) => p === prefix || p.startsWith(prefix + '/');
 
-    const reqPathOnly = String(url || '').split('?')[0];
-    const isAdminHostRoute = reqPathOnly === '/api/multi-account/proxy-config'
-        || reqPathOnly === '/api/multi-account/proxy-test'
-        || reqPathOnly === '/api/multi-account/proxy-scan'
-        || reqPathOnly === '/api/multi-account/remove'
-        || reqPathOnly === '/api/multi-account/add-provider'
-        || reqPathOnly === '/api/multi-account/native-gemini-key'
-        || reqPathOnly === '/api/multi-account/provider-context'
-        || reqPathOnly === '/api/multi-account/ls-restart'
-        || reqPathOnly === '/api/multi-account/set-primary'
-        || reqPathOnly === '/api/multi-account/reorder'
-        || reqPathOnly === '/api/multi-account/set-shared'
-        || reqPathOnly === '/api/multi-account/errors'
-        || reqPathOnly.startsWith('/api/multi-account/codex-')
-        || reqPathOnly.startsWith('/api/multi-account/login')
-        || reqPathOnly === '/api/usage/audit'
-        || reqPathOnly === '/api/usage/search'
-        || (reqPathOnly === '/api/multi-account/failover-policy' && req.method === 'POST')
-        || (reqPathOnly.startsWith('/api/experiments') && req.method === 'POST');
+    const isAdminHostRoute = matchesPrefix(normPath, '/api/multi-account/proxy-config')
+        || matchesPrefix(normPath, '/api/multi-account/proxy-test')
+        || matchesPrefix(normPath, '/api/multi-account/proxy-scan')
+        || matchesPrefix(normPath, '/api/multi-account/proxy-status')
+        || matchesPrefix(normPath, '/api/multi-account/remove')
+        || matchesPrefix(normPath, '/api/multi-account/add-provider')
+        || matchesPrefix(normPath, '/api/multi-account/native-gemini-key')
+        || matchesPrefix(normPath, '/api/multi-account/provider-context')
+        || matchesPrefix(normPath, '/api/multi-account/ls-restart')
+        || matchesPrefix(normPath, '/api/multi-account/set-primary')
+        || matchesPrefix(normPath, '/api/multi-account/reorder')
+        || matchesPrefix(normPath, '/api/multi-account/set-shared')
+        || matchesPrefix(normPath, '/api/multi-account/set-active')
+        || matchesPrefix(normPath, '/api/multi-account/smart-switch')
+        || matchesPrefix(normPath, '/api/multi-account/errors')
+        || matchesPrefix(normPath, '/api/multi-account/events')
+        || normPath.startsWith('/api/multi-account/codex-')
+        || normPath.startsWith('/api/multi-account/login')
+        || matchesPrefix(normPath, '/api/usage/audit')
+        || matchesPrefix(normPath, '/api/usage/search')
+        || matchesPrefix(normPath, '/api/usage/abort-stream')
+        || matchesPrefix(normPath, '/api/turbo')
+        || matchesPrefix(normPath, '/api/updater')
+        || (matchesPrefix(normPath, '/api/multi-account/failover-policy') && req.method === 'POST')
+        || (matchesPrefix(normPath, '/api/experiments') && req.method === 'POST');
     if (isAdminHostRoute && req.headers?.['x-agy-remote-gateway'] === '1' && req.headers?.['x-agy-share-scope'] !== 'server') {
         res.writeHead(403, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: 'Host administration route requires Server Mode session or direct local access' }));
         return true;
     }
 
-    if (url.startsWith('/api/updater')) {
+    if (normPath.startsWith('/api/') && !isSessionAuthorized(req)) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Unauthorized: missing or invalid X-Agy-Session-Token' }));
+        return true;
+    }
+
+    if (matchesPrefix(normPath, '/api/turbo')) {
+        return require('./turbo_api.js').handleTurboApiRequest(req, res, bodyStr);
+    }
+
+    if (matchesPrefix(normPath, '/api/updater')) {
         try {
             const ra = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
-            const isLoop = !ra || ra === '127.0.0.1' || ra === '::1';
+            const isLoop = ra === '127.0.0.1' || ra === '::1';
             if (!isLoop || req.headers?.['x-agy-remote-gateway'] === '1' || req.headers?.['x-agy-remote-client'] === '1') {
                 res.writeHead(403, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: false, error: 'Loopback access required' }));
@@ -127,9 +224,11 @@ function handleApiRequest(req, res, bodyStr) {
             if (u.pathname === '/api/updater/check' && req.method === 'GET') {
                 const force = u.searchParams.get('force') === '1' || u.searchParams.get('force') === 'true';
                 updater.checkForUpdates({ target: qTarget, force }).then((out) => {
+                    if (res.headersSent) return;
                     res.writeHead(200, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify(out));
                 }).catch((err) => {
+                    if (res.headersSent) return;
                     res.writeHead(500, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'check failed' }));
                 });
@@ -153,8 +252,10 @@ function handleApiRequest(req, res, bodyStr) {
                 return true;
             }
         } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'updater api error' }));
+            if (!res.headersSent) {
+                res.writeHead(500, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err && err.message ? err.message : 'updater api error' }));
+            }
             return true;
         }
     }
@@ -186,9 +287,12 @@ function handleApiRequest(req, res, bodyStr) {
             if (out.ok) {
                 try { void require('./telemetry.js').forceRefreshLanguageServerQuota().catch(() => {}); } catch (_) {}
             }
+            if (res.headersSent) return;
+            const pa = require('./proxy_agent.js');
             res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ...out, status: pd.getProxyStatus() }));
+            res.end(JSON.stringify({ ...redactProbeResult(pa, out), status: pd.getProxyStatus() }));
         }).catch((err) => {
+            if (res.headersSent) return;
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: false, error: err?.message || 'proxy scan failed' }));
         });
@@ -222,9 +326,11 @@ function handleApiRequest(req, res, bodyStr) {
                 endpointUrl: payload.endpointUrl,
                 timeoutMs: Number(payload.timeoutMs || 4000) || 4000,
             }).then((out) => {
+                if (res.headersSent) return;
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
+                res.end(JSON.stringify(redactProbeResult(pa, out)));
             }).catch((err) => {
+                if (res.headersSent) return;
                 res.writeHead(500, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: false, error: err?.message || 'probe failed' }));
             });
@@ -275,9 +381,11 @@ function handleApiRequest(req, res, bodyStr) {
                 if (probeRes?.ok) {
                     try { void require('./telemetry.js').forceRefreshLanguageServerQuota().catch(() => {}); } catch (_) {}
                 }
+                if (res.headersSent) return;
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ ok: true, probeResult: probeRes, status: pd.getProxyStatus() }));
+                res.end(JSON.stringify({ ok: true, probeResult: redactProbeResult(pa, probeRes), status: pd.getProxyStatus() }));
             }).catch((err) => {
+                if (res.headersSent) return;
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: true, probeResult: { ok: false, error: err?.message }, status: pd.getProxyStatus() }));
             });
@@ -333,4 +441,4 @@ function tryInterceptCommand(req, res, bodyStr, cascadeId) {
     return true;
 }
 
-module.exports = { handleApiRequest, tryInterceptCommand, isAllowedOrigin, isOriginRequestBlocked };
+module.exports = { handleApiRequest, tryInterceptCommand, isAllowedOrigin, isOriginRequestBlocked, isAllowedHostHeader };

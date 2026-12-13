@@ -24,6 +24,7 @@ const {
     getLanguageServerAuth,
     deleteShareSessions,
     persistSharesSync,
+    cancelScheduledPersistence,
     normalizeServerDomain,
     hashServerPassword,
     persistServerConfigSync,
@@ -332,7 +333,7 @@ function createShare(params = {}, options = {}) {
     const allowFiles = scope === 'full' ? true : (params.allowFiles !== undefined ? Boolean(params.allowFiles) : true);
     const allowFileWrite = scope === 'full' ? true : (Boolean(params.allowFileWrite) && allowFiles && mode === 'interactive');
     const allowCommands = scope === 'full' ? true : (Boolean(params.allowCommands) && mode === 'interactive');
-    const allowShare = scope === 'full' ? (params.allowShare !== undefined ? Boolean(params.allowShare) : true) : false;
+    const allowShare = scope === 'full' ? Boolean(params.allowShare) : false;
     const accountEmail = (typeof params.accountEmail === 'string' && isValidEmailIdentifier(params.accountEmail.trim()))
         ? params.accountEmail.trim()
         : '';
@@ -544,6 +545,7 @@ function listShares(cascadeIdFilter = '', options = {}) {
 }
 
 function clearAllSharesForTest() {
+    cancelScheduledPersistence();
     for (const sh of gwState.shares.values()) closeShareSockets(sh);
     gwState.shares.clear();
     gwState.sessions.clear();

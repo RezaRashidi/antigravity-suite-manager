@@ -104,3 +104,12 @@ export ELECTRON_OZONE_PLATFORM_HINT="$OZONE_PLATFORM"
 OZONE_EOF
 }
 
+_sh_dq_escape() {
+    local s="${1-}"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//\$/\\\$}"
+    s="${s//\`/\\\`}"
+    printf '%s' "$s"
+}
+

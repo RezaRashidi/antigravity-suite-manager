@@ -62,44 +62,63 @@ create_ide_instance() {
     [ -n "$ihue" ] && icon_args+=(--custom-hue "$ihue")
     python3 "${LOCAL_BIN}/antigravity-generate-icons.py" "${icon_args[@]}" >/dev/null 2>&1 || true
 
-    local acct_env_block=""
-    if [ "$amode" = "isolated" ]; then
-        acct_env_block="export ANTIGRAVITY_ACCOUNTS_DIR=\"\${PROFILE}/.config/antigravity/accounts\"
-export ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS=\"1\"
-export ANTIGRAVITY_ROUTER_PORT=\"${router_port}\"
-export ANTIGRAVITY_CLOUD_CODE_ENDPOINT=\"http://127.0.0.1:${router_port}\""
-    else
-        acct_env_block="export ANTIGRAVITY_ACCOUNTS_DIR=\"${REAL_HOME}/.config/antigravity/accounts\"
-export ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS=\"0\"
-export ANTIGRAVITY_ROUTER_PORT=\"41999\""
-    fi
+    local q_real_home q_prof q_ide_dir q_local_bin q_wm q_rport
+    q_real_home="$(_sh_dq_escape "$REAL_HOME")"
+    q_prof="$(_sh_dq_escape "$profile_dir")"
+    q_ide_dir="$(_sh_dq_escape "$IDE_INSTALL_DIR")"
+    q_local_bin="$(_sh_dq_escape "$LOCAL_BIN")"
+    q_wm="$(_sh_dq_escape "$wm_class")"
+    q_rport="$(_sh_dq_escape "$router_port")"
 
-    cat <<EOF > "$launcher"
-#!/usr/bin/env bash
-set -e
-export REAL_HOME="${REAL_HOME}"
-export PROFILE="${profile_dir}"
-export HOME="\${PROFILE}"
-export XDG_CONFIG_HOME="\${PROFILE}/.config"
-${acct_env_block}
-if [ ! -L "\${PROFILE}/.gemini/antigravity-ide/conversations" ]; then
+    {
+        printf '#!/usr/bin/env bash\n'
+        printf 'set -e\n'
+        printf 'export REAL_HOME="%s"\n' "$q_real_home"
+        printf 'export PROFILE="%s"\n' "$q_prof"
+        printf 'export HOME="${PROFILE}"\n'
+        printf 'export XDG_CONFIG_HOME="${PROFILE}/.config"\n'
+        printf '_IDE_INSTALL_DIR="%s"\n' "$q_ide_dir"
+        printf '_LOCAL_BIN="%s"\n' "$q_local_bin"
+        printf '_WM_CLASS="%s"\n' "$q_wm"
+        if [ "$amode" = "isolated" ]; then
+            printf 'export ANTIGRAVITY_ACCOUNTS_DIR="${PROFILE}/.config/antigravity/accounts"\n'
+            printf 'export ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS="1"\n'
+            printf 'export ANTIGRAVITY_ROUTER_PORT="%s"\n' "$q_rport"
+            printf 'export ANTIGRAVITY_CLOUD_CODE_ENDPOINT="http://127.0.0.1:%s"\n' "$q_rport"
+        else
+            printf 'export ANTIGRAVITY_ACCOUNTS_DIR="%s/.config/antigravity/accounts"\n' "$q_real_home"
+            printf 'export ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS="0"\n'
+            printf 'export ANTIGRAVITY_ROUTER_PORT="41999"\n'
+        fi
+        cat <<'EOF'
+if [ ! -L "${PROFILE}/.gemini/antigravity-ide/conversations" ]; then
     export ANTIGRAVITY_PROFILE_ISOLATED_CHATS="1"
 fi
-$(emit_launcher_ozone_detect)
+EOF
+        emit_launcher_ozone_detect
+        cat <<'EOF'
 
-[ "\$OZONE_PLATFORM" = "x11" ] && ! pgrep -f "antigravity-apply-icon.py --daemon" >/dev/null 2>&1 && python3 "${LOCAL_BIN}/antigravity-apply-icon.py" --daemon >/dev/null 2>&1 &
+[ "$OZONE_PLATFORM" = "x11" ] && ! pgrep -f "antigravity-apply-icon.py --daemon" >/dev/null 2>&1 && python3 "${_LOCAL_BIN}/antigravity-apply-icon.py" --daemon >/dev/null 2>&1 &
 disown -a 2>/dev/null || true
 
 SANDBOX_FLAG=""
-if [ -f "${IDE_INSTALL_DIR}/chrome-sandbox" ]; then
-    sb_stat=\$(stat -c "%u:%a" "${IDE_INSTALL_DIR}/chrome-sandbox" 2>/dev/null || true)
-    if [ "\$sb_stat" != "0:4755" ] && ! (sudo -n chown root:root "${IDE_INSTALL_DIR}/chrome-sandbox" 2>/dev/null && sudo -n chmod 4755 "${IDE_INSTALL_DIR}/chrome-sandbox" 2>/dev/null); then
-        SANDBOX_FLAG="--no-sandbox "
+if [ -f "${_IDE_INSTALL_DIR}/chrome-sandbox" ]; then
+    sb_stat=$(stat -c "%u:%a" "${_IDE_INSTALL_DIR}/chrome-sandbox" 2>/dev/null || true)
+    if [ "$sb_stat" != "0:4755" ] && ! (sudo -n chown root:root "${_IDE_INSTALL_DIR}/chrome-sandbox" 2>/dev/null && sudo -n chmod 4755 "${_IDE_INSTALL_DIR}/chrome-sandbox" 2>/dev/null); then
+        SANDBOX_FLAG="--no-sandbox"
     fi
 fi
 
-exec "${IDE_INSTALL_DIR}/antigravity-ide" \${SANDBOX_FLAG}--password-store=basic \${OZONE_FLAG}--user-data-dir "\${PROFILE}/.config/Antigravity IDE" --class="${wm_class}" --name="${wm_class}" "\$@"
+_LAUNCH_ARGS=()
+[ -n "$SANDBOX_FLAG" ] && _LAUNCH_ARGS+=("$SANDBOX_FLAG")
+_LAUNCH_ARGS+=("--password-store=basic")
+if [ -n "${OZONE_FLAG:-}" ]; then
+    read -r -a _OZONE_PARTS <<< "$OZONE_FLAG"
+    _LAUNCH_ARGS+=("${_OZONE_PARTS[@]}")
+fi
+exec "${_IDE_INSTALL_DIR}/antigravity-ide" "${_LAUNCH_ARGS[@]}" --user-data-dir "${PROFILE}/.config/Antigravity IDE" --class="${_WM_CLASS}" --name="${_WM_CLASS}" "$@"
 EOF
+    } > "$launcher"
     chmod +x "$launcher"
 
     cat <<EOF > "$desktop"

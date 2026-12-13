@@ -20,6 +20,30 @@ const { readSubagentStats, scanAllSessionsCached } = require('./usage_live_sessi
 
 const _sessionAuditCache = new Map();
 
+function buildSubagentCacheStamp(brainDir, cid) {
+    const subDir = path.join(brainDir, cid, '.system_generated', 'subagents');
+    try {
+        const dirSt = fs.statSync(subDir);
+        const parts = [`d:${dirSt.mtimeMs}`];
+        for (const f of fs.readdirSync(subDir).sort()) {
+            if (!f.endsWith('.json')) continue;
+            const subId = f.slice(0, -5);
+            try {
+                const jSt = fs.statSync(path.join(subDir, f));
+                let tSig = '0';
+                try {
+                    const st = fs.statSync(path.join(brainDir, subId, '.system_generated', 'logs', 'transcript.jsonl'));
+                    tSig = `${st.mtimeMs}:${st.size}`;
+                } catch (_) {}
+                parts.push(`${subId}:${jSt.mtimeMs}:${tSig}`);
+            } catch (_) {}
+        }
+        return parts.join(';');
+    } catch (_) {
+        return 'none';
+    }
+}
+
 function getSessionAudit(cascadeId) {
     const cid = String(cascadeId || '').trim();
     if (!cid) return { error: 'Missing cascadeId' };
@@ -30,17 +54,32 @@ function getSessionAudit(cascadeId) {
     if (!tPath.startsWith(baseBrain + path.sep)) return { error: 'Invalid cascadeId' };
     let st;
     try { st = fs.statSync(tPath); } catch (_) { return { error: 'Transcript not found', cascadeId: cid }; }
+    const rtPath = path.join(brainDir, cid, '.system_generated', 'logs', 'router_timings.jsonl');
+    let rtSig = '0:0';
+    try {
+        const rtSt = fs.statSync(rtPath);
+        rtSig = `${rtSt.mtimeMs}:${rtSt.size}`;
+    } catch (_) {}
     const bindingsMap = loadCascadeBindingsMap();
     const titlesMap = loadConversationTitlesMap();
     const auditEmail = bindingsMap[cid] || '';
-    const cacheKey = `${tPath}|${auditEmail}`;
-    const cacheStamp = `${st.mtimeMs}:${st.size}:${titlesMap[cid] || ''}`;
-    const cached = _sessionAuditCache.get(cacheKey);
-    if (cached && cached.stamp === cacheStamp) return cached.payload;
     const pricing = readCachedPrices();
     const contextOverride = readContextTargetOverride();
     const accountsMetaMap = loadAccountsMetaMap();
     const sessionMeta = buildSessionAccountMeta(auditEmail, accountsMetaMap);
+    const pricingStamp = `${pricing?.fetchedAt || 0}:${pricing?.source || ''}`;
+    const metaStamp = JSON.stringify({
+        p: sessionMeta.provider || '',
+        cw: sessionMeta.context_window || 0,
+        mcw: sessionMeta.model_context_windows || null,
+        dm: Array.isArray(sessionMeta.discovered_models) ? sessionMeta.discovered_models.length : 0,
+        am: Array.isArray(sessionMeta.available_models) ? sessionMeta.available_models.length : 0,
+    });
+    const subStamp = buildSubagentCacheStamp(brainDir, cid);
+    const cacheKey = `${tPath}|${auditEmail}`;
+    const cacheStamp = `${st.mtimeMs}:${st.size}:${rtSig}:${titlesMap[cid] || ''}:${contextOverride}:${pricingStamp}:${metaStamp}:${subStamp}`;
+    const cached = _sessionAuditCache.get(cacheKey);
+    if (cached && cached.stamp === cacheStamp) return cached.payload;
     let rawText = '';
     try { rawText = fs.readFileSync(tPath, 'utf8'); } catch (_) { return { error: 'Failed to read transcript', cascadeId: cid }; }
     const summary = scanTranscriptSummaryCached(tPath, pricing, contextOverride, { sessionMeta, accountsMetaMap });

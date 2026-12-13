@@ -6,10 +6,14 @@
  * upstream release discovery, self-update, detached install/downgrade) to `antigravity-turbo`.
  */
 
+const dns = require('dns');
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const { execFile, spawn } = require('child_process');
 const { findTurboBinary, getRealHome } = require('./turbo_bin.js');
+let _apiSession = null;
+try { _apiSession = require('./api_session.js'); } catch (_) {}
 
 const _singlePatchQueues = new Map();
 function enqueueSinglePatch(targetKey, taskFn) {
@@ -54,15 +58,114 @@ function execTurboJson(args, timeoutMs = 4000) {
 }
 
 function sendJson(res, status, obj) {
+    if (!res || res.headersSent || res.writableEnded) return;
     res.writeHead(status, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(obj));
 }
 
 function isLoopbackRequest(req) {
-    const ra = String(req.socket?.remoteAddress || '').replace(/^::ffff:/, '');
-    const isLoop = !ra || ra === '127.0.0.1' || ra === '::1';
-    return isLoop && req.headers?.['x-agy-remote-client'] !== '1';
+    const ra = String(req?.socket?.remoteAddress || '').replace(/^::ffff:/, '');
+    const isLoop = ra === '127.0.0.1' || ra === '::1';
+    return isLoop && req.headers?.['x-agy-remote-client'] !== '1' && req.headers?.['x-agy-remote-gateway'] !== '1';
 }
+
+function isTestEnv() {
+    return process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
+}
+
+function isPrivateOrBlockedIp(rawIp) {
+    const ip = String(rawIp || '').replace(/^\[|\]$/g, '').toLowerCase();
+    if (!ip) return true;
+    const mapped = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+    if (net.isIPv4(mapped)) {
+        const parts = mapped.split('.').map(Number);
+        if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+        const [a, b] = parts;
+        if (a === 0 || a === 10 || a === 127) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+        if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a >= 224) return true; // Multicast / reserved
+        return false;
+    }
+    if (net.isIPv6(ip)) {
+        if (ip === '::' || ip === '::1') return true;
+        if (/^(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}|ff[0-9a-f]{2})/i.test(ip)) return true;
+        return false;
+    }
+    return false;
+}
+
+function validateSafeOutboundUrlSync(rawUrl, opts = {}) {
+    let u;
+    try {
+        u = new URL(String(rawUrl || '').trim());
+    } catch (_) {
+        return { ok: false, error: 'Invalid URL' };
+    }
+    const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    const isLoopbackHost = host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    const isTestLoop = Boolean(process.env.NODE_TEST_CONTEXT && opts.allowTestLoopback === true) && isLoopbackHost;
+    const isAllowedLoopback = isTestLoop || Boolean(opts.allowLoopbackEndpoint === true && isLoopbackHost);
+    if (opts.allowHttp) {
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+            return { ok: false, error: 'URL must use http:// or https://' };
+        }
+    } else if (u.protocol !== 'https:' && !(isTestLoop && u.protocol === 'http:')) {
+        return { ok: false, error: 'Custom download URL must use https://' };
+    }
+    if (opts.allowedHosts) {
+        if (!isTestLoop && !opts.allowedHosts.has(host)) {
+            return { ok: false, error: `Host not in allowlist: ${host}` };
+        }
+    }
+    if (!isAllowedLoopback) {
+        if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+            return { ok: false, error: 'Forbidden private or loopback host' };
+        }
+        if (net.isIP(host) !== 0 && isPrivateOrBlockedIp(host)) {
+            return { ok: false, error: 'Forbidden private, loopback, or link-local IP' };
+        }
+    }
+    return { ok: true, url: u, host, isTestLoop, isAllowedLoopback };
+}
+
+async function validateSafeOutboundUrlWithDns(rawUrl, opts = {}) {
+    const syncRes = validateSafeOutboundUrlSync(rawUrl, opts);
+    if (!syncRes.ok) return syncRes;
+    if (syncRes.isTestLoop || syncRes.isAllowedLoopback || net.isIP(syncRes.host) !== 0) return syncRes;
+    try {
+        const addrs = await dns.promises.lookup(syncRes.host, { all: true });
+        for (const a of addrs) {
+            if (isPrivateOrBlockedIp(a?.address)) {
+                return { ok: false, error: 'Forbidden resolved private or loopback IP' };
+            }
+        }
+    } catch (_) {
+        // Let upstream connection fail naturally if DNS is offline in unit tests or transient
+    }
+    return syncRes;
+}
+
+function normalizeEndpointComparableUrl(rawUrl) {
+    try {
+        const u = new URL(String(rawUrl || '').trim());
+        return `${u.protocol}//${u.host.toLowerCase()}${u.pathname.replace(/\/+$/, '')}`;
+    } catch (_) {
+        return '';
+    }
+}
+
+const ALLOWED_APPLY_RELEASE_HOSTS = new Set([
+    'github.com',
+    'objects.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'raw.githubusercontent.com',
+    'storage.googleapis.com',
+    'edgedl.me.gvt1.com',
+]);
 
 const ALLOWED_PATCH_IDS = new Set(['models', 'codex', 'gemini_key', 'rtl', 'selector', 'experiments', 'fork', 'open_ide', 'context_cost', 'share', 'window_bounds', 'auto_updater']);
 const GITHUB_REPO_URL = 'https://github.com/RezaRashidi/antigravity-suite-manager';
@@ -85,8 +188,9 @@ function openExternalUrlSafe(rawUrl) {
     try {
         const cmd = process.platform === 'win32'
             ? ['rundll32', ['url.dll,FileProtocolHandler', clean]]
-            : (process.platform === 'darwin' ? ['open', [clean]] : ['xdg-open', [clean]]);
+            : (process.platform === 'darwin' ? ['open', ['--', clean]] : ['xdg-open', ['--', clean]]);
         const child = spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore', windowsHide: true });
+        child.on('error', () => {});
         child.unref();
         return { ok: true, url: clean, via: cmd[0] };
     } catch (err) {
@@ -128,7 +232,15 @@ function execCommandText(cmd, args, timeoutMs = 20000) {
 }
 
 function isSafeToken(v) {
-    return typeof v === 'string' && v.length > 0 && v.length <= 128 && /^[A-Za-z0-9._:@/+=-]+$/.test(v);
+    return typeof v === 'string' && v.length > 0 && v.length <= 128
+        && !v.startsWith('-') && !v.includes('..')
+        && /^[A-Za-z0-9._:@/+=-]+$/.test(v);
+}
+
+function isSafeDirArg(dir) {
+    if (!dir) return true;
+    if (typeof dir !== 'string' || dir.startsWith('-') || dir.includes('\0')) return false;
+    return !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(dir);
 }
 
 function listBackupsLocal() {
@@ -156,11 +268,29 @@ function readTailLogs(filterText = '') {
     const cfgDir = path.join(getRealHome(), '.config', 'antigravity');
     const q = String(filterText || '').trim().toLowerCase();
     const out = [];
+    const MAX_TAIL_BYTES = 128 * 1024;
     for (const file of ['router.log', 'traffic.log', 'ui_debug.log']) {
         const fp = path.join(cfgDir, file);
         try {
             if (!fs.existsSync(fp)) continue;
-            let lines = fs.readFileSync(fp, 'utf8').trim().split('\n');
+            const st = fs.statSync(fp);
+            if (!st.isFile() || st.size <= 0) continue;
+            const readLen = Math.min(st.size, MAX_TAIL_BYTES);
+            const startOff = Math.max(0, st.size - readLen);
+            const buf = Buffer.allocUnsafe(readLen);
+            const fd = fs.openSync(fp, 'r');
+            let nRead = 0;
+            try {
+                nRead = fs.readSync(fd, buf, 0, readLen, startOff);
+            } finally {
+                fs.closeSync(fd);
+            }
+            let text = buf.subarray(0, nRead).toString('utf8');
+            if (startOff > 0) {
+                const nl = text.indexOf('\n');
+                if (nl !== -1) text = text.slice(nl + 1);
+            }
+            let lines = text.trim().split('\n');
             if (q) lines = lines.filter((l) => l.toLowerCase().includes(q));
             if (lines.length) out.push(`=== ${file} ===\n` + lines.slice(-60).join('\n'));
         } catch (_) {}
@@ -260,6 +390,10 @@ function handleTurboApiRequest(req, res, bodyStr) {
         sendJson(res, 403, { ok: false, error: 'Loopback access required' });
         return true;
     }
+    if (_apiSession && typeof _apiSession.isSessionAuthorized === 'function' && !_apiSession.isSessionAuthorized(req)) {
+        sendJson(res, 401, { ok: false, error: 'Unauthorized: missing or invalid X-Agy-Session-Token' });
+        return true;
+    }
 
     const u = new URL(url, 'http://127.0.0.1');
     const pathname = u.pathname;
@@ -284,7 +418,8 @@ function handleTurboApiRequest(req, res, bodyStr) {
             updater.checkForUpdates({ target: 'app', force }).catch(() => ({ ok: false, target: 'app' })),
             updater.checkForUpdates({ target: 'ide', force }).catch(() => ({ ok: false, target: 'ide' })),
             turboBin ? execTurboJson(['status', '--json'], 3500).catch(() => null) : Promise.resolve(null),
-        ]).then(([appUpd, ideUpd, turboStatus]) => {
+            Promise.resolve(proxyDiscovery.discoverProxyCandidates ? proxyDiscovery.discoverProxyCandidates() : []).catch(() => []),
+        ]).then(([appUpd, ideUpd, turboStatus, discoveredCands]) => {
             const mergeRemoteOutdated = (list, upd) => {
                 if (!Array.isArray(list)) return list;
                 const map = new Map((upd?.outdatedPatches || []).map((o) => [o.id, o]));
@@ -305,7 +440,7 @@ function handleTurboApiRequest(req, res, bodyStr) {
             } : null;
             const rawProxyCfg = proxyAgent.readProxyConfig ? proxyAgent.readProxyConfig() : { mode: 'auto', url: '' };
             const proxyCfg = proxyAgent.sanitizeProxyConfigForClient ? proxyAgent.sanitizeProxyConfigForClient(rawProxyCfg) : { mode: rawProxyCfg.mode || 'auto', url: '' };
-            const rawCandidates = proxyDiscovery.discoverProxyCandidates ? proxyDiscovery.discoverProxyCandidates() : [];
+            const rawCandidates = Array.isArray(discoveredCands) ? discoveredCands : [];
             const redactUrl = proxyAgent.redactProxyCredentials || ((s) => s);
             const netCandidates = rawCandidates.map((c) => (c && c.url ? { ...c, url: redactUrl(c.url) } : c));
             let usageSummary = null;
@@ -419,20 +554,20 @@ function handleTurboApiRequest(req, res, bodyStr) {
         const mode = payload?.mode === 'patches' ? 'patches' : 'full';
         const ver = String(payload?.version || '').trim();
         const dlUrl = String(payload?.url || '').trim();
+        const installDir = payload?.installDir ? String(payload.installDir).trim() : '';
         const force = Boolean(payload?.force);
         if (ver && ver.startsWith('-')) {
             sendJson(res, 400, { ok: false, error: 'Invalid version format' });
             return true;
         }
+        if (!isSafeDirArg(installDir)) {
+            sendJson(res, 400, { ok: false, error: 'Invalid installDir' });
+            return true;
+        }
         if (dlUrl) {
-            try {
-                const parsedDl = new URL(dlUrl);
-                if (parsedDl.protocol !== 'https:' && !(process.env.ANTIGRAVITY_TEST === '1' && parsedDl.protocol === 'http:' && (parsedDl.hostname === '127.0.0.1' || parsedDl.hostname === 'localhost'))) {
-                    sendJson(res, 400, { ok: false, error: 'Custom download URL must use https://' });
-                    return true;
-                }
-            } catch (_) {
-                sendJson(res, 400, { ok: false, error: 'Invalid download URL' });
+            const chk = validateSafeOutboundUrlSync(dlUrl, { allowedHosts: ALLOWED_APPLY_RELEASE_HOSTS });
+            if (!chk.ok) {
+                sendJson(res, 400, { ok: false, error: chk.error });
                 return true;
             }
         }
@@ -456,7 +591,7 @@ function handleTurboApiRequest(req, res, bodyStr) {
             const out = updaterMod.triggerDetachedUpdate({
                 target: tgt,
                 mode,
-                installDir: payload?.installDir || '',
+                installDir,
                 version: ver,
                 url: dlUrl,
                 force,
@@ -533,6 +668,7 @@ function handleTurboApiRequest(req, res, bodyStr) {
                 windowsHide: false,
                 env: { ...process.env, REAL_HOME: getRealHome() },
             });
+            child.on('error', () => {});
             child.unref();
             sendJson(res, 200, { ok: true });
         } catch (err) {
@@ -664,6 +800,7 @@ function handleTurboApiRequest(req, res, bodyStr) {
                     const done = (r) => { if (!settled) { settled = true; resolve({ ...r, ms: Date.now() - t0 }); } };
                     try {
                         const r = https.request(urlStr, { method: 'HEAD', timeout: 5000, agent: agent || undefined }, (resp) => {
+                            resp.on('error', (err) => done({ ok: false, error: err?.message || 'response error' }));
                             resp.resume();
                             done({ ok: true, status: resp.statusCode || 200 });
                         });
@@ -674,7 +811,8 @@ function handleTurboApiRequest(req, res, bodyStr) {
                         done({ ok: false, error: err?.message || 'error' });
                     }
                 });
-                const lines = [`Mode: ${String(proxyCfg.mode || 'auto').toUpperCase()}  |  Configured Proxy: ${proxyCfg.url || 'None (Direct / System)'}`];
+                const redactedUrl = proxyCfg.url && pa.redactProxyCredentials ? pa.redactProxyCredentials(proxyCfg.url) : '';
+                const lines = [`Mode: ${String(proxyCfg.mode || 'auto').toUpperCase()}  |  Configured Proxy: ${redactedUrl || 'None (Direct / System)'}`];
                 for (const u of hosts) {
                     const hostName = u.replace(/^https:\/\//, '').split('/')[0];
                     const resP = await probe(u, activeAgent);
@@ -778,7 +916,7 @@ function handleTurboApiRequest(req, res, bodyStr) {
             } else {
                 return { ok: false, error: `Unsupported CLI action: ${action}` };
             }
-            const out = await execCommandText('bash', [script, ...cmdArgs], 45000);
+            const out = await execCommandText('bash', ['--', script, ...cmdArgs], 45000);
             return { ok: true, action, output: out };
         })().then((result) => {
             sendJson(res, result.ok === false ? 400 : 200, result);
@@ -840,13 +978,9 @@ function handleTurboApiRequest(req, res, bodyStr) {
             if (pathname === '/api/turbo/custom-models/endpoint' && req.method === 'POST') {
                 const apiUrl = String(payload?.apiUrl || payload?.baseUrl || '').trim();
                 if (!apiUrl) return { ok: false, error: 'Endpoint URL is required' };
-                let parsedUrl;
-                try {
-                    parsedUrl = new URL(apiUrl);
-                    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') throw new Error('HTTP/HTTPS only');
-                } catch (e) {
-                    return { ok: false, error: `Invalid endpoint URL: ${e.message}` };
-                }
+                const urlChk = await validateSafeOutboundUrlWithDns(apiUrl, { allowHttp: true, allowLoopbackEndpoint: true });
+                if (!urlChk.ok) return { ok: false, error: `Invalid endpoint URL: ${urlChk.error}` };
+                const parsedUrl = urlChk.url;
                 const apiFormat = String(payload?.apiFormat || 'openai').trim().toLowerCase();
                 const discovered = Array.isArray(payload?.discoveredModels)
                     ? payload.discoveredModels
@@ -977,24 +1111,38 @@ function handleTurboApiRequest(req, res, bodyStr) {
                 return { ok: true, models: mgr.store.list(), endpoints: listEndpoints() };
             }
             if (pathname === '/api/turbo/custom-models/test' && req.method === 'POST') {
-                const resTest = await mgr.testModel(payload || {});
+                const bodyTest = { ...(payload || {}) };
+                const testUrl = String(bodyTest.apiUrl || bodyTest.baseUrl || bodyTest.url || '').trim();
+                if (testUrl) {
+                    const urlChk = await validateSafeOutboundUrlWithDns(testUrl, { allowHttp: true, allowLoopbackEndpoint: true });
+                    if (!urlChk.ok) return { ok: false, error: `Forbidden test URL: ${urlChk.error}` };
+                }
+                const resTest = await mgr.testModel(bodyTest);
                 return { ok: Boolean(resTest?.success), ...resTest };
             }
             if (pathname === '/api/turbo/custom-models/discover' && req.method === 'POST') {
                 const bodyDisc = { ...(payload || {}) };
+                const callerSuppliedUrl = String(bodyDisc.apiUrl || bodyDisc.baseUrl || '').trim();
+                const stored = bodyDisc.id ? loadAllAccounts()[String(bodyDisc.id).toLowerCase()] : null;
+                const storedUrl = String(stored?.base_url || stored?.api_url || '').trim();
+                const matchesStoredUrl = !callerSuppliedUrl || (storedUrl && normalizeEndpointComparableUrl(callerSuppliedUrl) === normalizeEndpointComparableUrl(storedUrl));
                 if (String(bodyDisc.apiKey || '').trim().toLowerCase() === 'none') {
                     bodyDisc.apiKey = '';
-                } else if (bodyDisc.id && !bodyDisc.apiKey) {
-                    const stored = loadAllAccounts()[String(bodyDisc.id).toLowerCase()];
-                    if (stored?.api_key) bodyDisc.apiKey = stored.api_key;
-                    if (!bodyDisc.apiUrl && (stored?.base_url || stored?.api_url)) bodyDisc.apiUrl = stored.base_url || stored.api_url;
-                    if (!bodyDisc.apiFormat && stored?.api_format) bodyDisc.apiFormat = stored.api_format;
-                    if (!bodyDisc.provider && stored?.provider_preset) bodyDisc.provider = stored.provider_preset;
-                } else if (bodyDisc.id) {
-                    const stored = loadAllAccounts()[String(bodyDisc.id).toLowerCase()];
-                    if (!bodyDisc.apiUrl && (stored?.base_url || stored?.api_url)) bodyDisc.apiUrl = stored.base_url || stored.api_url;
-                    if (!bodyDisc.apiFormat && stored?.api_format) bodyDisc.apiFormat = stored.api_format;
-                    if (!bodyDisc.provider && stored?.provider_preset) bodyDisc.provider = stored.provider_preset;
+                } else if (bodyDisc.id && !bodyDisc.apiKey && stored) {
+                    // Never attach a stored api_key to a caller-supplied apiUrl that differs from stored base_url (prevents SSRF key theft)
+                    if (matchesStoredUrl && stored.api_key) {
+                        bodyDisc.apiKey = stored.api_key;
+                    }
+                }
+                if (stored) {
+                    if (!bodyDisc.apiUrl && storedUrl) bodyDisc.apiUrl = storedUrl;
+                    if (!bodyDisc.apiFormat && stored.api_format) bodyDisc.apiFormat = stored.api_format;
+                    if (!bodyDisc.provider && stored.provider_preset) bodyDisc.provider = stored.provider_preset;
+                }
+                const discUrl = String(bodyDisc.apiUrl || bodyDisc.baseUrl || '').trim();
+                if (discUrl) {
+                    const urlChk = await validateSafeOutboundUrlWithDns(discUrl, { allowHttp: true, allowLoopbackEndpoint: true });
+                    if (!urlChk.ok) return { ok: false, error: `Forbidden discovery URL: ${urlChk.error}` };
                 }
                 const resDisc = await mgr.discoverModels(bodyDisc);
                 return { ok: Boolean(resDisc?.success), ...resDisc };

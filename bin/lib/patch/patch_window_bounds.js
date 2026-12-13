@@ -94,7 +94,7 @@ function patchAppWindowBounds(targetDir) {
 
     const match = code.match(ORIG_SYNC_FLEX_RE);
     if (match) {
-        code = code.replace(match[0], buildPatchedSyncBlock(match[0]));
+        code = code.replace(match[0], () => buildPatchedSyncBlock(match[0]));
     } else {
         console.error('[WindowBounds] Could not locate syncHubViewBounds in dist/utils.js');
         return false;
@@ -111,7 +111,7 @@ function patchAppWindowBounds(targetDir) {
             `${indent}}\n` +
             `${indent}${CLEAN_END}\n` +
             cleanMatch[0];
-        code = code.replace(cleanMatch[0], cleanBlock);
+        code = code.replace(cleanMatch[0], () => cleanBlock);
     }
 
     fs.writeFileSync(utilsPath, code, 'utf8');

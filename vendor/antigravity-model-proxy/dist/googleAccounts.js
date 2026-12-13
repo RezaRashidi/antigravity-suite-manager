@@ -101,6 +101,10 @@ function checkedEndpoint(value, hosts) {
 async function postJson(url, headers, body) {
     return new Promise((resolve, reject) => {
         const isHttps = url.protocol === 'https:';
+        let settled = false;
+        let ended = false;
+        const resolveOnce = (v) => { if (!settled) { settled = true; resolve(v); } };
+        const rejectOnce = (e) => { if (!settled) { settled = true; reject(e); } };
         const request = (isHttps ? https : http).request(url, {
             method: 'POST',
             headers: { ...headers, 'Content-Length': Buffer.byteLength(body) },
@@ -115,19 +119,23 @@ async function postJson(url, headers, body) {
                 else
                     chunks.push(chunk);
             });
-            response.on('error', () => reject(new GoogleAccountError('Google account response was interrupted.', 502)));
+            response.on('error', () => rejectOnce(new GoogleAccountError('Google account response was interrupted.', 502)));
+            response.once('close', () => {
+                if (!ended) rejectOnce(new GoogleAccountError('Google account response closed prematurely.', 502));
+            });
             response.on('end', () => {
+                ended = true;
                 try {
-                    resolve({ status: response.statusCode || 502, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+                    resolveOnce({ status: response.statusCode || 502, data: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
                 }
                 catch {
-                    reject(new GoogleAccountError('Google account service returned invalid JSON.', 502));
+                    rejectOnce(new GoogleAccountError('Google account service returned invalid JSON.', 502));
                 }
             });
         });
         const timeout = setTimeout(() => request.destroy(new GoogleAccountError('Google account request timed out.', 504)), 10000);
         request.once('close', () => clearTimeout(timeout));
-        request.once('error', (error) => reject(error instanceof GoogleAccountError
+        request.once('error', (error) => rejectOnce(error instanceof GoogleAccountError
             ? error
             : new GoogleAccountError('Google account service could not be reached.', 502)));
         request.end(body);

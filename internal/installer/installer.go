@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -81,7 +82,11 @@ func httpClient(timeout time.Duration) *http.Client {
 		WriteBufferSize:     256 * 1024,
 		ReadBufferSize:      256 * 1024,
 	}
-	return &http.Client{Transport: tr, Timeout: timeout}
+	return &http.Client{
+		Transport:     tr,
+		Timeout:       timeout,
+		CheckRedirect: netprobe.NewHTTPSRedirectChecker(),
+	}
 }
 
 // FetchReleases queries official Google Cloud Run release APIs and merges local cached archives.
@@ -109,7 +114,7 @@ func FetchReleases(ctx context.Context, target string) ([]Release, error) {
 			defer resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				var items []rawReleaseItem
-				if dErr := json.NewDecoder(resp.Body).Decode(&items); dErr != nil {
+				if dErr := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&items); dErr != nil {
 					fetchErr = fmt.Errorf("decode release feed: %w", dErr)
 				} else {
 					for _, it := range items {
@@ -190,12 +195,8 @@ func FetchReleases(ctx context.Context, target string) ([]Release, error) {
 func ResolveTarget(ctx context.Context, target, versionOrURL, currentVer string) (*Release, error) {
 	v := strings.TrimSpace(versionOrURL)
 	if strings.Contains(v, "://") {
-		u, err := url.Parse(v)
-		if err != nil {
-			return nil, fmt.Errorf("invalid install URL: %w", err)
-		}
-		if !strings.EqualFold(u.Scheme, "https") {
-			return nil, fmt.Errorf("refusing non-HTTPS install URL scheme %q (https required)", u.Scheme)
+		if err := netprobe.ValidatePublicHTTPSURL(ctx, v); err != nil {
+			return nil, fmt.Errorf("unsafe install URL: %w", err)
 		}
 		re := regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
 		ver := "custom"

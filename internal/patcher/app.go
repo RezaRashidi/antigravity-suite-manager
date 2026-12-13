@@ -93,6 +93,10 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 		return nil, fmt.Errorf("invalid app.asar layout: dist/utils.js missing")
 	}
 
+	if err := ValidateTargetAnchors("app", distDir, reg, plan); err != nil {
+		return nil, err
+	}
+
 	_, _ = StageTurboBinary()
 	var applied []string
 
@@ -214,11 +218,20 @@ func copyFileAtomicStage(src, dst string, mode os.FileMode) error {
 func UnpatchApp(appDir string) error {
 	asarPath := filepath.Join(appDir, "resources", "app.asar")
 	origPath := asarPath + ".orig"
-	raw, err := os.ReadFile(origPath)
-	if err != nil {
+	if _, err := os.Stat(origPath); err != nil {
 		return fmt.Errorf("backup %s not found: %w", origPath, err)
 	}
-	return os.WriteFile(asarPath, raw, 0o644)
+	stageAsar := fmt.Sprintf("%s.tmp.%d.%d", asarPath, os.Getpid(), time.Now().UnixNano())
+	if err := copyFileAtomicStage(origPath, stageAsar, 0o644); err != nil {
+		_ = os.Remove(stageAsar)
+		return fmt.Errorf("stage %s: %w", asarPath, err)
+	}
+	if err := os.Rename(stageAsar, asarPath); err != nil {
+		_ = os.Remove(stageAsar)
+		return fmt.Errorf("restore %s: %w", asarPath, err)
+	}
+	_ = os.Remove(filepath.Join(appDir, "resources", "suite_patches.json"))
+	return nil
 }
 
 // UnpatchAppOnly removes only the specified patch IDs (plus dependent add-ons if removing a base) cleanly from app.asar.orig.

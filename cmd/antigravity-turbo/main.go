@@ -80,6 +80,11 @@ func buildRootCmd() *cobra.Command {
 		newBackupsCmd(),
 		newAccountsCmd(),
 		newApiKeyCmd(),
+		newKeyringCmd(),
+		newCloudSyncCmd(),
+		newHistoryCmd(),
+		newBenchmarkCmd(),
+		newDaemonCmd(),
 	)
 
 	return root

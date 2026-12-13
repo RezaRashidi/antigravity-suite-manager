@@ -2,7 +2,8 @@
 /**
  * Upstream SSE/JSON generation response streaming, gzip/usage tapping, and adaptive stall watchdogs.
  */
-const zlib = require('zlib');
+const { StringDecoder } = require('string_decoder');
+const { createDecompressStream } = require('./stream_helpers.js');
 const { logTraffic } = require('./bindings.js');
 const { loadAllAccounts, clearAccountUnhealthy, recordAccountRateLimit, clearAccountRateLimit } = require('./accounts.js');
 const { logModelError, recordRouterUiEvent } = require('./error_logger.js');
@@ -71,12 +72,21 @@ function handleGenStreamResponse(ctx) {
             res.writeHead(upRes.statusCode, resHeaders);
         }
 
+        const clearStreamTimers = () => {
+            if (attemptState.streamTimer) { clearTimeout(attemptState.streamTimer); attemptState.streamTimer = null; }
+            if (attemptState.zeroTokenTimer) { clearTimeout(attemptState.zeroTokenTimer); attemptState.zeroTokenTimer = null; }
+            if (attemptState.thinkingTimer) { clearTimeout(attemptState.thinkingTimer); attemptState.thinkingTimer = null; }
+            if (attemptState.thinkingHardTimer) { clearTimeout(attemptState.thinkingHardTimer); attemptState.thinkingHardTimer = null; }
+        };
+
         const abortGenStream = (reason, msg) => {
             if (attemptState.settled) return;
             attemptState.settled = true;
+            clearStreamTimers();
             const isWatchdogAbort = reason === 'thinking_stall_watchdog' || reason === 'stream_idle_timeout' || reason === 'repetitive_thought_loop';
             const stallInfo = isWatchdogAbort ? recordCascadeStallAbort(cascadeId, adaptiveCfg.baseMs) : null;
             logTraffic(`Chat: [${cascadeId || 'general'}] !! ${msg} on ${req.url}${stallInfo ? ` (stall#${stallInfo.count})` : ''}`);
+            try { usageTap?.destroy(); } catch (_) {}
             logModelError({
                 source: 'router',
                 category: 'stream_abort',
@@ -220,75 +230,19 @@ function handleGenStreamResponse(ctx) {
         };
 
         const enc = String(upRes.headers['content-encoding'] || '').toLowerCase();
-        let usageTap = null;
-        if (enc.includes('gzip')) {
-            usageTap = zlib.createGunzip({ flush: zlib.constants.Z_SYNC_FLUSH });
-        } else if (enc.includes('deflate')) {
-            usageTap = zlib.createInflate({ flush: zlib.constants.Z_SYNC_FLUSH });
-        } else if (enc.includes('br') && typeof zlib.createBrotliDecompress === 'function') {
-            usageTap = zlib.createBrotliDecompress();
-        }
-        if (usageTap) {
-            usageTap.on('data', (dec) => {
-                handleDecodedText(dec.toString('utf8'), false);
-            });
-            usageTap.on('error', () => {});
-        }
-        upRes.on('data', (chunk) => {
-            if (attemptState.retryingTtfb || attemptState.settled || reqState.aborted) return;
-            if (usageTap) {
-                try { usageTap.write(chunk); } catch (_) {}
-            } else if (!enc || enc === 'identity') {
-                handleDecodedText(chunk.toString('utf8'), false);
-            } else {
-                // Unknown encoding: flush cleanly and keep idle timer alive
-                hasMeaningfulChunk = true;
-                resetStreamIdle();
-                if (!headersFlushed) flushResponseHeaders();
-            }
-            if (!headersFlushed) {
-                pendingRawChunks.push(chunk);
-                pendingRawBytes += chunk.length;
-                if (hasMeaningfulChunk || pendingRawBytes >= 524288) {
-                    flushResponseHeaders();
-                }
-            } else if (!res.destroyed && !res.writableEnded) {
-                if (!res.write(chunk)) {
-                    upRes.pause();
-                    res.once('drain', () => { try { upRes.resume(); } catch (_) {} });
-                }
-            }
-        });
-        upRes.on('error', (err) => {
-            if (attemptState.retryingTtfb || attemptState.settled) return;
-            attemptState.settled = true;
-            finishInFlight();
-            logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream Stream Error: ${err.message}`);
-            logModelError({
-                source: 'router',
-                category: 'network_error',
-                statusCode: 0,
-                reason: 'stream_error',
-                model: effectiveModel,
-                cascadeId,
-                account: currentEmail,
-                path: req.url,
-                proxy: effectiveProxy,
-                latencyMs: Date.now() - attemptStartMs,
-                attempt: attemptNum,
-                error: err.message,
-            });
-            if (!res.headersSent) {
-                res.writeHead(502, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: err.message }));
-            } else if (!res.destroyed && !res.writableEnded) {
-                res.destroy(err);
-            }
-        });
-        upRes.on('end', () => {
-            if (attemptState.retryingTtfb || attemptState.settled) return;
-            if (usageTap) { try { usageTap.end(); } catch (_) {} }
+        const usageTap = createDecompressStream(enc);
+        const tapDecoder = new StringDecoder('utf8');
+        const rawDecoder = new StringDecoder('utf8');
+        let upResEnded = false;
+        let tapDone = !usageTap;
+        let finalizedEnd = false;
+
+        const finalizeUpstreamEnd = () => {
+            if (finalizedEnd || attemptState.retryingTtfb || attemptState.settled) return;
+            if (!upResEnded || !tapDone) return;
+            finalizedEnd = true;
             handleDecodedText('', true);
+            if (attemptState.settled) return;
             if (!headersFlushed) flushResponseHeaders();
             attemptState.settled = true;
             const diag = loopMonitor.getDiagnostics();
@@ -357,16 +311,123 @@ function handleGenStreamResponse(ctx) {
             if (hasVisibleAnswer && !diag.lastSseError && currentEmail) {
                 clearAccountRateLimit(currentEmail, effectiveModel);
             }
+            clearStreamTimers();
             try { recordStreamEnd(cascadeId, { aborted: false, resetStalls: hasVisibleAnswer }); } catch (_) {}
             finishInFlight();
             if (!res.destroyed && !res.writableEnded) res.end();
+        };
+
+        if (usageTap) {
+            const markTapDone = () => {
+                if (tapDone) return;
+                tapDone = true;
+                try {
+                    const rem = tapDecoder.end();
+                    if (rem && !attemptState.retryingTtfb && !attemptState.settled && !reqState.aborted) {
+                        handleDecodedText(rem, false);
+                    }
+                } catch (_) {}
+                finalizeUpstreamEnd();
+            };
+            usageTap.on('data', (dec) => {
+                if (attemptState.retryingTtfb || attemptState.settled || reqState.aborted) return;
+                const txt = tapDecoder.write(dec);
+                if (txt) handleDecodedText(txt, false);
+            });
+            usageTap.on('end', markTapDone);
+            usageTap.on('close', markTapDone);
+            usageTap.on('error', markTapDone);
+        }
+        upRes.on('data', (chunk) => {
+            if (attemptState.retryingTtfb || attemptState.settled || reqState.aborted) return;
+            if (usageTap) {
+                try { usageTap.write(chunk); } catch (_) {}
+            } else if (!enc || enc === 'identity') {
+                const txt = rawDecoder.write(chunk);
+                if (txt) handleDecodedText(txt, false);
+            } else {
+                // Unknown encoding: flush cleanly and keep idle timer alive
+                hasMeaningfulChunk = true;
+                resetStreamIdle();
+                if (!headersFlushed) flushResponseHeaders();
+            }
+            if (!headersFlushed) {
+                pendingRawChunks.push(chunk);
+                pendingRawBytes += chunk.length;
+                if (hasMeaningfulChunk || pendingRawBytes >= 524288) {
+                    flushResponseHeaders();
+                }
+            } else if (!res.destroyed && !res.writableEnded) {
+                if (!res.write(chunk)) {
+                    upRes.pause();
+                    res.once('drain', () => { try { upRes.resume(); } catch (_) {} });
+                }
+            }
         });
-        upRes.on('close', () => {
+        upRes.on('error', (err) => {
             if (attemptState.retryingTtfb || attemptState.settled) return;
             attemptState.settled = true;
+            clearStreamTimers();
+            try { usageTap?.destroy(); } catch (_) {}
+            try { recordStreamEnd(cascadeId, { aborted: true, reason: 'stream_error' }); } catch (_) {}
+            finishInFlight();
+            logTraffic(`Chat: [${cascadeId || 'general'}] !! Upstream Stream Error: ${err.message}`);
+            logModelError({
+                source: 'router',
+                category: 'network_error',
+                statusCode: 0,
+                reason: 'stream_error',
+                model: effectiveModel,
+                cascadeId,
+                account: currentEmail,
+                path: req.url,
+                proxy: effectiveProxy,
+                latencyMs: Date.now() - attemptStartMs,
+                attempt: attemptNum,
+                error: err.message,
+            });
+            if (!res.headersSent) {
+                res.writeHead(502, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: err.message }));
+            } else if (!res.destroyed && !res.writableEnded) {
+                res.destroy(err);
+            }
+        });
+        upRes.on('end', () => {
+            if (attemptState.retryingTtfb || attemptState.settled) return;
+            upResEnded = true;
+            if (usageTap) {
+                try { usageTap.end(); } catch (_) { tapDone = true; }
+                finalizeUpstreamEnd();
+            } else {
+                if (!enc || enc === 'identity') {
+                    try {
+                        const rem = rawDecoder.end();
+                        if (rem) handleDecodedText(rem, false);
+                    } catch (_) {}
+                }
+                finalizeUpstreamEnd();
+            }
+        });
+        upRes.on('close', () => {
+            if (attemptState.retryingTtfb || attemptState.settled || upResEnded) return;
+            attemptState.settled = true;
+            clearStreamTimers();
+            try { usageTap?.destroy(); } catch (_) {}
+            try {
+                recordStreamEnd(cascadeId, {
+                    aborted: true,
+                    reason: reqState.aborted ? 'client_closed' : 'upstream_closed',
+                });
+            } catch (_) {}
             finishInFlight();
             if (res.headersSent && !res.destroyed && !res.writableEnded) {
                 res.end();
+            } else if (!reqState.aborted && !res.headersSent && !res.destroyed && !res.writableEnded) {
+                try {
+                    res.writeHead(502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { code: 502, message: 'Upstream stream closed prematurely' } }));
+                } catch (_) {}
             }
         });
         return true;

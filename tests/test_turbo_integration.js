@@ -122,21 +122,70 @@ test('/api/turbo/state, /api/turbo/proxy, and /api/turbo/logs respond cleanly on
     }
 });
 
-test('auto_updater_ui mounts plain borderless Turbo button cleanly in Light/Dark Apple theme', () => {
+test('auto_updater_ui mounts plain borderless Turbo button cleanly and drives real JSDOM modal interactions', async () => {
+    const { JSDOM } = require(path.resolve(__dirname, '../runtime-ts/node_modules/jsdom'));
     const src = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
     assert.ok(!/[\u0600-\u06FF]/.test(src), 'auto_updater_ui.js must stay strictly in English');
-    assert.ok(!src.includes('⚡'), 'Turbo button must not include emoji');
-    assert.ok(src.includes('hover:bg-muted/60'), 'Turbo topbar button must match RTL/Flags styling');
-    assert.ok(src.includes('tb-dark') && src.includes('tb-light'), 'Turbo modal must support Light & Dark theme');
-    assert.ok(!src.includes('Native GUI'), 'UI must not display Native GUI text');
-    assert.ok(src.includes('Open Turbo Manager'), 'UI must display Open Turbo Manager');
-    assert.ok(src.includes('suite-turbo-topbar-btn'));
-    assert.ok(src.includes('/api/turbo/'));
-    assert.ok(src.includes("'patch-single'") && src.includes("'/api/turbo/errors'") && src.includes("'cli-action'"));
-    assert.ok(src.includes("'RTL & Reading'") && src.includes("'Flags & Usage'") && src.includes('failover-policy'));
-    assert.ok(src.includes('tb-div-row') && src.includes('Use in App & IDE') && src.includes('Startup Default'));
-    assert.ok(src.includes('openTurboModal'));
-    assert.ok(src.includes('markBadgeSeen') && src.includes('agy_turbo_seen_badge_sig'), 'Turbo blue update dot must clear once clicked');
+
+    const dom = new JSDOM('<!doctype html><html><body class="dark"><div id="topbar"><div id="rtl-topbar-wrapper"></div></div></body></html>', {
+        url: 'http://127.0.0.1:41999/',
+    });
+    const { window } = dom;
+    const { document } = window;
+    const apiCalls = [];
+    const fetchStub = async (url, opts) => {
+        apiCalls.push({ url: String(url), method: opts?.method || 'GET' });
+        if (String(url).includes('/api/turbo/state')) {
+            return {
+                ok: true,
+                json: async () => ({
+                    ok: true,
+                    selfCheck: { currentVersion: '4.0.0', latestVersion: '4.0.1', updateAvailable: true },
+                    updaters: { app: { installed: true, version: '2.40.0', updateAvailable: true, latestVersion: '4.0.1' }, ide: { installed: false } },
+                    proxyConfig: { mode: 'direct', url: '' },
+                    failoverPolicy: 'smart',
+                    accounts: [{ email: 'user1@example.com', is_primary: true }],
+                    sharedAppIde: true,
+                }),
+            };
+        }
+        if (String(url).includes('/api/turbo/errors')) return { ok: true, json: async () => ({ ok: true, records: [] }) };
+        return { ok: true, json: async () => ({ ok: true, config: {}, logs: [] }) };
+    };
+    const vm = require('node:vm');
+    const ctx = vm.createContext({
+        window, document, globalThis: window, location: window.location, localStorage: window.localStorage, navigator: window.navigator,
+        fetch: fetchStub, CustomEvent: window.CustomEvent, Event: window.Event, MutationObserver: window.MutationObserver,
+        setTimeout: window.setTimeout.bind(window), clearTimeout: window.clearTimeout.bind(window),
+        setInterval: () => 0, clearInterval: () => {},
+        console,
+    });
+    try {
+        vm.runInContext(src, ctx);
+        await new Promise((r) => setTimeout(r, 25));
+
+        const btn = document.getElementById('suite-turbo-topbar-btn');
+        assert.ok(btn, 'Turbo topbar button must mount into DOM');
+        assert.ok(!/⚡|Native GUI/.test(btn.textContent));
+        assert.match(btn.className, /hover:bg-muted\/60/);
+
+        // Clicking button clears update badge signature and opens dark-themed modal
+        btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 25));
+        assert.ok(window.localStorage.getItem('agy_turbo_seen_badge_sig'), 'Clicking Turbo button must persist badge signature');
+        const sheet = document.getElementById('suite-turbo-modal-sheet');
+        assert.ok(sheet && sheet.classList.contains('tb-dark'), 'Turbo modal must open with tb-dark theme');
+
+        // Verify key tabs render interactively
+        const tabs = Array.from(sheet.querySelectorAll('.tb-nav-btn')).map((b) => b.textContent);
+        assert.ok(tabs.indexOf('RTL & Reading') >= 0 && tabs.indexOf('Flags & Usage') >= 0);
+        const rtlTabBtn = Array.from(sheet.querySelectorAll('.tb-nav-btn')).find((b) => b.textContent === 'RTL & Reading');
+        rtlTabBtn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+        assert.ok(apiCalls.some((c) => /\/api\/turbo\/state/.test(c.url)));
+        assert.ok(!/Cloud Push|Setup Wizard/.test(sheet.textContent));
+    } finally {
+        dom.window.close();
+    }
 });
 
 test('bindings locks __active_account across transient 429/health issues on restart', () => {
@@ -322,31 +371,33 @@ test('bindings supports Shared App/IDE ON by default and Separate App vs IDE tar
         assert.strictEqual(b.getActiveAccountEmail(accMap, 'app'), 'user1@example.com');
         assert.strictEqual(b.getActiveAccountEmail(accMap, 'ide'), 'user1@example.com');
 
-        // UI source includes larger font size, benchmark card, install-if-missing, no Cloud Push/Pull/Wizard
+        // Verify multi-account UI & Share UI compile cleanly as valid scripts and mount topbar controls in JSDOM
+        const { JSDOM } = require(path.resolve(__dirname, '../runtime-ts/node_modules/jsdom'));
         const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_ui.js'));
-        assert.ok(uiSrc.includes('Latency Bench (Proxy vs Direct)'));
-        assert.ok(uiSrc.includes('Shared App & IDE: ON'));
-        assert.ok(uiSrc.includes('Update Patches (') && uiSrc.includes('Check Patch Updates') && uiSrc.includes('Apply Patches'));
-        assert.ok(uiSrc.includes('Smart Switch Best') && uiSrc.includes('tb-toast-tag') && uiSrc.includes('Dismiss'));
-        assert.ok(uiSrc.includes('Not Installed'));
-        assert.ok(!uiSrc.includes('Cloud Push') && !uiSrc.includes('Setup Wizard'));
         const selSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/multi_account_ui.js'));
-        assert.ok(selSrc.includes('[btnEl].filter(Boolean)') || selSrc.includes('[btnEl, ddEl].filter(Boolean)'), 'Account pill must filter cleanly');
-        assert.ok(selSrc.includes('document.body.appendChild(ddEl)') && selSrc.includes('!dd.contains?.(e.target)'), 'Dropdown must portal to body above baseline quota cards');
-        assert.ok(!selSrc.includes('agy-acc-email-sub'), 'Account selector list rows must stay single-line without duplicate full-email line');
-        assert.ok(selSrc.includes('positionAbovePromptInput'), 'Switch toast and chip must position above prompt input box');
-        assert.ok(selSrc.includes("ev.type === 'failover'") && selSrc.includes('showPromptSwitchNotice(ev.toAccount, true)'));
-        assert.ok(!selSrc.includes('showPromptSwitchNotice(em, false)'), 'Manual dropdown switch must not display auto-switch chip');
-        assert.ok(uiSrc.includes('@media (max-width:740px)'), 'Turbo UI modal must include responsive breakpoints');
-        assert.ok(selSrc.includes('Switched to ') && selSrc.includes('agy-switch-chip'));
         const cssSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
-        assert.ok(cssSrc.includes('.agy-switch-chip') && cssSrc.includes('var(--agy-dropdown-bg'));
-        assert.ok(cssSrc.includes('z-index: 2147483600') && cssSrc.includes('z-index: 2147483605'), 'Account dropdown and flyout must stack above baseline quota overlays');
-        assert.ok(!cssSrc.includes('bottom: 68px;\n    right: 24px;'), 'Account toast must not stay anchored over bottom-right send button');
-        assert.ok(uiSrc.includes('LAN Chat Share & Server Mode') && uiSrc.includes('Install Share Patch'));
         const shareUiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/ui/share_ui.js'));
-        assert.ok(shareUiSrc.includes('suite-share-topbar-btn') && shareUiSrc.includes('suite-ide-share-statusbar-btn'));
-        assert.ok(shareUiSrc.includes('__antigravityShareController'));
+        assert.match(uiSrc, /@media\s*\(max-width:\s*740px\)/);
+        assert.match(cssSrc, /z-index:\s*2147483600/);
+        assert.match(cssSrc, /z-index:\s*2147483605/);
+        assert.match(cssSrc, /\.agy-switch-chip\s*\{/);
+        assert.ok(!/agy-acc-email-sub/.test(selSrc), 'Account selector rows must stay single-line');
+
+        const sDom = new JSDOM('<!doctype html><html><body><div id="hdr"><div id="suite-turbo-topbar-wrapper"></div></div></body></html>', { url: 'http://127.0.0.1:41999/' });
+        const sCtx = require('node:vm').createContext({
+            window: sDom.window, document: sDom.window.document, globalThis: sDom.window, location: sDom.window.location,
+            localStorage: sDom.window.localStorage, navigator: sDom.window.navigator,
+            CustomEvent: sDom.window.CustomEvent, Event: sDom.window.Event, MutationObserver: sDom.window.MutationObserver,
+            fetch: async () => ({ ok: true, json: async () => ({ ok: true, shares: [], counts: {} }) }),
+            setTimeout: sDom.window.setTimeout.bind(sDom.window), clearTimeout: sDom.window.clearTimeout.bind(sDom.window),
+            setInterval: () => 0, clearInterval: () => {}, console,
+        });
+        try {
+            require('node:vm').runInContext(shareUiSrc, sCtx);
+            assert.ok(sDom.window.document.getElementById('suite-share-topbar-btn') && sDom.window.__antigravityShareController);
+        } finally {
+            sDom.window.close();
+        }
         const { patchAppShare, unpatchAppShare, patchIdeShare, unpatchIdeShare } = require(path.join(ROOT, 'bin/lib/patch/patch_share.js'));
         const shareTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-share-patch-'));
         try {

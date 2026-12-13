@@ -16,10 +16,32 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/asarutil"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
+
+func newMockTestDirs(t *testing.T) (appDir, ideDir string) {
+	t.Helper()
+	root := t.TempDir()
+	appDir = filepath.Join(root, "mock-app")
+	srcDir := filepath.Join(root, "mock-app-src")
+	_ = os.MkdirAll(filepath.Join(appDir, "resources"), 0o755)
+	_ = os.MkdirAll(srcDir, 0o755)
+	_ = os.WriteFile(filepath.Join(srcDir, "package.json"), []byte(`{"version":"2.40.0","main":"dist/main.js"}`), 0o644)
+	_ = os.MkdirAll(filepath.Join(srcDir, "dist"), 0o755)
+	_ = os.WriteFile(filepath.Join(srcDir, "dist", "main.js"), []byte("// mock app main\n"), 0o644)
+	if err := asarutil.Pack(filepath.Join(appDir, "resources", "app.asar"), srcDir, nil); err != nil {
+		t.Fatal(err)
+	}
+	ideDir = filepath.Join(root, "mock-ide")
+	_ = os.MkdirAll(filepath.Join(ideDir, "resources", "app", "out"), 0o755)
+	_ = os.WriteFile(filepath.Join(ideDir, "resources", "app", "out", "main.js"), []byte("// mock ide main\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(ideDir, "resources", "app", "product.json"), []byte(`{"ideVersion":"2.10.0","checksums":{}}`), 0o644)
+	return appDir, ideDir
+}
 
 func TestPaletteAndErrorRecordLookup(t *testing.T) {
 	light := Palette(false)
@@ -54,6 +76,7 @@ func TestPaletteAndErrorRecordLookup(t *testing.T) {
 }
 
 func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
+	defer netprobe.EnableTestLoopback()()
 	tmp := t.TempDir()
 	t.Setenv("REAL_HOME", tmp)
 	t.Setenv("HOME", tmp)
@@ -62,7 +85,8 @@ func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
 
-	st := NewAppState(nil, "", "")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
 	st.setBanner("Backup created", "", false)
 	if st.toastExpires.IsZero() {
 		t.Fatalf("expected toastExpires to be set for success toast")
@@ -219,7 +243,7 @@ func TestToastTimeoutConfirmPolicyAndRtlSync(t *testing.T) {
 	}
 
 	// Verify outdated patch nav badge and per-patch Update button clickSet initialization
-	stCheck := NewAppState(nil, "", "")
+	stCheck := NewAppState(nil, appDir, ideDir)
 	stCheck.idePatches = nil
 	stCheck.appPatches = []patcher.TargetPatchStatus{
 		{ID: "selector", Label: "Multi-Account & Router", Installed: true, InstalledVersion: "3.5.0", LatestVersion: "3.5.16", Outdated: true},
@@ -295,7 +319,11 @@ func TestPatchSummaryUnpatchedVsUpToDateNoOpAndForceRepatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	st := NewAppState(nil, "", ideDir)
+	_, appDirUnused := ideDir, ""
+	_ = appDirUnused
+	appDir2, ideDir2 := newMockTestDirs(t)
+	_ = ideDir2
+	st := NewAppState(nil, appDir2, ideDir)
 	msgNoOp, err := st.syncOrApplyPatches("ide", false)
 	if err != nil {
 		t.Fatalf("syncOrApplyPatches(ide, false) unexpected error: %v", err)
@@ -340,7 +368,8 @@ func TestAccountAppealURLRowMapping(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(accDir, "tos@example.com.json"), []byte(tosAcc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	st := NewAppState(nil, "", "")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
 	st.RefreshSync()
 	if len(st.accRows) != 1 || st.accRows[0].verifyURL != "https://antigravity.google.com/appeal" {
 		t.Fatalf("expected appeal_url mapped into accountRowBtns.verifyURL, got %+v", st.accRows)
@@ -358,7 +387,8 @@ func TestPatchesAndUpdatesGuideAndPerPatchDescriptionsRender(t *testing.T) {
 		}
 	}
 
-	st := NewAppState(nil, "", "")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
 	st.section = 2
 	th, pal := NewAppleTheme(true)
 	var ops op.Ops
@@ -384,7 +414,8 @@ func TestRunAsyncQueuesConcurrentJobsSequentially(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
 
-	st := NewAppState(nil, "", "")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
 	var orderMu sync.Mutex
 	var order []string
 	started1 := make(chan struct{})
@@ -464,7 +495,8 @@ func TestGithubStarLinkAndExternalURLSafety(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
 
-	st := NewAppState(nil, "", "")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
 	th, pal := NewAppleTheme(true)
 	var ops op.Ops
 	gtx := layout.Context{
@@ -491,7 +523,8 @@ func TestAllSectionsAndEventsRenderWithoutPanic(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
 
-	st := NewAppState(nil, "", "")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
 	st.RefreshSync()
 	th, pal := NewAppleTheme(false)
 	var ops op.Ops
@@ -525,7 +558,8 @@ func TestRunAsyncCoalescesRapidSameLabelJobs(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
 
-	st := NewAppState(nil, "", "")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var mu sync.Mutex
@@ -583,7 +617,8 @@ func TestGuiConcurrentRefreshLayoutAndWorkersRaceFree(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
 
-	st := NewAppState(nil, "", "")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
 	st.uiLoopActive.Store(true)
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
@@ -630,4 +665,34 @@ func TestGuiConcurrentRefreshLayoutAndWorkersRaceFree(t *testing.T) {
 		close(stop)
 	}()
 	wg.Wait()
+}
+
+func TestHeadlessRenderAllTabsLightDarkAndNarrowNoPanic(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
+	for _, dark := range []bool{false, true} {
+		th, pal := NewAppleTheme(dark)
+		for _, pt := range []image.Point{image.Pt(1280, 760), image.Pt(480, 800)} {
+			for sec := 0; sec < 8; sec++ {
+				st.section = sec
+				var ops op.Ops
+				gtx := layout.Context{
+					Ops:         &ops,
+					Constraints: layout.Exact(pt),
+				}
+				dims := st.layoutMain(gtx, th, pal)
+				if dims.Size.X <= 0 || dims.Size.Y <= 0 {
+					t.Fatalf("section %d (dark=%v, size=%v) produced empty dims %+v", sec, dark, pt, dims.Size)
+				}
+			}
+		}
+	}
 }

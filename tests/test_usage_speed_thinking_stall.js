@@ -309,7 +309,7 @@ test('router thinking stall watchdog aborts thought-only stream, allows normal a
                 port: rPort,
                 path: '/api/usage/abort-stream',
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': routerSrv.sessionToken },
             }, (res) => {
                 let b = '';
                 res.on('data', (c) => { b += c.toString('utf8'); });

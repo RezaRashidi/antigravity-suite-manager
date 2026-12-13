@@ -55,6 +55,8 @@ function copySubsystemFiles(distDir) {
     const addonRouters = [
         ['codex_router.js', 'antigravity_codex_patch.marker'],
         ['gemini_byok.js', 'antigravity_gemini_key_patch.marker'],
+        ['gemini_byok_catalog.js', 'antigravity_gemini_key_patch.marker'],
+        ['gemini_byok_native.js', 'antigravity_gemini_key_patch.marker'],
         ['custom_endpoint_router.js', 'antigravity_models_patch.marker'],
     ];
     for (const [addonRouter, markerFile] of addonRouters) {
@@ -73,7 +75,10 @@ function copySubsystemFiles(distDir) {
 const ADDON_OWNED_ROUTER_FILES = new Set([
     'codex_router.js',
     'gemini_byok.js',
+    'gemini_byok_catalog.js',
+    'gemini_byok_native.js',
     'custom_endpoint_router.js',
+    'api_session.js',
     'updater.js',
     'pricing.js',
     'share_gateway.js',
@@ -175,7 +180,10 @@ function patchUiInjection(distDir) {
             }
             if (__agyLastJsUrl !== curUrl || !curUrl) {
                 __agyLastJsUrl = curUrl || '__loaded__';
-                void win.webContents.executeJavaScript(__getAgyBundle()).catch(e => console.error('[MultiAccount] UI bundle error:', e.message));
+                const __rp = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+                let __tokBoot = '';
+                try { __tokBoot = require('./router/api_session.js').buildRendererSessionBootstrapJS(__rp) + '\\n;\\n'; } catch (_) {}
+                void win.webContents.executeJavaScript(__tokBoot + __getAgyBundle()).catch(e => console.error('[MultiAccount] UI bundle error:', e.message));
             }
         } catch (e) { console.error('[MultiAccount] UI injection error:', e.message); }
     };
@@ -183,9 +191,9 @@ function patchUiInjection(distDir) {
     win.webContents.on('did-finish-load', __injectMultiAccountUI);
     /* MULTI_ACCOUNT_UI_END */`;
         if (code.includes('/* ANTIGRAVITY_SUITE_RTL_START */')) {
-            code = code.replace('    /* ANTIGRAVITY_SUITE_RTL_START */', snippet + '\n    /* ANTIGRAVITY_SUITE_RTL_START */');
+            code = code.replace('    /* ANTIGRAVITY_SUITE_RTL_START */', () => snippet + '\n    /* ANTIGRAVITY_SUITE_RTL_START */');
         } else if (code.includes("win.webContents.on('dom-ready', () => {")) {
-            code = code.replace("win.webContents.on('dom-ready', () => {", snippet + "\n    win.webContents.on('dom-ready', () => {");
+            code = code.replace("win.webContents.on('dom-ready', () => {", () => snippet + "\n    win.webContents.on('dom-ready', () => {");
         } else if (/([ \t]*(?:await|void)\s+win\.loadURL\(url\);)/.test(code)) {
             code = code.replace(/([ \t]*(?:await|void)\s+win\.loadURL\(url\);)/, snippet + '\n$1');
         }

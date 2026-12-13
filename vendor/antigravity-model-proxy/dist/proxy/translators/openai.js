@@ -47,6 +47,7 @@ exports.mapGeminiToolsToOpenAI = mapGeminiToolsToOpenAI;
 const path = __importStar(require("path"));
 const electron_log_1 = __importDefault(require("electron-log"));
 const utils_1 = require("./utils");
+const images_1 = require("./images");
 const shared_1 = require("../shared");
 // ─── REQUEST: Gemini → OpenAI ──────────────────────────────────────────────
 function mapGeminiToolsToOpenAI(geminiTools) {
@@ -126,7 +127,14 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                         .filter((p) => p.text && !p.thought)
                         .map((p) => p.text)
                         .join('');
-                    messages.push({ role: 'assistant', content: text || null, tool_calls: toolCalls });
+                    const thoughtText = item.parts
+                        .filter((p) => p.text && p.thought)
+                        .map((p) => p.text)
+                        .join('');
+                    const assistantMsg = { role: 'assistant', content: text || null, tool_calls: toolCalls };
+                    if (thoughtText)
+                        assistantMsg.reasoning_content = thoughtText;
+                    messages.push(assistantMsg);
                 }
                 else if (hasFunctionResponse) {
                     for (const p of item.parts) {
@@ -167,10 +175,20 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                     }
                     else {
                         const parts = item.parts || [];
-                        const partsContent = [];
+                        (0, images_1.assertUserImageParts)(parts, role);
+                        const contentBlocks = [];
+                        let hasImage = false;
                         for (const p of parts) {
                             if (p.text) {
-                                partsContent.push(p.text);
+                                contentBlocks.push({ type: 'text', text: p.text });
+                            }
+                            else if ((0, images_1.hasImagePart)(p)) {
+                                const src = (0, images_1.getImageSource)(p);
+                                if (src) {
+                                    hasImage = true;
+                                    const imgUrl = src.type === 'url' ? src.url : `data:${src.media_type};base64,${src.data}`;
+                                    contentBlocks.push({ type: 'image_url', image_url: { url: imgUrl } });
+                                }
                             }
                             else if (p.fileData) {
                                 const fd = p.fileData;
@@ -179,27 +197,22 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
                                     const url = new URL(fd.fileUri);
                                     if (url.protocol === 'file:') {
                                         const fileContent = (0, utils_1.readSafeLocalFileUri)(fd.fileUri);
-                                        partsContent.push(`[File content from ${fd.fileUri}]:\n${fileContent}`);
+                                        contentBlocks.push({ type: 'text', text: `[File content from ${fd.fileUri}]:\n${fileContent}` });
                                     }
                                     else {
-                                        partsContent.push(`[File reference: ${fd.fileUri} (${fd.mimeType})]`);
+                                        contentBlocks.push({ type: 'text', text: `[File reference: ${fd.fileUri} (${fd.mimeType})]` });
                                     }
                                 }
                                 catch {
-                                    partsContent.push(`[File reference: ${fd.fileUri} (${fd.mimeType})]`);
+                                    contentBlocks.push({ type: 'text', text: `[File reference: ${fd.fileUri} (${fd.mimeType})]` });
                                 }
                             }
                             else if (p.inlineData) {
                                 const id = p.inlineData;
-                                if (id.mimeType && id.mimeType.startsWith('image/')) {
-                                    partsContent.push(`[Image: data:${id.mimeType};base64,${id.data}]`);
-                                }
-                                else {
-                                    partsContent.push(`[Inline data: ${id.mimeType}, length: ${(id.data || '').length} chars]`);
-                                }
+                                contentBlocks.push({ type: 'text', text: `[Inline data: ${id.mimeType}, length: ${(id.data || '').length} chars]` });
                             }
                         }
-                        content = partsContent.join('\n');
+                        content = hasImage ? contentBlocks : contentBlocks.map((b) => b.text).join('\n');
                     }
                     const msg = { role, content };
                     if (reasoning_content)
@@ -211,16 +224,16 @@ function mapGeminiToOpenAI(geminiBody, modelName, stateKey = modelName) {
     }
     // Keep feedback after all consecutive tool results, including split parallel responses.
     flushToolResponseTexts();
-    // Inject reasoning_content into assistant messages missing it
+    // Inject preserved reasoning_content into the latest assistant turn only when reasoning actually exists.
     let lastAssistantIdx = -1;
     for (let i = 0; i < messages.length; i++) {
         if (messages[i].role === 'assistant')
             lastAssistantIdx = i;
     }
-    for (let i = 0; i < messages.length; i++) {
-        if (messages[i].role === 'assistant' && !messages[i].reasoning_content) {
-            const preservedReasoning = shared_1.modelReasoningContent.get(stateKey) || '';
-            messages[i].reasoning_content = i === lastAssistantIdx && preservedReasoning ? preservedReasoning : '';
+    if (lastAssistantIdx >= 0 && !messages[lastAssistantIdx].reasoning_content) {
+        const preservedReasoning = shared_1.modelReasoningContent.get(stateKey) || '';
+        if (preservedReasoning) {
+            messages[lastAssistantIdx].reasoning_content = preservedReasoning;
         }
     }
     // Models requiring max_completion_tokens instead of max_tokens:
@@ -343,6 +356,12 @@ function mapOpenAIToGemini(openAiRes, modelName, toolSchemas) {
         });
         if (choice.message.content)
             parts.unshift({ text: choice.message.content });
+        const reasoning = choice.message.reasoning_content || choice.message.reasoning || '';
+        if (reasoning) {
+            shared_1.modelReasoningContent.set(modelName, reasoning);
+            (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.reasoning, modelName);
+            parts.unshift({ text: reasoning, thought: true });
+        }
         return {
             candidates: [{ content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0 }],
             usageMetadata: buildOpenAIUsageMetadata(openAiRes.usage) || {
@@ -424,7 +443,6 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
     const reasoning = delta?.reasoning_content || delta?.reasoning || '';
     if (reasoning) {
         context.accumulatedReasoning += reasoning;
-        return { content: { parts: [{ text: reasoning, thought: true }], role: 'model' }, finishReason: 'OTHER', index: 0 };
     }
     if (text)
         context.accumulatedText += text;
@@ -433,11 +451,24 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
         const parts = dsml.functionCalls.map((fc) => {
             const na = (0, utils_1.normalizeToolArgs)(fc.name, fc.args, toolSchemas);
             const tr = (0, utils_1.translateToolCallToNative)(fc.name, na, toolSchemas);
+            if (tr.name !== fc.name)
+                tr.args = (0, utils_1.normalizeToolArgs)(tr.name, tr.args, toolSchemas);
             return { functionCall: { name: tr.name, args: tr.args } };
         });
+        if (dsml.cleanText)
+            parts.unshift({ text: dsml.cleanText });
+        if (reasoning)
+            parts.unshift({ text: reasoning, thought: true });
         context.accumulatedText = '';
-        return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0 };
+        return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
     }
+    const saveReasoning = () => {
+        if (!context.accumulatedReasoning) return;
+        shared_1.modelReasoningContent.set(streamId, context.accumulatedReasoning);
+        shared_1.modelReasoningContent.set(modelName, context.accumulatedReasoning);
+        (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.reasoning, streamId);
+        (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.reasoning, modelName);
+    };
     const finishReason = choice.finish_reason;
     if (finishReason === 'stop' || finishReason === 'length') {
         // Check for pending native tool_calls before closing stream
@@ -458,6 +489,7 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
                 (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.toolCallIds, modelName);
                 const translated = (0, utils_1.translateToolCallToNative)(tc.name, args, toolSchemas);
                 if (translated.name !== tc.name) {
+                    translated.args = (0, utils_1.normalizeToolArgs)(translated.name, translated.args, toolSchemas);
                     shared_1.translatedToolCalls.set(tc.id, {
                         originalName: tc.name,
                         translatedName: translated.name,
@@ -468,13 +500,13 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
                 }
                 return { functionCall: { name: translated.name, args: translated.args, id: tc.id } };
             });
-            if (context.accumulatedReasoning) {
-                shared_1.modelReasoningContent.set(streamId, context.accumulatedReasoning);
-                shared_1.modelReasoningContent.set(modelName, context.accumulatedReasoning);
-                (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.reasoning, streamId);
-            }
+            if (text)
+                parts.unshift({ text });
+            if (reasoning)
+                parts.unshift({ text: reasoning, thought: true });
+            saveReasoning();
             shared_1.activeStreamContexts.delete(streamId);
-            return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0 };
+            return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
         }
         // Check for accumulated DSML tool calls
         if (context.accumulatedText) {
@@ -483,26 +515,25 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
                 const parts = dsml2.functionCalls.map((fc) => {
                     const na = (0, utils_1.normalizeToolArgs)(fc.name, fc.args, toolSchemas);
                     const tr = (0, utils_1.translateToolCallToNative)(fc.name, na, toolSchemas);
+                    if (tr.name !== fc.name)
+                        tr.args = (0, utils_1.normalizeToolArgs)(tr.name, tr.args, toolSchemas);
                     return { functionCall: { name: tr.name, args: tr.args } };
                 });
                 if (dsml2.cleanText)
                     parts.unshift({ text: dsml2.cleanText });
-                if (context.accumulatedReasoning) {
-                    shared_1.modelReasoningContent.set(streamId, context.accumulatedReasoning);
-                    shared_1.modelReasoningContent.set(modelName, context.accumulatedReasoning);
-                    (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.reasoning, streamId);
-                }
+                if (reasoning)
+                    parts.unshift({ text: reasoning, thought: true });
+                saveReasoning();
                 shared_1.activeStreamContexts.delete(streamId);
-                return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0 };
+                return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
             }
         }
-        if (context.accumulatedReasoning) {
-            shared_1.modelReasoningContent.set(streamId, context.accumulatedReasoning);
-            shared_1.modelReasoningContent.set(modelName, context.accumulatedReasoning);
-            (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.reasoning, streamId);
-        }
+        saveReasoning();
         shared_1.activeStreamContexts.delete(streamId);
-        return { content: { parts: text ? [{ text }] : [], role: 'model' }, finishReason: 'STOP', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
+        const endParts = [];
+        if (reasoning) endParts.push({ text: reasoning, thought: true });
+        if (text) endParts.push({ text });
+        return { content: { parts: endParts, role: 'model' }, finishReason: finishReason === 'length' ? 'MAX_TOKENS' : 'STOP', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
     }
     // Only emit tool calls when finishReason signals completion (args are fully accumulated)
     if (finishReason === 'tool_calls') {
@@ -533,14 +564,21 @@ function mapOpenAIChunkToGemini(chunk, modelName, streamKey, toolSchemas) {
             }
             return { functionCall: { name: translated.name, args: translated.args, id: tc.id } };
         });
+        if (text)
+            parts.unshift({ text });
+        if (reasoning)
+            parts.unshift({ text: reasoning, thought: true });
+        saveReasoning();
         shared_1.activeStreamContexts.delete(streamId);
         return { content: { parts, role: 'model' }, finishReason: 'TOOL_CALL', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
     }
-    if (text) {
-        return { content: { parts: [{ text }], role: 'model' }, finishReason: 'OTHER', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
-    }
-    if (chunkUsage) {
-        return { content: { parts: [], role: 'model' }, finishReason: 'OTHER', index: 0, usageMetadata: chunkUsage };
+    const outParts = [];
+    if (reasoning)
+        outParts.push({ text: reasoning, thought: true });
+    if (text)
+        outParts.push({ text });
+    if (outParts.length > 0 || chunkUsage) {
+        return { content: { parts: outParts, role: 'model' }, finishReason: 'OTHER', index: 0, ...(chunkUsage ? { usageMetadata: chunkUsage } : {}) };
     }
     return null;
 }

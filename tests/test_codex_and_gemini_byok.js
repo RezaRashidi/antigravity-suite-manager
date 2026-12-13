@@ -289,11 +289,12 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         await new Promise((r) => srv.listen ? srv.once('listening', r) : r());
         cleanups.push(() => new Promise((r) => srv.close(r)));
         const base = `http://127.0.0.1:${srv.address().port}`;
+        const tokHdr = { 'Content-Type': 'application/json', 'X-Agy-Session-Token': srv.sessionToken };
 
         // Trigger /gemini-native/* streamGenerateContent -> expects transparent failover from key 1111 -> key 2222
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr,
             body: JSON.stringify({ email: 'gemini-key-free1', target: 'both' }),
         });
 
@@ -308,7 +309,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         assert.deepEqual(seenKeys, ['AQ.test-free-key-1111', 'AQ.test-paid-key-2222']);
 
         // Policy endpoint roundtrip
-        const polRes = await fetch(`${base}/api/multi-account/failover-policy`).then((r) => r.json());
+        const polRes = await fetch(`${base}/api/multi-account/failover-policy`, { headers: { 'X-Agy-Session-Token': srv.sessionToken } }).then((r) => r.json());
         assert.equal(polRes.ok, true);
         assert.equal(polRes.allowPaidKeyFailover, true);
         assert.equal(polRes.backgroundModelRouting.modelId, 'gpt-5-codex');
@@ -316,7 +317,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         // Turbo custom-models CRUD endpoint
         const saveCm = await fetch(`${base}/api/turbo/custom-models`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr,
             body: JSON.stringify({
                 model: {
                     name: 'models/codex-test-53',
@@ -333,7 +334,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
 
         const delCm = await fetch(`${base}/api/turbo/custom-models/delete`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr,
             body: JSON.stringify({ name: 'models/codex-test-53' }),
         }).then((r) => r.json());
         assert.equal(delCm.ok, true);
@@ -519,15 +520,16 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         await new Promise((r) => (srv.listen ? srv.once('listening', r) : r()));
         cleanups.push(() => new Promise((r) => srv.close(r)));
         const base = `http://127.0.0.1:${srv.address().port}`;
+        const tokHdr518 = { 'Content-Type': 'application/json', 'X-Agy-Session-Token': srv.sessionToken };
 
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr518,
             body: JSON.stringify({ email: codexSaved.email, target: 'both' }),
         });
         const rmCodex = await fetch(`${base}/api/multi-account/remove`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr518,
             body: JSON.stringify({ email: codexSaved.email }),
         }).then((r) => r.json());
         assert.equal(rmCodex.ok, true);
@@ -535,7 +537,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
 
         const rmGem = await fetch(`${base}/api/multi-account/remove`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr518,
             body: JSON.stringify({ email: 'gemini-key-free1' }),
         }).then((r) => r.json());
         assert.equal(rmGem.ok, true);
@@ -604,11 +606,12 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         await new Promise((r) => (srv.listen ? srv.once('listening', r) : r()));
         cleanups.push(() => new Promise((r) => srv.close(r)));
         const base = `http://127.0.0.1:${srv.address().port}`;
+        const tokHdr603 = { 'Content-Type': 'application/json', 'X-Agy-Session-Token': srv.sessionToken };
 
         // Codex active -> /v1internal:fetchAvailableModels serves live catalog
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr603,
             body: JSON.stringify({ email: codexAcc.email, target: 'both' }),
         });
         const codexListRes = await fetch(`${base}/v1internal:fetchAvailableModels`, {
@@ -640,7 +643,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         // Gemini Key active -> /v1internal:fetchAvailableModels returns cached Gemini Key catalog immediately
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr603,
             body: JSON.stringify({ email: gemAcc.email, target: 'both' }),
         });
         const gemListRes = await fetch(`${base}/v1internal:fetchAvailableModels`, {
@@ -732,12 +735,13 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         await new Promise((r) => (srv.listen ? srv.once('listening', r) : r()));
         cleanups.push(() => new Promise((r) => srv.close(r)));
         const base = `http://127.0.0.1:${srv.address().port}`;
+        const tokHdr731 = { 'Content-Type': 'application/json', 'X-Agy-Session-Token': srv.sessionToken };
 
         // Bind chat strictly to Codex; HTTP 429 must stay on Codex (never fail over to google-healthy@example.com)
         const codexCid = '11111111-1111-4111-8111-000000000429';
         await fetch(`${base}/api/multi-account/bind`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr731,
             body: JSON.stringify({ cascadeId: codexCid, email: codex429.email }),
         });
         const codex429Res = await fetch(`${base}/v1internal:streamGenerateContent?alt=sse`, {
@@ -750,7 +754,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
             }),
         });
         assert.equal(codex429Res.status, 429);
-        const stateAfter = await fetch(`${base}/api/multi-account/state`).then((r) => r.json());
+        const stateAfter = await fetch(`${base}/api/multi-account/state`, { headers: { 'X-Agy-Session-Token': srv.sessionToken } }).then((r) => r.json());
         assert.equal(stateAfter.bindings[codexCid]?.email, codex429.email);
         assert.notEqual(stateAfter.bindings[codexCid]?.email, 'google-healthy@example.com');
         const codexStateObj = stateAfter.accounts.find((a) => a.email === codex429.email);
@@ -760,7 +764,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         // Bind Gemini Key & trigger retired slug -> auto-swaps on same key to gemini-3.5-flash-lite
         await fetch(`${base}/api/multi-account/sync-catalog`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr731,
             body: JSON.stringify({ email: gemFallbackAcc.email }),
         });
         const catAfterSync = await fetch(`${base}/v1internal:fetchAvailableModels`, {
@@ -772,7 +776,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
 
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr731,
             body: JSON.stringify({ email: gemFallbackAcc.email, target: 'both' }),
         });
         const gemStreamRes = await fetch(`${base}/v1internal:streamGenerateContent?alt=sse`, {
@@ -885,7 +889,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         const base = `http://127.0.0.1:${srv.address().port}`;
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': srv.sessionToken },
             body: JSON.stringify({ email: codexQ.email, target: 'both' }),
         });
         const quotaRpc = await fetch(`${base}/v1internal:retrieveUserQuotaSummary`, {
@@ -952,7 +956,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         const base = `http://127.0.0.1:${srv.address().port}`;
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': srv.sessionToken },
             body: JSON.stringify({ email: byokAcc.email, target: 'both' }),
         });
 
@@ -1054,7 +1058,7 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
         const base = `http://127.0.0.1:${srv.address().port}`;
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Agy-Session-Token': srv.sessionToken },
             body: JSON.stringify({ email: codexCachedAcc.email, target: 'both' }),
         });
         const catRes = await fetch(`${base}/v1internal:fetchAvailableModels`, {
@@ -1198,9 +1202,10 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
 
             // Test POST /api/multi-account/provider-context API update
             const { handleApiRequest } = require('../bin/lib/patch/router/api.js');
+            const tok1200 = require('../bin/lib/patch/router/api_session.js').getRouterSessionToken();
             const mockRes = { statusCode: 0, body: '', writeHead(s) { this.statusCode = s; }, end(b) { this.body = b; } };
             const handled = handleApiRequest(
-                { url: '/api/multi-account/provider-context', method: 'POST', headers: {} },
+                { url: '/api/multi-account/provider-context', method: 'POST', headers: { 'x-agy-session-token': tok1200 } },
                 mockRes,
                 JSON.stringify({ email: 'gemini-key-work', contextWindow: 128000 })
             );
@@ -1400,27 +1405,29 @@ describe('Multi-Provider Failover Policy, Native BYOK & Router Integration', () 
             assert.equal(qRes.status, 'disabled');
 
             // 2. Codex API routes & set-active reject cleanly with 403 instead of crashing
+            const tokDec = require('../bin/lib/patch/router/api_session.js').getRouterSessionToken();
+            const tokDecHdr = tokDec ? { 'x-agy-session-token': tokDec } : {};
             for (const route of ['/api/multi-account/codex-login', '/api/multi-account/codex-login-complete', '/api/multi-account/codex-import-cli']) {
                 const r = { statusCode: 0, body: '', writeHead(s) { this.statusCode = s; }, end(b) { this.body = b; } };
-                handleApiRequest({ url: route, method: 'POST', headers: {} }, r, '{}');
+                handleApiRequest({ url: route, method: 'POST', headers: tokDecHdr }, r, '{}');
                 assert.equal(r.statusCode, 403, `${route} must return 403 when codex addon is disabled`);
             }
             for (const disId of ['codex-dec@example.com', 'gemini-key-dec', 'custom-dec']) {
                 const saRes = { statusCode: 0, body: '', writeHead(s) { this.statusCode = s; }, end(b) { this.body = b; } };
-                handleApiRequest({ url: '/api/multi-account/set-active', method: 'POST', headers: {} }, saRes, JSON.stringify({ email: disId }));
+                handleApiRequest({ url: '/api/multi-account/set-active', method: 'POST', headers: tokDecHdr }, saRes, JSON.stringify({ email: disId }));
                 assert.equal(saRes.statusCode, 403, `set-active(${disId}) must reject cleanly when its addon is disabled`);
                 assert.equal(JSON.parse(saRes.body).reason, 'addon_disabled');
             }
 
             // 3. Gemini Key GET returns disabled state cleanly without requiring gemini_byok.js; POST rejects 403
             const gkGet = { statusCode: 0, body: '', writeHead(s) { this.statusCode = s; }, end(b) { this.body = b; } };
-            handleApiRequest({ url: '/api/multi-account/native-gemini-key', method: 'GET', headers: {} }, gkGet, '');
+            handleApiRequest({ url: '/api/multi-account/native-gemini-key', method: 'GET', headers: tokDecHdr }, gkGet, '');
             assert.equal(gkGet.statusCode, 200);
             assert.equal(JSON.parse(gkGet.body).enabled, false);
 
             // 4. Custom Models POST rejects 403 when models addon is disabled
             const cmPost = { statusCode: 0, body: '', writeHead(s) { this.statusCode = s; }, end(b) { this.body = b; } };
-            handleApiRequest({ url: '/api/turbo/custom-models/endpoint', method: 'POST', headers: {} }, cmPost, '{}');
+            handleApiRequest({ url: '/api/turbo/custom-models/endpoint', method: 'POST', headers: tokDecHdr }, cmPost, '{}');
             assert.equal(cmPost.statusCode, 403);
         } finally {
             try { fs.rmSync(tmpHome, { recursive: true, force: true }); } catch (_) {}

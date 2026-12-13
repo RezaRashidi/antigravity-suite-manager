@@ -120,7 +120,7 @@ app.on('browser-window-created', (_event, win) => {
         } else if (msg.startsWith(exportPrefix)) {
             try {
                 const exporter = requireCompatCjs('./response_exporter');
-                void exporter.exportResponseBundle(msg.substring(exportPrefix.length), { BrowserWindow, shell, baseTmp: '/tmp' })
+                void exporter.exportResponseBundle(msg.substring(exportPrefix.length), { BrowserWindow, shell, baseTmp: os.tmpdir() })
                     .catch((e) => console.error('[Suite Export] Error:', e && e.message ? e.message : String(e)));
             } catch (e) {
                 console.error('[Suite Export] Load error:', e && e.message ? e.message : String(e));
@@ -149,7 +149,10 @@ app.on('browser-window-created', (_event, win) => {
             const uiCode = getClientCode();
             if (!uiCode) return;
             const cfg = loadConfig();
-            const payload = `${uiCode}\n;\nif (window.__antigravityMountIdeExperiments) { window.__antigravityMountIdeExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe || isWebview)}, ${JSON.stringify(bridgeToken)}); }`;
+            const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
+            let tokBoot = '';
+            try { tokBoot = require('./router/api_session.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
+            const payload = `${tokBoot}${uiCode}\n;\nif (window.__antigravityMountIdeExperiments) { window.__antigravityMountIdeExperiments(${JSON.stringify(EXPERIMENT_CATALOG)}, ${JSON.stringify(cfg)}, ${JSON.stringify(bootFlags)}, ${Boolean(isSubframe || isWebview)}, ${JSON.stringify(bridgeToken)}); }`;
             if (typeof target.executeJavaScript === 'function') {
                 await target.executeJavaScript(payload);
             }

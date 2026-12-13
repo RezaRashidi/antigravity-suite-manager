@@ -179,10 +179,29 @@ async function fetchCodexAccountQuotas(account, force = false, retried = false) 
             };
             if (creds.chatgptAccountId) reqHdrs['ChatGPT-Account-Id'] = creds.chatgptAccountId;
             const req = transport.request(u, { method: 'GET', ...(agent ? { agent } : {}), headers: reqHdrs, timeout: 7000 }, (upRes) => {
-                const chunks = [];
-                upRes.on('data', (c) => chunks.push(c));
+                let settled = false;
+                let ended = false;
+                const finish = (out) => {
+                    if (settled) return;
+                    settled = true;
+                    resolve(out);
+                };
+                const { StringDecoder } = require('string_decoder');
+                const dec = new StringDecoder('utf8');
+                let text = '';
+                upRes.on('data', (c) => {
+                    text += dec.write(Buffer.isBuffer(c) ? c : Buffer.from(String(c || ''), 'utf8'));
+                });
                 upRes.on('end', () => {
-                    resolve({ ok: true, statusCode: upRes.statusCode || 500, text: Buffer.concat(chunks).toString('utf8') });
+                    ended = true;
+                    text += dec.end();
+                    finish({ ok: true, statusCode: upRes.statusCode || 500, text });
+                });
+                upRes.on('error', (err) => {
+                    finish({ ok: false, statusCode: 0, error: err?.message || 'stream error', text: '' });
+                });
+                upRes.once('close', () => {
+                    if (!ended) finish({ ok: false, statusCode: 0, error: 'stream closed prematurely', text: '' });
                 });
             });
             req.on('timeout', () => { try { req.destroy(new Error('timeout')); } catch (_) {} });
@@ -317,30 +336,44 @@ async function fetchLanguageServerTelemetry() {
     for (const port of ls.ports) {
         for (const client of [https, http]) {
             const res = await new Promise((resolve) => {
+                let settled = false;
+                let ended = false;
+                const finish = (v) => { if (!settled) { settled = true; resolve(v); } };
                 const req = client.request({ hostname: '127.0.0.1', port, method: 'POST', rejectUnauthorized: false, path: '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary', headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': ls.csrf, 'Content-Length': 2 }, timeout: 800 }, (r) => {
-                    let d = ''; r.on('data', c => d += c);
+                    r.setEncoding('utf8');
+                    let d = ''; r.on('data', c => { d += c; });
                     r.on('end', () => {
+                        ended = true;
                         try {
                             const groups = JSON.parse(d)?.response?.groups || [];
-                            resolve(groups.length ? { groups, buckets: parseGroupsToBuckets(groups) } : null);
-                        } catch (_) { resolve(null); }
+                            finish(groups.length ? { groups, buckets: parseGroupsToBuckets(groups) } : null);
+                        } catch (_) { finish(null); }
                     });
+                    r.on('error', () => finish(null));
+                    r.once('close', () => { if (!ended) finish(null); });
                 });
-                req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(null); });
-                req.on('error', () => resolve(null));
+                req.on('timeout', () => { try { req.destroy(); } catch (_) {} finish(null); });
+                req.on('error', () => finish(null));
                 req.write('{}'); req.end();
             });
             if (res) {
                 try {
                     const lca = await new Promise((resolveLca) => {
+                        let settled = false;
+                        let ended = false;
+                        const finishLca = (v) => { if (!settled) { settled = true; resolveLca(v); } };
                         const lcaReq = client.request({ hostname: '127.0.0.1', port, method: 'POST', rejectUnauthorized: false, path: '/exa.language_server_pb.LanguageServerService/GetLoadCodeAssist', headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': ls.csrf, 'Content-Length': 2 }, timeout: 800 }, (r) => {
-                            let d = ''; r.on('data', c => d += c);
+                            r.setEncoding('utf8');
+                            let d = ''; r.on('data', c => { d += c; });
                             r.on('end', () => {
-                                try { resolveLca(JSON.parse(d)?.response || null); } catch (_) { resolveLca(null); }
+                                ended = true;
+                                try { finishLca(JSON.parse(d)?.response || null); } catch (_) { finishLca(null); }
                             });
+                            r.on('error', () => finishLca(null));
+                            r.once('close', () => { if (!ended) finishLca(null); });
                         });
-                        lcaReq.on('timeout', () => { try { lcaReq.destroy(); } catch (_) {} resolveLca(null); });
-                        lcaReq.on('error', () => resolveLca(null));
+                        lcaReq.on('timeout', () => { try { lcaReq.destroy(); } catch (_) {} finishLca(null); });
+                        lcaReq.on('error', () => finishLca(null));
                         lcaReq.write('{}'); lcaReq.end();
                     });
                     if (lca) {
@@ -937,6 +970,8 @@ async function forceRefreshLanguageServerQuota() {
         for (const client of [https, http]) {
             try {
                 await new Promise((resolve) => {
+                    let settled = false;
+                    const done = () => { if (!settled) { settled = true; resolve(); } };
                     const req = client.request({
                         hostname: '127.0.0.1',
                         port,
@@ -951,10 +986,12 @@ async function forceRefreshLanguageServerQuota() {
                         timeout: 1200
                     }, (r) => {
                         r.on('data', () => {});
-                        r.on('end', resolve);
+                        r.on('end', done);
+                        r.on('error', done);
+                        r.once('close', done);
                     });
-                    req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(); });
-                    req.on('error', resolve);
+                    req.on('timeout', () => { try { req.destroy(); } catch (_) {} done(); });
+                    req.on('error', done);
                     req.write(JSON.stringify({ forceRefresh: true }));
                     req.end();
                 });

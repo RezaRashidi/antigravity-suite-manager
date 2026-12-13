@@ -16,6 +16,26 @@ const APP_MARKER = 'antigravity_share_patch.marker';
 const APP_MARKER_ID = 'ANTIGRAVITY_SUITE_SHARE_PATCH_V1';
 const IDE_IMPORT = "import './antigravity-share-main.js';\n";
 const IDE_MARKER = 'antigravity_share_patch.marker';
+const SHARE_ROUTER_FILES = [
+    'share_gateway.js',
+    'share_gateway_store.js',
+    'share_gateway_persist.js',
+    'share_gateway_firewall.js',
+    'share_gateway_security.js',
+    'share_gateway_html.js',
+    'share_gateway_ops.js',
+    'share_gateway_http.js',
+    'ws_proxy.js',
+];
+
+function isAppEsmDist(distDir) {
+    try {
+        const pkgPath = path.join(distDir, '..', 'package.json');
+        return fs.existsSync(pkgPath) && JSON.parse(fs.readFileSync(pkgPath, 'utf8')).type === 'module';
+    } catch (_) {
+        return false;
+    }
+}
 
 function ensureDir(dir) {
     fs.mkdirSync(dir, { recursive: true });
@@ -53,20 +73,26 @@ function patchAppShare(unpackedDir) {
 
     assembleUiFile(path.join(__dirname, 'ui', 'share_ui.js'), path.join(uiDestDir, 'share_ui.js'));
     fs.copyFileSync(path.join(__dirname, 'share_app_hook.js'), path.join(distDir, 'share_app_hook.js'));
-    const shareRouterFiles = [
-        'share_gateway.js',
-        'share_gateway_store.js',
-        'share_gateway_persist.js',
-        'share_gateway_firewall.js',
-        'share_gateway_security.js',
-        'share_gateway_html.js',
-        'share_gateway_ops.js',
-        'share_gateway_http.js',
-        'ws_proxy.js',
-    ];
-    for (const rf of shareRouterFiles) {
+    for (const rf of SHARE_ROUTER_FILES) {
         const src = path.join(__dirname, 'router', rf);
         if (fs.existsSync(src)) fs.copyFileSync(src, path.join(routerDestDir, rf));
+    }
+    for (const sharedRf of ['bindings.js', 'proxy_agent.js', 'api_session.js']) {
+        const src = path.join(__dirname, 'router', sharedRf);
+        const dst = path.join(routerDestDir, sharedRf);
+        if (fs.existsSync(src) && !fs.existsSync(dst)) {
+            fs.copyFileSync(src, dst);
+        }
+    }
+    const expCatSrc = path.join(__dirname, 'experiments_catalog.js');
+    if (fs.existsSync(expCatSrc)) {
+        const dstCjs = path.join(distDir, 'experiments_catalog.cjs');
+        const dstJs = path.join(distDir, 'experiments_catalog.js');
+        if (isAppEsmDist(distDir)) {
+            if (!fs.existsSync(dstCjs)) fs.copyFileSync(expCatSrc, dstCjs);
+        } else if (!fs.existsSync(dstJs) && !fs.existsSync(dstCjs)) {
+            fs.copyFileSync(expCatSrc, dstJs);
+        }
     }
     const routerPkg = path.join(routerDestDir, 'package.json');
     if (!fs.existsSync(routerPkg)) {
@@ -95,6 +121,33 @@ function unpatchAppShare(unpackedDir) {
     stripAppShareHook(distDir);
     fs.rmSync(path.join(distDir, 'share_app_hook.js'), { force: true });
     fs.rmSync(path.join(distDir, 'ui', 'share_ui.js'), { force: true });
+    try {
+        const uiDir = path.join(distDir, 'ui');
+        if (fs.existsSync(uiDir) && fs.readdirSync(uiDir).length === 0) fs.rmdirSync(uiDir);
+    } catch (_) {}
+
+    const routerDir = path.join(distDir, 'router');
+    for (const rf of SHARE_ROUTER_FILES) {
+        fs.rmSync(path.join(routerDir, rf), { force: true });
+    }
+    const hasSelector = fs.existsSync(path.join(distDir, 'antigravity_selector_patch.marker'));
+    const hasUpdater = fs.existsSync(path.join(distDir, 'antigravity_auto_updater_patch.marker'));
+    const hasExp = fs.existsSync(path.join(distDir, 'antigravity_experiments_patch.marker'));
+    const hasCost = fs.existsSync(path.join(distDir, 'antigravity_context_cost_patch.marker'));
+    if (!hasSelector) {
+        fs.rmSync(path.join(routerDir, 'bindings.js'), { force: true });
+        if (!hasUpdater) fs.rmSync(path.join(routerDir, 'proxy_agent.js'), { force: true });
+    }
+    if (!hasSelector && !hasExp && !hasCost) {
+        fs.rmSync(path.join(distDir, 'experiments_catalog.cjs'), { force: true });
+        fs.rmSync(path.join(distDir, 'experiments_catalog.js'), { force: true });
+    }
+    try {
+        if (fs.existsSync(routerDir) && fs.readdirSync(routerDir).filter((n) => n !== 'package.json').length === 0) {
+            fs.rmSync(routerDir, { recursive: true, force: true });
+        }
+    } catch (_) {}
+
     fs.rmSync(path.join(distDir, APP_MARKER), { force: true });
     removePatchRecorded('app', distDir, 'share');
 }
@@ -125,7 +178,7 @@ function unpatchIdeShare(ideDir) {
     const mainJsPath = path.join(outDir, 'main.js');
     if (fs.existsSync(mainJsPath)) {
         let code = fs.readFileSync(mainJsPath, 'utf8');
-        code = code.replace(IDE_IMPORT, '');
+        code = code.replace(IDE_IMPORT, () => '');
         fs.writeFileSync(mainJsPath, code, 'utf8');
     }
     for (const f of ['antigravity-share-main.js', 'share_ui.js', IDE_MARKER]) {

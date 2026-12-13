@@ -3,6 +3,7 @@
 package shortcut
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
@@ -36,7 +38,9 @@ func installHicolorTurboIcons(home string) {
 	pixDst := filepath.Join(home, ".local", "share", "pixmaps", "antigravity-turbo.png")
 	_ = EnsureTurboPNG(pixDst, true)
 	if cacheBin, err := exec.LookPath("gtk-update-icon-cache"); err == nil && cacheBin != "" {
-		_ = exec.Command(cacheBin, "-f", "-t", hicolorRoot).Run()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = exec.CommandContext(ctx, cacheBin, "-f", "-t", hicolorRoot).Run()
+		cancel()
 	}
 }
 
@@ -93,9 +97,12 @@ func Apply(opts Options) ([]string, error) {
 		dirs = []string{desktopDir, appsDir}
 	}
 
-	turboExe := opts.TurboExe
+	turboExe := strings.TrimSpace(opts.TurboExe)
 	if turboExe == "" {
 		turboExe, _ = os.Executable()
+	}
+	if strings.ContainsAny(turboExe, "\r\n\x00") {
+		return nil, fmt.Errorf("invalid characters in Turbo executable path")
 	}
 
 	type desktopSpec struct {
@@ -110,7 +117,7 @@ func Apply(opts Options) ([]string, error) {
 	}
 
 	appInfo := paths.DetectApp(opts.AppDir)
-	if appInfo.Installed && appInfo.Executable != "" {
+	if appInfo.Installed && appInfo.Executable != "" && !strings.ContainsAny(appInfo.Executable, "\r\n\x00") {
 		appExec := fmt.Sprintf("%q %%U", appInfo.Executable)
 		if wrapper := filepath.Join(home, ".local", "bin", "antigravity-1"); wrapper != "" {
 			if _, err := os.Stat(wrapper); err == nil {
@@ -123,7 +130,7 @@ func Apply(opts Options) ([]string, error) {
 		})
 	}
 	ideInfo := paths.DetectIDE(opts.IDEDir)
-	if ideInfo.Installed && ideInfo.Executable != "" {
+	if ideInfo.Installed && ideInfo.Executable != "" && !strings.ContainsAny(ideInfo.Executable, "\r\n\x00") {
 		ideExec := fmt.Sprintf("%q %%F", ideInfo.Executable)
 		if wrapper := filepath.Join(home, ".local", "bin", "antigravity-ide"); wrapper != "" {
 			if _, err := os.Stat(wrapper); err == nil {
@@ -149,12 +156,19 @@ func Apply(opts Options) ([]string, error) {
 				}
 				continue
 			}
+			if opts.SkipExisting {
+				if _, err := os.Stat(dst); err == nil {
+					continue
+				}
+			}
 			if err := os.WriteFile(dst, []byte(sp.body), 0o755); err != nil {
 				return changed, err
 			}
 			if dir == desktopDir {
 				if gioBin, err := exec.LookPath("gio"); err == nil && gioBin != "" {
-					_ = exec.Command(gioBin, "set", dst, "metadata::trusted", "true").Run()
+					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+					_ = exec.CommandContext(ctx, gioBin, "set", dst, "metadata::trusted", "true").Run()
+					cancel()
 				}
 			}
 			changed = append(changed, dst)
@@ -162,7 +176,9 @@ func Apply(opts Options) ([]string, error) {
 	}
 	if !opts.Remove {
 		if dbBin, err := exec.LookPath("update-desktop-database"); err == nil && dbBin != "" {
-			_ = exec.Command(dbBin, appsDir).Run()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = exec.CommandContext(ctx, dbBin, appsDir).Run()
+			cancel()
 		}
 	}
 	return changed, nil

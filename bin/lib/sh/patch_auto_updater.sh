@@ -17,7 +17,10 @@ patch_auto_updater_app() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --app-dir) APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir=*) APP_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done
@@ -34,24 +37,29 @@ patch_auto_updater_app() {
     fix_permissions "$APP_INSTALL_DIR"
     log_info "Applying In-App Auto-Updater patch to App (${APP_INSTALL_DIR})..."
     local tmp; tmp=$(mktemp -d /tmp/asar_updater_XXXXXX)
+    _AGY_TMP_CLEANUP="$tmp"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
     if ! run_asar extract "$asar" "$tmp/unpacked"; then
-        rm -rf "$tmp"; log_err "Failed to extract app.asar."; return 1
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM; log_err "Failed to extract app.asar."; return 1
     fi
     if ! node "$p_js" --app "$tmp/unpacked"; then
-        rm -rf "$tmp"; log_err "Auto-Updater App patch failed."; return 1
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM; log_err "Auto-Updater App patch failed."; return 1
     fi
     if ! run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node"; then
-        rm -rf "$tmp"; log_err "Failed to pack app.asar."; return 1
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM; log_err "Failed to pack app.asar."; return 1
     fi
     cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || mv -f "$tmp/app.asar.patched" "$asar"
-    rm -rf "$tmp"
+    rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
     log_success "In-App Auto-Updater patch applied to Antigravity App."
 }
 
 unpatch_auto_updater_app() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --app-dir) APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir=*) APP_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done
@@ -63,13 +71,15 @@ unpatch_auto_updater_app() {
     fix_permissions "$APP_INSTALL_DIR"
     log_info "Removing In-App Auto-Updater patch from App (${APP_INSTALL_DIR})..."
     local tmp; tmp=$(mktemp -d /tmp/asar_updater_XXXXXX)
-    run_asar extract "$asar" "$tmp/unpacked" && node "$p_js" --app --unpatch "$tmp/unpacked" && run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node"
-    local rc=$?
+    _AGY_TMP_CLEANUP="$tmp"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
+    local rc=0
+    run_asar extract "$asar" "$tmp/unpacked" && node "$p_js" --app --unpatch "$tmp/unpacked" && run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node" || rc=$?
     if [ $rc -eq 0 ] && [ -f "$tmp/app.asar.patched" ]; then
         cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || mv -f "$tmp/app.asar.patched" "$asar"
         log_success "In-App Auto-Updater patch removed from Antigravity App."
     fi
-    rm -rf "$tmp"
+    rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
     return $rc
 }
 
@@ -77,7 +87,10 @@ patch_auto_updater_ide() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --ide-dir) IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir=*) IDE_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done
@@ -101,7 +114,10 @@ patch_auto_updater_ide() {
 unpatch_auto_updater_ide() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --ide-dir) IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir=*) IDE_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done

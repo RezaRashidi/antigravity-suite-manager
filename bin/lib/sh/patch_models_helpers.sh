@@ -81,7 +81,7 @@ restore_pristine_models_base() {
 reapply_post_model_patches() {
     local rtl="$1" sel="$2" arg3="${3:-false}" arg4="${4:-false}" arg5="${5:-false}" arg6="${6:-false}"
     local exp=false win_bounds=false
-    if [ "$arg3" = "true" ] || [ "$arg4" = "true" ] || [ "$arg6" = "true" ]; then exp=true; fi
+    if [ "$arg6" = "true" ]; then exp=true; fi
     if [ "$arg5" = "true" ]; then win_bounds=true; fi
     local asar="${APP_INSTALL_DIR}/resources/app.asar"
     if [ "$rtl" = "true" ]; then
@@ -103,10 +103,10 @@ reapply_post_model_patches() {
         log_info "Re-applying Experiment Flags & UI patch on top of custom models patch..."
         FORCE_INSTALL=true patch_experiments_app >/dev/null 2>&1 || patch_experiments_app
     fi
-    if [ "${ACTIVE_PATCH_FORK:-false}" = "true" ]; then
+    if [ "$arg3" = "true" ] || [ "${ACTIVE_PATCH_FORK:-false}" = "true" ]; then
         FORCE_INSTALL=true patch_fork_app >/dev/null 2>&1 || patch_fork_app
     fi
-    if [ "${ACTIVE_PATCH_OPEN_IDE:-false}" = "true" ]; then
+    if [ "$arg4" = "true" ] || [ "${ACTIVE_PATCH_OPEN_IDE:-false}" = "true" ]; then
         FORCE_INSTALL=true patch_open_ide_app >/dev/null 2>&1 || patch_open_ide_app
     fi
     if [ "${ACTIVE_PATCH_CONTEXT_COST:-false}" = "true" ]; then

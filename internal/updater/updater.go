@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,8 +52,9 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 	req.Header.Set("User-Agent", "antigravity-turbo/"+version.Current())
 	req.Header.Set("Cache-Control", "no-cache")
 	client := &http.Client{
-		Timeout:   8 * time.Second,
-		Transport: &http.Transport{Proxy: netprobe.HTTPProxyFunc()},
+		Timeout:       8 * time.Second,
+		Transport:     &http.Transport{Proxy: netprobe.HTTPProxyFunc()},
+		CheckRedirect: netprobe.NewHTTPSRedirectChecker(),
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -69,21 +68,7 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 }
 
 func validateUpdateFetchURL(rawURL string) error {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return fmt.Errorf("invalid URL %q: %w", rawURL, err)
-	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	if scheme == "https" {
-		return nil
-	}
-	if scheme == "http" && os.Getenv("ANTIGRAVITY_TEST") == "1" {
-		h := strings.Trim(strings.ToLower(u.Hostname()), "[]")
-		if ip := net.ParseIP(h); (ip != nil && ip.IsLoopback()) || h == "localhost" {
-			return nil
-		}
-	}
-	return fmt.Errorf("refusing insecure URL scheme %q (expected https)", u.Scheme)
+	return netprobe.ValidatePublicHTTPSURL(context.Background(), rawURL)
 }
 
 // FetchRemotePatchRegistry downloads the latest patch_versions.json from GitHub main.
@@ -232,7 +217,10 @@ func CheckSelf(ctx context.Context) SelfCheckResult {
 	}
 
 	if repoDir := FindSuiteRepoDir(); repoDir != "" {
-		if rawHead, err := exec.Command("git", "-C", repoDir, "rev-parse", "HEAD").Output(); err == nil {
+		gitCtx, gitCancel := context.WithTimeout(ctx, 5*time.Second)
+		rawHead, err := exec.CommandContext(gitCtx, "git", "-C", repoDir, "rev-parse", "HEAD").Output()
+		gitCancel()
+		if err == nil {
 			head := strings.TrimSpace(string(rawHead))
 			recBytes, recErr := os.ReadFile(filepath.Join(paths.ConfigDir(), ".turbo_installed_commit"))
 			recHead := strings.TrimSpace(string(recBytes))

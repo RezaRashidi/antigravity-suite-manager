@@ -225,19 +225,27 @@ function handleRequest(req, res) {
                 const transport = useMa ? http : https;
                 const googleReq = transport.request(parsedUrl, fwdOptions, (googleRes) => {
                     const googleChunks = [];
+                    let gEnded = false;
                     googleRes.on("data", (chunk) => googleChunks.push(chunk));
                     googleRes.on("error", (err) => {
                         electron_log_1.default.error("[Proxy] fetchAvailableModels response error:", err);
                         sendFallbackCatalog(res, `stream error: ${err.message}`);
                     });
+                    googleRes.once("close", () => {
+                        if (!gEnded) sendFallbackCatalog(res, "stream closed prematurely");
+                    });
                     googleRes.on("end", () => {
+                        gEnded = true;
                         try {
                             let rawGoogleBuf = Buffer.concat(googleChunks);
-                            const gEnc = String(googleRes.headers['content-encoding'] || '').toLowerCase();
-                            if (gEnc === 'gzip') {
-                                try { rawGoogleBuf = require('zlib').gunzipSync(rawGoogleBuf); } catch (_) {}
+                            const zlibMod = require('zlib');
+                            const gEnc = String(googleRes.headers['content-encoding'] || '').toLowerCase().trim();
+                            if (gEnc === 'gzip' || gEnc === 'x-gzip') {
+                                try { rawGoogleBuf = zlibMod.gunzipSync(rawGoogleBuf); } catch (_) {}
                             } else if (gEnc === 'deflate') {
-                                try { rawGoogleBuf = require('zlib').inflateSync(rawGoogleBuf); } catch (_) {}
+                                try { rawGoogleBuf = zlibMod.inflateSync(rawGoogleBuf); } catch (_) {}
+                            } else if (gEnc === 'br' && typeof zlibMod.brotliDecompressSync === 'function') {
+                                try { rawGoogleBuf = zlibMod.brotliDecompressSync(rawGoogleBuf); } catch (_) {}
                             }
                             const googleBody = rawGoogleBuf.toString('utf-8');
                             logProxyDebug(`[Proxy] fetchAvailableModels response status: ${googleRes.statusCode}, body length: ${googleBody.length}`);
@@ -308,17 +316,38 @@ function handleRequest(req, res) {
             delete mdlHeaders['connection'];
             delete mdlHeaders['accept-encoding'];
             const mdlOptions = { method: 'GET', headers: mdlHeaders, agent: (0, proxyAgent_1.getProxyAgent)() };
+            let mdlSettled = false;
+            const sendCustomModelsOnly = () => {
+                if (mdlSettled || res.headersSent || res.writableEnded || res.destroyed) return;
+                mdlSettled = true;
+                const customModels = loadCustomModels();
+                res.writeHead(200, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({
+                    models: customModels.map((m) => ({
+                        name: m.name,
+                        displayName: m.displayName,
+                        description: m.description,
+                        supportedGenerationMethods: ['generateContent'],
+                    })),
+                }));
+            };
             const googleReq = https.request(parsedUrl, mdlOptions, (googleRes) => {
+                const { StringDecoder } = require('string_decoder');
+                const dec = new StringDecoder('utf8');
                 let googleBody = '';
-                googleRes.on('data', (chunk) => (googleBody += chunk));
-                googleRes.on('error', () => {
-                    if (!res.headersSent) {
-                        const customModels = loadCustomModels();
-                        res.writeHead(200, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ models: customModels.map((m) => ({ name: m.name, displayName: m.displayName, description: m.description, supportedGenerationMethods: ['generateContent'] })) }));
-                    }
+                let resEnded = false;
+                googleRes.on('data', (chunk) => {
+                    googleBody += dec.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''), 'utf8'));
+                });
+                googleRes.on('error', sendCustomModelsOnly);
+                googleRes.once('close', () => {
+                    if (!resEnded) sendCustomModelsOnly();
                 });
                 googleRes.on('end', () => {
+                    resEnded = true;
+                    googleBody += dec.end();
+                    if (mdlSettled || res.headersSent || res.writableEnded || res.destroyed) return;
+                    mdlSettled = true;
                     try {
                         const googleJson = JSON.parse(googleBody);
                         const customModels = loadCustomModels();
@@ -363,32 +392,12 @@ function handleRequest(req, res) {
             });
             googleReq.on('error', (err) => {
                 electron_log_1.default.error('[Proxy] Google models list request error:', err);
-                const customModels = loadCustomModels();
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({
-                    models: customModels.map((m) => ({
-                        name: m.name,
-                        displayName: m.displayName,
-                        description: m.description,
-                        supportedGenerationMethods: ['generateContent'],
-                    })),
-                }));
+                sendCustomModelsOnly();
             });
             googleReq.setTimeout(5000, () => {
                 electron_log_1.default.error('[Proxy] Models list forward request timed out');
                 googleReq.destroy();
-                if (!res.headersSent) {
-                    const customModels = loadCustomModels();
-                    res.writeHead(200, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({
-                        models: customModels.map((m) => ({
-                            name: m.name,
-                            displayName: m.displayName,
-                            description: m.description,
-                            supportedGenerationMethods: ['generateContent'],
-                        })),
-                    }));
-                }
+                sendCustomModelsOnly();
             });
             googleReq.end();
             return;

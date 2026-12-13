@@ -1,17 +1,31 @@
 {
+  "schema": 2,
   "patches": {
     "rtl": {
       "label": "RTL Typography",
       "description": "Adds Persian/Arabic right-to-left (RTL) direction, clean Vazirmatn/Tahoma typography, and readable code block alignment in chats and artifacts.",
       "dataLabel": "RTL settings (rtl_config.json)",
-      "version": "2.1.6",
+      "version": "2.1.7",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_RTL_PATCH_V1",
       "legacyAppMarker": "/* ANTIGRAVITY RTL PATCH */",
       "ideMarkerFile": "antigravity_rtl_patch.marker",
-      "legacyIdeFile": "antigravity-rtl-main.js"
+      "legacyIdeFile": "antigravity-rtl-main.js",
+      "ownedFiles": [
+        "rtl",
+        "Vazirmatn-Variable.woff2",
+        "rtl_host_shared.cjs",
+        "antigravity-rtl-main.js",
+        "antigravity_rtl_patch.marker"
+      ],
+      "sharedFiles": [],
+      "dataPaths": ["rtl_config.json"],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
     },
     "selector": {
       "label": "Multi-Account & Router",
@@ -19,13 +33,66 @@
       "dataLabel": "Google accounts, chat bindings, router & proxy configs",
       "role": "base",
       "requires": [],
-      "version": "3.8.9",
+      "version": "3.8.15",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_SELECTOR_PATCH_V1",
       "ideMarkerFile": "antigravity_ide_selector_patch.marker",
-      "legacyIdeFile": "antigravity-multi-account-ide.js"
+      "legacyIdeFile": "antigravity-multi-account-ide.js",
+      "ownedFiles": [
+        "multi_account_router.js",
+        "multi_account_router.cjs",
+        "multi_account_ui.js",
+        "antigravity-multi-account-ide.js",
+        "antigravity_selector_patch.marker",
+        "antigravity_ide_selector_patch.marker",
+        "router/server.js",
+        "router/accounts.js",
+        "router/accounts_store.js",
+        "router/accounts_health.js",
+        "router/accounts_native.js",
+        "router/api.js",
+        "router/api_accounts.js",
+        "router/api_providers.js",
+        "router/api_usage.js",
+        "router/oauth.js",
+        "router/router_routing.js",
+        "router/router_failover.js",
+        "router/router_stream.js",
+        "router/ls_rpc.js",
+        "router/go_egress.js",
+        "router/proxy_discovery.js",
+        "router/error_logger.js",
+        "router/upstream_http.js",
+        "router/usage_live.js",
+        "router/usage_live_store.js",
+        "router/usage_live_search.js",
+        "router/telemetry.js",
+        "router/updater.js",
+        "router/turbo_api.js",
+        "router/sidecar_supervisor.js"
+      ],
+      "sharedFiles": [
+        "router/api_session.js",
+        "router/proxy_agent.js",
+        "router/package.json",
+        "router/pricing.js",
+        "experiments_catalog.cjs",
+        "ui/runtime_core.bundle.js"
+      ],
+      "dataPaths": [
+        "accounts/bindings.json",
+        "accounts/account_order.json",
+        "accounts/router_policy.json",
+        "accounts/oauth_credentials.json",
+        "proxy.json",
+        "multi_account_bindings.json"
+      ],
+      "anchors": {
+        "app": ["main.js:whenReady(", "languageServer.js:startLanguageServer"],
+        "ide": ["main.js"]
+      }
     },
     "codex": {
       "label": "OpenAI Codex (ChatGPT OAuth)",
@@ -33,12 +100,26 @@
       "dataLabel": "Codex & OpenAI API key accounts",
       "role": "addon",
       "requires": ["selector"],
-      "version": "1.0.12",
+      "version": "1.0.13",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_CODEX_PATCH_V1",
-      "ideMarkerFile": "antigravity_codex_patch.marker"
+      "ideMarkerFile": "antigravity_codex_patch.marker",
+      "ownedFiles": [
+        "router/codex_router.js",
+        "antigravity_codex_patch.marker"
+      ],
+      "sharedFiles": [
+        "modelPatch",
+        "router/proxy_agent.js",
+        "router/package.json"
+      ],
+      "dataPaths": ["accounts/codex-*", "accounts/openai-key-*"],
+      "anchors": {
+        "app": ["router/server.js"],
+        "ide": ["router/server.js"]
+      }
     },
     "gemini_key": {
       "label": "Gemini API Key (BYOK)",
@@ -46,24 +127,52 @@
       "dataLabel": "Gemini API key accounts",
       "role": "addon",
       "requires": ["selector"],
-      "version": "1.0.6",
+      "version": "1.0.7",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V1",
-      "ideMarkerFile": "antigravity_gemini_key_patch.marker"
+      "ideMarkerFile": "antigravity_gemini_key_patch.marker",
+      "ownedFiles": [
+        "router/gemini_byok.js",
+        "router/gemini_byok_catalog.js",
+        "router/gemini_byok_native.js",
+        "antigravity_gemini_key_patch.marker"
+      ],
+      "sharedFiles": [
+        "router/proxy_agent.js",
+        "router/package.json"
+      ],
+      "dataPaths": ["accounts/gemini-key-*"],
+      "anchors": {
+        "app": ["router/server.js"],
+        "ide": ["router/server.js"]
+      }
     },
     "experiments": {
       "label": "Experiment Flags & UI",
       "description": "Unlocks configurable artifact width, full-text transcript search, live response speed telemetry, auto-recover on thinking stalls, clean Markdown/PDF export, and custom UI flags.",
       "dataLabel": "Experiment flags & cached pricing",
-      "version": "3.1.10",
+      "version": "3.1.13",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH_V1",
       "ideMarkerFile": "antigravity_ide_experiments_patch.marker",
-      "legacyIdeFile": "antigravity-experiments-main.js"
+      "legacyIdeFile": "antigravity-experiments-main.js",
+      "ownedFiles": [
+        "experiments",
+        "experiments_catalog.js",
+        "antigravity-experiments-main.js",
+        "antigravity_experiments_patch.marker",
+        "antigravity_ide_experiments_patch.marker"
+      ],
+      "sharedFiles": ["experiments_catalog.cjs", "router/api_session.js"],
+      "dataPaths": ["experiments.json", "model_prices.json"],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
     },
     "fork": {
       "label": "Conversation Forking",
@@ -73,7 +182,14 @@
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_FORK_PATCH_V1",
-      "ideMarkerFile": "antigravity_fork_patch.marker"
+      "ideMarkerFile": "antigravity_fork_patch.marker",
+      "ownedFiles": ["antigravity_fork_patch.marker"],
+      "sharedFiles": [],
+      "dataPaths": [],
+      "anchors": {
+        "app": ["preload.js"],
+        "ide": ["main.js"]
+      }
     },
     "open_ide": {
       "label": "Open in IDE Button",
@@ -82,28 +198,69 @@
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0" },
       "targets": ["app"],
-      "appMarker": "ANTIGRAVITY_SUITE_OPEN_IDE_PATCH_V1"
+      "appMarker": "ANTIGRAVITY_SUITE_OPEN_IDE_PATCH_V1",
+      "ownedFiles": ["antigravity_open_ide_patch.marker"],
+      "sharedFiles": [],
+      "dataPaths": [],
+      "anchors": {
+        "app": ["ideInstall/constants.js"]
+      }
     },
     "context_cost": {
       "label": "Context, Cost & Defaults",
       "description": "Displays live context-window fill ring, real USD token cost tracker, sidebar caps, No-Project new-chat default, and onboarding sign-in bypass.",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH_V1",
-      "ideMarkerFile": "antigravity_context_cost_patch.marker"
+      "ideMarkerFile": "antigravity_context_cost_patch.marker",
+      "ownedFiles": ["antigravity_context_cost_patch.marker"],
+      "sharedFiles": [],
+      "dataPaths": [],
+      "anchors": {
+        "app": ["main.js"],
+        "ide": ["main.js"]
+      }
     },
     "share": {
       "label": "LAN Chat Share & Server",
       "description": "Lets you share read-only or interactive chats over LAN/Nginx links with a built-in guest WebSocket security firewall.",
       "dataLabel": "LAN share links & server config (shares.json)",
-      "version": "1.0.4",
+      "version": "1.0.7",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_SHARE_PATCH_V1",
-      "ideMarkerFile": "antigravity_share_patch.marker"
+      "ideMarkerFile": "antigravity_share_patch.marker",
+      "ownedFiles": [
+        "share_app_hook.js",
+        "antigravity-share-main.js",
+        "ui/share_ui.js",
+        "ui/share_parts",
+        "router/ws_proxy.js",
+        "router/share_gateway.js",
+        "router/share_gateway_store.js",
+        "router/share_gateway_persist.js",
+        "router/share_gateway_firewall.js",
+        "router/share_gateway_security.js",
+        "router/share_gateway_html.js",
+        "router/share_gateway_ops.js",
+        "router/share_gateway_http.js",
+        "antigravity_share_patch.marker"
+      ],
+      "sharedFiles": [
+        "router/api_session.js",
+        "router/proxy_agent.js",
+        "router/package.json",
+        "router/pricing.js",
+        "experiments_catalog.cjs"
+      ],
+      "dataPaths": ["shares.json"],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
     },
     "models": {
       "label": "Custom Models",
@@ -111,32 +268,71 @@
       "dataLabel": "Custom endpoint accounts & model lists",
       "role": "addon",
       "requires": ["selector"],
-      "version": "2.0.12",
+      "version": "2.0.15",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "antigravity-model-patch",
-      "ideMarkerFile": "antigravity_models_patch.marker"
+      "ideMarkerFile": "antigravity_models_patch.marker",
+      "ownedFiles": [
+        "router/custom_endpoint_router.js",
+        "antigravity_models_patch.marker"
+      ],
+      "sharedFiles": [
+        "modelPatch",
+        "router/proxy_agent.js",
+        "router/package.json"
+      ],
+      "dataPaths": ["accounts/custom-*", "~/.gemini/antigravity/custom_models.json"],
+      "anchors": {
+        "app": ["languageServer.js:startLanguageServer"],
+        "ide": ["main.js"]
+      }
     },
     "window_bounds": {
       "label": "X11 Window Bounds",
       "description": "Linux X11 fix for Electron multi-monitor window bounds, maximize geometry, and taskbar icon consistency.",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "platforms": ["linux"],
       "testedVersions": { "app": "2.39.0" },
       "targets": ["app"],
-      "appMarker": "ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH_V1"
+      "appMarker": "ANTIGRAVITY_SUITE_WINDOW_BOUNDS_PATCH_V1",
+      "ownedFiles": ["antigravity_window_bounds_patch.marker"],
+      "sharedFiles": [],
+      "dataPaths": [],
+      "anchors": {
+        "app": ["utils.js:syncHubViewBounds"]
+      }
     },
     "auto_updater": {
       "label": "Antigravity Turbo UI",
       "description": "Integrates the in-app Turbo Control Center panel, live usage analytics modal, and automatic App/IDE/patch update checker.",
       "dataLabel": "Updater cache & check state",
-      "version": "1.4.15",
+      "version": "1.4.18",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_AUTO_UPDATER_PATCH_V1",
-      "ideMarkerFile": "antigravity_auto_updater_patch.marker"
+      "ideMarkerFile": "antigravity_auto_updater_patch.marker",
+      "ownedFiles": [
+        "auto_updater_app_hook.js",
+        "antigravity-auto-updater-main.js",
+        "ui/auto_updater_ui.js",
+        "ui/auto_updater_parts",
+        "router/updater.js",
+        "antigravity_auto_updater_patch.marker"
+      ],
+      "sharedFiles": [
+        "router/api_session.js",
+        "router/proxy_agent.js",
+        "router/package.json",
+        "router/pricing.js"
+      ],
+      "dataPaths": ["cache/updater_state*"],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
     }
   }
 }

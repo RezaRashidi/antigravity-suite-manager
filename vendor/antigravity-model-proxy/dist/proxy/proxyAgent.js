@@ -240,23 +240,39 @@ function createTunnelAgent(proxyUrl) {
     agent.createConnection = (options, callback) => {
         const targetHost = options.host || options.hostname;
         const targetPort = options.port || 443;
+        const finishTargetTls = (socket, options, callback) => {
+            let cbDone = false;
+            const finishCb = (err, sock) => {
+                if (cbDone) return;
+                cbDone = true;
+                callback(err, sock);
+            };
+            const onTlsErr = (err) => finishCb(err);
+            const tlsSocket = tls.connect({
+                socket,
+                servername: options.servername || (typeof targetHost === 'string' ? targetHost : undefined),
+                rejectUnauthorized: options.rejectUnauthorized !== false,
+            }, () => {
+                tlsSocket.removeListener('error', onTlsErr);
+                finishCb(null, tlsSocket);
+            });
+            tlsSocket.once('error', onTlsErr);
+        };
         if (parsed.protocol === 'socks5:') {
             socks5ConnectSocket(parsed, targetHost, targetPort)
-                .then((socket) => {
-                    const tlsSocket = tls.connect({
-                        socket,
-                        servername: options.servername || (typeof targetHost === 'string' ? targetHost : undefined),
-                    }, () => callback(null, tlsSocket));
-                    tlsSocket.on('error', (err) => callback(err));
-                })
+                .then((socket) => finishTargetTls(socket, options, callback))
                 .catch((err) => callback(err));
             return;
         }
-        const req = http.request({
+        const isHttpsProxy = parsed.protocol === 'https:';
+        const proxyTransport = isHttpsProxy ? https : http;
+        const req = proxyTransport.request({
             host: parsed.hostname,
-            port: Number(parsed.port) || 80,
+            port: Number(parsed.port) || (isHttpsProxy ? 443 : 80),
             method: 'CONNECT',
             path: `${targetHost}:${targetPort}`,
+            agent: false,
+            ...(isHttpsProxy ? { rejectUnauthorized: options.rejectUnauthorized !== false } : {}),
             headers: {
                 Host: `${targetHost}:${targetPort}`,
                 ...(parsed.username
@@ -266,20 +282,27 @@ function createTunnelAgent(proxyUrl) {
                     : {}),
             },
         });
+        let reqCbDone = false;
+        const failReq = (err) => {
+            if (reqCbDone) return;
+            reqCbDone = true;
+            callback(err);
+        };
+        req.setTimeout(10000, () => {
+            req.destroy(new Error(`Proxy CONNECT timeout to ${targetHost}:${targetPort}`));
+        });
         req.on('connect', (res, socket) => {
+            req.setTimeout(0);
             if (res.statusCode === 200) {
-                const tlsSocket = tls.connect({
-                    socket,
-                    servername: options.servername || (typeof targetHost === 'string' ? targetHost : undefined),
-                }, () => callback(null, tlsSocket));
-                tlsSocket.on('error', (err) => callback(err));
+                reqCbDone = true;
+                finishTargetTls(socket, options, callback);
             }
             else {
                 socket.destroy();
-                callback(new Error(`Proxy CONNECT rejected with HTTP ${res.statusCode}`));
+                failReq(new Error(`Proxy CONNECT rejected with HTTP ${res.statusCode}`));
             }
         });
-        req.on('error', (err) => callback(err));
+        req.once('error', failReq);
         req.end();
     };
     return agent;

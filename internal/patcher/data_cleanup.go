@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
@@ -21,8 +22,9 @@ func removeFilesByPrefix(dir string, prefixes ...string) int {
 			continue
 		}
 		name := ent.Name()
+		low := strings.ToLower(name)
 		for _, pfx := range prefixes {
-			if strings.HasPrefix(name, pfx) && strings.HasSuffix(name, ".json") {
+			if strings.HasPrefix(low, strings.ToLower(pfx)) && strings.HasSuffix(low, ".json") {
 				if os.Remove(filepath.Join(dir, name)) == nil {
 					removed++
 				}
@@ -40,7 +42,8 @@ func removeGoogleAccounts(accDir string) int {
 	}
 	metaFiles := map[string]bool{
 		"bindings.json": true, "account_order.json": true,
-		"router_policy.json": true, "oauth_credentials.json": true,
+		"router_policy.json": true, "subagent_policy.json": true,
+		"oauth_credentials.json": true,
 	}
 	removed := 0
 	for _, ent := range entries {
@@ -101,7 +104,7 @@ func pruneBindingsByPrefix(accDir string, prefixes ...string) {
 		return
 	}
 	if out, err := json.MarshalIndent(m, "", "  "); err == nil {
-		_ = os.WriteFile(bp, append(out, '\n'), 0o600)
+		_ = safefs.WriteFileAtomic(bp, append(out, '\n'), 0o600)
 	}
 }
 

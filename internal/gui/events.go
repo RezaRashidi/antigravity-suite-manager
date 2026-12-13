@@ -28,6 +28,8 @@ func (s *AppState) handleEvents(gtx layout.Context) {
 	s.flushPendingUI()
 	s.mu.Lock()
 	s.lastErrQuery = s.errSearchIn.Text()
+	s.lastUsageFrom = strings.TrimSpace(s.usageFromIn.Text())
+	s.lastUsageTo = strings.TrimSpace(s.usageToIn.Text())
 	s.mu.Unlock()
 	s.handleNavAndUsageEvents(gtx)
 	s.handleInstanceEvents(gtx)
@@ -96,19 +98,37 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 	if s.updTargetBtn.Clicked(gtx) {
 		s.UpdateTargetPatches(s.activeTarget)
 	}
+	if s.todayUsageRefBtn.Clicked(gtx) {
+		s.mu.Lock()
+		ur := s.usageRange
+		s.mu.Unlock()
+		if ur == "" {
+			ur = "7d"
+		}
+		s.RefreshUsageAsync(ur)
+		s.setBanner("Refreshing today's token usage...", "", false)
+	}
 	if s.openUsageTabBtn.Clicked(gtx) {
 		s.section = secFlagsUsage
 		s.list.Position = layout.Position{}
-		s.RefreshUsageAsync(s.usageRange)
+		s.mu.Lock()
+		ur := s.usageRange
+		s.mu.Unlock()
+		s.RefreshUsageAsync(ur)
 	}
 	if s.usageDashRefreshBtn.Clicked(gtx) {
-		s.RefreshUsageAsync(s.usageRange)
+		s.mu.Lock()
+		ur := s.usageRange
+		s.mu.Unlock()
+		s.RefreshUsageAsync(ur)
 		s.setBanner("Refreshing live token usage...", "", false)
 	}
 	usageRanges := [7]string{"today", "yesterday", "48h", "7d", "30d", "all", "custom"}
 	for i := range s.usageRangeBtns {
 		if s.usageRangeBtns[i].Clicked(gtx) {
+			s.mu.Lock()
 			s.usageRange = usageRanges[i]
+			s.mu.Unlock()
 			s.selectedUsageDay = -1
 			if usageRanges[i] != "custom" {
 				s.RefreshUsageAsync(usageRanges[i])
@@ -116,7 +136,9 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 		}
 	}
 	if s.usageCustomApplyBtn.Clicked(gtx) {
+		s.mu.Lock()
 		s.usageRange = "custom"
+		s.mu.Unlock()
 		s.selectedUsageDay = -1
 		s.RefreshUsageAsync("custom")
 	}

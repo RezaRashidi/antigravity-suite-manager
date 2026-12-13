@@ -284,13 +284,28 @@ async function fetchLiveCodexModels(account, options = {}) {
                 "Accept": "application/json",
             };
             if (creds.chatgptAccountId) headers["ChatGPT-Account-Id"] = creds.chatgptAccountId;
+            let settled = false;
+            let ended = false;
+            const finish = (val) => { if (!settled) { settled = true; resolve(val); } };
             const req = transport.request(u, { method: "GET", ...(agent ? { agent } : {}), headers, timeout: 3500 }, (res) => {
                 const chunks = [];
-                res.on("data", (c) => chunks.push(c));
+                let size = 0;
+                const MAX_MODELS_BYTES = 4 * 1024 * 1024;
+                res.on("data", (c) => {
+                    size += c.length;
+                    if (size <= MAX_MODELS_BYTES) chunks.push(c);
+                });
                 res.on("end", () => {
-                    if ((res.statusCode || 500) >= 400) return resolve(null);
+                    ended = true;
+                    if ((res.statusCode || 500) >= 400) return finish(null);
                     try {
-                        const j = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                        let rawBuf = Buffer.concat(chunks);
+                        const enc = String(res.headers["content-encoding"] || "").toLowerCase().trim();
+                        const zlibMod = require("zlib");
+                        if (enc === "gzip" || enc === "x-gzip") rawBuf = zlibMod.gunzipSync(rawBuf);
+                        else if (enc === "deflate") rawBuf = zlibMod.inflateSync(rawBuf);
+                        else if (enc === "br" && typeof zlibMod.brotliDecompressSync === "function") rawBuf = zlibMod.brotliDecompressSync(rawBuf);
+                        const j = JSON.parse(rawBuf.toString("utf8"));
                         const arr = Array.isArray(j?.models) ? j.models : (Array.isArray(j?.data) ? j.data : []);
                         const visible = arr
                             .filter((m) => m && m.slug && m.visibility !== "hide" && m.supported_in_api !== false)
@@ -302,15 +317,16 @@ async function fetchLiveCodexModels(account, options = {}) {
                                 supportsThinking: true,
                                 supportedReasoningLevels: Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : [],
                             }));
-                        resolve(visible.length > 0 ? visible : null);
+                        finish(visible.length > 0 ? visible : null);
                     } catch {
-                        resolve(null);
+                        finish(null);
                     }
                 });
-                res.on("error", () => resolve(null));
+                res.on("error", () => finish(null));
+                res.once("close", () => { if (!ended) finish(null); });
             });
             req.on("timeout", () => req.destroy());
-            req.on("error", () => resolve(null));
+            req.on("error", () => finish(null));
             req.end();
         } catch {
             resolve(null);

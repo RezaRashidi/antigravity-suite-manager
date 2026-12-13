@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/anthropics/anthropic-sdk-go"
 	anthopt "github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/openai/openai-go"
@@ -101,13 +102,17 @@ func normalizeDiscoveryBaseURL(rawURL, apiFormat string) (baseRoot, fullModelsUR
 }
 
 func endpointHTTPClient(timeout time.Duration, allowUnauthorized bool) *http.Client {
-	if allowUnauthorized {
-		return &http.Client{
-			Timeout:   timeout,
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-		}
+	tr := &http.Transport{
+		Proxy: netprobe.HTTPProxyFunc(),
 	}
-	return &http.Client{Timeout: timeout}
+	if allowUnauthorized {
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	}
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     tr,
+		CheckRedirect: netprobe.NewCustomEndpointRedirectChecker(),
+	}
 }
 
 func inferModelCapabilities(id string) (thinking, vision bool) {
@@ -154,7 +159,7 @@ func DiscoverEndpointModels(ctx context.Context, in CustomEndpointInput) ([]Disc
 			anthopt.WithHTTPClient(httpCli),
 			anthopt.WithRequestTimeout(15 * time.Second),
 		}
-		if apiKey != "" && apiKey != "none" {
+		if apiKey != "" && !strings.EqualFold(apiKey, "none") {
 			opts = append(opts, anthopt.WithAPIKey(apiKey))
 		} else {
 			opts = append(opts, anthopt.WithoutEnvironmentDefaults())
@@ -311,7 +316,7 @@ func discoverModelsRawHTTP(ctx context.Context, client *http.Client, targetURL, 
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	if apiKey != "" && apiKey != "none" {
+	if apiKey != "" && !strings.EqualFold(apiKey, "none") {
 		switch format {
 		case "anthropic":
 			req.Header.Set("x-api-key", apiKey)

@@ -5,19 +5,10 @@ const zlib = require('zlib');
 const { getProxyUrl, getProxyAgentForAccount } = require('./proxy_agent.js');
 const { ensureGoEgress, openGoEgressRequestSync } = require('./go_egress.js');
 
+const { decodeCompressedBuffer, createDecompressStream } = require('./stream_helpers.js');
+
 function decodeUpstreamBuffer(rawBuf, contentEncoding = '') {
-    if (!Buffer.isBuffer(rawBuf) || rawBuf.length === 0) return rawBuf;
-    const enc = String(contentEncoding || '').toLowerCase().trim();
-    if (enc === 'gzip' || enc === 'x-gzip') {
-        try { return zlib.gunzipSync(rawBuf); } catch (_) { return rawBuf; }
-    }
-    if (enc === 'deflate') {
-        try { return zlib.inflateSync(rawBuf); } catch (_) { return rawBuf; }
-    }
-    if (enc === 'br' && typeof zlib.brotliDecompressSync === 'function') {
-        try { return zlib.brotliDecompressSync(rawBuf); } catch (_) { return rawBuf; }
-    }
-    return rawBuf;
+    return decodeCompressedBuffer(rawBuf, contentEncoding);
 }
 
 function openDirectOrNodeRequest(opts, callback) {
@@ -82,23 +73,28 @@ async function bufferedUpstreamRequest(opts) {
             ...opts,
             headers,
         }, (res) => {
+            const maxBytes = opts.maxResponseBytes || (8 * 1024 * 1024);
+            const maxRawCap = Math.max(maxBytes * 4, 8 * 1024 * 1024);
+            const resHdrs = res.headers || {};
+            const enc = String(resHdrs['content-encoding'] || '').toLowerCase().trim();
+            const decomp = enc && enc !== 'identity' ? createDecompressStream(enc, { syncFlush: false }) : null;
             const chunks = [];
             let total = 0;
-            const maxBytes = opts.maxResponseBytes || (8 * 1024 * 1024);
-            res.on('data', (c) => {
-                if (total < maxBytes) {
-                    const bufChunk = Buffer.isBuffer(c) ? c : Buffer.from(String(c || ''), 'utf8');
-                    chunks.push(bufChunk);
-                    total += bufChunk.length;
-                }
-            });
-            res.on('error', (err) => {
-                finish({ ok: false, statusCode: 0, headers: {}, rawBody: Buffer.alloc(0), text: '', error: err?.message || 'response error' });
-            });
-            res.on('end', () => {
-                const rawBuf = Buffer.concat(chunks);
-                const resHdrs = res.headers || {};
-                const decoded = decodeUpstreamBuffer(rawBuf, resHdrs['content-encoding']);
+            let rawTotal = 0;
+            let resEnded = false;
+
+            const pushDecoded = (buf) => {
+                if (total >= maxBytes) return;
+                const b = Buffer.isBuffer(buf) ? buf : Buffer.from(String(buf || ''), 'utf8');
+                const rem = maxBytes - total;
+                const slice = b.length > rem ? b.subarray(0, rem) : b;
+                chunks.push(slice);
+                total += slice.length;
+            };
+
+            const finalizeOk = () => {
+                if (decomp) { try { decomp.destroy(); } catch (_) {} }
+                const decoded = Buffer.concat(chunks);
                 finish({
                     ok: true,
                     statusCode: Number(res.statusCode || 0),
@@ -107,6 +103,49 @@ async function bufferedUpstreamRequest(opts) {
                     text: decoded.toString('utf8'),
                     error: '',
                 });
+            };
+
+            if (decomp) {
+                decomp.on('data', pushDecoded);
+                decomp.on('end', finalizeOk);
+                decomp.on('close', finalizeOk);
+                decomp.on('error', (err) => {
+                    if (chunks.length > 0) finalizeOk();
+                    else finish({ ok: false, statusCode: Number(res.statusCode || 0), headers: resHdrs, rawBody: Buffer.alloc(0), text: '', error: err?.message || 'decompress error' });
+                });
+            }
+
+            res.on('data', (c) => {
+                const bufChunk = Buffer.isBuffer(c) ? c : Buffer.from(String(c || ''), 'utf8');
+                rawTotal += bufChunk.length;
+                if (decomp) {
+                    if (rawTotal <= maxRawCap && total < maxBytes) {
+                        try { decomp.write(bufChunk); } catch (_) {}
+                    } else {
+                        try { decomp.end(); } catch (_) {}
+                    }
+                    return;
+                }
+                pushDecoded(bufChunk);
+            });
+            res.on('error', (err) => {
+                if (decomp && resEnded) return;
+                if (decomp) { try { decomp.destroy(); } catch (_) {} }
+                finish({ ok: false, statusCode: 0, headers: {}, rawBody: Buffer.alloc(0), text: '', error: err?.message || 'response error' });
+            });
+            res.on('end', () => {
+                resEnded = true;
+                if (decomp) {
+                    try { decomp.end(); } catch (_) { finalizeOk(); }
+                } else {
+                    finalizeOk();
+                }
+            });
+            res.once('close', () => {
+                if (settled) return;
+                if (decomp && resEnded) return;
+                if (decomp) { try { decomp.destroy(); } catch (_) {} }
+                finish({ ok: false, statusCode: Number(res.statusCode || 0), headers: resHdrs, rawBody: Buffer.alloc(0), text: '', error: 'response closed prematurely' });
             });
         });
 

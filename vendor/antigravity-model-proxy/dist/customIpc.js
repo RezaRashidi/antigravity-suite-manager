@@ -138,6 +138,8 @@ async function syncLanguageServerAndWindows(getLanguageServerPort) {
             if (port && csrf) {
                 const https = require('https');
                 await new Promise((res) => {
+                    let settled = false;
+                    const done = (v) => { if (!settled) { settled = true; res(v); } };
                     const data = JSON.stringify({ forceRefresh: true });
                     const req = https.request({
                         hostname: '127.0.0.1',
@@ -153,11 +155,13 @@ async function syncLanguageServerAndWindows(getLanguageServerPort) {
                         },
                         timeout: 3000,
                     }, (r) => {
+                        r.on('error', () => done(false));
+                        r.once('close', () => done(false));
+                        r.on('end', () => done(true));
                         r.resume();
-                        r.on('end', () => res(true));
                     });
-                    req.on('error', () => res(false));
-                    req.on('timeout', () => { req.destroy(); res(false); });
+                    req.on('error', () => done(false));
+                    req.on('timeout', () => { req.destroy(); done(false); });
                     req.write(data);
                     req.end();
                 });

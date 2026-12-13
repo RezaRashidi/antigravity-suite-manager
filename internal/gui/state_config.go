@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -108,7 +109,7 @@ func runGoNetworkBenchmark(proxyURL string) (string, error) {
 	if strings.TrimSpace(proxyURL) != "" {
 		if pu, err := url.Parse(strings.TrimSpace(proxyURL)); err == nil {
 			lines = append(lines, "")
-			lines = append(lines, "=== Configured Proxy ("+proxyURL+") ===")
+			lines = append(lines, "=== Configured Proxy ("+netprobe.RedactProxyURL(proxyURL)+") ===")
 			lines = append(lines, probe("Proxy", &http.Transport{Proxy: http.ProxyURL(pu)})...)
 		}
 	}
@@ -150,12 +151,8 @@ func readUsageSummaryLocal() string {
 		resp, doErr := (&http.Client{Timeout: 3 * time.Second}).Do(req)
 		if doErr == nil {
 			defer resp.Body.Close()
-			var buf strings.Builder
-			b := make([]byte, 4096)
-			n, _ := resp.Body.Read(b)
-			buf.Write(b[:n])
-			if buf.Len() > 0 {
-				return buf.String()
+			if raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20)); rErr == nil && len(raw) > 0 {
+				return string(raw)
 			}
 		}
 	}
@@ -371,7 +368,9 @@ func runManageScript(args ...string) (string, error) {
 	if scr == "" {
 		return "", fmt.Errorf("manage-antigravity.sh not found")
 	}
-	cmd := exec.Command("bash", append([]string{scr, "--no-auto-update"}, args...)...)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", append([]string{scr, "--no-auto-update"}, args...)...)
 	cmd.Env = append(os.Environ(), "REAL_HOME="+paths.HomeDir(), "TERM=dumb", "NO_COLOR=1")
 	out, err := cmd.CombinedOutput()
 	txt := strings.TrimSpace(string(out))
@@ -402,5 +401,9 @@ func openExternalURL(rawURL string) error {
 	default:
 		cmd = exec.Command("xdg-open", clean)
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }

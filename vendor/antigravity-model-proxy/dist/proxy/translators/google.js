@@ -50,19 +50,30 @@ function mapGoogleChunkToGemini(chunk, _modelName) {
     if (!chunk || typeof chunk !== 'object')
         return null;
     const data = chunk;
+    const usageMeta = data.usageMetadata;
     // Extract first candidate
-    if (!data.candidates || data.candidates.length === 0)
+    if (!data.candidates || data.candidates.length === 0) {
+        if (usageMeta) {
+            return {
+                content: { parts: [], role: 'model' },
+                finishReason: 'OTHER',
+                index: 0,
+                usageMetadata: usageMeta,
+            };
+        }
         return null;
+    }
     const candidate = data.candidates[0];
     // Check if there's actual content to emit
     const parts = candidate.content?.parts;
     if (!parts || parts.length === 0) {
-        // Might be a final chunk with just finishReason
-        if (candidate.finishReason) {
+        // Might be a final chunk with just finishReason and/or usageMetadata
+        if (candidate.finishReason || usageMeta) {
             return {
                 content: { parts: [], role: 'model' },
-                finishReason: candidate.finishReason,
+                finishReason: candidate.finishReason || 'OTHER',
                 index: candidate.index ?? 0,
+                ...(usageMeta ? { usageMetadata: usageMeta } : {}),
             };
         }
         return null;
@@ -72,6 +83,7 @@ function mapGoogleChunkToGemini(chunk, _modelName) {
         finishReason: candidate.finishReason || 'OTHER',
         index: candidate.index ?? 0,
         safetyRatings: candidate.safetyRatings,
+        ...(usageMeta ? { usageMetadata: usageMeta } : {}),
     };
 }
 // ─── URL Helpers ──────────────────────────────────────────────────────────

@@ -116,6 +116,15 @@ auto_update_suite_repo() {
     if [ -n "$head_before" ] && [ -n "$head_after" ] && [ "$head_before" != "$head_after" ]; then
         log_success "Suite updated automatically (${head_before:0:7}..${head_after:0:7}). Redeploying..."
         redeploy_suite_links "$repo_dir"
+        if ! declare -f migrate_legacy_suite_to_turbo >/dev/null 2>&1; then
+            if [ -f "${repo_dir}/bin/lib/sh/turbo_install.sh" ]; then
+                # shellcheck source=/dev/null
+                source "${repo_dir}/bin/lib/sh/turbo_install.sh" 2>/dev/null || true
+            elif [ -n "${LIB_SH_DIR:-}" ] && [ -f "${LIB_SH_DIR}/turbo_install.sh" ]; then
+                # shellcheck source=/dev/null
+                source "${LIB_SH_DIR}/turbo_install.sh" 2>/dev/null || true
+            fi
+        fi
         if declare -f migrate_legacy_suite_to_turbo >/dev/null 2>&1; then
             migrate_legacy_suite_to_turbo "$repo_dir" "${LOCAL_BIN}" "${REAL_HOME}/.config/antigravity" 1 >/dev/null 2>&1 || true
         fi

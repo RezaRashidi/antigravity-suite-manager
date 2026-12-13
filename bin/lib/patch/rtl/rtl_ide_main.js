@@ -120,10 +120,10 @@ app.on('browser-window-created', (_event, win) => {
             const userFontAssets = await resolveUserFontAssets(rtlConfig);
             const tplWithMode = tpl.replace(
                 '__SYSTEM_FONTS__);',
-                `__SYSTEM_FONTS__, ${Boolean(isSubframe || isWebview)}, ${JSON.stringify(bridgeToken)}, ${JSON.stringify(userFontAssets)});`
+                () => `__SYSTEM_FONTS__, ${Boolean(isSubframe || isWebview)}, ${JSON.stringify(bridgeToken)}, ${JSON.stringify(userFontAssets)});`
             );
             const clientCode = tplWithMode
-                .replaceAll('__FONT_BASE64__', fontBase64)
+                .replaceAll('__FONT_BASE64__', () => fontBase64)
                 .replaceAll('__RTL_CONFIG__', () => JSON.stringify(rtlConfig))
                 .replaceAll('__SYSTEM_FONTS__', () => JSON.stringify(systemFonts));
 

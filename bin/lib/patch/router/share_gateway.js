@@ -199,6 +199,7 @@ async function handleGatewayUpgrade(req, socket, head, options = {}) {
         : tls.connect({ host: '127.0.0.1', port: lsAuth.port, rejectUnauthorized: false });
 
     const onConnect = () => {
+        if (socket.destroyed) { try { upSock.destroy(); } catch (_) {} return; }
         onWsConnected(socket);
         const lines = [`GET ${upPath} HTTP/1.1`];
         for (const [k, v] of Object.entries(req.headers || {})) {

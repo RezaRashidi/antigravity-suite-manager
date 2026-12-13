@@ -4,7 +4,10 @@ function openShareChatModal(explicitCascadeId) {
         window.__agyShareLivePollTid = null;
     }
     const existing = document.getElementById('suite-share-chat-modal-backdrop');
-    if (existing) existing.remove();
+    if (existing) {
+        if (typeof existing.__agyCleanup === 'function') existing.__agyCleanup();
+        else existing.remove();
+    }
 
     const dark = isDarkSurface(document.body);
     const bg = dark ? '#18181b' : '#ffffff';
@@ -26,6 +29,7 @@ function openShareChatModal(explicitCascadeId) {
         document.removeEventListener('keydown', onEsc, true);
         backdrop.remove();
     };
+    backdrop.__agyCleanup = closeModal;
 
     document.addEventListener('keydown', onEsc, true);
     const closeBtn = el('button', `border:none;background:transparent;color:${fg};font-size:16px;cursor:pointer;padding:2px 6px;opacity:0.75;`, '✕', { type: 'button', 'aria-label': 'Close' });
@@ -93,9 +97,15 @@ function openShareChatModal(explicitCascadeId) {
     const detectDomTitle = (cid) => {
         const cands = [];
         if (cid) {
-            const row = document.querySelector(
-                `[data-cascade-id="${cid}"][data-selected="true"], [data-testid*="conversation-row"][data-cascade-id="${cid}"], [data-cascade-id="${cid}"].bg-sidebar-secondary`
-            );
+            let row = null;
+            try {
+                const safeCid = (typeof CSS !== 'undefined' && typeof CSS.escape === 'function')
+                    ? CSS.escape(String(cid))
+                    : String(cid).replace(/["\\]/g, '\\$&');
+                row = document.querySelector(
+                    `[data-cascade-id="${safeCid}"][data-selected="true"], [data-testid*="conversation-row"][data-cascade-id="${safeCid}"], [data-cascade-id="${safeCid}"].bg-sidebar-secondary`
+                );
+            } catch (_) {}
             if (row) {
                 const trunc = row.querySelector('.truncate, [class*="truncate"]');
                 cands.push(trunc?.textContent || row.getAttribute('aria-label') || row.textContent);

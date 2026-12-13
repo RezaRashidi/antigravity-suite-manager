@@ -285,6 +285,8 @@ func ImportCodexCLIAuth() (Account, error) {
 		"paid_metered":       false,
 		"chatgpt_account_id": acctID,
 		"license_status":     "ok",
+		"available_models":   append([]string(nil), defaultCodexModelIDs...),
+		"model_count":        len(defaultCodexModelIDs),
 		"token": map[string]any{
 			"access_token":  parsed.Tokens.AccessToken,
 			"refresh_token": parsed.Tokens.RefreshToken,
@@ -306,6 +308,8 @@ func ImportCodexCLIAuth() (Account, error) {
 		TierType:         "Codex",
 		ChatGPTAccountID: acctID,
 		LicenseStatus:    "ok",
+		AvailableModels:  append([]string(nil), defaultCodexModelIDs...),
+		ModelCount:       len(defaultCodexModelIDs),
 	}, nil
 }
 

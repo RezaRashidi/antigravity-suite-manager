@@ -96,7 +96,11 @@ func openBrowserURL(rawURL string) error {
 	default:
 		cmd = exec.Command("xdg-open", clean)
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 func codexHTTPClientFromConfig(timeout time.Duration) *http.Client {

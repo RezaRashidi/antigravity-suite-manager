@@ -54,10 +54,12 @@ function patchAppAutoUpdater(unpackedDir) {
     assembleUiFile(path.join(__dirname, 'ui', 'auto_updater_ui.js'), path.join(uiDestDir, 'auto_updater_ui.js'));
     fs.copyFileSync(path.join(__dirname, 'auto_updater_app_hook.js'), path.join(distDir, 'auto_updater_app_hook.js'));
     fs.copyFileSync(path.join(__dirname, 'router', 'updater.js'), path.join(routerDestDir, 'updater.js'));
-    const proxyAgentSrc = path.join(__dirname, 'router', 'proxy_agent.js');
-    const proxyAgentDst = path.join(routerDestDir, 'proxy_agent.js');
-    if (fs.existsSync(proxyAgentSrc) && !fs.existsSync(proxyAgentDst)) {
-        fs.copyFileSync(proxyAgentSrc, proxyAgentDst);
+    for (const sharedRf of ['proxy_agent.js', 'api_session.js']) {
+        const src = path.join(__dirname, 'router', sharedRf);
+        const dst = path.join(routerDestDir, sharedRf);
+        if (fs.existsSync(src) && !fs.existsSync(dst)) {
+            fs.copyFileSync(src, dst);
+        }
     }
     const routerPkg = path.join(routerDestDir, 'package.json');
     if (!fs.existsSync(routerPkg)) {
@@ -81,11 +83,32 @@ function patchAppAutoUpdater(unpackedDir) {
     recordPatchApplied('app', distDir, 'auto_updater');
 }
 
+function cleanupUpdaterRouterDir(rootDir, isIde) {
+    const routerDir = path.join(rootDir, 'router');
+    fs.rmSync(path.join(routerDir, 'updater.js'), { force: true });
+    const selectorMarker = isIde ? 'antigravity_ide_selector_patch.marker' : 'antigravity_selector_patch.marker';
+    const hasSelector = fs.existsSync(path.join(rootDir, selectorMarker));
+    const hasShare = fs.existsSync(path.join(rootDir, 'antigravity_share_patch.marker'));
+    if (!hasSelector && !hasShare) {
+        fs.rmSync(path.join(routerDir, 'proxy_agent.js'), { force: true });
+    }
+    try {
+        if (fs.existsSync(routerDir) && fs.readdirSync(routerDir).filter((n) => n !== 'package.json').length === 0) {
+            fs.rmSync(routerDir, { recursive: true, force: true });
+        }
+    } catch (_) {}
+}
+
 function unpatchAppAutoUpdater(unpackedDir) {
     const distDir = fs.existsSync(path.join(unpackedDir, 'dist')) ? path.join(unpackedDir, 'dist') : unpackedDir;
     stripAppAutoUpdaterHook(distDir);
     fs.rmSync(path.join(distDir, 'auto_updater_app_hook.js'), { force: true });
     fs.rmSync(path.join(distDir, 'ui', 'auto_updater_ui.js'), { force: true });
+    try {
+        const uiDir = path.join(distDir, 'ui');
+        if (fs.existsSync(uiDir) && fs.readdirSync(uiDir).length === 0) fs.rmdirSync(uiDir);
+    } catch (_) {}
+    cleanupUpdaterRouterDir(distDir, false);
     fs.rmSync(path.join(distDir, APP_MARKER), { force: true });
     removePatchRecorded('app', distDir, 'auto_updater');
 }
@@ -101,6 +124,13 @@ function patchIdeAutoUpdater(ideDir) {
     fs.copyFileSync(path.join(__dirname, 'auto_updater_ide_main.js'), path.join(outDir, 'antigravity-auto-updater-main.js'));
     assembleUiFile(path.join(__dirname, 'ui', 'auto_updater_ui.js'), path.join(outDir, 'auto_updater_ui.js'));
     fs.copyFileSync(path.join(__dirname, 'router', 'updater.js'), path.join(routerDestDir, 'updater.js'));
+    for (const sharedRf of ['proxy_agent.js', 'api_session.js']) {
+        const src = path.join(__dirname, 'router', sharedRf);
+        const dst = path.join(routerDestDir, sharedRf);
+        if (fs.existsSync(src) && !fs.existsSync(dst)) {
+            fs.copyFileSync(src, dst);
+        }
+    }
     const routerPkg = path.join(routerDestDir, 'package.json');
     if (!fs.existsSync(routerPkg)) {
         fs.writeFileSync(routerPkg, JSON.stringify({ type: 'commonjs' }, null, 2), 'utf8');
@@ -124,12 +154,13 @@ function unpatchIdeAutoUpdater(ideDir) {
     const mainJsPath = path.join(outDir, 'main.js');
     if (fs.existsSync(mainJsPath)) {
         let code = fs.readFileSync(mainJsPath, 'utf8');
-        code = code.replace(IDE_IMPORT, '');
+        code = code.replace(IDE_IMPORT, () => '');
         fs.writeFileSync(mainJsPath, code, 'utf8');
     }
     for (const f of ['antigravity-auto-updater-main.js', 'auto_updater_ui.js', IDE_MARKER]) {
         fs.rmSync(path.join(outDir, f), { force: true });
     }
+    cleanupUpdaterRouterDir(outDir, true);
     removePatchRecorded('ide', outDir, 'auto_updater');
 }
 

@@ -298,7 +298,12 @@ function resetGoEgressConnections(accountKey = '') {
                 'content-length': '0',
             },
             timeout: 1000,
-        }, (res) => res.resume());
+        }, (res) => {
+            res.on('error', () => {});
+            res.on('close', () => {});
+            res.resume();
+        });
+        req.on('timeout', () => { try { req.destroy(); } catch (_) {} });
         req.on('error', () => {});
         req.end();
     } catch (_) {}

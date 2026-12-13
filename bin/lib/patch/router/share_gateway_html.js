@@ -54,11 +54,11 @@ function sanitizeHtmlHeadForBrowser(html, share) {
     // Attribute-aware regex so <svg>...</svg> inside href="..." does not truncate on inner '>'
     out = out.replace(
         /<link\b(?:[^>"']|"[^"]*"|'[^']*')*\brel=["'](?:shortcut\s+)?icon["'](?:[^>"']|"[^"]*"|'[^']*')*\/?>/gi,
-        `<link rel="icon" type="image/svg+xml" href="${cleanSvgIcon}" />`
+        () => `<link rel="icon" type="image/svg+xml" href="${cleanSvgIcon}" />`
     );
     out = out.replace(
         /<title>[^<]*<\/title>/i,
-        `<title>${escapeHtmlText(cleanTitle)}</title>`
+        () => `<title>${escapeHtmlText(cleanTitle)}</title>`
     );
     return out;
 }
@@ -154,15 +154,52 @@ function readCachedAssetUtf8(filePath) {
     return buf !== null ? buf.toString('utf8') : null;
 }
 
-function readCachedUiParts(filePath) {
+function getUiPartsCacheStamp(filePath, loaderMod) {
+    const parts = [];
     try {
         const st = fs.statSync(filePath);
+        parts.push(`${st.mtimeMs}:${st.size}`);
+    } catch (_) {
+        parts.push('0');
+    }
+    try {
+        const specs = loaderMod?.BUNDLE_SPECS;
+        const base = path.basename(String(filePath || ''), '.js');
+        const spec = specs && specs[base];
+        if (spec && spec.partsRel) {
+            const dir = path.dirname(path.resolve(String(filePath)));
+            const candidates = [
+                path.join(path.dirname(dir), spec.partsRel),
+                path.join(dir, spec.partsRel),
+                path.join(dir, path.basename(spec.partsRel)),
+            ];
+            for (const cand of candidates) {
+                if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
+                    const files = fs.readdirSync(cand).filter((f) => f.endsWith('.js') && !f.startsWith('.')).sort();
+                    for (const f of files) {
+                        const pst = fs.statSync(path.join(cand, f));
+                        parts.push(`${f}:${pst.mtimeMs}:${pst.size}`);
+                    }
+                    break;
+                }
+            }
+        }
+    } catch (_) {}
+    return parts.join('|');
+}
+
+function readCachedUiParts(filePath) {
+    try {
+        let loaderMod = null;
+        try { loaderMod = require('../ui_parts_loader.js'); } catch (_) {}
+        const stamp = getUiPartsCacheStamp(filePath, loaderMod);
         const key = `ui:${filePath}`;
         const prev = _assetFileCache.get(key);
-        if (prev && prev.stamp === `${st.mtimeMs}:${st.size}`) return prev.text;
-        let text;
-        try { text = require('../ui_parts_loader.js').loadUiSource(filePath); } catch (_) { text = fs.readFileSync(filePath, 'utf8'); }
-        _assetFileCache.set(key, { stamp: `${st.mtimeMs}:${st.size}`, text });
+        if (prev && prev.stamp === stamp) return prev.text;
+        const text = loaderMod && typeof loaderMod.loadUiSource === 'function'
+            ? loaderMod.loadUiSource(filePath)
+            : fs.readFileSync(filePath, 'utf8');
+        _assetFileCache.set(key, { stamp, text });
         return text;
     } catch (_) {
         return fs.readFileSync(filePath, 'utf8');
@@ -312,12 +349,15 @@ function proxyToLocalRouter(req, res, rawUrl, share = null) {
     req.on('end', () => {
         if (aborted) return;
         const body = Buffer.concat(chunks);
+        let internalGwTok = '';
+        try { internalGwTok = require('./api_session.js').getInternalGatewayToken(); } catch (_) {}
         const hdrs = {
             host: `127.0.0.1:${routerPort}`,
             origin: `http://127.0.0.1:${routerPort}`,
             'x-agy-remote-gateway': '1',
             'x-agy-remote-client': isRemoteBrowserClient(req, req.socket) ? '1' : '0',
             'x-agy-share-scope': share?.isServerSession ? 'server' : String(share?.scope || 'full'),
+            ...(internalGwTok ? { 'x-agy-gateway-internal': internalGwTok } : {}),
         };
         if (req.headers['content-type']) hdrs['content-type'] = req.headers['content-type'];
         if (body.length > 0) hdrs['content-length'] = body.length;
@@ -333,6 +373,16 @@ function proxyToLocalRouter(req, res, rawUrl, share = null) {
             delete rh['access-control-allow-origin'];
             if (!res.headersSent) res.writeHead(upRes.statusCode || 200, rh);
             upRes.pipe(res);
+            upRes.on('error', () => {
+                if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"error":"Local router response error"}'); }
+                else if (!res.destroyed) res.destroy();
+            });
+            upRes.on('close', () => {
+                if (!res.writableEnded && !res.destroyed) res.destroy();
+            });
+        });
+        r.on('timeout', () => {
+            r.destroy(new Error('timeout'));
         });
         r.on('error', () => {
             if (!res.headersSent) { res.writeHead(502, { 'Content-Type': 'application/json' }); res.end('{"error":"Local router unreachable"}'); }

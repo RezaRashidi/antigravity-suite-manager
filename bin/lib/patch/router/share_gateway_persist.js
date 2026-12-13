@@ -28,9 +28,28 @@ const {
     resolveServerConfigFilePath,
     normalizeServerDomain,
     persistServerConfigSync,
+    schedulePersistServerConfig,
+    cancelScheduledPersistence,
     resolveRealTitle,
     closeShareSockets,
 } = require('./share_gateway_store.js');
+
+let _expiryPruneTimer = null;
+
+function ensureExpiryPruneTimer() {
+    if (_expiryPruneTimer) return;
+    _expiryPruneTimer = setInterval(() => {
+        try { pruneExpiredShares(); } catch (_) {}
+    }, 15000);
+    if (_expiryPruneTimer.unref) _expiryPruneTimer.unref();
+}
+
+function clearExpiryPruneTimer() {
+    if (_expiryPruneTimer) {
+        clearInterval(_expiryPruneTimer);
+        _expiryPruneTimer = null;
+    }
+}
 
 function initPersistedServerConfig(options = {}) {
     if (typeof options.serverConfigFile === 'string') {
@@ -54,7 +73,7 @@ function initPersistedServerConfig(options = {}) {
             bindIp: typeof c.bindIp === 'string' && c.bindIp.trim() ? c.bindIp.trim() : '0.0.0.0',
             port: Math.max(1024, Math.min(65535, Math.round(Number(c.port || DEFAULT_SERVER_PORT) || DEFAULT_SERVER_PORT))),
             ttlMinutes: Math.max(15, Math.min(43200, Math.round(Number(c.ttlMinutes || 720) || 720))),
-            trustProxy: c.trustProxy !== undefined ? Boolean(c.trustProxy) : true,
+            trustProxy: Boolean(c.trustProxy),
             strictDomainOnly: Boolean(c.strictDomainOnly),
             lockFirstDevice: Boolean(c.lockFirstDevice),
             updatedAt: Number(c.updatedAt || 0),
@@ -172,7 +191,7 @@ function initPersistedShares(options = {}) {
                     allowFiles: scope === 'full' ? true : Boolean(rec.allowFiles),
                     allowFileWrite: scope === 'full' ? true : Boolean(rec.allowFileWrite),
                     allowCommands: scope === 'full' ? true : Boolean(rec.allowCommands),
-                    allowShare: scope === 'full' ? Boolean(rec.allowShare !== undefined ? rec.allowShare : true) : false,
+                    allowShare: scope === 'full' ? Boolean(rec.allowShare) : false,
                     accountEmail: typeof rec.accountEmail === 'string' && isValidEmailIdentifier(rec.accountEmail.trim()) ? rec.accountEmail.trim() : '',
                     lanIp: typeof rec.lanIp === 'string' && rec.lanIp.trim() ? rec.lanIp.trim() : '127.0.0.1',
                     useDomain: Boolean(rec.useDomain),
@@ -241,6 +260,8 @@ function initPersistedShares(options = {}) {
 }
 
 function resetSharesMemoryForTest() {
+    clearExpiryPruneTimer();
+    cancelScheduledPersistence();
     for (const sh of gwState.shares.values()) closeShareSockets(sh);
     gwState.shares.clear();
     gwState.sessions.clear();
@@ -308,8 +329,8 @@ function pruneExpiredShares() {
         }
     }
     if (expiredServerSess > 0) {
-        persistServerConfigSync();
-        persistSharesSync();
+        schedulePersistServerConfig();
+        if (removed === 0) persistSharesSync();
     }
     if (removed > 0) {
         persistSharesSync();
@@ -346,6 +367,7 @@ function ensureShareGatewayRunning(port = DEFAULT_SHARE_PORT, options = {}) {
             const actualPort = addr && typeof addr === 'object' ? addr.port : port;
             logTraffic(`[SHARE_GW] Test Share Gateway (${options.modeScope || 'any'}) listening on ${desiredHost}:${actualPort}`);
         });
+        ensureExpiryPruneTimer();
         return { server: srv, port, modeScope: options.modeScope || 'any' };
     }
 
@@ -395,6 +417,7 @@ function ensureShareGatewayRunning(port = DEFAULT_SHARE_PORT, options = {}) {
         gwState.gatewayPort = targetPort;
         gwState.gatewayHost = desiredHost;
     }
+    ensureExpiryPruneTimer();
     return { server: srv, port: targetPort, modeScope };
 }
 
@@ -411,9 +434,13 @@ function stopShareGateway(targetScope = null) {
         entry.sockets.clear();
         try { entry.server.closeAllConnections?.(); } catch (_) {}
         try { entry.server.close(); } catch (_) {}
+        if (gwState.modeGateways.size === 0 && gwState.extraServers.size === 0 && !gwState.gatewayServer) {
+            clearExpiryPruneTimer();
+        }
         logTraffic(`[SHARE_GW:${targetScope}] Stopped`);
         return true;
     }
+    clearExpiryPruneTimer();
     let stoppedAny = false;
     for (const [sc, entry] of Array.from(gwState.modeGateways.entries())) {
         gwState.modeGateways.delete(sc);

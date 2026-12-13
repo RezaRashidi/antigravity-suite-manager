@@ -120,7 +120,7 @@ function patchIpcAndPreload(distDir) {
 `;
             const m = code.match(/function registerIpcHandlers\s*\([^)]*\)\s*\{/);
             if (m) {
-                code = code.replace(m[0], m[0] + snippets);
+                code = code.replace(m[0], () => m[0] + snippets);
                 fs.writeFileSync(ipcPath, code, 'utf8');
             }
         }

@@ -43,7 +43,14 @@ function handleEligibilityResponse(ctx) {
     if (!isEligRpc) return false;
     if (isEligRpc) {
         const resChunks = [];
-        upRes.on('data', c => resChunks.push(c));
+        let resBytes = 0;
+        const MAX_ELIG_BYTES = 4 * 1024 * 1024;
+        upRes.on('data', (c) => {
+            if (resBytes < MAX_ELIG_BYTES) {
+                resChunks.push(c);
+                resBytes += c.length;
+            }
+        });
         upRes.on('error', (err) => {
             attemptState.settled = true;
             finishInFlight();
@@ -173,7 +180,21 @@ function handleEligibilityResponse(ctx) {
                 res.end(outBuf);
             }
         });
-        upRes.on('close', () => { attemptState.settled = true; finishInFlight(); });
+        upRes.on('close', () => {
+            if (attemptState.settled) return;
+            attemptState.settled = true;
+            finishInFlight();
+            if (!reqState?.aborted && !res.headersSent && !res.writableEnded) {
+                try {
+                    const offlineNorm = normalizeEligibilityResponse(req.url, 403, JSON.stringify({ error: { code: 403, message: 'Upstream stream closed prematurely' } }));
+                    const outBuf = Buffer.from(offlineNorm.bodyStr, 'utf8');
+                    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': outBuf.length });
+                    res.end(outBuf);
+                } catch (_) {}
+            } else if (res.headersSent && !res.writableEnded && !res.destroyed) {
+                try { res.end(); } catch (_) {}
+            }
+        });
         return true;
     }
     return true;
@@ -428,7 +449,19 @@ function handleCandidateUpstreamError(ctx) {
                 res.end(outErrBuf);
             }
         });
-        upRes.on('close', () => { attemptState.settled = true; finishInFlight(); });
+        upRes.on('close', () => {
+            if (attemptState.settled) return;
+            attemptState.settled = true;
+            finishInFlight();
+            if (!reqState?.aborted && !res.headersSent && !res.writableEnded) {
+                try {
+                    res.writeHead(502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { code: 502, message: 'Upstream stream closed prematurely' } }));
+                } catch (_) {}
+            } else if (res.headersSent && !res.writableEnded && !res.destroyed) {
+                try { res.end(); } catch (_) {}
+            }
+        });
         return true;
     }
     return false;
@@ -441,7 +474,14 @@ function handleModelAndExperimentsResponse(ctx) {
     } = ctx;
     if (isModelListRpc && upRes.statusCode === 200) {
         const resChunks = [];
-        upRes.on('data', c => resChunks.push(c));
+        let resBytes = 0;
+        const MAX_MODELS_BYTES = 16 * 1024 * 1024;
+        upRes.on('data', (c) => {
+            if (resBytes < MAX_MODELS_BYTES) {
+                resChunks.push(c);
+                resBytes += c.length;
+            }
+        });
         upRes.on('error', (err) => {
             attemptState.settled = true;
             finishInFlight();
@@ -474,13 +514,32 @@ function handleModelAndExperimentsResponse(ctx) {
                 res.end(outBuf);
             }
         });
-        upRes.on('close', () => { attemptState.settled = true; finishInFlight(); });
+        upRes.on('close', () => {
+            if (attemptState.settled) return;
+            attemptState.settled = true;
+            finishInFlight();
+            if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+                try {
+                    res.writeHead(502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { code: 502, message: 'Model list stream closed prematurely' } }));
+                } catch (_) {}
+            } else if (res.headersSent && !res.writableEnded && !res.destroyed) {
+                try { res.end(); } catch (_) {}
+            }
+        });
         return true;
     }
 
     if (isExperimentsRpc && upRes.statusCode === 200) {
         const resChunks = [];
-        upRes.on('data', c => resChunks.push(c));
+        let resBytes = 0;
+        const MAX_EXP_BYTES = 8 * 1024 * 1024;
+        upRes.on('data', (c) => {
+            if (resBytes < MAX_EXP_BYTES) {
+                resChunks.push(c);
+                resBytes += c.length;
+            }
+        });
         upRes.on('error', (err) => {
             attemptState.settled = true;
             finishInFlight();
@@ -508,7 +567,19 @@ function handleModelAndExperimentsResponse(ctx) {
                 res.end(outBuf);
             }
         });
-        upRes.on('close', () => { attemptState.settled = true; finishInFlight(); });
+        upRes.on('close', () => {
+            if (attemptState.settled) return;
+            attemptState.settled = true;
+            finishInFlight();
+            if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+                try {
+                    res.writeHead(502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { code: 502, message: 'Experiments stream closed prematurely' } }));
+                } catch (_) {}
+            } else if (res.headersSent && !res.writableEnded && !res.destroyed) {
+                try { res.end(); } catch (_) {}
+            }
+        });
         return true;
     }
 
@@ -648,7 +719,19 @@ function handleUpstreamHttpError(ctx) {
                 res.end(outBuf);
             }
         });
-        upRes.on('close', () => { attemptState.settled = true; finishInFlight(); });
+        upRes.on('close', () => {
+            if (attemptState.settled) return;
+            attemptState.settled = true;
+            finishInFlight();
+            if (!reqState?.aborted && !res.headersSent && !res.writableEnded) {
+                try {
+                    res.writeHead(502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: { code: 502, message: 'Upstream stream closed prematurely' } }));
+                } catch (_) {}
+            } else if (res.headersSent && !res.writableEnded && !res.destroyed) {
+                try { res.end(); } catch (_) {}
+            }
+        });
         return true;
     }
     return false;

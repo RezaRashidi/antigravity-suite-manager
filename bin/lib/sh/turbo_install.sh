@@ -153,6 +153,8 @@ ensure_antigravity_turbo_installed() {
     fi
 
     tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/agy-turbo-inst.XXXXXX")
+    _AGY_TMP_CLEANUP="$tmp_dir"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
     tmp_bin="${tmp_dir}/${asset}"
     local acquired=false
 
@@ -217,12 +219,12 @@ ensure_antigravity_turbo_installed() {
         local installed_path
         installed_path="$(turbo_stage_binary "$tmp_bin" "$target_bin" "$conf_dir")"
         [ -n "$repo_commit" ] && printf '%s\n' "$repo_commit" > "${conf_dir}/.turbo_installed_commit" 2>/dev/null || true
-        rm -rf "$tmp_dir"
+        rm -rf "$tmp_dir"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         echo "$installed_path"
         return 0
     fi
 
-    rm -rf "$tmp_dir"
+    rm -rf "$tmp_dir"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
     if [ -x "$existing" ]; then
         echo "$existing"
         return 0

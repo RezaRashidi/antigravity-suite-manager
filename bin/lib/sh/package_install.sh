@@ -94,14 +94,14 @@ install_binary() {
         rm -rf "$target_dir/resources/.antigravity-model-patch" 2>/dev/null || true
         [ -f "$target_dir/resources/app.asar" ] && cp -p "$target_dir/resources/app.asar" "$target_dir/resources/app.asar.orig" 2>/dev/null || true
     elif [ "$name" = "Antigravity-IDE" ]; then
-        rm -f "$target_dir/bin/language_server_linux_x64.bin.orig" \
-              "$target_dir/resources/app/out/antigravity_ide_selector_patch.marker" \
-              "$target_dir/resources/app/out/antigravity_rtl_patch.marker" \
-              "$target_dir/resources/app/out/antigravity_ide_experiments_patch.marker" \
-              "$target_dir/resources/app/out/antigravity_context_cost_patch.marker" \
-              "$target_dir/resources/app/out/antigravity_share_patch.marker" \
-              "$target_dir/resources/app/out/antigravity_fork_patch.marker" \
-              "$target_dir/resources/app/out/main.js.rtl-bak" 2>/dev/null || true
+        rm -f "$target_dir/resources/app/extensions/antigravity/bin"/language_server_linux_x64.bin* \
+              "$target_dir/resources/app/extensions/antigravity/bin"/language_server_*.orig \
+              "$target_dir/resources/app/out/suite_patches.json" \
+              "$target_dir/resources/app/out"/antigravity_*_patch.marker \
+              "$target_dir/resources/app/out"/main.js.rtl-bak \
+              "$target_dir/resources/app/out/jetskiAgent/main.js.costctx-bak" \
+              "$target_dir/resources/app/out/jetskiAgent/main.js.exp-bak" \
+              "$target_dir/resources/app/out/vs/code/electron-browser/workbench"/*.rtl-bak 2>/dev/null || true
     fi
 
     fix_permissions "$target_dir"

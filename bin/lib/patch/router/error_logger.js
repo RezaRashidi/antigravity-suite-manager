@@ -1,4 +1,4 @@
-// Persistent Model/Router Error Logger with Daily Rotation & 2-Day Retention
+// Persistent Model/Router Error Logger with Daily Rotation, 200MB Cap & 7-Day Retention
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
@@ -6,9 +6,9 @@ const crypto = require('crypto');
 const { redactProxyCredentials } = require('./proxy_agent.js');
 
 const ACTIVE_FILENAME = 'errors.jsonl';
-const RETENTION_DAYS = 2;
+const RETENTION_DAYS = 7;
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
-const MAX_SINGLE_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_SINGLE_FILE_BYTES = 200 * 1024 * 1024;
 const MAX_BODY_SNIPPET = 1500;
 const SWEEP_INTERVAL_MS = 60 * 1000;
 

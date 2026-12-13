@@ -4,7 +4,10 @@
 unpatch_experiments_app() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --app-dir) APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir=*) APP_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done
@@ -25,33 +28,38 @@ unpatch_experiments_app() {
     fix_permissions "$APP_INSTALL_DIR"
 
     local tmp; tmp=$(mktemp -d /tmp/asar_exp_XXXXXX)
+    _AGY_TMP_CLEANUP="$tmp"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
     if ! run_asar extract "$asar" "$tmp/unpacked"; then
         log_err "Failed to extract ${asar}."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! node "$p_js" --unpatch --app "$tmp/unpacked"; then
         log_err "Experiments unpatch script failed for App."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node"; then
         log_err "Failed to pack unpatched app.asar."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     cp "$tmp/app.asar.patched" "$asar"
-    rm -rf "$tmp"
+    rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
     log_success "Experiment Flags patch removed from Antigravity App (${APP_INSTALL_DIR})."
 }
 
 unpatch_experiments_ide() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --ide-dir) IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir=*) IDE_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done

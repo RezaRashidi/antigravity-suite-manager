@@ -95,7 +95,7 @@ function httpReq(urlStr, opts = {}) {
     });
 }
 
-describe('Error Logger Redaction & 2-Day Rotation', () => {
+describe('Error Logger Redaction & 7-Day / 200MB Rotation', () => {
     it('isolates log dir when ANTIGRAVITY_TEST=1 even if ANTIGRAVITY_ACCOUNTS_DIR is set', () => {
         const prevDir = process.env.ANTIGRAVITY_ERROR_LOG_DIR;
         const prevHome = process.env.REAL_HOME;
@@ -137,15 +137,18 @@ describe('Error Logger Redaction & 2-Day Rotation', () => {
         assert.strictEqual(st.mode & 0o077, 0, 'Error log file must have 0600 permissions');
     });
 
-    it('rotates daily and automatically purges logs older than 2 days', () => {
+    it('rotates daily, uses 200MB default cap, and purges logs older than 7 days', () => {
+        assert.strictEqual(errorLogger.RETENTION_DAYS, 7);
+        assert.strictEqual(errorLogger.MAX_SINGLE_FILE_BYTES, 200 * 1024 * 1024);
+
         const rotDir = path.join(tmpDir, 'rot_test');
         fs.mkdirSync(rotDir, { recursive: true });
         process.env.ANTIGRAVITY_ERROR_LOG_DIR = rotDir;
         errorLogger.resetErrorLoggerStateForTest();
 
-        const day0 = new Date(2026, 11, 6, 10, 0, 0).getTime(); // 2026-12-06
-        const day1 = new Date(2026, 11, 7, 10, 0, 0).getTime(); // 2026-12-07
-        const day2 = new Date(2026, 11, 8, 10, 0, 0).getTime(); // 2026-12-08
+        const day0 = new Date(2026, 11, 1, 10, 0, 0).getTime(); // 2026-12-01
+        const day6 = new Date(2026, 11, 7, 10, 0, 0).getTime(); // 2026-12-07
+        const day7 = new Date(2026, 11, 8, 10, 0, 0).getTime(); // 2026-12-08
 
         const activePath = path.join(rotDir, 'errors.jsonl');
 
@@ -153,33 +156,33 @@ describe('Error Logger Redaction & 2-Day Rotation', () => {
         errorLogger.logModelError({ model: 'gemini-4-neon-high', error: 'day0-err' }, day0);
         fs.utimesSync(activePath, new Date(day0), new Date(day0));
 
-        // Write day 1 error -> should roll day 0 to errors-2026-12-06.jsonl
+        // Write day 6 error -> rolls day 0 to errors-2026-12-01.jsonl and keeps it (within 7 days)
         errorLogger.resetErrorLoggerStateForTest();
-        errorLogger.logModelError({ model: 'gemini-4-neon-high', error: 'day1-err' }, day1);
-        const arc0 = path.join(rotDir, 'errors-2026-12-06.jsonl');
-        assert.ok(fs.existsSync(arc0), 'Day 0 log must rotate to errors-2026-12-06.jsonl');
+        errorLogger.logModelError({ model: 'gemini-4-neon-high', error: 'day6-err' }, day6);
+        const arc0 = path.join(rotDir, 'errors-2026-12-01.jsonl');
+        assert.ok(fs.existsSync(arc0), 'Day 0 log must rotate to errors-2026-12-01.jsonl and stay within 7 days');
         fs.utimesSync(arc0, new Date(day0), new Date(day0));
-        fs.utimesSync(activePath, new Date(day1), new Date(day1));
+        fs.utimesSync(activePath, new Date(day6), new Date(day6));
 
-        // Write day 2 error -> should roll day 1 to errors-2026-12-07.jsonl AND delete errors-2026-12-06.jsonl (>= 2 days old)
+        // Write day 7 error -> rolls day 6 to errors-2026-12-07.jsonl AND deletes errors-2026-12-01.jsonl (>= 7 days old)
         errorLogger.resetErrorLoggerStateForTest();
-        errorLogger.logModelError({ model: 'gemini-4-neon-high', error: 'day2-err' }, day2);
-        fs.utimesSync(activePath, new Date(day2), new Date(day2));
+        errorLogger.logModelError({ model: 'gemini-4-neon-high', error: 'day7-err' }, day7);
+        fs.utimesSync(activePath, new Date(day7), new Date(day7));
 
         const arc1 = path.join(rotDir, 'errors-2026-12-07.jsonl');
-        assert.strictEqual(fs.existsSync(arc0), false, '2-day-old errors-2026-12-06.jsonl must be deleted');
+        assert.strictEqual(fs.existsSync(arc0), false, '7-day-old errors-2026-12-01.jsonl must be deleted');
         assert.ok(fs.existsSync(arc1), '1-day-old errors-2026-12-07.jsonl must be kept');
         assert.ok(fs.existsSync(activePath), 'Today active errors.jsonl must exist');
 
-        const res = errorLogger.readRecentErrors({ nowMs: day2, model: 'neon' });
-        assert.strictEqual(res.retentionDays, 2);
-        assert.strictEqual(res.totalMatched, 2, 'Only day1 and day2 errors remain within 2-day retention');
-        assert.strictEqual(res.errors[0].error, 'day2-err');
-        assert.strictEqual(res.errors[1].error, 'day1-err');
+        const res = errorLogger.readRecentErrors({ nowMs: day7, model: 'neon' });
+        assert.strictEqual(res.retentionDays, 7);
+        assert.strictEqual(res.totalMatched, 2, 'Only day6 and day7 errors remain within 7-day retention');
+        assert.strictEqual(res.errors[0].error, 'day7-err');
+        assert.strictEqual(res.errors[1].error, 'day6-err');
 
         // Size-based intra-day rotation test
         errorLogger.resetErrorLoggerStateForTest();
-        const rotRes = errorLogger.rotateErrorLogsIfNeeded(day2, { maxSingleFileBytes: 10 });
+        const rotRes = errorLogger.rotateErrorLogsIfNeeded(day7, { maxSingleFileBytes: 10 });
         assert.ok(rotRes.rotatedFiles.includes('errors-2026-12-08.jsonl'), 'Oversized active log must rotate with unique suffix');
 
         // Restore default test dir
@@ -280,10 +283,12 @@ describe('Router Neon Error Capture & /api/multi-account/errors', () => {
         assert.strictEqual(rNet.status, 502);
 
         // Query GET /api/multi-account/errors?model=neon
-        const apiRes = await httpReq(`${base}/api/multi-account/errors?model=neon&limit=20`);
+        const apiRes = await httpReq(`${base}/api/multi-account/errors?model=neon&limit=20`, {
+            headers: { 'X-Agy-Session-Token': srv.sessionToken },
+        });
         assert.strictEqual(apiRes.status, 200);
         assert.strictEqual(apiRes.json.ok, true);
-        assert.strictEqual(apiRes.json.retentionDays, 2);
+        assert.strictEqual(apiRes.json.retentionDays, 7);
         assert.strictEqual(apiRes.json.totalMatched, 4);
 
         const cats = new Set(apiRes.json.errors.map((e) => e.category));
@@ -345,7 +350,9 @@ describe('Router Neon Error Capture & /api/multi-account/errors', () => {
 
         // Give upRes.on('end') callback a tick to flush error_logger.
         await new Promise((r) => setTimeout(r, 30));
-        const apiRes = await httpReq(`${base}/api/multi-account/errors?limit=20`);
+        const apiRes = await httpReq(`${base}/api/multi-account/errors?limit=20`, {
+            headers: { 'X-Agy-Session-Token': srv.sessionToken },
+        });
         assert.strictEqual(apiRes.status, 200);
         const err400 = apiRes.json.errors.find((e) => e.statusCode === 400);
         assert.ok(err400, 'Expected HTTP 400 error decoded and logged via server.js upRes.on("end")');

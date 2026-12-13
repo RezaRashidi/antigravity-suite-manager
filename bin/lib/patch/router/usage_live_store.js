@@ -184,6 +184,7 @@ function readContextTargetOverride() {
 
 function loadCascadeBindingsMap() {
     const home = getConfigHome();
+    let lastEmpty = null;
     for (const p of [
         path.join(home, '.config', 'antigravity', 'accounts', 'bindings.json'),
         path.join(home, '.config', 'antigravity', 'multi_account_bindings.json'),
@@ -206,7 +207,11 @@ function loadCascadeBindingsMap() {
                 _bindingsMapCache = { file: p, mtimeMs: st.mtimeMs, size: st.size, map: out };
                 return out;
             }
+            if (!lastEmpty) lastEmpty = { file: p, mtimeMs: st.mtimeMs, size: st.size, map: out };
         } catch (_) {}
+    }
+    if (lastEmpty) {
+        _bindingsMapCache = lastEmpty;
     }
     return {};
 }
@@ -218,12 +223,27 @@ function loadCascadeBindingsMap() {
 function cleanTranscriptTitle(rawTxt) {
     if (typeof rawTxt !== 'string' || !rawTxt) return '';
     let s = rawTxt.trim();
-    const urMatch = s.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
-    if (urMatch && urMatch[1]) {
-        s = urMatch[1];
+    const lower = s.toLowerCase();
+    const urStart = lower.indexOf('<user_request>');
+    if (urStart !== -1) {
+        const afterOpen = urStart + '<user_request>'.length;
+        const urEnd = lower.indexOf('</user_request>', afterOpen);
+        if (urEnd !== -1) {
+            s = s.slice(afterOpen, urEnd).trim();
+        }
     } else {
-        s = s.replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/gi, ' ');
-        s = s.replace(/<ADDITIONAL_METADATA>[\s\S]*$/gi, ' ');
+        while (true) {
+            const ls = s.toLowerCase();
+            const csStart = ls.indexOf('<context_summary>');
+            if (csStart === -1) break;
+            const csEnd = ls.indexOf('</context_summary>', csStart + '<context_summary>'.length);
+            if (csEnd === -1) break;
+            s = s.slice(0, csStart) + ' ' + s.slice(csEnd + '</context_summary>'.length);
+        }
+        const amStart = s.toLowerCase().indexOf('<additional_metadata>');
+        if (amStart !== -1) {
+            s = s.slice(0, amStart);
+        }
     }
     s = s.replace(/<\/?(?:USER_REQUEST|CONTEXT_SUMMARY|ADDITIONAL_METADATA|SYSTEM_MESSAGE)>/gi, ' ');
     s = s.replace(/\s+/g, ' ').trim();

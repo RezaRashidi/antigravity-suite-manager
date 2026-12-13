@@ -178,14 +178,12 @@ function unpatchIde(targetPath) {
     if (!appDir) return;
     const p = getIdePaths(appDir);
 
-    if (fs.existsSync(p.mainJsBak)) {
-        fs.copyFileSync(p.mainJsBak, p.mainJsPath);
-        fs.rmSync(p.mainJsBak, { force: true });
-    } else if (fs.existsSync(p.mainJsPath)) {
+    fs.rmSync(p.mainJsBak, { force: true });
+    if (fs.existsSync(p.mainJsPath)) {
         let code = fs.readFileSync(p.mainJsPath, 'utf8');
-        if (code.includes(HOOK_IMPORT)) {
-            code = code.replace(HOOK_IMPORT + '\n', '').replace(HOOK_IMPORT, '');
-            fs.writeFileSync(p.mainJsPath, code, 'utf8');
+        const cleaned = code.replace(/import\s+['"]\.\/antigravity-rtl-main\.js['"];?\r?\n?/g, '');
+        if (cleaned !== code) {
+            fs.writeFileSync(p.mainJsPath, cleaned, 'utf8');
         }
     }
 

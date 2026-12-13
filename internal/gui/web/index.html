@@ -198,6 +198,8 @@
         <select id="proxy-mode" style="flex:1">
           <option value="auto">Auto Detect (TUN / System / VPN)</option>
           <option value="manual">Manual Proxy URL</option>
+          <option value="http">HTTP Proxy</option>
+          <option value="socks5">SOCKS5 Proxy</option>
           <option value="direct">Direct (Includes TUN / No Proxy)</option>
         </select>
         <button class="btn" onclick="saveProxy()">Save Proxy</button>
@@ -314,8 +316,10 @@ async function refreshAll() {
     ]));
   });
   if (st.proxyConfig) {
+    const modeEl = document.getElementById("proxy-mode");
     const pm = st.proxyConfig.mode === "tun" ? "direct" : (st.proxyConfig.mode || "auto");
-    document.getElementById("proxy-mode").value = pm;
+    const hasOpt = Array.from(modeEl.options).some(o => o.value === pm);
+    modeEl.value = hasOpt ? pm : "auto";
     document.getElementById("proxy-url").value = st.proxyConfig.url || "";
   }
 

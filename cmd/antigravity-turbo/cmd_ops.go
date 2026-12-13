@@ -11,6 +11,7 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/features"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/fonts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/gui"
@@ -90,13 +91,28 @@ func newNetProbeCmd() *cobra.Command {
 }
 
 func newLogsCmd() *cobra.Command {
-	var logErrID string
+	var logErrID, logTarget string
 	var logLimit int
-	var logJSON bool
+	var logJSON, logLS bool
 	cmd := &cobra.Command{
 		Use:   "logs",
-		Short: "Query Error IDs and structured error/traffic logs",
+		Short: "Query Error IDs, structured errors (200MB/7d), and App/IDE language_server logs",
 		Run: func(cmd *cobra.Command, args []string) {
+			if logLS || logTarget != "" {
+				lines := errlog.ReadTailAppLogs(logTarget, logErrID, logLimit)
+				if logJSON {
+					printJSON(lines)
+					return
+				}
+				if len(lines) == 0 {
+					fmt.Println("No matching App/IDE log entries found.")
+					return
+				}
+				for _, sec := range lines {
+					fmt.Println(sec)
+				}
+				return
+			}
 			recs := gui.QueryErrorRecords(logErrID, logLimit)
 			if logJSON {
 				printJSON(recs)
@@ -116,8 +132,10 @@ func newLogsCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&logErrID, "error-id", "", "Filter by Error ID (ERR-YYYYMMDD-XXXXXX) or search term")
-	cmd.Flags().IntVar(&logLimit, "limit", 30, "Maximum entries to display")
+	cmd.Flags().IntVar(&logLimit, "limit", 30, "Maximum entries or lines to display")
 	cmd.Flags().BoolVar(&logJSON, "json", false, "Output JSON")
+	cmd.Flags().BoolVar(&logLS, "ls", false, "Include App/IDE language_server.log and main.log")
+	cmd.Flags().StringVar(&logTarget, "target", "", "Filter App/IDE logs by target (app|ide)")
 	return cmd
 }
 

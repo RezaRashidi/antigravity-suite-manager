@@ -165,16 +165,19 @@ async function handleGeminiNativeProxy(req, res, bodyBuf, ctx = {}) {
                 if (!res.headersSent) res.writeHead(status, outHeaders);
                 const closeUp = () => {
                     if (res.writableEnded) return;
+                    try { upRes.req?.destroy(); } catch (_) {}
                     try { upRes.destroy(); } catch (_) {}
+                };
+                const cleanupClose = () => {
+                    if (res && typeof res.removeListener === 'function') res.removeListener('close', closeUp);
                 };
                 if (res && typeof res.once === 'function') res.once('close', closeUp);
                 upRes.on('error', () => {
-                    if (res && typeof res.removeListener === 'function') res.removeListener('close', closeUp);
+                    cleanupClose();
                     try { if (!res.writableEnded) res.end(); } catch (_) {}
                 });
-                upRes.on('end', () => {
-                    if (res && typeof res.removeListener === 'function') res.removeListener('close', closeUp);
-                });
+                upRes.on('end', cleanupClose);
+                upRes.once('close', cleanupClose);
                 upRes.pipe(res);
                 return;
             }
@@ -224,6 +227,7 @@ async function handleGeminiNativeProxy(req, res, bodyBuf, ctx = {}) {
             }
 
             const outHeaders = { ...upRes.headers };
+            delete outHeaders['content-encoding'];
             delete outHeaders['content-length'];
             delete outHeaders['transfer-encoding'];
             if (!res.headersSent) res.writeHead(status, outHeaders);

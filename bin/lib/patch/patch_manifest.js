@@ -273,6 +273,33 @@ function resolveUnpatchPlan(reg, installedIds, requestedIds) {
     return { ordered, cascadeAdded };
 }
 
+function resolveCleanupPlan(reg, remainingIds, removedIds) {
+    const keep = new Set();
+    for (const id of (Array.isArray(remainingIds) ? remainingIds : [])) {
+        const meta = reg?.[id];
+        if (!meta) continue;
+        for (const f of (meta.ownedFiles || [])) keep.add(String(f));
+        for (const f of (meta.sharedFiles || [])) keep.add(String(f));
+    }
+    const isProtected = (rel) => {
+        if (keep.has(rel)) return true;
+        for (const k of keep) {
+            if (k.startsWith(`${rel}/`) || rel.startsWith(`${k}/`)) return true;
+        }
+        return false;
+    };
+    const remove = [];
+    for (const id of (Array.isArray(removedIds) ? removedIds : [])) {
+        const meta = reg?.[id];
+        if (!meta) continue;
+        for (const f of [...(meta.ownedFiles || []), ...(meta.sharedFiles || [])]) {
+            const rel = String(f);
+            if (rel && !isProtected(rel) && !remove.includes(rel)) remove.push(rel);
+        }
+    }
+    return { keep: Array.from(keep), remove };
+}
+
 function isTargetPatchCurrent(targetKind, installDir, patchId) {
     const map = targetKind === 'ide' ? inspectIdeInstallPatches(installDir) : inspectAppInstallPatches(installDir);
     return map[patchId]?.status === 'active';
@@ -309,4 +336,5 @@ module.exports = {
     isTargetPatchCurrent,
     resolveApplyPlan,
     resolveUnpatchPlan,
+    resolveCleanupPlan,
 };

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -25,7 +26,15 @@ func (s *AppState) UpdateTargetPatches(scope string) {
 
 func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) {
 	embeddedReg, _ := version.LoadPatchRegistry()
-	if os.Getenv("ANTIGRAVITY_TEST") != "1" {
+	if s.checkSelfFn != nil {
+		ctxCheck, cancelCheck := context.WithTimeout(context.Background(), 5*time.Second)
+		sc := s.checkSelfFn(ctxCheck)
+		cancelCheck()
+		s.mu.Lock()
+		s.selfCheck = sc
+		s.publishSnapshotLocked()
+		s.mu.Unlock()
+	} else if os.Getenv("ANTIGRAVITY_TEST") != "1" {
 		ctxCheck, cancelCheck := context.WithTimeout(context.Background(), 10*time.Second)
 		sc := updater.CheckSelf(ctxCheck)
 		remReg, _ := updater.FetchRemotePatchRegistry(ctxCheck)
@@ -35,6 +44,7 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 		if len(remReg) > 0 {
 			s.remotePatches = remReg
 		}
+		s.publishSnapshotLocked()
 		s.mu.Unlock()
 	}
 	s.mu.Lock()
@@ -82,18 +92,23 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 		_, _ = updater.ApplySelf(ctx)
 		cancel()
 
-		repoDir := updater.FindSuiteRepoDir()
-		if repoDir == "" {
-			repoDir = filepath.Join(paths.HomeDir(), ".antigravity-suite-manager")
-		}
-		manageSh := filepath.Join(repoDir, "bin", "manage-antigravity.sh")
-		if st, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil && st.IsDir() {
-			if _, err := os.Stat(manageSh); err == nil {
-				_ = exec.Command("git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
-				if out, err := exec.Command("bash", manageSh, "--no-auto-update", "patch-all", scope, "--force").CombinedOutput(); err == nil {
-					return fmt.Sprintf("Synced remote repo, binary & applied patches (%s)", strings.ToUpper(scope)), nil
-				} else {
-					_ = out
+		if runtime.GOOS != "windows" {
+			repoDir := updater.FindSuiteRepoDir()
+			if repoDir == "" {
+				repoDir = filepath.Join(paths.HomeDir(), ".antigravity-suite-manager")
+			}
+			manageSh := filepath.Join(repoDir, "bin", "manage-antigravity.sh")
+			if st, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil && st.IsDir() {
+				if _, err := os.Stat(manageSh); err == nil {
+					gitCtx, cancelGit := context.WithTimeout(context.Background(), 30*time.Second)
+					_ = exec.CommandContext(gitCtx, "git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
+					cancelGit()
+					shCtx, cancelSh := context.WithTimeout(context.Background(), 5*time.Minute)
+					_, shErr := exec.CommandContext(shCtx, "bash", manageSh, "--no-auto-update", "patch-all", scope, "--force").CombinedOutput()
+					cancelSh()
+					if shErr == nil {
+						return fmt.Sprintf("Synced remote repo, binary & applied patches (%s)", strings.ToUpper(scope)), nil
+					}
 				}
 			}
 		}
@@ -249,10 +264,11 @@ func (s *AppState) UpdateSinglePatch(target, patchID string) {
 			cancel()
 
 			if exe != "" && !strings.HasSuffix(exe, " (deleted)") && os.Getenv("ANTIGRAVITY_TEST") != "1" {
-				if out, pErr := exec.Command(exe, "patch", target, "--only", patchID).CombinedOutput(); pErr == nil {
+				patchCtx, cancelPatch := context.WithTimeout(context.Background(), 2*time.Minute)
+				_, pErr := exec.CommandContext(patchCtx, exe, "patch", target, "--only", patchID).CombinedOutput()
+				cancelPatch()
+				if pErr == nil {
 					return fmt.Sprintf("Updated %s on %s cleanly", patchID, strings.ToUpper(target)), nil
-				} else {
-					_ = out
 				}
 			}
 		}

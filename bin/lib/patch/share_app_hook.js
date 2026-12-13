@@ -38,12 +38,18 @@ function pushLsAuthToRouter() {
     const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
     try {
         const payload = JSON.stringify({ port: info.port, csrfToken: info.csrfToken, pid: process.pid });
+        let tok = '';
+        try { tok = require('./router/api_session.js').getRouterSessionToken(); } catch (_) {}
         const req = http.request({
             hostname: '127.0.0.1',
             port: routerPort,
             path: '/api/share/register-ls',
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+            headers: {
+                'Content-Type': 'application/json',
+                'Content-Length': Buffer.byteLength(payload),
+                ...(tok ? { 'X-Agy-Session-Token': tok } : {}),
+            },
             timeout: 2000,
         }, (res) => {
             if (res.statusCode === 200) _lastPushedLsKey = key;
@@ -86,7 +92,9 @@ module.exports = function attachAppShareHook(win) {
             const code = getShareUiCode();
             if (!code) return;
             const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
-            const payload = `window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\n${code}`;
+            let tokBoot = '';
+            try { tokBoot = require('./router/api_session.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
+            const payload = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\n${code}`;
             if (typeof target.executeJavaScript === 'function') {
                 void target.executeJavaScript(payload).catch(() => {});
             }

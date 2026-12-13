@@ -45,8 +45,13 @@ function injectCustomModelsSection() {
     const titleBox = element('div', 'agy-toolbar');
     titleBox.style.margin = '0';
     titleBox.append(element('h2', '', 'Custom Models'));
+    const setProxyBadge = (badge, className, text, title) => {
+        badge.className = className;
+        badge.replaceChildren(element('span', 'agy-dot'), element('span', '', text));
+        if (title !== undefined) badge.title = title;
+    };
     const proxyBadge = element('div', 'agy-proxy-pill direct');
-    proxyBadge.innerHTML = '<span class="agy-dot"></span><span>Checking proxy...</span>';
+    setProxyBadge(proxyBadge, 'agy-proxy-pill direct', 'Checking proxy...');
     titleBox.append(proxyBadge);
     header.append(titleBox, button('Add model', () => openModelModal(), undefined, true));
     void (async () => {
@@ -54,14 +59,10 @@ function injectCustomModelsSection() {
             const res = (await electron_1.ipcRenderer.invoke('storage:get-proxy-status'));
             if (res?.proxy) {
                 const port = res.proxy.split(':').pop();
-                proxyBadge.className = 'agy-proxy-pill active';
-                proxyBadge.innerHTML = `<span class="agy-dot"></span><span>Bypass Active (${port})</span>`;
-                proxyBadge.title = `Google bypass proxy active: ${res.proxy}`;
+                setProxyBadge(proxyBadge, 'agy-proxy-pill active', `Bypass Active (${port})`, `Google bypass proxy active: ${res.proxy}`);
             }
             else {
-                proxyBadge.className = 'agy-proxy-pill direct';
-                proxyBadge.innerHTML = '<span class="agy-dot"></span><span>Direct (No Proxy)</span>';
-                proxyBadge.title = 'No active proxy detected';
+                setProxyBadge(proxyBadge, 'agy-proxy-pill direct', 'Direct (No Proxy)', 'No active proxy detected');
             }
         }
         catch {
@@ -168,14 +169,47 @@ function injectCustomModelsSection() {
     guide.open = true;
     guide.append(element('summary', '', 'Setup Guide · How to Configure a Custom Model or Gateway'));
     const steps = element('ol', 'agy-guide-steps');
-    const stepHtml = [
-        '<strong>Starter Model or New Provider:</strong> Click <strong>Edit</strong> on the starter <code>Custom Model</code> below, click <strong>Add model</strong>, or click <strong>+ Add gateway</strong> to connect OpenAI, Anthropic, DeepSeek, OpenRouter, LiteLLM, or local Ollama/LM Studio.',
-        '<strong>Base URL &amp; Format:</strong> Enter only the base URL (e.g. <code>https://api.example.com/v1/</code> or <code>http://localhost:11434/v1/</code> — without <code>/chat/completions</code>), pick the matching API format (OpenAI, Anthropic, or Gemini), add your API key (optional for local Ollama), and enter the exact <strong>Model ID</strong>.',
-        '<strong>Test &amp; Sync:</strong> Click <strong>Test</strong> to verify connectivity, click <strong>Enable</strong> if disabled, then click <strong>🔄 Sync to Chat</strong> so the model appears in your chat model selector.',
+    const stepNodes = [
+        [
+            element('strong', '', 'Starter Model or New Provider:'),
+            ' Click ',
+            element('strong', '', 'Edit'),
+            ' on the starter ',
+            element('code', '', 'Custom Model'),
+            ' below, click ',
+            element('strong', '', 'Add model'),
+            ', or click ',
+            element('strong', '', '+ Add gateway'),
+            ' to connect OpenAI, Anthropic, DeepSeek, OpenRouter, LiteLLM, or local Ollama/LM Studio.',
+        ],
+        [
+            element('strong', '', 'Base URL & Format:'),
+            ' Enter only the base URL (e.g. ',
+            element('code', '', 'https://api.example.com/v1/'),
+            ' or ',
+            element('code', '', 'http://localhost:11434/v1/'),
+            ' — without ',
+            element('code', '', '/chat/completions'),
+            '), pick the matching API format (OpenAI, Anthropic, or Gemini), add your API key (optional for local Ollama), and enter the exact ',
+            element('strong', '', 'Model ID'),
+            '.',
+        ],
+        [
+            element('strong', '', 'Test & Sync:'),
+            ' Click ',
+            element('strong', '', 'Test'),
+            ' to verify connectivity, click ',
+            element('strong', '', 'Enable'),
+            ' if disabled, then click ',
+            element('strong', '', '🔄 Sync to Chat'),
+            ' so the model appears in your chat model selector.',
+        ],
     ];
-    for (const html of stepHtml) {
+    for (const parts of stepNodes) {
         const li = document.createElement('li');
-        li.innerHTML = html;
+        for (const p of parts) {
+            li.append(typeof p === 'string' ? document.createTextNode(p) : p);
+        }
         steps.append(li);
     }
     guide.append(steps);

@@ -39,6 +39,7 @@ exports.buildFallbackChain = buildFallbackChain;
 exports.runCustomModelRequest = runCustomModelRequest;
 const http = __importStar(require("http"));
 const https = __importStar(require("https"));
+const zlib = __importStar(require("zlib"));
 const crypto_1 = require("crypto");
 const string_decoder_1 = require("string_decoder");
 const providers_1 = require("../providers");
@@ -86,10 +87,29 @@ function asUpstreamError(error) {
 }
 function clearRequestState(key) {
     shared_1.activeStreamContexts.delete(key);
-    shared_1.modelReasoningContent.delete(key);
-    shared_1.modelToolCallIds.delete(key);
-    for (const timestamps of Object.values(shared_1.stateTimestamps))
-        timestamps.delete(key);
+    shared_1.stateTimestamps.streamCtx.delete(key);
+}
+function createUpstreamReader(upstream) {
+    const enc = String(upstream.headers['content-encoding'] || '').toLowerCase().trim();
+    if (enc === 'gzip' || enc === 'x-gzip') {
+        const z = zlib.createGunzip({ flush: zlib.constants.Z_SYNC_FLUSH });
+        upstream.pipe(z);
+        upstream.on('error', (e) => z.destroy(e));
+        return z;
+    }
+    if (enc === 'deflate') {
+        const z = zlib.createInflate({ flush: zlib.constants.Z_SYNC_FLUSH });
+        upstream.pipe(z);
+        upstream.on('error', (e) => z.destroy(e));
+        return z;
+    }
+    if (enc === 'br' && typeof zlib.createBrotliDecompress === 'function') {
+        const z = zlib.createBrotliDecompress();
+        upstream.pipe(z);
+        upstream.on('error', (e) => z.destroy(e));
+        return z;
+    }
+    return upstream;
 }
 function envelope(value, cloud) {
     return cloud ? { response: value, traceId: '', metadata: {} } : value;
@@ -178,6 +198,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                 'Cache-Control': 'no-cache',
                 'X-Accel-Buffering': 'no',
             });
+        upstreamOutput = true;
         const usageMeta = candidate?.usageMetadata;
         const cleanCand = (candidate && usageMeta) ? (() => { const c = { ...candidate }; delete c.usageMetadata; return c; })() : candidate;
         const payloadObj = { candidates: [cleanCand], ...(usageMeta ? { usageMetadata: usageMeta } : {}) };
@@ -215,7 +236,11 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
             let omitStreamOptions = false;
             let streamOptionsRetried = false;
             for (let attempt = 0; attempt <= attemptsAllowed; attempt++) {
-                const stateKey = (0, crypto_1.randomUUID)();
+                const rawIdentity = originalBody?.conversationId || originalBody?.sessionId;
+                const stateKey = (typeof rawIdentity === 'string' && rawIdentity.trim())
+                    ? `${model.name}:${(0, crypto_1.createHash)('sha256').update(rawIdentity.trim()).digest('hex').slice(0, 16)}`
+                    : model.name;
+                const streamKey = (0, crypto_1.randomUUID)();
                 let request;
                 let accountLease;
                 let totalTimer;
@@ -256,6 +281,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         if (!['http:', 'https:'].includes(url.protocol))
                             throw new Error('Unsupported endpoint protocol');
                         headers = registry.getProviderHeaders(model.provider, cloudCode ? '' : model.apiKey, format);
+                        headers['Accept-Encoding'] = 'identity';
                         if (format === 'codex') {
                             headers['originator'] = 'codex_cli_rs';
                             if (model.chatgptAccountId) headers['ChatGPT-Account-Id'] = model.chatgptAccountId;
@@ -314,7 +340,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         let errBody = '';
                         try {
                             const errChunks = [];
-                            for await (const chunk of upstream) {
+                            for await (const chunk of createUpstreamReader(upstream)) {
                                 errChunks.push(chunk);
                                 if (errChunks.reduce((acc, c) => acc + c.length, 0) > 4096) break;
                             }
@@ -341,6 +367,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                         let dataLines = [];
                         let emitted = false;
                         let finalReason = false;
+                        let wroteTerminalChunk = false;
+                        let pendingFinishReason = '';
                         let terminal = false;
                         let pendingUsage = null;
                         const event = () => {
@@ -363,21 +391,6 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 throw new UpstreamError(chunk.response?.error?.message || chunk.error?.message || 'Upstream reported a stream error.');
                             if (cloudCode && chunk.response)
                                 chunk = chunk.response;
-                            const delta = chunk.choices?.[0]?.delta;
-                            if (delta?.content ||
-                                delta?.reasoning_content ||
-                                delta?.reasoning ||
-                                delta?.tool_calls?.length ||
-                                chunk.content_block?.type === 'tool_use' ||
-                                chunk.delta?.text ||
-                                chunk.delta?.thinking ||
-                                chunk.delta?.partial_json ||
-                                chunk.type === 'response.output_text.delta' ||
-                                chunk.type === 'response.reasoning_summary_text.delta' ||
-                                chunk.type === 'response.reasoning_text.delta' ||
-                                (chunk.type === 'response.output_item.done' && chunk.item?.type === 'function_call') ||
-                                chunk.candidates?.[0]?.content?.parts?.length)
-                                upstreamOutput = true;
                             if (chunk.type === 'message_stop' ||
                                 chunk.type === 'response.completed' ||
                                 chunk.type === 'response.incomplete' ||
@@ -385,32 +398,73 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 chunk.candidates?.[0]?.finishReason)
                                 terminal = true;
                             if ((chunk.type === 'message_delta' && chunk.delta?.stop_reason === 'tool_use') ||
-                                chunk.choices?.[0]?.finish_reason) {
-                                const sCtx = shared_1.activeStreamContexts.get(stateKey);
+                                chunk.choices?.[0]?.finish_reason ||
+                                chunk.type === 'response.output_item.done' ||
+                                chunk.type === 'response.function_call_arguments.done' ||
+                                chunk.type === 'response.completed' ||
+                                chunk.type === 'response.incomplete') {
+                                const sCtx = shared_1.activeStreamContexts.get(streamKey);
                                 for (const tool of Object.values(sCtx?.toolCalls || {}))
                                     validateToolArguments(tool.arguments);
-                                for (const item of sCtx?.codexItems?.values?.() || []) {
-                                    if (item?.arguments) validateToolArguments(item.arguments);
+                                if (chunk.type === 'response.output_item.done' && chunk.item?.type === 'function_call') {
+                                    if (typeof chunk.item.arguments === 'string' && chunk.item.arguments) {
+                                        validateToolArguments(chunk.item.arguments);
+                                    } else {
+                                        const k = String(chunk.item_id ?? chunk.item.id ?? chunk.output_index ?? '0');
+                                        const item = sCtx?.codexItems?.get?.(k);
+                                        if (item?.arguments) validateToolArguments(item.arguments);
+                                    }
+                                } else if (chunk.type === 'response.function_call_arguments.done') {
+                                    if (typeof chunk.arguments === 'string' && chunk.arguments) {
+                                        validateToolArguments(chunk.arguments);
+                                    } else {
+                                        const k = String(chunk.item_id ?? chunk.output_index ?? '0');
+                                        const item = sCtx?.codexItems?.get?.(k);
+                                        if (item?.arguments) validateToolArguments(item.arguments);
+                                    }
+                                } else if (chunk.type === 'response.completed' || chunk.type === 'response.incomplete') {
+                                    for (const item of sCtx?.codexItems?.values?.() || []) {
+                                        if (item?.arguments) validateToolArguments(item.arguments);
+                                    }
                                 }
                             }
-                            const mapped = registry.translateStreamChunk(model.provider, chunk, stateKey, format, stateKey, toolSchemas);
+                            const mapped = registry.translateStreamChunk(model.provider, chunk, stateKey, format, streamKey, toolSchemas);
                             if (mapped) {
                                 if (mapped._failed) {
                                     throw new UpstreamError(mapped.error?.message || 'Upstream reported a stream error.', Number(mapped.error?.code) || 502, false);
                                 }
-                                if (mapped.finishReason && mapped.finishReason !== 'OTHER')
+                                const hasRealFinish = Boolean(mapped.finishReason && mapped.finishReason !== 'OTHER');
+                                if (hasRealFinish)
                                     finalReason = true;
-                                if (mapped.content?.parts?.length) {
-                                    emitted = true;
-                                    if (pendingUsage && !mapped.usageMetadata) {
-                                        mapped.usageMetadata = pendingUsage;
-                                        pendingUsage = null;
+                                if (mapped.content?.parts?.length || mapped.usageMetadata || hasRealFinish) {
+                                    if (mapped.content?.parts?.length) {
+                                        emitted = true;
+                                        if (hasRealFinish) wroteTerminalChunk = true;
+                                        if (pendingUsage && !mapped.usageMetadata) {
+                                            mapped.usageMetadata = pendingUsage;
+                                            pendingUsage = null;
+                                        }
+                                        writeCandidate(mapped);
+                                    } else if (hasRealFinish) {
+                                        if (emitted) {
+                                            if (!wroteTerminalChunk) {
+                                                wroteTerminalChunk = true;
+                                                if (pendingUsage && !mapped.usageMetadata) {
+                                                    mapped.usageMetadata = pendingUsage;
+                                                    pendingUsage = null;
+                                                }
+                                                writeCandidate(mapped);
+                                            } else if (mapped.usageMetadata) {
+                                                writeCandidate({ content: { parts: [], role: 'model' }, index: mapped.index ?? 0, usageMetadata: mapped.usageMetadata });
+                                            }
+                                        } else {
+                                            pendingFinishReason = mapped.finishReason;
+                                            if (mapped.usageMetadata) pendingUsage = mapped.usageMetadata;
+                                        }
+                                    } else if (mapped.usageMetadata) {
+                                        if (emitted) writeCandidate(mapped);
+                                        else pendingUsage = mapped.usageMetadata;
                                     }
-                                    writeCandidate(mapped);
-                                } else if (mapped.usageMetadata) {
-                                    // Buffer usageMetadata until real content is emitted so retries/fallback are not locked out.
-                                    if (emitted) writeCandidate(mapped);
-                                    else pendingUsage = mapped.usageMetadata;
                                 }
                             }
                         };
@@ -425,7 +479,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                     dataLines.push(line.slice(5).replace(/^ /, ''));
                             }
                         };
-                        for await (const bytes of upstream) {
+                        for await (const bytes of createUpstreamReader(upstream)) {
                             if (signal.aborted)
                                 throw new Error('Cancelled');
                             buffer += decoder.write(bytes);
@@ -443,15 +497,15 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             throw new UpstreamError('Upstream returned an empty stream.');
                         if (!terminal)
                             throw new UpstreamError('Upstream stream ended before completion.', 502, false);
-                        if (!finalReason)
-                            writeCandidate({ content: { parts: [], role: 'model' }, finishReason: 'STOP', index: 0, ...(pendingUsage ? { usageMetadata: pendingUsage } : {}) });
+                        if (!wroteTerminalChunk)
+                            writeCandidate({ content: { parts: [], role: 'model' }, finishReason: pendingFinishReason || 'STOP', index: 0, ...(pendingUsage ? { usageMetadata: pendingUsage } : {}) });
                         else if (pendingUsage)
                             writeCandidate({ content: { parts: [], role: 'model' }, index: 0, usageMetadata: pendingUsage });
                     }
                     else {
                         let size = 0;
                         const chunks = [];
-                        for await (const bytes of upstream) {
+                        for await (const bytes of createUpstreamReader(upstream)) {
                             size += bytes.length;
                             if (size > 20 * 1024 * 1024)
                                 throw new UpstreamError('Upstream response exceeds 20 MB.', 502, false);
@@ -473,7 +527,6 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             ((format === 'codex' || format === 'responses') && !Array.isArray(parsed.output) && typeof parsed.output_text !== 'string'))
                             throw new UpstreamError('Upstream returned an invalid completion.');
                         if (parsed.choices?.[0]?.message?.tool_calls?.length) {
-                            upstreamOutput = true;
                             for (const tool of parsed.choices[0].message.tool_calls)
                                 validateToolArguments(tool.function?.arguments);
                         }
@@ -497,6 +550,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                                 try { hooks.onUsageChunk(outEnv); } catch (_) {}
                             }
                             res.writeHead(200, { 'Content-Type': 'application/json' });
+                            upstreamOutput = true;
                             res.end(outEnv);
                         }
                     }
@@ -543,7 +597,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                     signal.removeEventListener('abort', abort);
                     request?.destroy();
                     accountLease?.release();
-                    clearRequestState(stateKey);
+                    clearRequestState(streamKey);
                 }
             }
             if (modelFailed)

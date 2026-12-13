@@ -183,8 +183,9 @@ async function runTests() {
         // set-active via API for an unhealthy account must NOT clobber active fallback and returns skipped=true
         let setActResBody = '';
         const mockRes = { setHeader: () => {}, writeHead: () => {}, end: (s) => { setActResBody = s || ''; } };
+        const tok = routerSrv.sessionToken;
         handleApiRequest(
-            { url: '/api/multi-account/set-active', method: 'POST' },
+            { url: '/api/multi-account/set-active', method: 'POST', headers: { 'x-agy-session-token': tok } },
             mockRes,
             JSON.stringify({ email: 'bad-verify@gmail.com' })
         );
@@ -194,7 +195,7 @@ async function runTests() {
         // /bind to unhealthy account must also skip and return unhealthy=true
         let bindBadBody = '';
         handleApiRequest(
-            { url: '/api/multi-account/bind', method: 'POST' },
+            { url: '/api/multi-account/bind', method: 'POST', headers: { 'x-agy-session-token': tok } },
             { setHeader: () => {}, writeHead: () => {}, end: (s) => { bindBadBody = s || ''; } },
             JSON.stringify({ cascadeId: activeBindId, email: 'bad-verify@gmail.com' })
         );
@@ -203,13 +204,13 @@ async function runTests() {
         // /api/multi-account/state must preserve explicit healthy active_default (array vs map regression)
         require('../bin/lib/patch/router/telemetry.js')._quotaCache.timestamp = Date.now();
         handleApiRequest(
-            { url: '/api/multi-account/set-active', method: 'POST' },
+            { url: '/api/multi-account/set-active', method: 'POST', headers: { 'x-agy-session-token': tok } },
             { setHeader: () => {}, writeHead: () => {}, end: () => {} },
             JSON.stringify({ email: 'good-two@gmail.com' })
         );
         let stateBody = '';
         handleApiRequest(
-            { url: '/api/multi-account/state', method: 'GET' },
+            { url: '/api/multi-account/state', method: 'GET', headers: { 'x-agy-session-token': tok } },
             { setHeader: () => {}, writeHead: () => {}, end: (s) => { stateBody = s || ''; } },
             ''
         );

@@ -101,6 +101,24 @@ func httpClient(timeout time.Duration) *http.Client {
 	return &http.Client{Timeout: timeout}
 }
 
+func readRouterSessionToken() string {
+	if envTok := strings.TrimSpace(os.Getenv("AGY_SESSION_TOKEN")); envTok != "" {
+		return envTok
+	}
+	fp := filepath.Join(paths.ConfigDir(), "router_session.json")
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(raw, &doc) == nil {
+		return strings.TrimSpace(doc.Token)
+	}
+	return ""
+}
+
 func postRouterJSON(path string, body any, timeout time.Duration) ([]byte, bool, error) {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -113,12 +131,15 @@ func postRouterJSON(path string, body any, timeout time.Duration) ([]byte, bool,
 		return nil, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if tok := readRouterSessionToken(); tok != "" {
+		req.Header.Set("X-Agy-Session-Token", tok)
+	}
 	resp, err := httpClient(timeout).Do(req)
 	if err != nil {
 		return nil, false, err
 	}
 	defer resp.Body.Close()
-	out, err := io.ReadAll(resp.Body)
+	out, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if resp.StatusCode >= 400 {
 		return out, true, fmt.Errorf("router HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(out)))
 	}

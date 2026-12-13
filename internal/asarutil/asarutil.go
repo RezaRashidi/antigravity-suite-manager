@@ -9,7 +9,13 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"golift.io/asar"
+)
+
+const (
+	maxAsarEntryBytes int64 = 512 * 1024 * 1024
+	maxAsarTotalBytes int64 = 2 * 1024 * 1024 * 1024
 )
 
 // ReadFile reads one packed (or .unpacked) entry directly from an ASAR archive without extracting everything.
@@ -51,7 +57,8 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 	if err := os.MkdirAll(cleanDest, 0o755); err != nil {
 		return nil, err
 	}
-	unpackedSrcRoot := asarPath + ".unpacked"
+	unpackedSrcRoot := filepath.Clean(asarPath + ".unpacked")
+	budget := maxAsarTotalBytes
 
 	for _, f := range r.Files {
 		rel := strings.TrimPrefix(filepath.ToSlash(f.Name), "/")
@@ -59,25 +66,17 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 			continue
 		}
 		target := filepath.Join(cleanDest, filepath.FromSlash(rel))
-		if !strings.HasPrefix(target, cleanDest+string(filepath.Separator)) && target != cleanDest {
+		if !safefs.IsWithinDir(cleanDest, target) {
 			continue
 		}
 		if f.IsDir() {
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := safefs.EnsureSafeDir(cleanDest, target, 0o755); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		if f.IsLink() {
-			link := filepath.FromSlash(f.Link)
-			if link == "" || filepath.IsAbs(link) {
-				return nil, fmt.Errorf("unsafe absolute symlink target %q in asar", f.Link)
-			}
-			resolved := filepath.Clean(filepath.Join(filepath.Dir(target), link))
-			if !strings.HasPrefix(resolved, cleanDest+string(filepath.Separator)) && resolved != cleanDest {
-				return nil, fmt.Errorf("symlink target %q escapes extract root", f.Link)
-			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := safefs.ValidateSafeSymlinkTarget(cleanDest, target, f.Link); err != nil {
 				return nil, err
 			}
 			_ = os.Remove(target)
@@ -86,7 +85,7 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 			}
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		if err := safefs.EnsureSafeDir(cleanDest, filepath.Dir(target), 0o755); err != nil {
 			return nil, err
 		}
 		if lfi, err := os.Lstat(target); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
@@ -96,15 +95,27 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 		if f.Executable {
 			mode = 0o755
 		}
+		mode &= os.ModePerm
 		if f.Unpacked {
 			unpackedSet[rel] = true
 			src := filepath.Join(unpackedSrcRoot, filepath.FromSlash(rel))
-			data, err := os.ReadFile(src)
+			if !safefs.IsWithinDir(unpackedSrcRoot, src) {
+				return nil, fmt.Errorf("unpacked path %s escapes unpacked root", rel)
+			}
+			if lfi, lErr := os.Lstat(src); lErr == nil && lfi.Mode()&os.ModeSymlink != 0 {
+				resolvedSrc, eErr := filepath.EvalSymlinks(src)
+				if eErr != nil || !safefs.IsWithinDir(unpackedSrcRoot, resolvedSrc) {
+					return nil, fmt.Errorf("unsafe unpacked symlink %s", src)
+				}
+			}
+			srcFile, err := os.Open(src)
 			if err != nil {
 				return nil, fmt.Errorf("read unpacked %s: %w", src, err)
 			}
-			if err := os.WriteFile(target, data, mode); err != nil {
-				return nil, err
+			_, wErr := safefs.WriteStreamAtomic(target, srcFile, mode, maxAsarEntryBytes, &budget)
+			_ = srcFile.Close()
+			if wErr != nil {
+				return nil, wErr
 			}
 			continue
 		}
@@ -112,15 +123,7 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 		if err != nil {
 			return nil, err
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := io.Copy(out, sr); err != nil {
-			_ = out.Close()
-			return nil, err
-		}
-		if err := out.Close(); err != nil {
+		if _, err := safefs.WriteStreamAtomic(target, sr, mode, maxAsarEntryBytes, &budget); err != nil {
 			return nil, err
 		}
 	}

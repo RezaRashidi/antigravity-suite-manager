@@ -5,13 +5,13 @@ import (
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
-	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
@@ -50,7 +51,7 @@ type Server struct {
 
 // NewServer constructs a Turbo GUI control server.
 func NewServer(appDirOverride, ideDirOverride string) *Server {
-	b := make([]byte, 24)
+	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return &Server{
 		token: hex.EncodeToString(b),
@@ -189,9 +190,8 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			return
 		}
 		if rawU := strings.TrimSpace(req.URL); rawU != "" {
-			u, uErr := url.Parse(rawU)
-			if uErr != nil || !strings.EqualFold(u.Scheme, "https") {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "install url must use https://"})
+			if err := netprobe.ValidatePublicHTTPSURL(r.Context(), rawU); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}
 		}
@@ -276,14 +276,35 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			return
 		}
 		cfg := readProxyCfg()
+		oldURL, _ := cfg["url"].(string)
 		for k, v := range req {
+			if k == "url" {
+				if inURL, ok := v.(string); ok {
+					cfg["url"] = preserveMaskedProxyPassword(oldURL, inURL)
+					continue
+				}
+			}
+			if k == "mode" {
+				if m, ok := v.(string); ok {
+					lm := strings.ToLower(strings.TrimSpace(m))
+					switch lm {
+					case "auto", "direct", "tun", "manual", "http", "socks5":
+						cfg["mode"] = lm
+					default:
+						writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid proxy mode"})
+						return
+					}
+					continue
+				}
+			}
 			cfg[k] = v
 		}
-		p := filepath.Join(paths.ConfigDir(), "proxy.json")
-		_ = os.MkdirAll(filepath.Dir(p), 0o700)
-		if out, err := json.MarshalIndent(cfg, "", "  "); err == nil {
-			_ = os.WriteFile(p, append(out, '\n'), 0o600)
+		if err := writeConfigJSONFile(paths.ProxyConfigPath(), cfg); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
 		}
+		_ = writeConfigJSONFile(paths.LegacyProxyConfigPath(), cfg)
+		syncRouterPost("/api/turbo/proxy", map[string]any{"mode": cfg["mode"], "url": cfg["url"]})
 		writeJSON(w, 200, sanitizeProxyCfgForClient(cfg))
 	})
 	mux.HandleFunc("/api/shortcut", func(w http.ResponseWriter, r *http.Request) {
@@ -293,6 +314,19 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		var req shortcut.Options
 		if !decodeJSONBody(w, r, &req) {
 			return
+		}
+		for _, field := range []string{req.TurboExe, req.AppDir, req.IDEDir} {
+			if strings.ContainsAny(field, "\r\n\x00") {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid control character in shortcut path"})
+				return
+			}
+		}
+		if exe := strings.TrimSpace(req.TurboExe); exe != "" {
+			st, statErr := os.Stat(exe)
+			if statErr != nil || st.IsDir() || (runtime.GOOS != "windows" && st.Mode()&0o111 == 0) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid turbo executable path %q", exe)})
+				return
+			}
 		}
 		list, err := shortcut.Apply(req)
 		if err != nil {

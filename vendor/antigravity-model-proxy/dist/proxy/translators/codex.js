@@ -6,6 +6,7 @@ exports.mapCodexChunkToGemini = mapCodexChunkToGemini;
 exports.mapGeminiToolsToCodex = mapGeminiToolsToCodex;
 
 const utils_1 = require("./utils");
+const images_1 = require("./images");
 const shared_1 = require("../shared");
 
 let callCounter = 0;
@@ -89,6 +90,10 @@ function mapGeminiToCodex(geminiBody, modelName, stateKey = modelName, options =
         const isModel = item.role === "model";
         const contentItems = [];
 
+        const role = isModel ? "assistant" : "user";
+        if (!isModel) {
+            (0, images_1.assertUserImageParts)(parts, role);
+        }
         for (let partIdx = 0; partIdx < parts.length; partIdx++) {
             const p = parts[partIdx];
             if (p.thought && p.text) {
@@ -99,11 +104,27 @@ function mapGeminiToCodex(geminiBody, modelName, stateKey = modelName, options =
                     type: isModel ? "output_text" : "input_text",
                     text: p.text,
                 });
-            } else if (p.inlineData?.data && p.inlineData?.mimeType && !isModel) {
-                contentItems.push({
-                    type: "input_image",
-                    image_url: `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`,
-                });
+            } else if (!isModel && (0, images_1.hasImagePart)(p)) {
+                const src = (0, images_1.getImageSource)(p);
+                if (src) {
+                    contentItems.push({
+                        type: "input_image",
+                        image_url: src.type === "url" ? src.url : `data:${src.media_type};base64,${src.data}`,
+                    });
+                }
+            } else if (p.fileData && !isModel) {
+                const fd = p.fileData;
+                try {
+                    const url = new URL(fd.fileUri);
+                    if (url.protocol === "file:") {
+                        const fileContent = (0, utils_1.readSafeLocalFileUri)(fd.fileUri);
+                        contentItems.push({ type: "input_text", text: `[File content from ${fd.fileUri}]:\n${fileContent}` });
+                    } else {
+                        contentItems.push({ type: "input_text", text: `[File reference: ${fd.fileUri} (${fd.mimeType})]` });
+                    }
+                } catch {
+                    contentItems.push({ type: "input_text", text: `[File reference: ${fd.fileUri} (${fd.mimeType})]` });
+                }
             } else if (p.functionCall) {
                 if (contentItems.length > 0) {
                     input.push({ type: "message", role: isModel ? "assistant" : "user", content: [...contentItems] });
@@ -111,11 +132,18 @@ function mapGeminiToCodex(geminiBody, modelName, stateKey = modelName, options =
                 }
                 const cid = p.functionCall.id || `call_codex_h_${msgIdx}_${partIdx}`;
                 recordCallId(p.functionCall.name, cid);
+                let origName = p.functionCall.name;
+                let origArgs = p.functionCall.args || {};
+                const translatedInfo = shared_1.translatedToolCalls.get(cid);
+                if (translatedInfo) {
+                    origName = translatedInfo.originalName;
+                    origArgs = { CommandLine: translatedInfo.cmd, Cwd: translatedInfo.cwd };
+                }
                 input.push({
                     type: "function_call",
                     call_id: cid,
-                    name: p.functionCall.name,
-                    arguments: JSON.stringify(p.functionCall.args || {}),
+                    name: origName,
+                    arguments: typeof origArgs === "string" ? origArgs : JSON.stringify(origArgs),
                 });
             } else if (p.functionResponse) {
                 if (contentItems.length > 0) {
@@ -124,9 +152,12 @@ function mapGeminiToCodex(geminiBody, modelName, stateKey = modelName, options =
                 }
                 const cid = p.functionResponse.id || popCallId(p.functionResponse.name, `call_codex_h_${msgIdx}_${partIdx}`);
                 const respVal = p.functionResponse.response;
-                const outStr = typeof respVal === "string"
-                    ? respVal
-                    : JSON.stringify(respVal?.result !== undefined ? respVal.result : (respVal || {}));
+                const translatedInfo = shared_1.translatedToolCalls.get(cid);
+                const outStr = translatedInfo
+                    ? (0, utils_1.formatTranslatedResponse)(translatedInfo, respVal)
+                    : (typeof respVal === "string"
+                        ? respVal
+                        : JSON.stringify(respVal?.result !== undefined ? respVal.result : (respVal || {})));
                 input.push({
                     type: "function_call_output",
                     call_id: cid,
@@ -217,8 +248,10 @@ function mapCodexToGemini(resp, stateKey = "", toolSchemas) {
     const output = Array.isArray(resp?.output) ? resp.output : [];
     for (const item of output) {
         if (!item || typeof item !== "object") continue;
-        if (item.type === "reasoning" && Array.isArray(item.summary)) {
-            const thought = item.summary.map((s) => s?.text || "").join("");
+        if (item.type === "reasoning") {
+            const summaryTxt = Array.isArray(item.summary) ? item.summary.map((s) => s?.text || "").join("") : "";
+            const contentTxt = Array.isArray(item.content) ? item.content.map((c) => c?.text || "").join("") : "";
+            const thought = summaryTxt || contentTxt;
             if (thought) parts.push({ text: thought, thought: true });
         } else if (item.type === "message" && Array.isArray(item.content)) {
             for (const c of item.content) {
@@ -228,13 +261,27 @@ function mapCodexToGemini(resp, stateKey = "", toolSchemas) {
             }
         } else if (item.type === "function_call" && item.name) {
             const args = safeParseToolArgs(item.name, item.arguments, toolSchemas);
+            const callId = item.call_id || item.id || "";
             if (stateKey) {
                 const map = shared_1.modelToolCallIds.get(stateKey) || {};
-                map[item.name] = item.call_id || item.id || "";
+                map[item.name] = callId;
                 shared_1.modelToolCallIds.set(stateKey, map);
                 (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.toolCallIds, stateKey);
             }
-            parts.push({ functionCall: { name: item.name, id: item.call_id || item.id || "", args } });
+            const translated = (0, utils_1.translateToolCallToNative)(item.name, args, toolSchemas);
+            if (translated.name !== item.name) {
+                translated.args = (0, utils_1.normalizeToolArgs)(translated.name, translated.args, toolSchemas);
+                if (callId) {
+                    shared_1.translatedToolCalls.set(callId, {
+                        originalName: item.name,
+                        translatedName: translated.name,
+                        cmd: args.CommandLine || "",
+                        cwd: args.Cwd || "",
+                    });
+                    (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.translatedCalls, callId);
+                }
+            }
+            parts.push({ functionCall: { name: translated.name, id: callId, args: translated.args } });
         }
     }
     if (!parts.length && typeof resp?.output_text === "string" && resp.output_text) {
@@ -257,6 +304,15 @@ function getOrCreateStreamCtx(streamKey) {
     if (!ctx.codexItems) ctx.codexItems = new Map();
     (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.streamCtx, streamKey);
     return ctx;
+}
+
+function resolveCodexItemEntry(ctx, event, item = null) {
+    const primaryKey = String(event.item_id ?? item?.id ?? event.output_index ?? item?.call_id ?? "0");
+    let entry = ctx.codexItems.get(primaryKey);
+    if (!entry && event.output_index !== undefined && event.output_index !== null) {
+        entry = ctx.codexItems.get(String(event.output_index));
+    }
+    return { key: primaryKey, entry };
 }
 
 function mapCodexChunkToGemini(event, stateKey = "", streamKey = stateKey, toolSchemas) {
@@ -282,18 +338,22 @@ function mapCodexChunkToGemini(event, stateKey = "", streamKey = stateKey, toolS
     if (type === "response.output_item.added" && event.item?.type === "function_call") {
         const item = event.item;
         const itemKey = String(item.id ?? event.output_index ?? item.call_id ?? "0");
-        ctx.codexItems.set(itemKey, {
+        const entry = {
             name: item.name || "",
             callId: item.call_id || item.id || nextCallId(),
             arguments: typeof item.arguments === "string" ? item.arguments : "",
             emitted: false,
-        });
+        };
+        ctx.codexItems.set(itemKey, entry);
+        if (event.output_index !== undefined && event.output_index !== null) {
+            ctx.codexItems.set(String(event.output_index), entry);
+        }
         return null;
     }
 
     if (type === "response.function_call_arguments.delta") {
-        const itemKey = String(event.item_id ?? event.output_index ?? "0");
-        const entry = ctx.codexItems.get(itemKey) || { name: "", callId: itemKey, arguments: "", emitted: false };
+        const { key: itemKey, entry: found } = resolveCodexItemEntry(ctx, event);
+        const entry = found || { name: "", callId: itemKey, arguments: "", emitted: false };
         if (typeof event.delta === "string") entry.arguments += event.delta;
         ctx.codexItems.set(itemKey, entry);
         return null;
@@ -301,25 +361,39 @@ function mapCodexChunkToGemini(event, stateKey = "", streamKey = stateKey, toolS
 
     if ((type === "response.output_item.done" && event.item?.type === "function_call") || type === "response.function_call_arguments.done") {
         const item = event.item || {};
-        const itemKey = String(event.item_id ?? item.id ?? event.output_index ?? "0");
-        const entry = ctx.codexItems.get(itemKey) || { name: "", callId: nextCallId(), arguments: "", emitted: false };
+        const { key: itemKey, entry: found } = resolveCodexItemEntry(ctx, event, item);
+        const entry = found || { name: "", callId: nextCallId(), arguments: "", emitted: false };
         if (entry.emitted) return null;
         const name = item.name || entry.name;
         if (!name) return null;
-        const rawArgs = typeof item.arguments === "string" && item.arguments ? item.arguments : (typeof event.arguments === "string" ? event.arguments : entry.arguments);
+        const rawArgs = (typeof item.arguments === "string" && item.arguments)
+            ? item.arguments
+            : ((typeof event.arguments === "string" && event.arguments) ? event.arguments : entry.arguments);
         const callId = item.call_id || entry.callId || nextCallId();
         entry.emitted = true;
         ctx.codexItems.set(itemKey, entry);
+        const parsedArgs = safeParseToolArgs(name, rawArgs, toolSchemas);
         if (stateKey) {
             const map = shared_1.modelToolCallIds.get(stateKey) || {};
             map[name] = callId;
             shared_1.modelToolCallIds.set(stateKey, map);
             (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.toolCallIds, stateKey);
         }
+        const translated = (0, utils_1.translateToolCallToNative)(name, parsedArgs, toolSchemas);
+        if (translated.name !== name) {
+            translated.args = (0, utils_1.normalizeToolArgs)(translated.name, translated.args, toolSchemas);
+            shared_1.translatedToolCalls.set(callId, {
+                originalName: name,
+                translatedName: translated.name,
+                cmd: parsedArgs.CommandLine || "",
+                cwd: parsedArgs.Cwd || "",
+            });
+            (0, shared_1.touchStateTimestamp)(shared_1.stateTimestamps.translatedCalls, callId);
+        }
         return {
             content: {
                 role: "model",
-                parts: [{ functionCall: { name, id: callId, args: safeParseToolArgs(name, rawArgs, toolSchemas) } }],
+                parts: [{ functionCall: { name: translated.name, id: callId, args: translated.args } }],
             },
             index: 0,
         };

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"golift.io/asar"
@@ -250,7 +251,11 @@ func ReadInstallOverrides() (appDir, ideDir string) {
 			continue
 		}
 		v = strings.TrimSpace(v)
-		v = strings.Trim(v, `"'`)
+		if unq, uErr := strconv.Unquote(v); uErr == nil {
+			v = unq
+		} else {
+			v = strings.Trim(v, `"'`)
+		}
 		switch strings.TrimSpace(k) {
 		case "APP_INSTALL_DIR":
 			appDir = v
@@ -267,15 +272,19 @@ func SaveInstallOverrides(appDir, ideDir string) error {
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		return err
 	}
+	badChars := "\r\n\"$`\\"
+	if runtime.GOOS == "windows" {
+		badChars = "\r\n\"$`"
+	}
 	var lines []string
 	if a := strings.TrimSpace(appDir); a != "" {
-		if strings.ContainsAny(a, "\r\n\"$`\\") {
+		if strings.ContainsAny(a, badChars) {
 			return fmt.Errorf("invalid characters in App path")
 		}
 		lines = append(lines, fmt.Sprintf("APP_INSTALL_DIR=%q", a))
 	}
 	if i := strings.TrimSpace(ideDir); i != "" {
-		if strings.ContainsAny(i, "\r\n\"$`\\") {
+		if strings.ContainsAny(i, badChars) {
 			return fmt.Errorf("invalid characters in IDE path")
 		}
 		lines = append(lines, fmt.Sprintf("IDE_INSTALL_DIR=%q", i))

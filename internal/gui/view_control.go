@@ -205,7 +205,7 @@ func (s *AppState) layoutOverviewCard(
 				return m3ResponsiveGrid(gtx, unit.Dp(190), unit.Dp(8), unit.Dp(8),
 					renderKpi("app", "Antigravity App", appVal, appSub, appBadgeTone, appUpdBtn, appUpdTxt),
 					renderKpi("ide", "Antigravity IDE", ideVal, ideSub, ideBadgeTone, ideUpdBtn, ideUpdTxt),
-					renderKpi("turbo", "Turbo Engine", "v"+version.Current(), "Latest v"+fallbackDash(s.selfCheck.LatestVersion), pal.Accent, nil, ""),
+					renderKpi("turbo", "Turbo Engine", "v"+version.Current(), "Latest v"+fallbackDash(s.getSelfCheck().LatestVersion), pal.Accent, nil, ""),
 					renderKpi("router", "Router & Active", fallbackDash(s.accSnapshot.ActiveDefault), routerState+" • Proxy "+strings.ToUpper(s.proxyCfg.Mode), routerTone, nil, ""),
 				)
 			}),

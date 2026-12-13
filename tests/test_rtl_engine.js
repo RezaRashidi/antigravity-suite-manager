@@ -301,19 +301,19 @@ function runTests() {
     const sahelWeights = styles.getAvailableWeights(osCatalog, 'Sahel');
     assert.deepStrictEqual(sahelWeights.map((w) => w.value), ['', '300', '400', '600', '700', '900']);
     const weightedCss = styles.buildDynamicCSS({ faFont: 'Sahel', fw: '500', lh: '2.1', fs: '20' }, '');
-    assert.ok(weightedCss.includes('font-weight: 500 !important'), 'Custom fw must apply body font-weight override');
-    assert.ok(weightedCss.includes('font-weight: 700 !important'), 'Custom fw must preserve stronger bold headings/strong');
-    assert.ok(weightedCss.includes('[data-testid="user-input-step"] .whitespace-pre-wrap') && weightedCss.includes('font-size: 20px !important'), 'Font size must override Tailwind .text-sm on prompt bubbles & chat blocks');
-    assert.ok(weightedCss.includes('line-height: 2.1 !important'), 'Line height must apply cleanly to chat blocks and spans');
-    assert.ok(styles.getLineHeightOptions().some((o) => o.value === '1.6' && o.label.includes('Default')), 'Line height selector options include 1.6 default');
+    assert.match(weightedCss, /font-weight:\s*500 !important/, 'Custom fw must apply body font-weight override');
+    assert.match(weightedCss, /font-weight:\s*700 !important/, 'Custom fw must preserve stronger bold headings/strong');
+    assert.match(weightedCss, /\[data-testid="user-input-step"\] \.whitespace-pre-wrap[\s\S]*font-size:\s*20px !important/, 'Font size must override Tailwind .text-sm on prompt bubbles & chat blocks');
+    assert.match(weightedCss, /line-height:\s*2\.1 !important/, 'Line height must apply cleanly to chat blocks and spans');
+    assert.ok(styles.getLineHeightOptions().some((o) => o.value === '1.6' && /Default/.test(o.label)), 'Line height selector options include 1.6 default');
     assert.ok(styles.getFontSizeOptions().some((o) => o.value === '16' && o.label === '16px (Default)'), 'Font size selector options include 16px default');
     const stylesSrc = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/rtl/rtl_styles.js'), 'utf8');
-    assert.ok(!stylesSrc.includes('FA_FONT_BOOST_RE') && !stylesSrc.includes('CODE_FONT_BOOST_RE'), 'Must not hardcode font name regexes');
+    assert.ok(!/FA_FONT_BOOST_RE|CODE_FONT_BOOST_RE/.test(stylesSrc), 'Must not hardcode font name regexes');
 
     // Best-practice check on UI app: panelSeen hides dot, no forced resize event
     const appUiSrc = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/rtl/rtl_ui_app.js'), 'utf8');
-    assert.ok(appUiSrc.includes('panelSeen'), 'App UI must persist panelSeen to dismiss topbar dot after first open');
-    assert.ok(!appUiSrc.includes("new Event('resize')"), 'App UI must not trigger forced synchronous resize events');
+    assert.match(appUiSrc, /\bpanelSeen\b/, 'App UI must persist panelSeen to dismiss topbar dot after first open');
+    assert.ok(!/new Event\('resize'\)/.test(appUiSrc), 'App UI must not trigger forced synchronous resize events');
 
     assert.strictEqual(persianP.getAttribute('dir'), 'rtl');
     assert.strictEqual(tableHost.getAttribute('dir'), null, '.md-table-host must NOT have dir');
@@ -333,23 +333,24 @@ function runTests() {
 
     // 3. CSS hygiene: zero :has(), zero global Tailwind overrides, Dana Regular + Bold @font-face matching
     const baseFontCss = styles.buildBaseFontCSS('AAA=');
-    assert.ok(baseFontCss.includes('data:font/woff2;base64,AAA='), 'Base font-face builds separately once');
+    assert.match(baseFontCss, /data:font\/woff2;base64,AAA=/, 'Base font-face builds separately once');
     const css = styles.buildDynamicCSS({ faFont: 'dana', lh: '1.6', fs: '16', forceRTL: true }, '');
-    assert.ok(!css.includes('data:font/woff2'), 'Dynamic CSS omits static base64 font payload');
+    assert.ok(!/data:font\/woff2/.test(css), 'Dynamic CSS omits static base64 font payload');
     const cssNoComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
     assert.ok(!/:has\(/i.test(cssNoComments), 'RTL CSS must NOT use :has() selectors');
     assert.ok(!/\*\s*:not\(|\]\s+\*\s*[:{]/.test(cssNoComments), 'RTL CSS must NOT use universal * selector rules outside :not(.katex *)');
     assert.ok(!/\.w-11\b|\.h-6\b|\.h-7\b|\.bg-accent\b/.test(cssNoComments), 'RTL CSS must NOT override Tailwind utilities');
-    assert.ok(css.includes('.md-table-host') && css.includes('table[dir="rtl"]'), 'RTL CSS must preserve .md-table-host LTR and fix table[dir="rtl"] borders');
-    assert.ok(css.includes("local('Dana Regular')") && css.includes("local('Dana-Regular')"), 'User faFont must emit Regular FullName/PostScriptName for non-bold text');
-    assert.ok(css.includes("local('Dana Bold')") && css.includes("local('Dana-Bold')"), 'User faFont must emit Bold FullName/PostScriptName');
+    assert.match(css, /\.md-table-host[\s\S]*table\[dir="rtl"\]/, 'RTL CSS must preserve .md-table-host LTR and fix table[dir="rtl"] borders');
+    assert.match(css, /local\('Dana Regular'\)[\s\S]*local\('Dana-Regular'\)/, 'User faFont must emit Regular FullName/PostScriptName for non-bold text');
+    assert.match(css, /local\('Dana Bold'\)[\s\S]*local\('Dana-Bold'\)/, 'User faFont must emit Bold FullName/PostScriptName');
     const danaNoEnCss = styles.buildDynamicCSS({ faFont: 'DanaNoEn Bold', lh: '1.6', fs: '16', forceRTL: false }, '');
-    assert.ok(danaNoEnCss.includes("local('DanaNoEn Regular')") && danaNoEnCss.includes("local('DanaNoEn Bold')"), 'Must resolve both Regular & Bold for DanaNoEn');
+    assert.match(danaNoEnCss, /local\('DanaNoEn Regular'\)[\s\S]*local\('DanaNoEn Bold'\)/, 'Must resolve both Regular & Bold for DanaNoEn');
     assert.ok(/font-weight:\s*600 699/.test(danaNoEnCss) && /font-weight:\s*700 799/.test(danaNoEnCss), 'Bold/SemiBold @font-face must cover font-weight 600-799');
-    assert.ok(danaNoEnCss.includes(':not(.katex):not(.katex *)') && danaNoEnCss.includes('font-family: KaTeX_Main'), 'KaTeX must stay excluded from Persian font/size/lh overrides and keep KaTeX_Main + LTR');
-    assert.ok(danaNoEnCss.includes('[role="navigation"][aria-label="Sidebar"]') && danaNoEnCss.includes('[data-testid^="conversation-row-"]'), 'Sidebar & conversation-row chat lists must get Persian font-family');
-    assert.ok(danaNoEnCss.includes('[data-testid="breadcrumb-segment"]') && danaNoEnCss.includes('[data-testid="commentable-content"]'), 'Breadcrumb chat header & commentable-content must get Persian font-family');
-    assert.ok(danaNoEnCss.includes('.artifact-card [dir="rtl"]') && danaNoEnCss.includes('[data-testid="artifact-view"] [dir="rtl"]'), 'Artifact card summary and artifact-view must enforce RTL');
+    assert.match(danaNoEnCss, /:not\(\.katex\):not\(\.katex \*\)[\s\S]*font-family: KaTeX_Main/, 'KaTeX must stay excluded from Persian font/size/lh overrides and keep KaTeX_Main + LTR');
+    assert.match(danaNoEnCss, /\[role="navigation"\]\[aria-label="Sidebar"\][\s\S]*\[data-testid\^="conversation-row-"\]/, 'Sidebar & conversation-row chat lists must get Persian font-family');
+    assert.match(danaNoEnCss, /\[data-testid="breadcrumb-segment"\][\s\S]*\[data-testid="commentable-content"\]/, 'Breadcrumb chat header & commentable-content must get Persian font-family');
+    assert.match(danaNoEnCss, /\.artifact-card \[dir="rtl"\]/, 'Artifact card summary must enforce RTL');
+    assert.match(danaNoEnCss, /\[data-testid="artifact-view"\] \[dir="rtl"\]/, 'Artifact-view must enforce RTL');
 
     // 3b. Chat lists, Breadcrumb Chat Header, For Turn chip, Artifact Card summary, Thought block, and clicked Artifact Viewer
     const uiDoc = makeEl('body');

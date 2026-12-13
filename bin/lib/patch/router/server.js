@@ -13,6 +13,7 @@ const {
     getRouterPolicyConfig,
 } = require('./accounts.js');
 const { handleApiRequest, tryInterceptCommand, isOriginRequestBlocked } = require('./api.js');
+const { initRouterSessionToken, clearRouterSessionIfOwner } = require('./api_session.js');
 const { getProxyAgent, getProxyUrl, resetProxyAgent } = require('./proxy_agent.js');
 const { recordUpstreamOutcome, scanAndSelectWorkingProxy } = require('./proxy_discovery.js');
 const { logModelError, extractHttpErrorMessage, rotateErrorLogsIfNeeded, recordRouterUiEvent } = require('./error_logger.js');
@@ -80,8 +81,20 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
 
     const srv = http.createServer((req, res) => {
         if (isOriginRequestBlocked(req)) {
+            const blkHost = String(req?.headers?.host || req?.headers?.Host || '');
+            const blkOrigin = String(req?.headers?.origin || req?.headers?.Origin || '');
+            try {
+                require('./error_logger.js').logModelError({
+                    source: 'router',
+                    category: 'security_block',
+                    statusCode: 403,
+                    reason: 'forbidden_origin_or_host',
+                    path: req.url || '',
+                    error: `Blocked HTTP 403 host=${blkHost || '-'} origin=${blkOrigin || '-'}`,
+                });
+            } catch (_) {}
             res.writeHead(403, { 'Content-Type': 'application/json' });
-            return res.end(JSON.stringify({ error: 'Forbidden origin' }));
+            return res.end(JSON.stringify({ error: 'Forbidden origin or host' }));
         }
         if (req.url === '/healthz') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -724,8 +737,12 @@ function startMultiAccountRouter(port = DEFAULT_PORT, options = {}) {
         if (!options.allowNewInstance && routerState.server === srv) routerState.server = null;
         if (err.code !== 'EADDRINUSE') console.error('[MultiAccountRouter] Error:', err.message);
     });
+    srv.sessionToken = initRouterSessionToken(port, options, srv);
+    srv.on('close', () => { clearRouterSessionIfOwner(srv); });
     const host = options.host || process.env.ANTIGRAVITY_ROUTER_HOST || '127.0.0.1';
     srv.listen(port, host, () => {
+        const boundPort = Number(srv.address()?.port || port || 41999) || 41999;
+        srv.sessionToken = initRouterSessionToken(boundPort, { ...options, sessionToken: srv.sessionToken }, srv);
         logTraffic(`MultiAccountRouter started on ${host}:${port}`);
         if (!options.allowNewInstance && process.env.ANTIGRAVITY_TEST !== '1' && !process.env.NODE_TEST_CONTEXT) {
             try { void ensureGoEgress(); } catch (_) {}

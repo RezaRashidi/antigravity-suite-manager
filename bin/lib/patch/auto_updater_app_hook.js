@@ -28,7 +28,9 @@ module.exports = function attachAppAutoUpdaterHook(win) {
             const code = getUpdaterUiCode();
             if (!code) return;
             const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
-            const payload = `window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\nwindow.__AGY_UPDATER_TARGET__ = 'app';\n${code}`;
+            let tokBoot = '';
+            try { tokBoot = require('./router/api_session.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
+            const payload = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\nwindow.__AGY_UPDATER_TARGET__ = 'app';\n${code}`;
             if (typeof target.executeJavaScript === 'function') {
                 void target.executeJavaScript(payload).catch(() => {});
             }

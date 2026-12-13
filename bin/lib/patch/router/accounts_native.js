@@ -5,9 +5,25 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFile } = require('child_process');
 
-let _keyringCache = { key: '', at: 0, raw: null };
+let _keyringCache = { key: '', at: 0, raw: null, inflight: null };
+
+function findTurboBinaryPath(rh) {
+    const ext = process.platform === 'win32' ? '.exe' : '';
+    const cands = [
+        process.env.ANTIGRAVITY_TURBO_BIN,
+        path.join(rh, '.config', 'antigravity', 'bin', 'antigravity-turbo' + ext),
+        path.join(rh, '.local', 'bin', 'antigravity-turbo' + ext),
+        path.join(os.homedir(), '.local', 'bin', 'antigravity-turbo' + ext),
+    ].filter(Boolean);
+    for (const c of cands) {
+        try {
+            if (fs.existsSync(c)) return c;
+        } catch (_) {}
+    }
+    return '';
+}
 
 function findPrimaryTokenFiles() {
     const isolatedAccounts = process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1';
@@ -210,52 +226,61 @@ function readAccountsFromVscdb(dbPath) {
     }
 }
 
+function refreshKeyringTokenAsync(rh) {
+    if (_keyringCache.inflight) return _keyringCache.inflight;
+    if (process.platform === 'win32') return Promise.resolve(null);
+    const unavailablePath = path.join(rh, '.gemini', 'cache', 'antigravity-keyring-unavailable');
+    try {
+        if (fs.existsSync(unavailablePath)) return Promise.resolve(null);
+    } catch (_) {}
+    const turboBin = findTurboBinaryPath(rh);
+    if (!turboBin) return Promise.resolve(null);
+    const env = { ...process.env, REAL_HOME: rh };
+    const p = new Promise((resolve) => {
+        try {
+            execFile(turboBin, ['keyring', 'get-token'], { env, timeout: 2000, encoding: 'utf8', windowsHide: true }, (err, stdout) => {
+                const raw = !err && stdout ? stdout.trim() : '';
+                if (raw && raw.startsWith('{')) {
+                    try {
+                        const targetPath = path.join(rh, '.gemini', 'jetski-standalone-oauth-token');
+                        fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+                        if (!fs.existsSync(targetPath)) {
+                            fs.writeFileSync(targetPath, raw, { encoding: 'utf8', mode: 0o600 });
+                        }
+                        if (fs.existsSync(unavailablePath)) fs.unlinkSync(unavailablePath);
+                    } catch (_) {}
+                    _keyringCache = { key: rh, at: Date.now(), raw, inflight: null };
+                    return resolve(raw);
+                }
+                if (!err && !raw) {
+                    try {
+                        const cacheDir = path.dirname(unavailablePath);
+                        fs.mkdirSync(cacheDir, { recursive: true });
+                        if (!fs.existsSync(unavailablePath)) fs.writeFileSync(unavailablePath, '', 'utf8');
+                    } catch (_) {}
+                }
+                _keyringCache = { key: rh, at: Date.now(), raw: _keyringCache.key === rh ? _keyringCache.raw : null, inflight: null };
+                resolve(null);
+            });
+        } catch (_) {
+            _keyringCache.inflight = null;
+            resolve(null);
+        }
+    });
+    _keyringCache.inflight = p;
+    return p;
+}
+
 function readTokenFromKeyring() {
     if (process.env.ANTIGRAVITY_TEST || process.env.ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS === '1') return null;
+    if (process.platform === 'win32') return null;
     const rh = process.env.REAL_HOME || os.homedir();
     const now = Date.now();
     if (_keyringCache.key === rh && (now - _keyringCache.at) < 60000) {
         return _keyringCache.raw;
     }
-    _keyringCache = { key: rh, at: now, raw: null };
-    try {
-        if (fs.existsSync(path.join(rh, '.gemini', 'cache', 'antigravity-keyring-unavailable'))) return null;
-        const py = process.platform === 'win32' ? 'python' : (process.env.PYTHON || 'python3');
-        const sDirs = [
-            process.env.ANTIGRAVITY_SUITE_DIR,
-            path.join(rh, 'PhpstormProjects', 'antigravity-suite-manager'),
-            path.join(rh, '.antigravity-suite-manager'),
-            path.join(rh, 'antigravity-suite-manager'),
-        ].filter(Boolean);
-        const pypath = sDirs.map(d => path.join(d, 'src')).join(':') + (process.env.PYTHONPATH ? ':' + process.env.PYTHONPATH : '');
-        const script = 'import sys; from antigravity_suite.auth.keyring_dbus import get_token_from_keyring; t = get_token_from_keyring(); sys.stdout.write(t if t else "")';
-        const env = { ...process.env, REAL_HOME: rh, PYTHONPATH: pypath };
-        const res = spawnSync(py, ['-c', script], { env, timeout: 2000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-        const raw = res?.stdout ? res.stdout.trim() : '';
-        if (raw && raw.startsWith('{')) {
-            try {
-                const targetPath = path.join(rh, '.gemini', 'jetski-standalone-oauth-token');
-                fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-                if (!fs.existsSync(targetPath)) {
-                    fs.writeFileSync(targetPath, raw, { encoding: 'utf8', mode: 0o600 });
-                }
-                const marker = path.join(rh, '.gemini', 'cache', 'antigravity-keyring-unavailable');
-                if (fs.existsSync(marker)) fs.unlinkSync(marker);
-            } catch (_) {}
-            _keyringCache = { key: rh, at: now, raw };
-            return raw;
-        }
-        // Only write unavailable marker when Python ran cleanly and returned no keyring token.
-        if (res && res.status === 0 && !raw) {
-            try {
-                const cacheDir = path.join(rh, '.gemini', 'cache');
-                fs.mkdirSync(cacheDir, { recursive: true });
-                const marker = path.join(cacheDir, 'antigravity-keyring-unavailable');
-                if (!fs.existsSync(marker)) fs.writeFileSync(marker, '', 'utf8');
-            } catch (_) {}
-        }
-    } catch (_) {}
-    return null;
+    void refreshKeyringTokenAsync(rh);
+    return _keyringCache.key === rh ? _keyringCache.raw : null;
 }
 
 module.exports = {

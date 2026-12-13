@@ -80,7 +80,16 @@ function loadUiSource(targetPath) {
         for (const cand of candidates) {
             if (fs.existsSync(cand) && fs.statSync(cand).isDirectory()) {
                 const assembled = readJoinedPartsDir(cand, info.spec.wrapHeader, info.spec.wrapFooter);
-                if (assembled) return assembled;
+                if (assembled) {
+                    if (info.name !== 'customPreload') {
+                        const coreCand = [
+                            path.join(dir, 'runtime_core.bundle.js'),
+                            path.join(path.dirname(dir), 'ui', 'runtime_core.bundle.js'),
+                        ].find((p) => fs.existsSync(p));
+                        if (coreCand) return fs.readFileSync(coreCand, 'utf8') + '\n' + assembled;
+                    }
+                    return assembled;
+                }
             }
         }
     }

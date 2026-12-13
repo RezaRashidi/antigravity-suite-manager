@@ -53,6 +53,7 @@ function handleAccountRoutes(req, res, url, bodyStr, { isLocalLsLive, refreshLsA
             Promise.race([mar.refreshQuotasAsync(wantsForce, targetEmail), new Promise((r) => setTimeout(r, waitTimeoutMs))])
                 .catch(() => {})
                 .finally(() => {
+                    if (res.headersSent) return;
                     const rawAccs = mar.loadAllAccountsWithQuotasSync();
                     const accounts = rawAccs.map(sanitizeAccountForClient), bindings = getBindings();
                     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -187,6 +188,7 @@ function handleAccountRoutes(req, res, url, bodyStr, { isLocalLsLive, refreshLsA
                 setCatalogTargetEmail(targetEmail, targetScope);
             }
             const finishSync = (refreshed) => {
+                if (res.headersSent) return;
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ ok: true, email: targetEmail, refreshed: Boolean(refreshed), account: targetEmail ? getSwitchedAccountSummary(targetEmail) : null }));
             };
@@ -269,7 +271,7 @@ function handleAccountRoutes(req, res, url, bodyStr, { isLocalLsLive, refreshLsA
                 active_app: getActiveAccountEmail(accountsNow, 'app'),
                 active_ide: getActiveAccountEmail(accountsNow, 'ide'),
             }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
+        } catch (_) { if (!res.headersSent) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); } }
         return true;
     }
 
@@ -303,7 +305,7 @@ function handleAccountRoutes(req, res, url, bodyStr, { isLocalLsLive, refreshLsA
                 active_app: getActiveAccountEmail(accounts, 'app'),
                 active_ide: getActiveAccountEmail(accounts, 'ide'),
             }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
+        } catch (_) { if (!res.headersSent) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); } }
         return true;
     }
 
@@ -318,7 +320,7 @@ function handleAccountRoutes(req, res, url, bodyStr, { isLocalLsLive, refreshLsA
             }
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: true }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
+        } catch (_) { if (!res.headersSent) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); } }
         return true;
     }
 
@@ -356,7 +358,7 @@ function handleAccountRoutes(req, res, url, bodyStr, { isLocalLsLive, refreshLsA
             const removed = requireParentCompat('multi_account_router').removeAccount?.(data.email);
             res.writeHead(removed === false ? 404 : 200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: removed !== false }));
-        } catch (_) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); }
+        } catch (_) { if (!res.headersSent) { res.writeHead(400); res.end(JSON.stringify({ error: 'bad json' })); } }
         return true;
     }
 
@@ -372,8 +374,10 @@ function handleAccountRoutes(req, res, url, bodyStr, { isLocalLsLive, refreshLsA
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ ok: true, ...updated }));
         } catch (err) {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ ok: false, error: err?.message || 'policy update failed' }));
+            if (!res.headersSent) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ ok: false, error: err?.message || 'policy update failed' }));
+            }
         }
         return true;
     }

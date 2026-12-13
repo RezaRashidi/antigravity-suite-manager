@@ -1,7 +1,15 @@
 let rtlRemoteFontsCache = null;
 let rtlFontsRefreshBusy = false;
+let rtlFontAutoHandles = [];
+
+function destroyRtlFontAutocompletes() {
+    while (rtlFontAutoHandles.length) {
+        try { rtlFontAutoHandles.pop()?.destroy?.(); } catch (_) {}
+    }
+}
 
 function renderRtlTab(turboState, nodes) {
+    destroyRtlFontAutocompletes();
     const ctrl = window.__antigravityRtlController;
     const styles = window.__antigravityRtlStyles;
     const st = ctrl ? ctrl.getState() : (turboState?.rtlConfig || { isRTL: true, forceRTL: false, faFont: '', enFont: '', codeFont: '', lh: '1.6', fs: '16', fw: '' });
@@ -91,7 +99,8 @@ function renderRtlTab(turboState, nodes) {
             }
         });
         if (styles && typeof styles.attachFontAutocomplete === 'function') {
-            styles.attachFontAutocomplete(document, inp, kind, getFontCatalog, (chosen) => commitFont(chosen), false);
+            const handle = styles.attachFontAutocomplete(document, inp, kind, getFontCatalog, (chosen) => commitFont(chosen), false);
+            if (handle && typeof handle.destroy === 'function') rtlFontAutoHandles.push(handle);
         }
         const apply = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Apply' });
         apply.addEventListener('click', () => commitFont(inp.value));
@@ -439,6 +448,7 @@ function renderErrorsTab(nodes) {
 }
 
 function renderModalBody() {
+    destroyRtlFontAutocompletes();
     const sheet = document.getElementById('suite-turbo-modal-sheet');
     const body = document.getElementById('suite-turbo-modal-body');
     if (!body || !sheet) return;
@@ -512,6 +522,7 @@ function openUpdaterModal() {
 
     const closeBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Done' });
     const closeModal = () => {
+        destroyRtlFontAutocompletes();
         stopCodexOAuthPoll();
         if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
         if (modalEscapeHandler) { window.removeEventListener('keydown', modalEscapeHandler); modalEscapeHandler = null; }

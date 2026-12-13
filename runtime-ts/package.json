@@ -1,0 +1,17 @@
+{
+  "name": "antigravity-runtime-ts",
+  "version": "4.0.0",
+  "private": true,
+  "description": "TypeScript UI, RTL, and Electron hook runtime compiled via esbuild",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs",
+    "lint": "node build.mjs --lint-only"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.3.0",
+    "typescript": "^5.7.2"
+  }
+}

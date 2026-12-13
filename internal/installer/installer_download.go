@@ -15,8 +15,14 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
+const maxInstallerDownloadBytes int64 = 2 * 1024 * 1024 * 1024
+
 // Download fetches rel into the cache directory if not already present, reporting progress.
 func Download(ctx context.Context, rel *Release, force bool, cb ProgressCallback) (string, error) {
+	return downloadWithClient(ctx, httpClient(20*time.Minute), rel, force, cb)
+}
+
+func downloadWithClient(ctx context.Context, cl *http.Client, rel *Release, force bool, cb ProgressCallback) (string, error) {
 	if rel.Cached && rel.CachePath != "" && !force {
 		if st, err := os.Stat(rel.CachePath); err == nil && st.Size() > 1024*1024 {
 			if cb != nil {
@@ -30,16 +36,23 @@ func Download(ctx context.Context, rel *Release, force bool, cb ProgressCallback
 		return "", err
 	}
 	dest := filepath.Join(cacheDir, rel.Filename)
-	part := fmt.Sprintf("%s.part.%d", dest, os.Getpid())
-	_ = os.Remove(part)
+	partFile, err := os.CreateTemp(cacheDir, rel.Filename+".part-*")
+	if err != nil {
+		return "", err
+	}
+	part := partFile.Name()
+	_ = partFile.Close()
 
 	if cb != nil {
 		cb("download", 0, "Probing "+rel.URL)
 	}
-	cl := httpClient(20 * time.Minute)
 	probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
 	totalLen, supportsRange := probeDownloadMeta(probeCtx, cl, rel.URL)
 	probeCancel()
+	if totalLen > maxInstallerDownloadBytes {
+		_ = os.Remove(part)
+		return "", fmt.Errorf("download size %d exceeds %d byte limit", totalLen, maxInstallerDownloadBytes)
+	}
 
 	if supportsRange && totalLen >= 8*1024*1024 {
 		workers := 6
@@ -247,12 +260,15 @@ func downloadSingleStream(ctx context.Context, cl *http.Client, rawURL, partPath
 		return fmt.Errorf("download HTTP %d for %s", resp.StatusCode, rawURL)
 	}
 
+	total := resp.ContentLength
+	if total > maxInstallerDownloadBytes {
+		return fmt.Errorf("download size %d exceeds %d byte limit", total, maxInstallerDownloadBytes)
+	}
 	out, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
 
-	total := resp.ContentLength
 	var written int64
 	buf := make([]byte, 512*1024)
 	started := time.Now()
@@ -260,11 +276,15 @@ func downloadSingleStream(ctx context.Context, cl *http.Client, rawURL, partPath
 	for {
 		n, rErr := resp.Body.Read(buf)
 		if n > 0 {
+			written += int64(n)
+			if written > maxInstallerDownloadBytes {
+				_ = out.Close()
+				return fmt.Errorf("download exceeded %d byte limit", maxInstallerDownloadBytes)
+			}
 			if _, wErr := out.Write(buf[:n]); wErr != nil {
 				_ = out.Close()
 				return wErr
 			}
-			written += int64(n)
 			if cb != nil && time.Since(lastReport) >= 300*time.Millisecond {
 				lastReport = time.Now()
 				pct := 0

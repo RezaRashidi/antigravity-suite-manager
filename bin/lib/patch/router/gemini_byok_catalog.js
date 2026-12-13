@@ -146,26 +146,19 @@ function sendJsonResponse(res, status, payload) {
     res.end(JSON.stringify(payload));
 }
 
+const { bufferStreamDecoded } = require('./stream_helpers.js');
+
+function isAllowedDevApiUrl(u) {
+    if (!u || !u.hostname) return false;
+    if (u.username || u.password) return false;
+    const h = u.hostname.toLowerCase();
+    if (h === '169.254.169.254' || h === 'metadata.google.internal' || h === 'fd00:ec2::254') return false;
+    if (u.protocol === 'https:') return true;
+    return u.protocol === 'http:' && (h === '127.0.0.1' || h === 'localhost' || h === '::1');
+}
+
 function bufferStream(stream, limit = 512 * 1024) {
-    return new Promise((resolve) => {
-        const chunks = [];
-        let size = 0;
-        const finish = () => {
-            const raw = Buffer.concat(chunks);
-            try {
-                const { decodeUpstreamBuffer } = require('./upstream_http.js');
-                resolve(decodeUpstreamBuffer(raw, stream?.headers?.['content-encoding']).toString('utf8'));
-            } catch (_) {
-                resolve(raw.toString('utf8'));
-            }
-        };
-        stream.on('data', (c) => {
-            size += c.length;
-            if (size <= limit) chunks.push(c);
-        });
-        stream.on('end', finish);
-        stream.on('error', finish);
-    });
+    return bufferStreamDecoded(stream, limit);
 }
 
 function geminiSlugRank(slug) {
@@ -364,7 +357,15 @@ function fetchDeveloperModels(apiKey, options = {}) {
         const key = String(apiKey || '').trim();
         if (!key) return resolve({ ok: false, error: 'Missing Gemini API key', models: [] });
         const origin = resolveDevApiOrigin(options.baseUrl);
-        const u = new URL(`${origin}/v1beta/models?pageSize=200`);
+        let u;
+        try {
+            u = new URL(`${origin}/v1beta/models?pageSize=200`);
+        } catch (_) {
+            return resolve({ ok: false, statusCode: 400, error: 'Invalid Gemini API base URL', models: [] });
+        }
+        if (!isAllowedDevApiUrl(u)) {
+            return resolve({ ok: false, statusCode: 400, error: 'Forbidden Gemini API base URL', models: [] });
+        }
         const isHttp = u.protocol === 'http:';
         const transport = isHttp ? http : https;
         const reqOpts = {
@@ -376,27 +377,20 @@ function fetchDeveloperModels(apiKey, options = {}) {
             timeout: Number(options.timeoutMs || 12000),
         };
         if (options.proxyAgent && !isHttp) reqOpts.agent = options.proxyAgent;
+        let settled = false;
+        const finish = (out) => {
+            if (settled) return;
+            settled = true;
+            resolve(out);
+        };
         const req = transport.request(reqOpts, (res) => {
-            const chunks = [];
-            let size = 0;
-            const MAX_MODELS_BYTES = 4 * 1024 * 1024;
-            res.on('data', (c) => {
-                size += c.length;
-                if (size > MAX_MODELS_BYTES) {
-                    req.destroy(new Error('Model discovery response too large'));
-                    return;
-                }
-                chunks.push(c);
-            });
-            res.on('error', (err) => resolve({ ok: false, error: err?.message || 'Model discovery stream error', models: [] }));
-            res.on('end', () => {
-                const text = Buffer.concat(chunks).toString('utf8');
+            bufferStream(res, 4 * 1024 * 1024).then((text) => {
                 let parsed = {};
                 try { parsed = text ? JSON.parse(text) : {}; } catch (_) {}
                 if (res.statusCode >= 200 && res.statusCode < 300 && Array.isArray(parsed.models)) {
-                    return resolve({ ok: true, statusCode: res.statusCode, models: parsed.models, catalog: buildModelCatalogFromDeveloperModels(parsed.models, options.account || null) });
+                    return finish({ ok: true, statusCode: res.statusCode, models: parsed.models, catalog: buildModelCatalogFromDeveloperModels(parsed.models, options.account || null) });
                 }
-                return resolve({
+                return finish({
                     ok: false,
                     statusCode: res.statusCode,
                     error: parsed?.error?.message || text || `HTTP ${res.statusCode}`,
@@ -405,7 +399,7 @@ function fetchDeveloperModels(apiKey, options = {}) {
             });
         });
         req.on('timeout', () => req.destroy(new Error('Model discovery timeout')));
-        req.on('error', (err) => resolve({ ok: false, error: err.message, models: [] }));
+        req.on('error', (err) => finish({ ok: false, error: err.message, models: [] }));
         req.end();
     });
 }

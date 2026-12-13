@@ -8,7 +8,7 @@ const { getProxyAgent } = require("./proxyAgent");
 const { readSafeLocalFileUri } = require("./translators/utils");
 const { log, logProxyDebug, tryLogProxyError, extractProxyReqModel } = require("./proxyLog");
 
-const MULTI_ACCOUNT_PORT = 41999;
+const MULTI_ACCOUNT_PORT = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
 let _multiAccountAvailable = null;
 let _lastMultiAccountCheck = 0;
 let _healthCheckInFlight = false;
@@ -33,8 +33,10 @@ function isMultiAccountAvailable() {
             const testReq = http.request(
                 { hostname: "127.0.0.1", port: MULTI_ACCOUNT_PORT, path: "/healthz", method: "GET", timeout: 250 },
                 (testRes) => {
+                    testRes.on("error", () => finish(false));
+                    testRes.once("close", () => finish(false));
+                    testRes.on("end", () => finish(testRes.statusCode === 200));
                     try { testRes.resume(); } catch (_) {}
-                    finish(testRes.statusCode === 200);
                 }
             );
             testReq.on("error", () => finish(false));
@@ -64,8 +66,10 @@ function checkMultiAccountNow() {
             const testReq = http.request(
                 { hostname: "127.0.0.1", port: MULTI_ACCOUNT_PORT, path: "/healthz", method: "GET", timeout: 150 },
                 (testRes) => {
-                    testRes.resume();
-                    finish(testRes.statusCode === 200);
+                    testRes.on("error", () => finish(false));
+                    testRes.once("close", () => finish(false));
+                    testRes.on("end", () => finish(testRes.statusCode === 200));
+                    try { testRes.resume(); } catch (_) {}
                 }
             );
             testReq.on("error", () => finish(false));
@@ -95,7 +99,9 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
             : "https://generativelanguage.googleapis.com";
     const parsedUrl = new URL(req.url, targetUrl);
     const headers = { ...req.headers };
-    headers["host"] = isCloudCodeUrl ? "daily-cloudcode-pa.googleapis.com" : "generativelanguage.googleapis.com";
+    headers["host"] = useMultiAccount
+        ? `127.0.0.1:${MULTI_ACCOUNT_PORT}`
+        : (isCloudCodeUrl ? "daily-cloudcode-pa.googleapis.com" : "generativelanguage.googleapis.com");
     delete headers["connection"];
     delete headers["keep-alive"];
     const isGeneration = req.url.includes("generateContent") || req.url.includes("streamGenerateContent");
@@ -110,16 +116,33 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
         const reqModel = extractProxyReqModel(reqBody);
         if (shouldBufferAndModify) {
             const responseChunks = [];
+            let resEnded = false;
             proxyRes.on("data", (chunk) => responseChunks.push(chunk));
             proxyRes.on("end", () => {
+                resEnded = true;
                 const fullResBody = Buffer.concat(responseChunks);
                 let text;
-                const encoding = proxyRes.headers["content-encoding"];
-                if (encoding === "gzip") {
+                const zlibMod = require("zlib");
+                const encoding = String(proxyRes.headers["content-encoding"] || "").toLowerCase().trim();
+                if (encoding === "gzip" || encoding === "x-gzip") {
                     try {
-                        text = require("zlib").gunzipSync(fullResBody).toString("utf-8");
+                        text = zlibMod.gunzipSync(fullResBody).toString("utf-8");
                     } catch (e) {
                         log.error("[Proxy] gunzipSync failed:", e);
+                        text = fullResBody.toString("utf-8");
+                    }
+                } else if (encoding === "deflate") {
+                    try {
+                        text = zlibMod.inflateSync(fullResBody).toString("utf-8");
+                    } catch (e) {
+                        log.error("[Proxy] inflateSync failed:", e);
+                        text = fullResBody.toString("utf-8");
+                    }
+                } else if (encoding === "br" && typeof zlibMod.brotliDecompressSync === "function") {
+                    try {
+                        text = zlibMod.brotliDecompressSync(fullResBody).toString("utf-8");
+                    } catch (e) {
+                        log.error("[Proxy] brotliDecompressSync failed:", e);
                         text = fullResBody.toString("utf-8");
                     }
                 } else {
@@ -135,10 +158,20 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
                 text = text.replace(/https:(\/\/)generativelanguage\.googleapis\.com/g, `http:$1${proxyHost}`);
                 const modifiedHeaders = { ...proxyRes.headers };
                 delete modifiedHeaders["content-encoding"];
+                delete modifiedHeaders["transfer-encoding"];
                 const modifiedBuffer = Buffer.from(text, "utf-8");
                 modifiedHeaders["content-length"] = String(modifiedBuffer.length);
-                res.writeHead(proxyRes.statusCode || 200, modifiedHeaders);
-                res.end(modifiedBuffer);
+                if (!res.headersSent) {
+                    res.writeHead(proxyRes.statusCode || 200, modifiedHeaders);
+                    res.end(modifiedBuffer);
+                }
+            });
+            proxyRes.once("close", () => {
+                if (resEnded) return;
+                if (!res.headersSent && !res.writableEnded && !res.destroyed) {
+                    res.writeHead(502, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify({ error: { message: "Upstream response closed prematurely" } }));
+                }
             });
             proxyRes.on("error", (err) => {
                 log.error("[Proxy] Upstream response error:", err.message);
@@ -172,6 +205,11 @@ function _proxyToGoogleWithMode(req, res, reqBody, allowMultiAccount, useMultiAc
                 tryLogProxyError({ category: "network_error", statusCode: proxyRes.statusCode || 0, model: reqModel, path: req.url, error: err.message });
                 if (!res.destroyed && !res.writableEnded) {
                     res.destroy(err);
+                }
+            });
+            proxyRes.once("close", () => {
+                if (!proxyRes.complete && !res.writableEnded && !res.destroyed) {
+                    try { res.end(); } catch (_) {}
                 }
             });
             proxyRes.pipe(res);

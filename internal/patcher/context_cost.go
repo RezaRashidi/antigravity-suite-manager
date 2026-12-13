@@ -83,6 +83,9 @@ func patchIdeContextCost(outDir, ver string) error {
 	if _, err := os.Stat(filepath.Join(outDir, "antigravity_ide_selector_patch.marker")); err == nil {
 		patchIdeCloudCodeEndpoints(outDir)
 	}
+	if _, err := os.Stat(filepath.Join(outDir, "antigravity_fork_patch.marker")); err == nil {
+		PatchIdeConversationForking(filepath.Dir(filepath.Dir(filepath.Dir(outDir))))
+	}
 
 	wbMain := filepath.Join(outDir, "vs", "workbench", "workbench.desktop.main.js")
 	if raw, err := os.ReadFile(wbMain); err == nil {

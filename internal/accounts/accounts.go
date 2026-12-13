@@ -73,37 +73,38 @@ type DiscoveredModel struct {
 
 // Account mirrors sanitized account + quota + health status.
 type Account struct {
-	Email            string            `json:"email"`
-	DisplayEmail     string            `json:"display_email,omitempty"`
-	Provider         string            `json:"provider,omitempty"`
-	ProviderPreset   string            `json:"provider_preset,omitempty"`
-	APIFormat        string            `json:"api_format,omitempty"`
-	APIURL           string            `json:"api_url,omitempty"`
-	Label            string            `json:"label,omitempty"`
-	Name             string            `json:"name"`
-	Plan             string            `json:"plan"`
-	Tier             string            `json:"tier"`
-	TierType         string            `json:"tier_type"`
-	KeySuffix        string            `json:"key_suffix,omitempty"`
-	ChatGPTAccountID string            `json:"chatgpt_account_id,omitempty"`
-	BaseURL          string            `json:"base_url,omitempty"`
-	PaidMetered      bool              `json:"paid_metered,omitempty"`
-	DiscoveredModels []DiscoveredModel `json:"discovered_models,omitempty"`
-	AvailableModels  []string          `json:"available_models,omitempty"`
-	IsPrimary        bool              `json:"is_primary"`
-	IsBypassed       bool              `json:"is_bypassed"`
-	LicenseStatus    string            `json:"license_status"`
-	LicenseMessage   string            `json:"license_message"`
-	VerifyURL        string            `json:"verify_url"`
-	AppealURL        string            `json:"appeal_url"`
-	ActionURL        string            `json:"action_url"`
-	ActionLabel      string            `json:"action_label"`
-	ErrorBadge       string            `json:"error_badge"`
-	ReasonCode       string            `json:"reason_code"`
-	RefreshError     string            `json:"refresh_error"`
-	ModelCount       int               `json:"model_count"`
-	Quotas           []QuotaBucket     `json:"quotas"`
-	RateLimitError   *RateLimitError   `json:"rate_limit_error,omitempty"`
+	Email             string            `json:"email"`
+	DisplayEmail      string            `json:"display_email,omitempty"`
+	Provider          string            `json:"provider,omitempty"`
+	ProviderPreset    string            `json:"provider_preset,omitempty"`
+	APIFormat         string            `json:"api_format,omitempty"`
+	APIURL            string            `json:"api_url,omitempty"`
+	AllowUnauthorized bool              `json:"allow_unauthorized,omitempty"`
+	Label             string            `json:"label,omitempty"`
+	Name              string            `json:"name"`
+	Plan              string            `json:"plan"`
+	Tier              string            `json:"tier"`
+	TierType          string            `json:"tier_type"`
+	KeySuffix         string            `json:"key_suffix,omitempty"`
+	ChatGPTAccountID  string            `json:"chatgpt_account_id,omitempty"`
+	BaseURL           string            `json:"base_url,omitempty"`
+	PaidMetered       bool              `json:"paid_metered,omitempty"`
+	DiscoveredModels  []DiscoveredModel `json:"discovered_models,omitempty"`
+	AvailableModels   []string          `json:"available_models,omitempty"`
+	IsPrimary         bool              `json:"is_primary"`
+	IsBypassed        bool              `json:"is_bypassed"`
+	LicenseStatus     string            `json:"license_status"`
+	LicenseMessage    string            `json:"license_message"`
+	VerifyURL         string            `json:"verify_url"`
+	AppealURL         string            `json:"appeal_url"`
+	ActionURL         string            `json:"action_url"`
+	ActionLabel       string            `json:"action_label"`
+	ErrorBadge        string            `json:"error_badge"`
+	ReasonCode        string            `json:"reason_code"`
+	RefreshError      string            `json:"refresh_error"`
+	ModelCount        int               `json:"model_count"`
+	Quotas            []QuotaBucket     `json:"quotas"`
+	RateLimitError    *RateLimitError   `json:"rate_limit_error,omitempty"`
 }
 
 // Snapshot represents full multi-account state + bindings + router connectivity.
@@ -146,10 +147,13 @@ func LoadSnapshot() Snapshot {
 	ctx, cancel := context.WithTimeout(context.Background(), 1800*time.Millisecond)
 	defer cancel()
 	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, RouterBaseURL()+"/api/multi-account/state", nil); err == nil {
+		if tok := readRouterSessionToken(); tok != "" {
+			req.Header.Set("X-Agy-Session-Token", tok)
+		}
 		if resp, err := httpClient(1800 * time.Millisecond).Do(req); err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				if raw, rErr := io.ReadAll(resp.Body); rErr == nil {
+				if raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024)); rErr == nil {
 					var rawObj map[string]any
 					_ = json.Unmarshal(raw, &rawObj)
 					if json.Unmarshal(raw, &snap) == nil && snap.Accounts != nil {
@@ -318,7 +322,7 @@ func RefreshAccount(email string, force bool) (Snapshot, error) {
 		return snap, fmt.Errorf("router offline (start Antigravity App or IDE to live-refresh quotas): %w", err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
 	if err != nil {
 		return LoadSnapshot(), err
 	}

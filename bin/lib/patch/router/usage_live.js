@@ -41,23 +41,40 @@ const { loadConversationTitlesMap } = require('./usage_live_store.js');
 // Reset shared in-memory caches when callers evict usage_live.js from require.cache (e.g. unit tests switching HOME).
 resetUsageLiveCaches();
 
-function recordStreamStart(cascadeId, requestedModel, meta = {}) {
+function setBoundedLiveTurnStat(cascadeId, entry, now = Date.now()) {
     if (!cascadeId) return;
-    const now = Date.now();
-    if (cacheState.liveTurnStats.size > 200) {
+    if (!cacheState.liveTurnStats.has(cascadeId) && cacheState.liveTurnStats.size >= 200) {
         const cutoff = now - 30 * 60 * 1000;
         for (const [k, v] of cacheState.liveTurnStats.entries()) {
             if (!v || (!v.active && Number(v.updatedAt || 0) < cutoff)) cacheState.liveTurnStats.delete(k);
         }
-        while (cacheState.liveTurnStats.size > 200) {
+        while (cacheState.liveTurnStats.size >= 200) {
             const oldestKey = cacheState.liveTurnStats.keys().next().value;
             if (oldestKey === undefined) break;
             cacheState.liveTurnStats.delete(oldestKey);
         }
     }
+    cacheState.liveTurnStats.set(cascadeId, entry);
+}
+
+let _timingsAppendQueue = Promise.resolve();
+function queueRouterTimingAppend(logsDir, rtPath, line) {
+    _timingsAppendQueue = _timingsAppendQueue
+        .then(async () => {
+            try {
+                await fs.promises.access(logsDir);
+                await fs.promises.appendFile(rtPath, line, 'utf8');
+            } catch (_) {}
+        })
+        .catch(() => {});
+}
+
+function recordStreamStart(cascadeId, requestedModel, meta = {}) {
+    if (!cascadeId) return;
+    const now = Date.now();
     const prev = cacheState.liveTurnStats.get(cascadeId) || {};
     const info = normalizeStreamMeta(requestedModel, meta);
-    cacheState.liveTurnStats.set(cascadeId, {
+    setBoundedLiveTurnStat(cascadeId, {
         model: info.model || prev.model || null,
         account: info.account || prev.account || '',
         provider: info.provider || prev.provider || '',
@@ -237,7 +254,7 @@ function recordStreamUsageChunk(cascadeId, chunkStr, requestedModel, meta = {}) 
     if (info.provider) cur.provider = info.provider;
     if (info.reasoningEffort) cur.reasoningEffort = info.reasoningEffort;
     cur.updatedAt = now;
-    cacheState.liveTurnStats.set(cascadeId, cur);
+    setBoundedLiveTurnStat(cascadeId, cur, now);
 }
 
 function recordStreamEnd(cascadeId, meta = null) {
@@ -303,36 +320,40 @@ function recordStreamEnd(cascadeId, meta = null) {
     if ((cur.output > 0 || hasProvenance) && (validDecodeTps > 0 || timing.bufferedAfterWait || hasProvenance)) {
         try {
             const logsDir = path.join(getHome(), '.gemini', 'antigravity', 'brain', cascadeId, '.system_generated', 'logs');
-            if (fs.existsSync(logsDir)) {
-                const entry = {
-                    ts: now,
-                    startedAt: cur.startedAt || 0,
-                    firstTokenAt: cur.firstTokenAt || 0,
-                    firstAnswerAt: cur.firstAnswerAt || 0,
-                    endedAt: now,
-                    ttftMs: cur.ttftMs || 0,
-                    stallMs: timing.stallMs || 0,
-                    genMs: timing.bufferedAfterWait ? 0 : genMs,
-                    totalMs: e2eMs || genMs,
-                    inputTokens: cur.uncachedInput || 0,
-                    cacheReadTokens: cur.cacheRead || 0,
-                    candidatesTokens: cur.candidatesTokens || 0,
-                    thoughtsTokens: cur.thoughtsTokens || 0,
-                    outputTokens: cur.output || 0,
-                    tokPerSec: validDecodeTps,
-                    e2eTokPerSec: cur.e2eTokPerSec || 0,
-                    rateQuality: timing.rateQuality,
-                    ...(cur.account ? { account: cur.account } : {}),
-                    ...(cur.provider ? { provider: cur.provider } : {}),
-                    ...(cur.model ? { model: cur.model } : {}),
-                    ...(cur.reasoningEffort ? { reasoningEffort: cur.reasoningEffort } : {}),
-                };
-                fs.appendFileSync(path.join(logsDir, 'router_timings.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
+            const entry = {
+                ts: now,
+                startedAt: cur.startedAt || 0,
+                firstTokenAt: cur.firstTokenAt || 0,
+                firstAnswerAt: cur.firstAnswerAt || 0,
+                endedAt: now,
+                ttftMs: cur.ttftMs || 0,
+                stallMs: timing.stallMs || 0,
+                genMs: timing.bufferedAfterWait ? 0 : genMs,
+                totalMs: e2eMs || genMs,
+                inputTokens: cur.uncachedInput || 0,
+                cacheReadTokens: cur.cacheRead || 0,
+                candidatesTokens: cur.candidatesTokens || 0,
+                thoughtsTokens: cur.thoughtsTokens || 0,
+                outputTokens: cur.output || 0,
+                tokPerSec: validDecodeTps,
+                e2eTokPerSec: cur.e2eTokPerSec || 0,
+                rateQuality: timing.rateQuality,
+                ...(cur.account ? { account: cur.account } : {}),
+                ...(cur.provider ? { provider: cur.provider } : {}),
+                ...(cur.model ? { model: cur.model } : {}),
+                ...(cur.reasoningEffort ? { reasoningEffort: cur.reasoningEffort } : {}),
+            };
+            const rtPath = path.join(logsDir, 'router_timings.jsonl');
+            const line = JSON.stringify(entry) + '\n';
+            if (process.env.NODE_TEST_CONTEXT) {
+                if (fs.existsSync(logsDir)) fs.appendFileSync(rtPath, line, 'utf8');
+            } else {
+                queueRouterTimingAppend(logsDir, rtPath, line);
             }
         } catch (_) {}
     }
     cur.updatedAt = now;
-    cacheState.liveTurnStats.set(cascadeId, cur);
+    setBoundedLiveTurnStat(cascadeId, cur, now);
     invalidateSessionListCache();
     return cur;
 }

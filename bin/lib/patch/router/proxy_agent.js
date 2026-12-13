@@ -401,26 +401,45 @@ function createAgentForProxyUrl(proxyStr, opts = {}) {
                         });
                         return callback(null, socket);
                     }
+                    let cbDone = false;
+                    const finishCb = (err, sock) => {
+                        if (cbDone) return;
+                        cbDone = true;
+                        callback(err, sock);
+                    };
+                    const onTlsErr = (err) => finishCb(err);
                     const tlsSocket = tls.connect({
                         socket,
                         servername: options.servername || targetHost,
                         rejectUnauthorized: options.rejectUnauthorized !== false,
-                    }, () => callback(null, tlsSocket));
+                    }, () => {
+                        tlsSocket.removeListener('error', onTlsErr);
+                        finishCb(null, tlsSocket);
+                    });
                     tlsSocket.setTimeout(90000, () => {
                         tlsSocket.destroy(new Error(`Proxy TLS socket idle timeout to ${targetHost}:${targetPort}`));
                     });
-                    tlsSocket.on('error', (err) => callback(err));
+                    tlsSocket.once('error', onTlsErr);
                 }).catch((err) => callback(err));
             };
         } else {
             agent.createConnection = (options, callback) => {
                 const targetHost = options.host || options.hostname;
                 const targetPort = options.port || defaultTargetPort;
-                const connectReq = http.request({
+                let cbDone = false;
+                const finishCb = (err, sock) => {
+                    if (cbDone) return;
+                    cbDone = true;
+                    callback(err, sock);
+                };
+                const proxyTransport = proxy.protocol === 'https:' ? https : http;
+                const connectReq = proxyTransport.request({
                     host: proxyHost,
                     port: proxyPort,
                     method: 'CONNECT',
                     path: `${targetHost}:${targetPort}`,
+                    agent: false,
+                    ...(proxy.protocol === 'https:' ? { rejectUnauthorized: options.rejectUnauthorized !== false } : {}),
                     headers: {
                         Host: `${targetHost}:${targetPort}`,
                         ...(username ? {
@@ -430,28 +449,33 @@ function createAgentForProxyUrl(proxyStr, opts = {}) {
                 });
 
                 connectReq.on('connect', (res, socket) => {
+                    connectReq.setTimeout(0);
                     if (res.statusCode !== 200) {
                         socket.destroy();
-                        return callback(new Error(`Proxy CONNECT to ${targetHost}:${targetPort} failed with status: ${res.statusCode}`));
+                        return finishCb(new Error(`Proxy CONNECT to ${targetHost}:${targetPort} failed with status: ${res.statusCode}`));
                     }
                     if (targetProtocol === 'http:') {
                         socket.setTimeout(90000, () => {
                             socket.destroy(new Error(`Proxy socket idle timeout to ${targetHost}:${targetPort}`));
                         });
-                        return callback(null, socket);
+                        return finishCb(null, socket);
                     }
+                    const onTlsErr = (err) => finishCb(err);
                     const tlsSocket = tls.connect({
                         socket,
                         servername: options.servername || targetHost,
                         rejectUnauthorized: options.rejectUnauthorized !== false,
-                    }, () => callback(null, tlsSocket));
+                    }, () => {
+                        tlsSocket.removeListener('error', onTlsErr);
+                        finishCb(null, tlsSocket);
+                    });
                     tlsSocket.setTimeout(90000, () => {
                         tlsSocket.destroy(new Error(`Proxy TLS socket idle timeout to ${targetHost}:${targetPort}`));
                     });
-                    tlsSocket.on('error', (err) => callback(err));
+                    tlsSocket.once('error', onTlsErr);
                 });
 
-                connectReq.on('error', (err) => callback(err));
+                connectReq.once('error', (err) => finishCb(err));
                 connectReq.setTimeout(10000, () => {
                     connectReq.destroy(new Error(`Proxy CONNECT timeout to ${targetHost}:${targetPort}`));
                 });

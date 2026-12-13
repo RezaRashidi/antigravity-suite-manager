@@ -63,6 +63,10 @@ update_ide() {
 }
 
 clean_cache() {
+    if [ -z "${CACHE_DIR:-}" ] || [ "$CACHE_DIR" = "/" ]; then
+        log_err "Refusing to clean unsafe CACHE_DIR: '${CACHE_DIR:-}'."
+        return 1
+    fi
     log_info "Cleaning archive cache directory (${CACHE_DIR})..."
     rm -rf "${CACHE_DIR}"/*
     log_success "Archive cache cleared."

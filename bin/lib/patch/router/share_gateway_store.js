@@ -21,6 +21,8 @@ const DEFAULT_SHARE_PORT = DEFAULT_CHAT_PORT;
 const MAX_RPC_BODY_BYTES = 16 * 1024 * 1024;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const MAX_VIEWERS_PER_SHARE = 500;
+const MAX_SESSIONS_PER_SHARE = 200;
+const MAX_SERVER_SESSIONS = 100;
 const MAX_HISTORY_ENTRIES = 300;
 const ACTIVE_CONN_HTTP_WINDOW_MS = 35000;
 const ENTRY_RATE_WINDOW_MS = 60000;
@@ -182,7 +184,7 @@ function defaultServerConfig() {
         bindIp: '0.0.0.0',
         port: DEFAULT_SERVER_PORT,
         ttlMinutes: 720,
-        trustProxy: true,
+        trustProxy: false,
         strictDomainOnly: false,
         lockFirstDevice: false,
         updatedAt: 0,
@@ -392,23 +394,59 @@ function serializeShareRecord(sh) {
     };
 }
 
+let _sharesPersistTimer = null;
+let _sharesPersistOpts = {};
+let _sharesWriteChain = Promise.resolve();
+let _serverPersistTimer = null;
+let _serverPersistOpts = {};
+let _serverWriteChain = Promise.resolve();
+
+function buildSharesPersistPayload() {
+    return JSON.stringify({
+        version: 1,
+        port: gwState.modePorts.chat,
+        ports: { ...gwState.modePorts },
+        shares: Array.from(gwState.shares.values()).filter((s) => !s.revoked).map(serializeShareRecord),
+        history: gwState.shareHistory.slice(-MAX_HISTORY_ENTRIES),
+    }, null, 2);
+}
+
 function persistSharesSync(options = {}) {
+    if (_sharesPersistTimer) {
+        clearTimeout(_sharesPersistTimer);
+        _sharesPersistTimer = null;
+    }
     const fp = resolveSharesFilePath(options);
     if (!fp) return;
     try {
         const dir = path.dirname(fp);
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const payload = {
-            version: 1,
-            port: gwState.modePorts.chat,
-            ports: { ...gwState.modePorts },
-            shares: Array.from(gwState.shares.values()).filter((s) => !s.revoked).map(serializeShareRecord),
-            history: gwState.shareHistory.slice(-MAX_HISTORY_ENTRIES),
-        };
         const tmp = `${fp}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+        fs.writeFileSync(tmp, buildSharesPersistPayload(), { encoding: 'utf8', mode: 0o600 });
         fs.renameSync(tmp, fp);
     } catch (_) {}
+}
+
+function schedulePersistShares(options = {}) {
+    _sharesPersistOpts = options || {};
+    const fp = resolveSharesFilePath(_sharesPersistOpts);
+    if (!fp) return;
+    if (_sharesPersistTimer) return;
+    _sharesPersistTimer = setTimeout(() => {
+        _sharesPersistTimer = null;
+        const targetFp = resolveSharesFilePath(_sharesPersistOpts);
+        if (!targetFp) return;
+        const data = buildSharesPersistPayload();
+        _sharesWriteChain = _sharesWriteChain.then(async () => {
+            try {
+                await fs.promises.mkdir(path.dirname(targetFp), { recursive: true, mode: 0o700 });
+                const tmp = `${targetFp}.${process.pid}.async.tmp`;
+                await fs.promises.writeFile(tmp, data, { encoding: 'utf8', mode: 0o600 });
+                await fs.promises.rename(tmp, targetFp);
+            } catch (_) {}
+        });
+    }, 250);
+    if (_sharesPersistTimer.unref) _sharesPersistTimer.unref();
 }
 
 function resolveServerConfigFilePath(options = {}) {
@@ -480,47 +518,87 @@ function safeTimingEqual(a, b) {
     return crypto.timingSafeEqual(ba, bb);
 }
 
+function buildServerConfigPersistPayload() {
+    const now = Date.now();
+    return JSON.stringify({
+        version: 1,
+        config: {
+            enabled: Boolean(gwState.serverConfig.enabled),
+            username: String(gwState.serverConfig.username || 'admin'),
+            passwordSalt: String(gwState.serverConfig.passwordSalt || ''),
+            passwordHash: String(gwState.serverConfig.passwordHash || ''),
+            domain: String(gwState.serverConfig.domain || ''),
+            bindIp: String(gwState.serverConfig.bindIp || '0.0.0.0'),
+            port: Number(gwState.serverConfig.port || DEFAULT_SERVER_PORT),
+            ttlMinutes: Number(gwState.serverConfig.ttlMinutes || 720),
+            trustProxy: Boolean(gwState.serverConfig.trustProxy),
+            strictDomainOnly: Boolean(gwState.serverConfig.strictDomainOnly),
+            lockFirstDevice: Boolean(gwState.serverConfig.lockFirstDevice),
+            updatedAt: Number(gwState.serverConfig.updatedAt || now),
+        },
+        sessions: Array.from(gwState.serverSessions.values())
+            .filter((s) => s && (!s.expiresAt || s.expiresAt > now))
+            .map((s) => ({
+                sessionId: s.sessionId,
+                username: s.username,
+                boundIp: s.boundIp || '',
+                uaHash: s.uaHash || '',
+                uaLabel: s.uaLabel || '',
+                lastIp: s.lastIp || s.boundIp || '',
+                lastSeenAt: Number(s.lastSeenAt || s.createdAt || now),
+                createdAt: Number(s.createdAt || now),
+                expiresAt: Number(s.expiresAt || 0),
+            })),
+    }, null, 2);
+}
+
 function persistServerConfigSync(options = {}) {
+    if (_serverPersistTimer) {
+        clearTimeout(_serverPersistTimer);
+        _serverPersistTimer = null;
+    }
     const fp = resolveServerConfigFilePath(options);
     if (!fp) return;
     try {
         const dir = path.dirname(fp);
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        const now = Date.now();
-        const payload = {
-            version: 1,
-            config: {
-                enabled: Boolean(gwState.serverConfig.enabled),
-                username: String(gwState.serverConfig.username || 'admin'),
-                passwordSalt: String(gwState.serverConfig.passwordSalt || ''),
-                passwordHash: String(gwState.serverConfig.passwordHash || ''),
-                domain: String(gwState.serverConfig.domain || ''),
-                bindIp: String(gwState.serverConfig.bindIp || '0.0.0.0'),
-                port: Number(gwState.serverConfig.port || DEFAULT_SERVER_PORT),
-                ttlMinutes: Number(gwState.serverConfig.ttlMinutes || 720),
-                trustProxy: Boolean(gwState.serverConfig.trustProxy),
-                strictDomainOnly: Boolean(gwState.serverConfig.strictDomainOnly),
-                lockFirstDevice: Boolean(gwState.serverConfig.lockFirstDevice),
-                updatedAt: Number(gwState.serverConfig.updatedAt || now),
-            },
-            sessions: Array.from(gwState.serverSessions.values())
-                .filter((s) => s && (!s.expiresAt || s.expiresAt > now))
-                .map((s) => ({
-                    sessionId: s.sessionId,
-                    username: s.username,
-                    boundIp: s.boundIp || '',
-                    uaHash: s.uaHash || '',
-                    uaLabel: s.uaLabel || '',
-                    lastIp: s.lastIp || s.boundIp || '',
-                    lastSeenAt: Number(s.lastSeenAt || s.createdAt || now),
-                    createdAt: Number(s.createdAt || now),
-                    expiresAt: Number(s.expiresAt || 0),
-                })),
-        };
         const tmp = `${fp}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', mode: 0o600 });
+        fs.writeFileSync(tmp, buildServerConfigPersistPayload(), { encoding: 'utf8', mode: 0o600 });
         fs.renameSync(tmp, fp);
     } catch (_) {}
+}
+
+function schedulePersistServerConfig(options = {}) {
+    _serverPersistOpts = options || {};
+    const fp = resolveServerConfigFilePath(_serverPersistOpts);
+    if (!fp) return;
+    if (_serverPersistTimer) return;
+    _serverPersistTimer = setTimeout(() => {
+        _serverPersistTimer = null;
+        const targetFp = resolveServerConfigFilePath(_serverPersistOpts);
+        if (!targetFp) return;
+        const data = buildServerConfigPersistPayload();
+        _serverWriteChain = _serverWriteChain.then(async () => {
+            try {
+                await fs.promises.mkdir(path.dirname(targetFp), { recursive: true, mode: 0o700 });
+                const tmp = `${targetFp}.${process.pid}.async.tmp`;
+                await fs.promises.writeFile(tmp, data, { encoding: 'utf8', mode: 0o600 });
+                await fs.promises.rename(tmp, targetFp);
+            } catch (_) {}
+        });
+    }, 250);
+    if (_serverPersistTimer.unref) _serverPersistTimer.unref();
+}
+
+function cancelScheduledPersistence() {
+    if (_sharesPersistTimer) {
+        clearTimeout(_sharesPersistTimer);
+        _sharesPersistTimer = null;
+    }
+    if (_serverPersistTimer) {
+        clearTimeout(_serverPersistTimer);
+        _serverPersistTimer = null;
+    }
 }
 
 
@@ -629,6 +707,8 @@ module.exports = {
     MAX_RPC_BODY_BYTES,
     UUID_RE,
     MAX_VIEWERS_PER_SHARE,
+    MAX_SESSIONS_PER_SHARE,
+    MAX_SERVER_SESSIONS,
     MAX_HISTORY_ENTRIES,
     ACTIVE_CONN_HTTP_WINDOW_MS,
     ENTRY_RATE_WINDOW_MS,
@@ -661,6 +741,7 @@ module.exports = {
     resolveSharesFilePath,
     serializeShareRecord,
     persistSharesSync,
+    schedulePersistShares,
     resolveServerConfigFilePath,
     normalizeServerDomain,
     extractHostname,
@@ -668,6 +749,8 @@ module.exports = {
     verifyServerPassword,
     safeTimingEqual,
     persistServerConfigSync,
+    schedulePersistServerConfig,
+    cancelScheduledPersistence,
     safeDecodeUriComponent,
     parseCookies,
     stripUiEmojis,

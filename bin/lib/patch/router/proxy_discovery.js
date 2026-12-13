@@ -4,7 +4,8 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { spawnSync } = require('child_process');
+const { execFile } = require('child_process');
+const { bufferStreamDecoded } = require('./stream_helpers.js');
 const {
     normalizeProxyUrl,
     buildUrlFromConfig,
@@ -31,7 +32,8 @@ const KNOWN_PROXY_PORTS = [
 const IGNORED_IFACE_RE = /^(?:lo|docker\d*|veth|br-|virbr)/i;
 const TUN_IFACE_RE = /(?:^|[-_])(?:tun|tap)\d*$|^utun\d*$|^(?:tun|tap|ppp|wg|tailscale|zt|nordlynx|warp|singbox|mihomo|clash|v2ray|nekobox|nekoray|throne|xray|hiddify|amnezia|outline|meta|vpn)/i;
 
-let _gnomeProxyCache = { ts: 0, urls: [] };
+let _gnomeProxyCache = { ts: 0, urls: [], inflight: null };
+let _turboProbeCache = { ts: 0, urls: [], inflight: null };
 let _activeScanPromise = null;
 
 const _vpnState = {
@@ -137,25 +139,53 @@ function parseHexPortList(procText, expectedStates) {
     return out;
 }
 
-function readTurboNetProbeCandidates() {
-    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return [];
-    try {
-        const turboBin = require('./turbo_bin.js').findTurboBinary();
-        if (!turboBin) return [];
-        const res = spawnSync(turboBin, ['net-probe', '--json'], {
-            encoding: 'utf8',
-            timeout: 1500,
-            stdio: ['ignore', 'pipe', 'ignore'],
-            windowsHide: true,
-        });
-        if (res.status === 0 && res.stdout) {
-            const parsed = JSON.parse(res.stdout);
-            if (Array.isArray(parsed.candidates)) {
-                return parsed.candidates.map((c) => c && c.url).filter(Boolean);
-            }
+function execFileTextAsync(cmd, args, timeout = 1200) {
+    return new Promise((resolve) => {
+        try {
+            execFile(cmd, args, { encoding: 'utf8', timeout, windowsHide: true }, (err, stdout) => {
+                if (err) return resolve('');
+                resolve(String(stdout || ''));
+            });
+        } catch (_) {
+            resolve('');
         }
-    } catch (_) {}
-    return [];
+    });
+}
+
+function refreshTurboNetProbeAsync() {
+    if (process.platform !== 'win32') return Promise.resolve([]);
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return Promise.resolve([]);
+    if (_turboProbeCache.inflight) return _turboProbeCache.inflight;
+    const p = (async () => {
+        const urls = [];
+        try {
+            const turboBin = require('./turbo_bin.js').findTurboBinary();
+            if (turboBin) {
+                const stdout = await execFileTextAsync(turboBin, ['net-probe', '--json'], 1500);
+                if (stdout) {
+                    const parsed = JSON.parse(stdout);
+                    if (Array.isArray(parsed.candidates)) {
+                        for (const c of parsed.candidates) {
+                            if (c && c.url) urls.push(c.url);
+                        }
+                    }
+                }
+            }
+        } catch (_) {}
+        _turboProbeCache = { ts: Date.now(), urls, inflight: null };
+        return urls.slice();
+    })();
+    _turboProbeCache.inflight = p;
+    return p;
+}
+
+function readTurboNetProbeCandidates() {
+    if (process.platform !== 'win32') return [];
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return [];
+    if (Date.now() - _turboProbeCache.ts >= 30000) {
+        void refreshTurboNetProbeAsync();
+    }
+    return _turboProbeCache.urls.slice();
 }
 
 function readListeningProxyPorts() {
@@ -173,39 +203,50 @@ function readListeningProxyPorts() {
     return KNOWN_PROXY_PORTS.filter((p) => found.has(p));
 }
 
+function refreshGnomeProxyAsync() {
+    if (process.platform !== 'linux') return Promise.resolve([]);
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return Promise.resolve([]);
+    if (_gnomeProxyCache.inflight) return _gnomeProxyCache.inflight;
+    const p = (async () => {
+        const urls = [];
+        try {
+            const modeOut = await execFileTextAsync('gsettings', ['get', 'org.gnome.system.proxy', 'mode'], 800);
+            const mode = modeOut.trim().replace(/^'+|'+$/g, '');
+            if (mode === 'manual') {
+                const specs = [
+                    ['org.gnome.system.proxy.https', 'http'],
+                    ['org.gnome.system.proxy.http', 'http'],
+                    ['org.gnome.system.proxy.socks', 'socks5'],
+                ];
+                const pairs = await Promise.all(specs.map(async ([schema, proto]) => {
+                    const [hOut, pOut] = await Promise.all([
+                        execFileTextAsync('gsettings', ['get', schema, 'host'], 600),
+                        execFileTextAsync('gsettings', ['get', schema, 'port'], 600),
+                    ]);
+                    return { proto, h: hOut.trim().replace(/^'+|'+$/g, ''), p: Number(pOut.trim()) };
+                }));
+                for (const { proto, h, p: portNum } of pairs) {
+                    if (h && Number.isFinite(portNum) && portNum > 0) {
+                        const norm = normalizeProxyUrl(`${proto}://${h}:${portNum}`, proto);
+                        if (norm && !urls.includes(norm)) urls.push(norm);
+                    }
+                }
+            }
+        } catch (_) {}
+        _gnomeProxyCache = { ts: Date.now(), urls, inflight: null };
+        return urls.slice();
+    })();
+    _gnomeProxyCache.inflight = p;
+    return p;
+}
+
 function readGnomeProxyCandidates() {
     if (process.platform !== 'linux') return [];
     if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return [];
-    if (Date.now() - _gnomeProxyCache.ts < 30000) return _gnomeProxyCache.urls.slice();
-
-    const urls = [];
-    try {
-        const modeRes = spawnSync('gsettings', ['get', 'org.gnome.system.proxy', 'mode'], {
-            encoding: 'utf8',
-            timeout: 800,
-            stdio: ['ignore', 'pipe', 'ignore'],
-        });
-        const mode = String(modeRes.stdout || '').trim().replace(/^'+|'+$/g, '');
-        if (mode === 'manual') {
-            const specs = [
-                ['org.gnome.system.proxy.https', 'http'],
-                ['org.gnome.system.proxy.http', 'http'],
-                ['org.gnome.system.proxy.socks', 'socks5'],
-            ];
-            for (const [schema, proto] of specs) {
-                const hRes = spawnSync('gsettings', ['get', schema, 'host'], { encoding: 'utf8', timeout: 600, stdio: ['ignore', 'pipe', 'ignore'] });
-                const pRes = spawnSync('gsettings', ['get', schema, 'port'], { encoding: 'utf8', timeout: 600, stdio: ['ignore', 'pipe', 'ignore'] });
-                const h = String(hRes.stdout || '').trim().replace(/^'+|'+$/g, '');
-                const p = Number(String(pRes.stdout || '').trim());
-                if (h && Number.isFinite(p) && p > 0) {
-                    const norm = normalizeProxyUrl(`${proto}://${h}:${p}`, proto);
-                    if (norm && !urls.includes(norm)) urls.push(norm);
-                }
-            }
-        }
-    } catch (_) {}
-    _gnomeProxyCache = { ts: Date.now(), urls };
-    return urls.slice();
+    if (Date.now() - _gnomeProxyCache.ts >= 30000) {
+        void refreshGnomeProxyAsync();
+    }
+    return _gnomeProxyCache.urls.slice();
 }
 
 function readLocalAppConfigCandidates() {
@@ -367,7 +408,7 @@ function probeAntigravityEndpoint(proxyUrl, opts = {}) {
                 try { agent.destroy(); } catch (_) {}
             }
             resolve({
-                proxyUrl: proxyUrl ? normalizeProxyUrl(proxyUrl) : null,
+                proxyUrl: proxyUrl ? redactProxyCredentials(proxyUrl) : null,
                 redactedProxy: proxyUrl ? redactProxyCredentials(proxyUrl) : 'direct',
                 latencyMs: Date.now() - startMs,
                 ...result,
@@ -414,13 +455,7 @@ function probeAntigravityEndpoint(proxyUrl, opts = {}) {
         };
 
         const req = transport.request(reqOpts, (res) => {
-            const chunks = [];
-            let bytes = 0;
-            res.on('data', (c) => {
-                if (bytes < 8192) { chunks.push(c); bytes += c.length; }
-            });
-            res.on('end', () => {
-                const text = decodeUpstreamBuffer(Buffer.concat(chunks), res.headers['content-encoding']).toString('utf8');
+            bufferStreamDecoded(res, 16384).then((text) => {
                 const code = Number(res.statusCode || 0);
                 if (code === 403 && !/verify your account|VALIDATION_REQUIRED/i.test(text)) {
                     return finish({
@@ -440,7 +475,6 @@ function probeAntigravityEndpoint(proxyUrl, opts = {}) {
                     error: `Upstream HTTP ${code}`,
                 });
             });
-            res.on('error', (err) => finish({ ok: false, statusCode: 0, networkError: true, error: err.message }));
         });
 
         req.setTimeout(timeoutMs, () => {
@@ -468,6 +502,8 @@ async function scanAndSelectWorkingProxy(opts = {}) {
         const cfg = readProxyConfig();
         const tun = detectTunInterface(opts);
         const token = await resolveProbeToken(opts);
+        if (Date.now() - _gnomeProxyCache.ts >= 30000) await refreshGnomeProxyAsync().catch(() => []);
+        if (Date.now() - _turboProbeCache.ts >= 30000) await refreshTurboNetProbeAsync().catch(() => []);
         const candidates = discoverProxyCandidates(opts);
         const toProbe = [];
         const directCand = {

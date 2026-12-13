@@ -5,7 +5,10 @@ patch_models_ide() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --ide-dir) IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir=*) IDE_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done
@@ -28,7 +31,10 @@ patch_models_ide() {
 unpatch_models_ide() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --ide-dir) IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir=*) IDE_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done

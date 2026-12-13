@@ -192,10 +192,12 @@ function initAutoUpdater(isHeadless) {
         isManualCheck = false;
     });
     // Schedule periodic checks
-    setTimeout(() => {
+    const initTimer = setTimeout(() => {
         checkForUpdates();
-        setInterval(checkForUpdates, CHECK_INTERVAL_MS);
+        const intervalTimer = setInterval(checkForUpdates, CHECK_INTERVAL_MS);
+        intervalTimer.unref?.();
     }, INITIAL_CHECK_DELAY_MS);
+    initTimer.unref?.();
 }
 function checkForUpdates(isManual = false) {
     isManualCheck = isManual;
@@ -214,33 +216,48 @@ function quitAndInstall() {
 function headlessQuitAndInstall(downloadedFilePath) {
     console.log('[AutoUpdater] Headless mode: Scheduling post-quit restart.');
     try {
-        const currentPid = process.pid;
         const appPath = process.env.APPIMAGE || process.execPath;
         const args = ['--ozone-platform=headless', '--headless', '--disable-gpu', '--no-sandbox'];
-        let script = '';
+        const relaunchApp = () => {
+            const relaunch = (0, child_process_1.spawn)(appPath, args, {
+                detached: true,
+                stdio: 'ignore',
+                env: { ...process.env, ELECTRON_OZONE_PLATFORM_HINT: 'headless' },
+            });
+            relaunch.on('error', (err) => {
+                console.error('[AutoUpdater] Failed to relaunch:', err);
+            });
+            relaunch.unref();
+        };
         if (downloadedFilePath) {
             console.log(`[AutoUpdater] Will manually replace ${appPath} with ${downloadedFilePath}`);
-            script = `
-        while kill -0 ${currentPid} 2>/dev/null; do sleep 0.5; done
-        cp -f "${downloadedFilePath}" "${appPath}"
-        chmod +x "${appPath}"
-        "${appPath}" ${args.join(' ')}
-      `;
+            const cpChild = (0, child_process_1.spawn)('cp', ['-f', '--', downloadedFilePath, appPath], {
+                detached: true,
+                stdio: 'ignore',
+            });
+            cpChild.on('error', (err) => {
+                console.error('[AutoUpdater] Failed to replace executable:', err);
+                electron_1.app.quit();
+            });
+            cpChild.on('exit', (code) => {
+                if (code === 0) {
+                    try { require('fs').chmodSync(appPath, 0o755); } catch (_) {}
+                }
+                relaunchApp();
+                electron_1.app.quit();
+            });
+            cpChild.unref();
+            return;
         }
         else {
             console.warn('[AutoUpdater] No downloaded file path found, relaunching without update.');
-            script = `
-        while kill -0 ${currentPid} 2>/dev/null; do sleep 0.5; done
-        sleep 3
-        "${appPath}" ${args.join(' ')}
-      `;
+            const relaunchTimer = setTimeout(() => {
+                relaunchApp();
+                electron_1.app.quit();
+            }, 3000);
+            relaunchTimer.unref?.();
+            return;
         }
-        const child = (0, child_process_1.spawn)('sh', ['-c', script], {
-            detached: true,
-            stdio: 'ignore',
-            env: { ...process.env, ELECTRON_OZONE_PLATFORM_HINT: 'headless' },
-        });
-        child.unref();
     }
     catch (e) {
         console.error('[AutoUpdater] Failed to schedule restart:', e);

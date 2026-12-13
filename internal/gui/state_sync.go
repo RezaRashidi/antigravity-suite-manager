@@ -121,6 +121,7 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 		s.candBtns = append(s.candBtns, &candBtn{cand: c})
 	}
 	s.errCopyBtns = make([]widget.Clickable, len(snap.errs))
+	s.publishSnapshotLocked()
 	s.mu.Unlock()
 }
 
@@ -272,12 +273,24 @@ func fetchUsageDashboardHTTP(rangeStr, fromStr, toStr string) (UsageDashboardDat
 // RefreshUsageAsync fetches today and selected-range token telemetry from the router asynchronously.
 func (s *AppState) RefreshUsageAsync(rangeStr string) {
 	s.mu.Lock()
-	fromStr := strings.TrimSpace(s.usageFromIn.Text())
-	toStr := strings.TrimSpace(s.usageToIn.Text())
+	fromStr := s.lastUsageFrom
+	toStr := s.lastUsageTo
+	if s.isDirectHeadlessUI() {
+		if fromStr == "" {
+			fromStr = strings.TrimSpace(s.usageFromIn.Text())
+		}
+		if toStr == "" {
+			toStr = strings.TrimSpace(s.usageToIn.Text())
+		}
+	}
 	s.mu.Unlock()
+	fetchFn := s.fetchUsageFn
+	if fetchFn == nil {
+		fetchFn = fetchUsageDashboardHTTP
+	}
 	go func() {
-		td, okTd := fetchUsageDashboardHTTP("today", "", "")
-		rg, okRg := fetchUsageDashboardHTTP(rangeStr, fromStr, toStr)
+		td, okTd := fetchFn("today", "", "")
+		rg, okRg := fetchFn(rangeStr, fromStr, toStr)
 		if !okTd && !okRg {
 			return
 		}

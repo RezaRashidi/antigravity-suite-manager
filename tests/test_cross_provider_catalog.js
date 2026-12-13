@@ -93,9 +93,10 @@ describe('Cross-provider catalog preservation (M525/M532/M1480/Custom)', () => {
         const base = `http://127.0.0.1:${srv.address().port}`;
 
         // 1. Seed Google Paid Pro -> retains Codex & Custom hidden
+        const tokHdr = { 'Content-Type': 'application/json', 'X-Agy-Session-Token': srv.sessionToken };
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr,
             body: JSON.stringify({ email: 'paid-google@example.com', target: 'both' }),
         });
         const gRes1 = await fetch(`${base}/v1internal:fetchAvailableModels`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -109,7 +110,7 @@ describe('Cross-provider catalog preservation (M525/M532/M1480/Custom)', () => {
         // 2. Switch active to Codex -> retains Google M525, M532 & Custom hidden
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr,
             body: JSON.stringify({ email: codexAcc.email, target: 'both' }),
         });
         const cRes = await fetch(`${base}/v1internal:fetchAvailableModels`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -127,7 +128,7 @@ describe('Cross-provider catalog preservation (M525/M532/M1480/Custom)', () => {
         // 3. Switch to Custom Endpoint -> retains Google M525/M532 & Codex M1480 hidden
         await fetch(`${base}/api/multi-account/set-active`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: tokHdr,
             body: JSON.stringify({ email: customAcc.email, target: 'both' }),
         });
         const eRes = await fetch(`${base}/v1internal:fetchAvailableModels`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });

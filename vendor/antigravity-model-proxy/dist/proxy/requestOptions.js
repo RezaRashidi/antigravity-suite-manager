@@ -44,6 +44,8 @@ function applyRequestOptions(payload, model, format, stream) {
     }
     else if (format === 'codex' || format === 'responses') {
         result.stream = stream;
+        if (model.maxOutputTokens !== undefined)
+            result.max_output_tokens = model.maxOutputTokens;
         if (model.reasoningEffort !== undefined && model.reasoningEffort !== 'none') {
             result.reasoning = { ...(result.reasoning || {}), effort: model.reasoningEffort, summary: result.reasoning?.summary || 'auto' };
         }

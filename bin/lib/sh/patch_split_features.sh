@@ -32,8 +32,10 @@ _run_app_js_patch() {
     [ -z "$unpatch_flag" ] && [ ! -f "$orig" ] && cp -p "$asar" "$orig"
 
     local tmp; tmp=$(mktemp -d /tmp/asar_mod_XXXXXX)
+    _AGY_TMP_CLEANUP="$tmp"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
     if ! run_asar extract "$asar" "$tmp/unpacked"; then
-        rm -rf "$tmp"; log_err "Failed to extract app.asar."; return 1
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM; log_err "Failed to extract app.asar."; return 1
     fi
     local rc=0
     if [ -n "$unpatch_flag" ]; then
@@ -42,13 +44,13 @@ _run_app_js_patch() {
         node "$p_js" --app "$tmp/unpacked" || rc=1
     fi
     if [ $rc -ne 0 ]; then
-        rm -rf "$tmp"; log_err "${label} failed for App."; return 1
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM; log_err "${label} failed for App."; return 1
     fi
     if ! run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node"; then
-        rm -rf "$tmp"; log_err "Failed to pack app.asar."; return 1
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM; log_err "Failed to pack app.asar."; return 1
     fi
     cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || mv -f "$tmp/app.asar.patched" "$asar"
-    rm -rf "$tmp"
+    rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
     log_success "${label} ${unpatch_flag:+removed from }${unpatch_flag:-applied to }Antigravity App."
 }
 

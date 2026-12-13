@@ -121,11 +121,9 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 				})
 				return "", err
 			}
-			msg := fmt.Sprintf("Loaded %d model(s) from URL", len(found))
-			applied := true
 			s.postUI(func() {
 				if a.cmDiscoverSeq != reqSeq {
-					applied = false
+					s.setToastLocked("info", "Discarded stale discovery result", "", false)
 					return
 				}
 				prevEnabled := map[string]bool{}
@@ -155,16 +153,16 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 				}
 				a.cmDiscovered = next
 				a.cmManualOpen = true
+				resMsg := fmt.Sprintf("Loaded %d model(s) from URL", len(found))
 				if keptCount > 0 {
-					msg = fmt.Sprintf("Loaded %d model(s) (preserved %d existing selections)", len(found), keptCount)
+					resMsg = fmt.Sprintf("Loaded %d model(s) (preserved %d existing selections)", len(found), keptCount)
 				}
-				a.cmStatusMsg = msg
+				a.cmStatusMsg = resMsg
 				a.cmStatusErr = false
+				s.cliOutput = resMsg
+				s.setToastLocked("success", resMsg, "", false)
 			})
-			if !applied {
-				return "Discarded stale discovery result", nil
-			}
-			return msg, nil
+			return asyncToastHandled, nil
 		})
 	}
 
@@ -327,26 +325,68 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
 				mods, err := accounts.DiscoverEndpointModels(ctx, accounts.CustomEndpointInput{
-					ID:        targetAcc.Email,
-					Provider:  targetAcc.ProviderPreset,
-					APIFormat: targetAcc.APIFormat,
-					APIURL:    targetAcc.APIURL,
+					ID:                targetAcc.Email,
+					Provider:          targetAcc.ProviderPreset,
+					APIFormat:         targetAcc.APIFormat,
+					APIURL:            targetAcc.APIURL,
+					AllowUnauthorized: targetAcc.AllowUnauthorized,
 				})
 				if err != nil {
 					s.postUI(func() {
 						if a.cmReloadSeq[targetAcc.Email] == rSeq {
-							row.statusMsg = fmt.Sprintf("Reload failed (%v) — click Edit in this row and retry.", err)
+							for _, ep := range a.cmEndpoints {
+								if ep.email == targetAcc.Email {
+									ep.statusMsg = fmt.Sprintf("Reload failed (%v) — click Edit in this row and retry.", err)
+									break
+								}
+							}
 						}
 					})
 					return "", err
 				}
-				merged := mergeInlineDiscoveredModels(targetAcc.DiscoveredModels, mods)
-				addedNew := len(merged) - len(targetAcc.DiscoveredModels)
-				if addedNew < 0 {
-					addedNew = 0
+				type reloadRes struct {
+					stale  bool
+					merged []accounts.DiscoveredModel
+					added  int
+					label  string
 				}
-				err = accounts.SaveCustomEndpointModels(targetAcc.Email, merged)
-				return fmt.Sprintf("Reloaded %d models for %s (%d new)", len(merged), targetAcc.Label, addedNew), err
+				ch := make(chan reloadRes, 1)
+				s.postUI(func() {
+					if a.cmReloadSeq[targetAcc.Email] != rSeq {
+						s.setToastLocked("info", "Discarded stale model reload", "", false)
+						ch <- reloadRes{stale: true}
+						return
+					}
+					baseMods := targetAcc.DiscoveredModels
+					lbl := targetAcc.Label
+					for _, acc := range s.accSnapshot.Accounts {
+						if acc.Email == targetAcc.Email {
+							baseMods = acc.DiscoveredModels
+							if acc.Label != "" {
+								lbl = acc.Label
+							}
+							break
+						}
+					}
+					merged := mergeInlineDiscoveredModels(baseMods, mods)
+					addedNew := len(merged) - len(baseMods)
+					if addedNew < 0 {
+						addedNew = 0
+					}
+					ch <- reloadRes{merged: merged, added: addedNew, label: lbl}
+				})
+				select {
+				case res := <-ch:
+					if res.stale {
+						return asyncToastHandled, nil
+					}
+					if err := accounts.SaveCustomEndpointModels(targetAcc.Email, res.merged); err != nil {
+						return "", err
+					}
+					return fmt.Sprintf("Reloaded %d models for %s (%d new)", len(res.merged), res.label, res.added), nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
 			})
 		}
 		if row.delBtn.Clicked(gtx) {

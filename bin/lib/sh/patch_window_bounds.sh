@@ -18,7 +18,10 @@ _run_window_bounds_asar_op() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --app-dir) APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir=*) APP_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done
@@ -50,9 +53,11 @@ _run_window_bounds_asar_op() {
     fi
 
     local tmp; tmp=$(mktemp -d /tmp/asar_win_bounds_XXXXXX)
+    _AGY_TMP_CLEANUP="$tmp"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
     if ! run_asar extract "$asar" "$tmp/unpacked"; then
         log_err "Failed to extract ${asar}."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
@@ -61,18 +66,18 @@ _run_window_bounds_asar_op() {
     node_args+=("$tmp/unpacked")
     if ! node "${node_args[@]}"; then
         log_err "Window Bounds ${mode} script failed."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node"; then
         log_err "Failed to pack app.asar."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || cp -f "$tmp/app.asar.patched" "$asar"
-    rm -rf "$tmp"
+    rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
     if [ "$mode" = "patch" ]; then
         log_success "X11 Window Bounds fix applied to Antigravity App."
     else

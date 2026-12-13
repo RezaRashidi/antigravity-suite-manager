@@ -27,26 +27,32 @@ patch_selector_app() {
     [ ! -f "$orig" ] && cp -p "$asar" "$orig"
 
     local tmp; tmp=$(mktemp -d /tmp/asar_patch_XXXXXX)
+    _AGY_TMP_CLEANUP="$tmp"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
     if ! run_asar extract "$asar" "$tmp/unpacked"; then
         log_err "Failed to extract ${asar}."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! node "$p_js" --app "$tmp/unpacked"; then
         log_err "Selector patch script failed for App."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node"; then
         log_err "Failed to pack patched app.asar."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || mv -f "$tmp/app.asar.patched" "$asar"
-    rm -rf "$tmp"
+    if [ -d "$tmp/app.asar.patched.unpacked" ]; then
+        mkdir -p "${asar}.unpacked"
+        cp -a "$tmp/app.asar.patched.unpacked/." "${asar}.unpacked/" 2>/dev/null || true
+    fi
+    rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
     sync_selector_skills
     log_success "Account selector applied to Antigravity App (${APP_INSTALL_DIR})."
 }
@@ -69,25 +75,31 @@ unpatch_selector_app() {
     fix_permissions "$APP_INSTALL_DIR"
 
     local tmp; tmp=$(mktemp -d /tmp/asar_patch_XXXXXX)
+    _AGY_TMP_CLEANUP="$tmp"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
     if ! run_asar extract "$asar" "$tmp/unpacked"; then
         log_err "Failed to extract ${asar}."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! node "$p_js" --app --unpatch "$tmp/unpacked"; then
         log_err "Selector unpatch script failed for App."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node"; then
         log_err "Failed to pack unpatched app.asar."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || mv -f "$tmp/app.asar.patched" "$asar"
-    rm -rf "$tmp"
+    if [ -d "$tmp/app.asar.patched.unpacked" ]; then
+        mkdir -p "${asar}.unpacked"
+        cp -a "$tmp/app.asar.patched.unpacked/." "${asar}.unpacked/" 2>/dev/null || true
+    fi
+    rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
     log_success "Account selector removed from Antigravity App (${APP_INSTALL_DIR})."
 }

@@ -10,6 +10,8 @@ const { logTraffic } = require('./bindings.js');
 const {
     MAX_RPC_BODY_BYTES,
     MAX_VIEWERS_PER_SHARE,
+    MAX_SESSIONS_PER_SHARE,
+    MAX_SERVER_SESSIONS,
     ACTIVE_CONN_HTTP_WINDOW_MS,
     gwState,
     sessionKeyOf,
@@ -19,9 +21,11 @@ const {
     getLanguageServerAuth,
     hashUserAgent,
     persistSharesSync,
+    schedulePersistShares,
     verifyServerPassword,
     safeTimingEqual,
     persistServerConfigSync,
+    safeDecodeUriComponent,
     parseCookies,
     resolveRealTitle,
     renderEntryBlockedHtml,
@@ -29,6 +33,32 @@ const {
     invalidateUpstreamProtocol,
     resolveUpstreamProtocol,
 } = require('./share_gateway_store.js');
+
+const MAX_BUFFERED_UPSTREAM_BYTES = 16 * 1024 * 1024;
+const GATEWAY_HTML_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'";
+
+function extractConnectGetMessageBuf(effectiveInputUrl) {
+    try {
+        const u = new URL(effectiveInputUrl, 'http://127.0.0.1');
+        if (u.searchParams.has('message')) {
+            const msg = u.searchParams.get('message') || '';
+            const isB64 = u.searchParams.get('base64') === '1' || u.searchParams.get('base64') === 'true';
+            const enc = String(u.searchParams.get('encoding') || '').toLowerCase();
+            if (isB64) {
+                const normB64 = msg.replace(/-/g, '+').replace(/_/g, '/');
+                return Buffer.from(normB64, 'base64');
+            }
+            if (enc === 'proto' && /^[A-Za-z0-9+/=_-]+$/.test(msg) && msg.length >= 4) {
+                return Buffer.from(msg.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+            }
+            return Buffer.from(msg, 'utf8');
+        }
+        if (u.search && u.search.length > 1) {
+            return Buffer.from(safeDecodeUriComponent(u.search.slice(1)), 'utf8');
+        }
+    } catch (_) {}
+    return Buffer.alloc(0);
+}
 const { pruneExpiredShares } = require('./share_gateway_persist.js');
 const {
     CONNECT_RPC_PATH_RE,
@@ -134,7 +164,7 @@ function handleGatewayShareApi(req, res, pathname, effectiveInputUrl, share, opt
                     cid = u.searchParams.get('cascadeId') || '';
                     activeCid = u.searchParams.get('activeCascadeId') || '';
                 } catch (_) {}
-                const out = listShares(cid, { activeCascadeId: activeCid, ...options });
+                const out = listShares(cid, { activeCascadeId: activeCid, ...options, callerShare: share });
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({
                     ...out,
@@ -302,9 +332,33 @@ function handleGatewayRequest(req, res, options = {}) {
                 }
 
                 clearServerLoginFailures(clientIp, username);
+                const now = Date.now();
+                for (const [k, s] of gwState.serverSessions.entries()) {
+                    if (!s || (s.expiresAt > 0 && now >= s.expiresAt)) {
+                        if (s?.wsSockets) {
+                            for (const wsSock of s.wsSockets) { try { wsSock.destroy(); } catch (_) {} }
+                            s.wsSockets.clear();
+                        }
+                        gwState.serverSessions.delete(k);
+                    }
+                }
+                while (gwState.serverSessions.size >= MAX_SERVER_SESSIONS) {
+                    let oldestKey = null;
+                    let oldestTs = Infinity;
+                    for (const [k, s] of gwState.serverSessions.entries()) {
+                        const ts = Number(s?.lastSeenAt || s?.createdAt || 0);
+                        if (ts < oldestTs) { oldestTs = ts; oldestKey = k; }
+                    }
+                    if (!oldestKey) break;
+                    const evicted = gwState.serverSessions.get(oldestKey);
+                    if (evicted?.wsSockets) {
+                        for (const wsSock of evicted.wsSockets) { try { wsSock.destroy(); } catch (_) {} }
+                        evicted.wsSockets.clear();
+                    }
+                    gwState.serverSessions.delete(oldestKey);
+                }
                 const srvSid = crypto.randomBytes(32).toString('base64url');
                 const uaLabel = summarizeUserAgent(req.headers?.['user-agent'] || '');
-                const now = Date.now();
                 const expiresAt = gwState.serverConfig.ttlMinutes > 0 ? now + gwState.serverConfig.ttlMinutes * 60000 : 0;
                 gwState.serverSessions.set(srvSid, {
                     sessionId: srvSid,
@@ -448,6 +502,19 @@ function handleGatewayRequest(req, res, options = {}) {
         const now = Date.now();
         let sidToSet = isSameExistingViewer ? existingSess.sessionId : '';
         if (!sidToSet) {
+            if (share.maxViewers === 0) {
+                while (share.sessions.size >= MAX_SESSIONS_PER_SHARE) {
+                    let oldestSid = null;
+                    let oldestTs = Infinity;
+                    for (const [k, s] of share.sessions.entries()) {
+                        const ts = Number(s?.lastSeenAt || s?.createdAt || 0);
+                        if (ts < oldestTs) { oldestTs = ts; oldestSid = k; }
+                    }
+                    if (!oldestSid) break;
+                    share.sessions.delete(oldestSid);
+                    gwState.sessions.delete(oldestSid);
+                }
+            }
             sidToSet = crypto.randomBytes(24).toString('base64url');
             const sessObj = {
                 sessionId: sidToSet,
@@ -490,7 +557,11 @@ function handleGatewayRequest(req, res, options = {}) {
             ua: uaLabel,
             details: 'Opened via /s/ link',
         }, { ...options, deferPersist: true });
-        persistSharesSync(options);
+        if (share.oneTime || share.maxViewers > 0) {
+            persistSharesSync(options);
+        } else {
+            schedulePersistShares(options);
+        }
         const dest = share.scope === 'full'
             ? (share.cascadeId ? `/c/${encodeURIComponent(share.cascadeId)}` : '/')
             : `/c/${encodeURIComponent(share.cascadeId)}`;
@@ -566,36 +637,48 @@ function handleGatewayRequest(req, res, options = {}) {
     }
 
     // 3. Route enforcement (Full Access allows all LS routes + authenticated local router API; Single Chat locks strictly to 1 chat)
+    const normPath = pathname.replace(/\/+/g, '/').replace(/\/+$/, '') || '/';
+    const matchesPrefix = (p, prefix) => p === prefix || p.startsWith(prefix + '/');
     if (share.scope === 'full') {
-        if (pathname.startsWith('/auth/mint')) {
+        if (matchesPrefix(normPath, '/auth/mint')) {
             res.writeHead(403, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ error: 'Forbidden route on share gateway' }));
         }
-        if (pathname.startsWith('/api/share')) {
-            return handleGatewayShareApi(req, res, pathname, effectiveInputUrl, share, options);
+        if (matchesPrefix(normPath, '/api/turbo') || matchesPrefix(normPath, '/api/updater')) {
+            res.writeHead(403, { 'Content-Type': 'application/json' });
+            return res.end(JSON.stringify({ error: 'Forbidden: Turbo and Updater routes require direct local loopback access' }));
         }
-        if (pathname.startsWith('/api/multi-account') || pathname.startsWith('/api/usage') || pathname.startsWith('/api/experiments')) {
+        if (matchesPrefix(normPath, '/api/share')) {
+            return handleGatewayShareApi(req, res, normPath, effectiveInputUrl, share, options);
+        }
+        if (matchesPrefix(normPath, '/api/multi-account') || matchesPrefix(normPath, '/api/usage') || matchesPrefix(normPath, '/api/experiments')) {
             if (!isSameOriginGatewayMutationAllowed(req)) {
                 res.writeHead(403, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ error: 'Forbidden cross-origin request on local router proxy' }));
             }
-            const isAdminOnlyRoute = pathname === '/api/multi-account/proxy-config'
-                || pathname === '/api/multi-account/proxy-test'
-                || pathname === '/api/multi-account/proxy-scan'
-                || pathname === '/api/multi-account/remove'
-                || pathname === '/api/multi-account/add-provider'
-                || pathname === '/api/multi-account/native-gemini-key'
-                || pathname === '/api/multi-account/provider-context'
-                || pathname === '/api/multi-account/ls-restart'
-                || pathname === '/api/multi-account/set-primary'
-                || pathname === '/api/multi-account/reorder'
-                || pathname === '/api/multi-account/errors'
-                || pathname.startsWith('/api/multi-account/codex-')
-                || pathname.startsWith('/api/multi-account/login')
-                || pathname === '/api/usage/audit'
-                || pathname === '/api/usage/search'
-                || (pathname === '/api/multi-account/failover-policy' && req.method === 'POST')
-                || (pathname.startsWith('/api/experiments') && req.method === 'POST');
+            const isAdminOnlyRoute = matchesPrefix(normPath, '/api/multi-account/proxy-config')
+                || matchesPrefix(normPath, '/api/multi-account/proxy-test')
+                || matchesPrefix(normPath, '/api/multi-account/proxy-scan')
+                || matchesPrefix(normPath, '/api/multi-account/proxy-status')
+                || matchesPrefix(normPath, '/api/multi-account/remove')
+                || matchesPrefix(normPath, '/api/multi-account/add-provider')
+                || matchesPrefix(normPath, '/api/multi-account/native-gemini-key')
+                || matchesPrefix(normPath, '/api/multi-account/provider-context')
+                || matchesPrefix(normPath, '/api/multi-account/ls-restart')
+                || matchesPrefix(normPath, '/api/multi-account/set-primary')
+                || matchesPrefix(normPath, '/api/multi-account/reorder')
+                || matchesPrefix(normPath, '/api/multi-account/set-shared')
+                || matchesPrefix(normPath, '/api/multi-account/set-active')
+                || matchesPrefix(normPath, '/api/multi-account/smart-switch')
+                || matchesPrefix(normPath, '/api/multi-account/errors')
+                || matchesPrefix(normPath, '/api/multi-account/events')
+                || normPath.startsWith('/api/multi-account/codex-')
+                || normPath.startsWith('/api/multi-account/login')
+                || matchesPrefix(normPath, '/api/usage/audit')
+                || matchesPrefix(normPath, '/api/usage/search')
+                || matchesPrefix(normPath, '/api/usage/abort-stream')
+                || (matchesPrefix(normPath, '/api/multi-account/failover-policy') && req.method === 'POST')
+                || (matchesPrefix(normPath, '/api/experiments') && req.method === 'POST');
             if (isAdminOnlyRoute && !share.isServerSession) {
                 res.writeHead(403, { 'Content-Type': 'application/json' });
                 return res.end(JSON.stringify({ error: 'Forbidden: host administration route requires Server Mode session' }));
@@ -603,7 +686,7 @@ function handleGatewayRequest(req, res, options = {}) {
             return proxyToLocalRouter(req, res, effectiveInputUrl, share);
         }
     } else {
-        if (isBlockedGuestPagePath(pathname)) {
+        if (isBlockedGuestPagePath(pathname, share)) {
             res.writeHead(403, { 'Content-Type': 'application/json' });
             return res.end(JSON.stringify({ error: 'Forbidden route in guest share session' }));
         }
@@ -651,7 +734,10 @@ function handleGatewayRequest(req, res, options = {}) {
 
         let rpcDecision = null;
         if (isRpc) {
-            rpcDecision = evaluateRpcPermission(pathname, bodyBuf, share);
+            const rpcCheckBuf = (bodyBuf.length === 0 && (req.method === 'GET' || req.method === 'HEAD') && norm.search)
+                ? extractConnectGetMessageBuf(effectiveInputUrl)
+                : bodyBuf;
+            rpcDecision = evaluateRpcPermission(pathname, rpcCheckBuf, share);
             if (!rpcDecision.allowed) {
                 logTraffic(`[SHARE_BLOCK] token=...${share.token.slice(-6)} path=${pathname} reason=${rpcDecision.reason}`);
                 res.writeHead(rpcDecision.status || 403, { 'Content-Type': 'application/json' });
@@ -676,6 +762,11 @@ function handleGatewayRequest(req, res, options = {}) {
             delete upHeaders.cookie;
             delete upHeaders.referer;
             delete upHeaders['accept-encoding']; // Simplify HTML injection & JSON filtering
+            delete upHeaders['x-agy-session-token'];
+            delete upHeaders['x-turbo-token'];
+            delete upHeaders['x-agy-gateway-internal'];
+            delete upHeaders['x-agy-remote-gateway'];
+            delete upHeaders['x-agy-share-scope'];
             const incomingCsrf = String(req.headers['x-codeium-csrf-token'] || '');
             if (share.scope === 'full' && incomingCsrf && incomingCsrf !== 'guest-proxy-session') {
                 upHeaders['x-codeium-csrf-token'] = incomingCsrf;
@@ -721,14 +812,32 @@ function handleGatewayRequest(req, res, options = {}) {
 
                 if (isHtml || needsFilterList || needsFilterSummaries) {
                     const chunks = [];
-                    upRes.on('data', (c) => chunks.push(c));
+                    let upBytes = 0;
+                    let upAborted = false;
+                    upRes.on('data', (c) => {
+                        if (upAborted) return;
+                        upBytes += c.length;
+                        if (upBytes > MAX_BUFFERED_UPSTREAM_BYTES) {
+                            upAborted = true;
+                            try { upRes.destroy(); } catch (_) {}
+                            try { upReq.destroy(); } catch (_) {}
+                            if (!res.headersSent) {
+                                res.writeHead(502, { 'Content-Type': 'application/json' });
+                                res.end(JSON.stringify({ error: 'Upstream response exceeded size limit' }));
+                            }
+                            return;
+                        }
+                        chunks.push(c);
+                    });
                     upRes.on('end', () => {
+                        if (upAborted) return;
                         let payloadBuf = Buffer.concat(chunks);
                         const resHeaders = { ...upRes.headers };
                         delete resHeaders['content-encoding'];
                         delete resHeaders['transfer-encoding'];
                         delete resHeaders['set-cookie'];
                         delete resHeaders['content-security-policy'];
+                        delete resHeaders['content-security-policy-report-only'];
                         delete resHeaders['cross-origin-opener-policy'];
 
                         const finishPayload = (bootTok = '') => {
@@ -736,9 +845,10 @@ function handleGatewayRequest(req, res, options = {}) {
                                 resHeaders['x-frame-options'] = 'SAMEORIGIN';
                                 resHeaders['x-content-type-options'] = 'nosniff';
                                 resHeaders['referrer-policy'] = 'no-referrer';
+                                resHeaders['content-security-policy'] = GATEWAY_HTML_CSP;
                                 let html = sanitizeHtmlHeadForBrowser(payloadBuf.toString('utf8'), share);
                                 const inject = buildGuestInjectScript(share, { ...options, isRemoteClient: isRemoteBrowserClient(req, req.socket), bootstrapToken: bootTok });
-                                if (html.includes('</head>')) html = html.replace('</head>', inject + '\n</head>');
+                                if (html.includes('</head>')) html = html.replace('</head>', () => inject + '\n</head>');
                                 else html = inject + '\n' + html;
                                 payloadBuf = Buffer.from(html, 'utf8');
                             } else if (needsFilterList) {
@@ -774,6 +884,7 @@ function handleGatewayRequest(req, res, options = {}) {
                         finishPayload('');
                     });
                     upRes.on('error', () => {
+                        if (upAborted) return;
                         if (!res.headersSent) {
                             res.writeHead(502, { 'Content-Type': 'application/json' });
                             res.end(JSON.stringify({ error: 'Upstream response error' }));
@@ -782,6 +893,8 @@ function handleGatewayRequest(req, res, options = {}) {
                     return;
                 }
 
+                // Disable inactivity timeout on pass-through long-lived streams once response headers arrive
+                upReq.setTimeout(0);
                 const resHeaders = { ...upRes.headers };
                 delete resHeaders['set-cookie'];
                 delete resHeaders['connection'];
@@ -793,6 +906,14 @@ function handleGatewayRequest(req, res, options = {}) {
                 upRes.on('error', () => {
                     if (!res.destroyed) res.destroy();
                 });
+                upRes.on('close', () => {
+                    if (!res.writableEnded && !res.destroyed) res.destroy();
+                });
+            });
+
+            upReq.setTimeout(30000);
+            upReq.on('timeout', () => {
+                try { upReq.destroy(new Error('Upstream LS request timeout')); } catch (_) {}
             });
 
             upReq.on('error', (err) => {

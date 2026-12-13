@@ -1,6 +1,9 @@
 function openUsageDashboardModal(initialAccount = 'all', initialTab = 'overview', initialCascadeId = '', initialRange = '7d') {
     const existing = document.getElementById('suite-usage-dashboard-overlay');
-    if (existing) existing.remove();
+    if (existing) {
+        if (typeof existing.__agyCleanup === 'function') existing.__agyCleanup();
+        else existing.remove();
+    }
 
     let curRange = initialRange || '7d';
     const nowDay = new Date();
@@ -28,6 +31,7 @@ function openUsageDashboardModal(initialAccount = 'all', initialTab = 'overview'
         document.removeEventListener('keydown', onEsc, true);
         overlay.remove();
     }
+    overlay.__agyCleanup = close;
     let downOnOverlay = false;
     overlay.addEventListener('mousedown', (e) => { downOnOverlay = (e.target === overlay); });
     overlay.addEventListener('click', (e) => {

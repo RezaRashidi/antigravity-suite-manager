@@ -192,11 +192,15 @@ function handleUsageAndShareRoutes(req, res, url, bodyStr) {
                 const q = u.searchParams.get('q') || '';
                 const limit = Math.min(50, Math.max(1, Number(u.searchParams.get('limit') || 25)));
                 const out = await searchAllTranscriptsAsync(q, limit);
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(out));
+                if (!res.headersSent) {
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify(out));
+                }
             } catch (err) {
-                res.writeHead(500, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: err && err.message ? err.message : 'search error' }));
+                if (!res.headersSent) {
+                    res.writeHead(500, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: err && err.message ? err.message : 'search error' }));
+                }
             }
         })();
         return true;
@@ -276,22 +280,35 @@ function handleUsageAndShareRoutes(req, res, url, bodyStr) {
                 path.join(b, 'ui', 'vpn_banner.js'),
                 path.join(b, 'multi_account_ui.js'),
             ];
-            const stamp = pathsList.map((p) => {
+            const { BUNDLE_SPECS, loadUiSource } = require('../ui_parts_loader.js');
+            const stampParts = pathsList.map((p) => {
                 try { const st = fs.statSync(p); return `${st.mtimeMs}:${st.size}`; } catch (_) { return '0'; }
-            }).join('|');
+            });
+            try {
+                const spec = BUNDLE_SPECS && BUNDLE_SPECS.multi_account_ui;
+                if (spec && spec.partsRel) {
+                    const partsDir = path.join(b, spec.partsRel);
+                    if (fs.existsSync(partsDir) && fs.statSync(partsDir).isDirectory()) {
+                        for (const f of fs.readdirSync(partsDir).filter((x) => x.endsWith('.js') && !x.startsWith('.')).sort()) {
+                            const pst = fs.statSync(path.join(partsDir, f));
+                            stampParts.push(`${f}:${pst.mtimeMs}:${pst.size}`);
+                        }
+                    }
+                }
+            } catch (_) {}
+            const stamp = stampParts.join('|');
             if (!handleUsageAndShareRoutes._uiBundleCache || handleUsageAndShareRoutes._uiBundleCache.stamp !== stamp) {
                 const css = fs.readFileSync(pathsList[0], 'utf8');
                 const fly = fs.readFileSync(pathsList[1], 'utf8');
                 const mnt = fs.readFileSync(pathsList[2], 'utf8');
                 const vpn = fs.existsSync(pathsList[3]) ? fs.readFileSync(pathsList[3], 'utf8') : '';
-                const { loadUiSource } = require('../ui_parts_loader.js');
                 const ui = loadUiSource(pathsList[4]);
                 const out = `(()=>{const s=document.createElement('style');s.textContent=${JSON.stringify(css)};document.head.appendChild(s);})();\n${fly}\n${mnt}\n${vpn}\n${ui}`;
                 handleUsageAndShareRoutes._uiBundleCache = { stamp, out };
             }
             res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
             res.end(handleUsageAndShareRoutes._uiBundleCache.out);
-        } catch (e) { res.writeHead(500); res.end('// Bundle error'); }
+        } catch (e) { if (!res.headersSent) { res.writeHead(500); res.end('// Bundle error'); } }
         return true;
     }
 

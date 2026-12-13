@@ -33,9 +33,17 @@ func patchAppShare(distDir, ver string) error {
 			return err
 		}
 	}
-	pkgPath := filepath.Join(distDir, "router", "package.json")
-	if _, err := os.Stat(pkgPath); err != nil {
-		if cErr := copyEmbeddedFile("bin/lib/patch/router/package.json", pkgPath, 0o644); cErr != nil {
+	for _, sf := range []string{"proxy_agent.js", "package.json", "pricing.js", "api_session.js"} {
+		dst := filepath.Join(distDir, "router", sf)
+		if _, err := os.Stat(dst); err != nil {
+			if cErr := copyEmbeddedFile("bin/lib/patch/router/"+sf, dst, 0o644); cErr != nil {
+				return cErr
+			}
+		}
+	}
+	catPath := filepath.Join(distDir, "experiments_catalog.js")
+	if _, err := os.Stat(catPath); err != nil {
+		if cErr := copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", catPath, 0o644); cErr != nil {
 			return cErr
 		}
 	}
@@ -65,6 +73,10 @@ func patchIdeShare(outDir, ver string) error {
 	if err := writeJoinedEmbeddedBundle("share_ui", filepath.Join(outDir, "share_ui.js"), 0o644); err != nil {
 		return err
 	}
+	catDst := filepath.Join(outDir, "experiments_catalog.cjs")
+	if _, err := os.Stat(catDst); err != nil {
+		_ = copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", catDst, 0o644)
+	}
 	if err := prependImportIfMissing(filepath.Join(outDir, "main.js"), "import './antigravity-share-main.js';\n"); err != nil {
 		return err
 	}
@@ -82,5 +94,5 @@ func unpatchIdeShare(outDir string) {
 	for _, f := range []string{"antigravity-share-main.js", "share_ui.js", "antigravity_share_patch.marker"} {
 		_ = os.Remove(filepath.Join(outDir, f))
 	}
-	_ = RemoveManifestRecorded("ide", outDir, "share")
+	_ = CleanupIdeManifest(outDir, "share")
 }

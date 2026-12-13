@@ -124,11 +124,19 @@ function unpatchIdeExperiments(ideDir) {
     const mainJsPath = path.join(outDir, 'main.js');
     if (fs.existsSync(mainJsPath)) {
         let code = fs.readFileSync(mainJsPath, 'utf8');
-        code = code.replace(IDE_HOOK_IMPORT, '');
+        code = code.replace(IDE_HOOK_IMPORT, () => '');
         fs.writeFileSync(mainJsPath, code, 'utf8');
     }
 
-    for (const f of ['experiments_ui_ide.js', 'suite_features_ui.js', 'antigravity-experiments-main.js', 'experiments_catalog.cjs', 'experiments_catalog.js', 'relaunch_helper.cjs', 'relaunch_helper.js', 'response_exporter.cjs', 'response_exporter.js', 'antigravity_ide_experiments_patch.marker']) {
+    const keepCatalog =
+        fs.existsSync(path.join(outDir, 'antigravity_ide_selector_patch.marker')) ||
+        fs.existsSync(path.join(outDir, 'antigravity_share_patch.marker')) ||
+        fs.existsSync(path.join(outDir, 'antigravity_context_cost_patch.marker'));
+    const expOnlyFiles = ['experiments_ui_ide.js', 'suite_features_ui.js', 'antigravity-experiments-main.js', 'relaunch_helper.cjs', 'relaunch_helper.js', 'response_exporter.cjs', 'response_exporter.js', 'antigravity_ide_experiments_patch.marker'];
+    if (!keepCatalog) {
+        expOnlyFiles.push('experiments_catalog.cjs', 'experiments_catalog.js');
+    }
+    for (const f of expOnlyFiles) {
         fs.rmSync(path.join(outDir, f), { force: true });
     }
     removePatchRecorded('ide', outDir, 'experiments');

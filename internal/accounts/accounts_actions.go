@@ -33,7 +33,7 @@ func SmartSwitch() (string, error) {
 			continue
 		}
 		switch a.LicenseStatus {
-		case "verify_required", "auth_failed", "no_license", "exhausted":
+		case "verify_required", "auth_failed", "no_license", "exhausted", "tos_violation", "google_blocked":
 			continue
 		}
 		hasQ := len(a.Quotas) == 0
@@ -231,6 +231,20 @@ func Remove(email string) error {
 	if changed {
 		_ = writeBindingsFile(b)
 	}
+	if order := readOrderFile(); len(order) > 0 {
+		filtered := make([]string, 0, len(order))
+		orderChanged := false
+		for _, em := range order {
+			if strings.EqualFold(em, target) {
+				orderChanged = true
+				continue
+			}
+			filtered = append(filtered, em)
+		}
+		if orderChanged {
+			_ = writeOrderFile(filtered)
+		}
+	}
 	_, _, _ = postRouterJSON("/api/multi-account/remove", map[string]string{"email": target}, 2500*time.Millisecond)
 	return nil
 }
@@ -258,6 +272,7 @@ func StartOAuthLogin() (string, error) {
 			cmd := exec.Command(nodeBin, "-e", script)
 			cmd.Env = append(os.Environ(), "REAL_HOME="+paths.HomeDir())
 			if err := cmd.Start(); err == nil {
+				go func() { _ = cmd.Wait() }()
 				return "Launched OAuth sign-in in browser", nil
 			}
 		}

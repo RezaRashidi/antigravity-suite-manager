@@ -37,6 +37,7 @@ exports.CloudCodeRouting = exports.fetchCloudCodeTier = void 0;
 const node_crypto_1 = require("node:crypto");
 const https = __importStar(require("node:https"));
 const node_zlib_1 = require("node:zlib");
+const proxyAgent_1 = require("./proxyAgent");
 const PRODUCTION = 'https://cloudcode-pa.googleapis.com';
 const DAILY = 'https://daily-cloudcode-pa.googleapis.com';
 const MAX_CALLERS = 128;
@@ -69,7 +70,8 @@ const fetchCloudCodeTier = (headers, body, signal) => new Promise((resolve, reje
         if (typeof headers[name] === 'string')
             forwarded[name] = headers[name];
     }
-    const request = https.request(`${PRODUCTION}/v1internal:loadCodeAssist`, { method: 'POST', headers: forwarded, signal }, (response) => {
+    const agent = (0, proxyAgent_1.getProxyAgent)();
+    const request = https.request(`${PRODUCTION}/v1internal:loadCodeAssist`, { method: 'POST', headers: forwarded, signal, ...(agent ? { agent } : {}) }, (response) => {
         const chunks = [];
         let length = 0;
         response.on('error', reject);

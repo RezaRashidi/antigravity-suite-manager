@@ -300,7 +300,9 @@ function getInjectionScripts() {
     if (fs.existsSync(cssPath)) {
         try { cssCode = fs.readFileSync(cssPath, 'utf8'); } catch (_) {}
     }
-    const initStateScript = `window.__AGY_ROUTER_HOST__ = ${JSON.stringify(ROUTER_BASE)}; window.__AGY_INITIAL_STATE__ = ${JSON.stringify(initialData)};`;
+    let tokBoot = '';
+    try { tokBoot = require('./router/api_session.js').buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n'; } catch (_) {}
+    const initStateScript = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(ROUTER_BASE)}; window.__AGY_INITIAL_STATE__ = ${JSON.stringify(initialData)};`;
     const bridge = `if (!window.antigravityMultiAccount) {
         const __rb = window.__AGY_ROUTER_HOST__ || ${JSON.stringify(ROUTER_BASE)};
         window.antigravityMultiAccount = {

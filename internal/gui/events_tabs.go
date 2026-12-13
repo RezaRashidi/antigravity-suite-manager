@@ -15,6 +15,7 @@ import (
 	"gioui.org/op"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 )
@@ -169,8 +170,13 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 		})
 	}
 	if s.backupRefreshBtn.Clicked(gtx) {
-		s.RefreshSync()
-		s.setBanner(fmt.Sprintf("Found %d backup archive(s)", len(s.backupsList)), "", false)
+		s.runAsync("Refreshing backup archives", func() (string, error) {
+			list, err := backups.List()
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("Found %d backup archive(s)", len(list)), nil
+		})
 	}
 	for _, br := range s.backupRows {
 		row := br
@@ -319,7 +325,7 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 			if err := writeProxyConfigFile(m, rawU); err != nil {
 				return "", err
 			}
-			return "Saved proxy URL: " + rawU, nil
+			return "Saved proxy URL: " + netprobe.RedactProxyURL(rawU), nil
 		})
 	}
 	if s.netScanBtn.Clicked(gtx) {
@@ -360,6 +366,9 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	}
 	if s.errClearBtn.Clicked(gtx) {
 		s.errSearchIn.SetText("")
+		s.mu.Lock()
+		s.lastErrQuery = ""
+		s.mu.Unlock()
 		s.runAsync("Clearing log filter", func() (string, error) { return "", nil })
 	}
 	if s.errAutoBool.Update(gtx) {
@@ -424,11 +433,12 @@ func (s *AppState) handleDynamicWidgetEvents(gtx layout.Context) {
 				m = "socks5"
 			}
 			s.mu.Unlock()
-			s.runAsync("Selecting proxy "+u, func() (string, error) {
+			redacted := netprobe.RedactProxyURL(u)
+			s.runAsync("Selecting proxy "+redacted, func() (string, error) {
 				if err := writeProxyConfigFile(m, u); err != nil {
 					return "", err
 				}
-				return "Selected proxy " + u, nil
+				return "Selected proxy " + redacted, nil
 			})
 			s.mu.Lock()
 			break

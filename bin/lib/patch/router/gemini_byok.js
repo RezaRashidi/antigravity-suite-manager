@@ -180,17 +180,17 @@ async function forwardDeveloperApiGenerate(req, res, bodyStr, { account, account
                         });
                     }
                 };
+                let upResEnded = false;
+                let streamSettled = false;
                 const onClientClose = () => {
                     if (res.writableEnded) return;
                     try { upRes.req?.destroy(); } catch (_) {}
                     try { upRes.destroy(); } catch (_) {}
                 };
                 if (res && typeof res.once === 'function') res.once('close', onClientClose);
-                upRes.once?.('end', () => {
-                    if (res && typeof res.removeListener === 'function') res.removeListener('close', onClientClose);
-                });
                 upRes.setEncoding('utf8');
                 upRes.on('data', (chunk) => {
+                    if (streamSettled) return;
                     sseBuf += chunk;
                     const lines = sseBuf.split('\n');
                     sseBuf = lines.pop() || '';
@@ -214,7 +214,10 @@ async function forwardDeveloperApiGenerate(req, res, bodyStr, { account, account
                     }
                 });
                 upRes.on('end', () => {
-                    if (req && typeof req.removeListener === 'function') req.removeListener('close', onClientClose);
+                    upResEnded = true;
+                    if (streamSettled) return;
+                    streamSettled = true;
+                    if (res && typeof res.removeListener === 'function') res.removeListener('close', onClientClose);
                     if (sseBuf.trim().startsWith('data:')) {
                         const dataStr = sseBuf.trim().slice(5).trim();
                         if (dataStr && dataStr !== '[DONE]') {
@@ -230,9 +233,18 @@ async function forwardDeveloperApiGenerate(req, res, bodyStr, { account, account
                     if (!res.writableEnded) res.end();
                 });
                 upRes.on('error', () => {
-                    if (req && typeof req.removeListener === 'function') req.removeListener('close', onClientClose);
+                    if (streamSettled) return;
+                    streamSettled = true;
+                    if (res && typeof res.removeListener === 'function') res.removeListener('close', onClientClose);
                     try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: 'stream_error' }); } catch (_) {}
                     try { if (!res.writableEnded) res.end(); } catch (_) {}
+                });
+                upRes.once('close', () => {
+                    if (res && typeof res.removeListener === 'function') res.removeListener('close', onClientClose);
+                    if (streamSettled || upResEnded) return;
+                    streamSettled = true;
+                    try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: res.destroyed ? 'client_closed' : 'upstream_closed' }); } catch (_) {}
+                    try { if (!res.writableEnded && !res.destroyed) res.end(); } catch (_) {}
                 });
                 return;
             }

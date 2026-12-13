@@ -19,6 +19,34 @@ const IDE_RELEASES_URL = 'https://antigravity-ide-auto-updater-974169037036.us-c
 const IDE_DOWNLOAD_URL = 'https://antigravity.google/download';
 const REMOTE_PATCH_REGISTRY_URL = 'https://raw.githubusercontent.com/RezaRashidi/antigravity-suite-manager/main/bin/lib/patch/patch_versions.json';
 const CACHE_TTL_MS = 30 * 60 * 1000;
+const ALLOWED_UPDATER_HOSTS = new Set([
+    'github.com',
+    'api.github.com',
+    'raw.githubusercontent.com',
+    'objects.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'codeload.github.com',
+    'antigravity.google',
+    'edgedl.me.gvt1.com',
+    'storage.googleapis.com',
+    'antigravity-hub-auto-updater-974169037036.us-central1.run.app',
+    'antigravity-ide-auto-updater-974169037036.us-central1.run.app',
+]);
+
+function isAllowedUpdaterUrl(u, isRedirect = false) {
+    if (!u) return false;
+    const host = String(u.hostname || '').replace(/^\[|\]$/g, '').toLowerCase();
+    const isTestLoop = (process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT))
+        && (host === '127.0.0.1' || host === 'localhost' || host === '::1');
+    if (u.protocol !== 'https:' && !(isTestLoop && u.protocol === 'http:')) {
+        return false;
+    }
+    if (isRedirect) {
+        return isTestLoop || ALLOWED_UPDATER_HOSTS.has(host);
+    }
+    return isTestLoop || ALLOWED_UPDATER_HOSTS.has(host);
+}
 
 let _discoveryCache = {
     app: { at: 0, data: null },
@@ -202,10 +230,21 @@ function defaultFetchText(urlStr, redirectsLeft = 5) {
             reject(err);
             return;
         }
-        if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-            reject(new Error(`Unsupported protocol: ${u.protocol}`));
+        if (!isAllowedUpdaterUrl(u, false)) {
+            reject(new Error(`Blocked update URL: ${u.protocol}//${u.hostname}`));
             return;
         }
+        let settled = false;
+        const finishOk = (val) => {
+            if (settled) return;
+            settled = true;
+            resolve(val);
+        };
+        const finishErr = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+        };
         const mod = u.protocol === 'https:' ? https : http;
         let agent;
         try { agent = getProxyAgent(urlStr); } catch (_) {}
@@ -217,56 +256,56 @@ function defaultFetchText(urlStr, redirectsLeft = 5) {
             timeout: 8000,
         }, (res) => {
             if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+                res.on('error', finishErr);
+                res.on('close', () => {
+                    if (!settled && !res.complete) finishErr(new Error('Redirect response closed prematurely'));
+                });
                 res.resume();
                 if (redirectsLeft <= 0) {
-                    reject(new Error('Too many redirects'));
+                    finishErr(new Error('Too many redirects'));
                     return;
                 }
                 let nextUrl;
                 try {
                     nextUrl = new URL(res.headers.location, urlStr);
                 } catch (err) {
-                    reject(err);
+                    finishErr(err);
                     return;
                 }
-                if (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') {
-                    reject(new Error(`Blocked redirect protocol: ${nextUrl.protocol}`));
+                if (!isAllowedUpdaterUrl(nextUrl, true)) {
+                    finishErr(new Error(`Blocked redirect target: ${nextUrl.protocol}//${nextUrl.hostname}`));
                     return;
                 }
-                defaultFetchText(nextUrl.toString(), redirectsLeft - 1).then(resolve, reject);
+                defaultFetchText(nextUrl.toString(), redirectsLeft - 1).then(finishOk, finishErr);
                 return;
             }
             const chunks = [];
             let totalBytes = 0;
-            let aborted = false;
-            res.on('error', (err) => {
-                if (!aborted) {
-                    aborted = true;
-                    reject(err);
-                }
+            res.on('error', finishErr);
+            res.on('close', () => {
+                if (!settled && !res.complete) finishErr(new Error('Response closed prematurely'));
             });
             res.on('data', (c) => {
-                if (aborted) return;
+                if (settled) return;
                 totalBytes += c.length;
                 if (totalBytes > MAX_FETCH_BYTES) {
-                    aborted = true;
                     try { req.destroy(new Error('Response exceeded 4MB limit')); } catch (_) {}
-                    reject(new Error('Response exceeded 4MB limit'));
+                    finishErr(new Error('Response exceeded 4MB limit'));
                     return;
                 }
                 chunks.push(c);
             });
             res.on('end', () => {
-                if (aborted) return;
+                if (settled) return;
                 if (res.statusCode < 200 || res.statusCode >= 300) {
-                    reject(new Error(`HTTP ${res.statusCode}`));
+                    finishErr(new Error(`HTTP ${res.statusCode}`));
                     return;
                 }
-                resolve(Buffer.concat(chunks).toString('utf8'));
+                finishOk(Buffer.concat(chunks).toString('utf8'));
             });
         });
         req.on('timeout', () => { try { req.destroy(new Error('timeout')); } catch (_) {} });
-        req.on('error', reject);
+        req.on('error', finishErr);
         req.end();
     });
 }
@@ -464,6 +503,14 @@ function readUpdaterStatus(target = 'app') {
 async function checkForUpdates(options = {}) {
     const target = options.target === 'ide' ? 'ide' : 'app';
     const installDir = resolveInstallDir(target, options.installDir);
+    if (!installDir || typeof installDir !== 'string' || installDir.startsWith('-') || installDir.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(installDir)) {
+        return { ok: false, error: 'Invalid install directory' };
+    }
+    if ((options.version && String(options.version).startsWith('-'))
+        || (options.url && String(options.url).startsWith('-'))
+        || (options.exec && String(options.exec).startsWith('-'))) {
+        return { ok: false, error: 'Invalid updater parameter' };
+    }
     const currentVersion = readInstalledVersion(target, installDir);
     const [release, remotePatchRes] = await Promise.all([
         discoverLatestRelease(target, options),
@@ -501,6 +548,14 @@ function triggerDetachedUpdate(options = {}) {
         return { ok: false, error: 'Update already in progress', status: curStatus };
     }
     const installDir = resolveInstallDir(target, options.installDir);
+    if (!installDir || typeof installDir !== 'string' || installDir.startsWith('-') || installDir.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(installDir)) {
+        return { ok: false, error: 'Invalid install directory' };
+    }
+    if ((options.version && String(options.version).startsWith('-'))
+        || (options.url && String(options.url).startsWith('-'))
+        || (options.exec && String(options.exec).startsWith('-'))) {
+        return { ok: false, error: 'Invalid updater parameter' };
+    }
     if (mode === 'patches' && !force && installDir && fs.existsSync(installDir)) {
         const regCheck = loadRegistryAndPatches(target, installDir, _remotePatchCache.patches || null);
         if (regCheck.patchedCount > 0 && regCheck.outdatedPatches.length === 0 && regCheck.missingPatches.length === 0) {
@@ -575,6 +630,7 @@ function triggerDetachedUpdate(options = {}) {
             stdio: 'ignore',
             env,
         });
+    child?.on?.('error', () => {});
     child?.unref?.();
     return { ok: true, target, mode, installDir, via: useTurbo ? 'turbo' : 'script', status: readUpdaterStatus(target) };
 }

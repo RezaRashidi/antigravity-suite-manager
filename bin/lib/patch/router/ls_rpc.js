@@ -6,6 +6,7 @@ const path = require('path');
 const os = require('os');
 const http = require('http');
 const https = require('https');
+const { bufferStreamDecoded } = require('./stream_helpers.js');
 
 const LS_SERVICE_PREFIX = '/exa.language_server_pb.LanguageServerService';
 
@@ -108,28 +109,29 @@ function callLanguageServerRpc(method, bodyObj, options = {}) {
             };
             if (proto === https) reqOpts.rejectUnauthorized = false;
 
+            let settled = false;
+            const finish = (out) => {
+                if (!settled) {
+                    settled = true;
+                    resolve(out);
+                }
+            };
             const req = proto.request(reqOpts, (res) => {
-                const chunks = [];
-                res.on('data', (c) => chunks.push(c));
-                res.on('error', (err) => {
-                    resolve({ ok: false, supported: true, error: err?.message || 'LS RPC stream error' });
-                });
-                res.on('end', () => {
+                bufferStreamDecoded(res, 4 * 1024 * 1024).then((rawText) => {
                     _lsProtoByPort.set(ls.port, protoStr);
-                    const rawText = Buffer.concat(chunks).toString('utf8');
                     let parsed = {};
                     try { parsed = rawText ? JSON.parse(rawText) : {}; } catch (_) {}
                     if (res.statusCode === 404 || parsed?.code === 'unimplemented') {
-                        return resolve({ ok: false, supported: false, statusCode: res.statusCode, error: parsed?.message || 'BYOK RPC unsupported in this version' });
+                        return finish({ ok: false, supported: false, statusCode: res.statusCode, error: parsed?.message || 'BYOK RPC unsupported in this version' });
                     }
                     if (res.statusCode >= 200 && res.statusCode < 300) {
-                        return resolve({ ok: true, supported: true, statusCode: res.statusCode, data: parsed });
+                        return finish({ ok: true, supported: true, statusCode: res.statusCode, data: parsed });
                     }
-                    return resolve({
+                    return finish({
                         ok: false,
                         supported: true,
                         statusCode: res.statusCode,
-                        error: parsed?.message || rawText || `LS RPC HTTP ${res.statusCode}`,
+                        error: parsed?.message || rawText.slice(0, 1024) || `LS RPC HTTP ${res.statusCode}`,
                     });
                 });
             });
@@ -144,7 +146,7 @@ function callLanguageServerRpc(method, bodyObj, options = {}) {
                     _lsProtoByPort.set(ls.port, altProto);
                     return sendOnce(altProto, true);
                 }
-                resolve({ ok: false, supported: false, error: msg || 'LS connection error' });
+                finish({ ok: false, supported: false, error: msg || 'LS connection error' });
             });
             req.write(payload);
             req.end();

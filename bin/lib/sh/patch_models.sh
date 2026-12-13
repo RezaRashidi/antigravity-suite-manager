@@ -5,7 +5,10 @@ patch_models_app() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --app-dir) APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir=*) APP_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done
@@ -55,7 +58,10 @@ patch_models_app() {
 unpatch_models_app() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --app-dir) APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir=*) APP_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done

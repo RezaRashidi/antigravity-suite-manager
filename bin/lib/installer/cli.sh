@@ -36,14 +36,22 @@ EOF
 parse_installer_cli() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --step|-s) START_STEP="$(get_step_num "$2")"; shift 2 ;;
-            --only-step|-o) ONLY_STEP="$(get_step_num "$2")"; shift 2 ;;
+            --step|-s)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { echo "[ERROR] Option '$1' requires a step value." >&2; exit 1; }
+                START_STEP="$(get_step_num "$2")"; shift 2 ;;
+            --only-step|-o)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { echo "[ERROR] Option '$1' requires a step value." >&2; exit 1; }
+                ONLY_STEP="$(get_step_num "$2")"; shift 2 ;;
             --wizard|-w) STEP_BY_STEP=true; shift ;;
             --update|-u) RUN_UPDATE=true; shift ;;
             --update-repo|--self-update) RUN_UPDATE_REPO=true; shift ;;
             --restart-services) RUN_RESTART_SERVICES=true; shift ;;
-            --app-dir) CLI_APP_DIR="$2"; shift 2 ;;
-            --ide-dir) CLI_IDE_DIR="$2"; shift 2 ;;
+            --app-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { echo "[ERROR] Option '$1' requires a directory path." >&2; exit 1; }
+                CLI_APP_DIR="$2"; shift 2 ;;
+            --ide-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { echo "[ERROR] Option '$1' requires a directory path." >&2; exit 1; }
+                CLI_IDE_DIR="$2"; shift 2 ;;
             --install-antigravity|-i) INSTALL_ANTIGRAVITY=true; shift ;;
             -y|--yes) NON_INTERACTIVE=true; shift ;;
             -h|--help) show_installer_help ;;

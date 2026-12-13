@@ -1,6 +1,7 @@
 package patcher
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -19,6 +20,7 @@ func patchIdeSelector(ideDir, outDir, ver string) error {
 	if err := copyEmbeddedFile("bin/lib/patch/multi_account_router.js", filepath.Join(outDir, "multi_account_router.cjs"), 0o644); err != nil {
 		return err
 	}
+	_ = copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", filepath.Join(outDir, "experiments_catalog.cjs"), 0o644)
 	esmFacade := `import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const router = require('./multi_account_router.cjs');
@@ -26,7 +28,8 @@ export default router;
 export const {
     startMultiAccountRouter, loadAllAccounts, loadAllAccountsWithQuotas, loadAllAccountsWithQuotasSync,
     refreshQuotasAsync, removeAccount, markAccountBypassed, isAccountHealthy, markAccountUnhealthy,
-    clearAccountUnhealthy, isEligibilityRpc, normalizeEligibilityResponse, getBindings, setBinding,
+    clearAccountUnhealthy, clearAccountRateLimit, ensureHealthyPrimaryTokenFile, hasOtherActiveGenStream,
+    isEligibilityRpc, normalizeEligibilityResponse, getBindings, setBinding,
     setActiveAccount, setPrimaryAccount, getAccountOrder, setAccountOrder, sortAccountsList,
     isValidEmailIdentifier, sanitizeAccountForClient, setLastCascadeId, getActiveAccountEmail,
     getAuthenticUserAgent, resetProxyAgent
@@ -36,18 +39,20 @@ export const {
 	_ = writeJoinedEmbeddedBundle("multi_account_ui", filepath.Join(outDir, "multi_account_ui.js"), 0o644)
 	_ = copyEmbeddedDir("bin/lib/patch/router", filepath.Join(outDir, "router"))
 	addonRouters := []struct {
-		routerFile string
+		files      []string
 		markerFile string
 	}{
-		{"codex_router.js", "antigravity_codex_patch.marker"},
-		{"gemini_byok.js", "antigravity_gemini_key_patch.marker"},
-		{"custom_endpoint_router.js", "antigravity_models_patch.marker"},
+		{[]string{"codex_router.js"}, "antigravity_codex_patch.marker"},
+		{[]string{"gemini_byok.js", "gemini_byok_catalog.js", "gemini_byok_native.js"}, "antigravity_gemini_key_patch.marker"},
+		{[]string{"custom_endpoint_router.js"}, "antigravity_models_patch.marker"},
 	}
 	for _, addon := range addonRouters {
 		if _, err := os.Stat(filepath.Join(outDir, addon.markerFile)); err == nil {
 			continue
 		}
-		_ = os.Remove(filepath.Join(outDir, "router", addon.routerFile))
+		for _, rf := range addon.files {
+			_ = os.Remove(filepath.Join(outDir, "router", rf))
+		}
 	}
 	_ = copyEmbeddedDir("bin/lib/patch/ui", filepath.Join(outDir, "ui"))
 	_ = copyEmbeddedFile("bin/lib/patch/antigravity-multi-account-ide.js", filepath.Join(outDir, "antigravity-multi-account-ide.js"), 0o644)
@@ -68,26 +73,7 @@ func unpatchIdeSelector(ideDir, outDir string) {
 	unpatchIdeCloudCodeEndpoints(outDir)
 	unpatchIdeLanguageServerWrapper(ideDir)
 	unpatchIdeAgyExtension(ideDir)
-	for _, f := range []string{"multi_account_router.js", "multi_account_router.cjs", "multi_account_ui.js", "antigravity-multi-account-ide.js", "antigravity_ide_selector_patch.marker"} {
-		_ = os.Remove(filepath.Join(outDir, f))
-	}
-	for _, d := range []string{"ui", "modelPatch"} {
-		_ = os.RemoveAll(filepath.Join(outDir, d))
-	}
-	routerDir := filepath.Join(outDir, "router")
-	if _, err := os.Stat(filepath.Join(outDir, "antigravity_auto_updater_patch.marker")); err == nil {
-		if ents, err := os.ReadDir(routerDir); err == nil {
-			for _, ent := range ents {
-				if ent.Name() == "updater.js" {
-					continue
-				}
-				_ = os.RemoveAll(filepath.Join(routerDir, ent.Name()))
-			}
-		}
-	} else {
-		_ = os.RemoveAll(routerDir)
-	}
-	_ = RemoveManifestRecorded("ide", outDir, "selector")
+	_ = CleanupIdeManifest(outDir, "selector")
 }
 
 func patchIdeCloudCodeEndpoints(outDir string) {
@@ -171,8 +157,10 @@ func patchIdeLanguageServerWrapper(ideDir string) {
 		if raw, err := os.ReadFile(extJs); err == nil {
 			code := string(raw)
 			orig := code
-			code = strings.ReplaceAll(code, `"https://daily-cloudcode-pa.googleapis.com"`, `(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`)
-			code = strings.ReplaceAll(code, `'https://daily-cloudcode-pa.googleapis.com'`, `(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||'http://127.0.0.1:41999')`)
+			code = strings.ReplaceAll(code, `"https://daily-cloudcode-pa.googleapis.com"`, `/* AGY_EXT_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`)
+			code = strings.ReplaceAll(code, `'https://daily-cloudcode-pa.googleapis.com'`, `/* AGY_EXT_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||'http://127.0.0.1:41999')`)
+			code = strings.ReplaceAll(code, `"https://cloudcode-pa.googleapis.com"`, `/* AGY_EXT_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`)
+			code = strings.ReplaceAll(code, `'https://cloudcode-pa.googleapis.com'`, `/* AGY_EXT_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||'http://127.0.0.1:41999')`)
 			if code != orig {
 				_ = os.WriteFile(extJs, []byte(code), 0o644)
 			}
@@ -181,38 +169,46 @@ func patchIdeLanguageServerWrapper(ideDir string) {
 	}
 
 	binDir := filepath.Join(ideDir, "resources", "app", "extensions", "antigravity", "bin")
-	lsScript := filepath.Join(binDir, "language_server_linux_x64")
-	lsBin := filepath.Join(binDir, "language_server_linux_x64.bin")
-	lsOrig := filepath.Join(binDir, "language_server_linux_x64.bin.orig")
 	if _, err := os.Stat(binDir); err != nil {
 		return
 	}
-
-	if isElfBinaryFile(lsScript) {
-		if _, err := os.Stat(lsOrig); err != nil {
-			if data, err := os.ReadFile(lsScript); err == nil {
-				_ = os.WriteFile(lsOrig, data, 0o755)
+	for _, binName := range []string{"language_server_linux_x64", "language_server_linux_arm64", "language_server_linux_arm"} {
+		lsScript := filepath.Join(binDir, binName)
+		lsBin := filepath.Join(binDir, binName+".bin")
+		lsOrig := filepath.Join(binDir, binName+".bin.orig")
+		if _, err := os.Stat(lsScript); err != nil {
+			if _, bErr := os.Stat(lsBin); bErr != nil {
+				if _, oErr := os.Stat(lsOrig); oErr != nil {
+					continue
+				}
 			}
 		}
-		_ = os.Remove(lsBin)
-		_ = os.Rename(lsScript, lsBin)
-		_ = os.Chmod(lsBin, 0o755)
-	} else if isElfBinaryFile(lsBin) {
-		if _, err := os.Stat(lsOrig); err != nil {
-			if data, err := os.ReadFile(lsBin); err == nil {
-				_ = os.WriteFile(lsOrig, data, 0o755)
+
+		if isElfBinaryFile(lsScript) {
+			if _, err := os.Stat(lsOrig); err != nil {
+				if data, err := os.ReadFile(lsScript); err == nil {
+					_ = os.WriteFile(lsOrig, data, 0o755)
+				}
+			}
+			_ = os.Remove(lsBin)
+			_ = os.Rename(lsScript, lsBin)
+			_ = os.Chmod(lsBin, 0o755)
+		} else if isElfBinaryFile(lsBin) {
+			if _, err := os.Stat(lsOrig); err != nil {
+				if data, err := os.ReadFile(lsBin); err == nil {
+					_ = os.WriteFile(lsOrig, data, 0o755)
+				}
+			}
+		} else if isElfBinaryFile(lsOrig) {
+			if data, err := os.ReadFile(lsOrig); err == nil {
+				_ = os.WriteFile(lsBin, data, 0o755)
 			}
 		}
-	} else if isElfBinaryFile(lsOrig) {
-		if data, err := os.ReadFile(lsOrig); err == nil {
-			_ = os.WriteFile(lsBin, data, 0o755)
-		}
-	}
 
-	if _, err := os.Stat(lsBin); err == nil {
-		wrapper := `#!/usr/bin/env bash
+		if _, err := os.Stat(lsBin); err == nil {
+			wrapper := fmt.Sprintf(`#!/usr/bin/env bash
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN="$DIR/language_server_linux_x64.bin"
+BIN="$DIR/%s.bin"
 [ ! -f "$BIN" ] && exit 1
 PROXY_PORT="${ANTIGRAVITY_ROUTER_PORT:-41999}"
 PROXY_ENDPOINT="${ANTIGRAVITY_CLOUD_CODE_ENDPOINT:-http://127.0.0.1:${PROXY_PORT}}"
@@ -236,9 +232,10 @@ done
 if [[ $HAS_ENDPOINT -eq 0 && $PROXY_ALIVE -eq 1 ]]; then ARGS+=("--cloud_code_endpoint=${PROXY_ENDPOINT}"); fi
 if [[ $PROXY_ALIVE -eq 1 && -z "${AICODE_ENDPOINT_URL:-}" ]]; then export AICODE_ENDPOINT_URL="${PROXY_ENDPOINT}"; fi
 exec "$BIN" "${ARGS[@]}"
-`
-		_ = os.WriteFile(lsScript, []byte(wrapper), 0o755)
-		_ = os.Chmod(lsScript, 0o755)
+`, binName)
+			_ = os.WriteFile(lsScript, []byte(wrapper), 0o755)
+			_ = os.Chmod(lsScript, 0o755)
+		}
 	}
 }
 
@@ -247,6 +244,10 @@ func unpatchIdeLanguageServerWrapper(ideDir string) {
 		extJs := filepath.Join(ideDir, "resources", "app", "extensions", "antigravity", "dist", "extension.js")
 		if raw, err := os.ReadFile(extJs); err == nil {
 			code := string(raw)
+			code = strings.ReplaceAll(code, `/* AGY_EXT_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`, `"https://daily-cloudcode-pa.googleapis.com"`)
+			code = strings.ReplaceAll(code, `/* AGY_EXT_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||'http://127.0.0.1:41999')`, `'https://daily-cloudcode-pa.googleapis.com'`)
+			code = strings.ReplaceAll(code, `/* AGY_EXT_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`, `"https://cloudcode-pa.googleapis.com"`)
+			code = strings.ReplaceAll(code, `/* AGY_EXT_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||'http://127.0.0.1:41999')`, `'https://cloudcode-pa.googleapis.com'`)
 			code = strings.ReplaceAll(code, `(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`, `"https://daily-cloudcode-pa.googleapis.com"`)
 			code = strings.ReplaceAll(code, `(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||'http://127.0.0.1:41999')`, `'https://daily-cloudcode-pa.googleapis.com'`)
 			_ = os.WriteFile(extJs, []byte(code), 0o644)
@@ -254,19 +255,21 @@ func unpatchIdeLanguageServerWrapper(ideDir string) {
 		return
 	}
 	binDir := filepath.Join(ideDir, "resources", "app", "extensions", "antigravity", "bin")
-	lsScript := filepath.Join(binDir, "language_server_linux_x64")
-	lsBin := filepath.Join(binDir, "language_server_linux_x64.bin")
-	lsOrig := filepath.Join(binDir, "language_server_linux_x64.bin.orig")
-	if isElfBinaryFile(lsBin) {
-		_ = os.Remove(lsScript)
-		_ = os.Rename(lsBin, lsScript)
-		_ = os.Chmod(lsScript, 0o755)
-	} else if isElfBinaryFile(lsOrig) {
-		if data, err := os.ReadFile(lsOrig); err == nil {
+	for _, binName := range []string{"language_server_linux_x64", "language_server_linux_arm64", "language_server_linux_arm"} {
+		lsScript := filepath.Join(binDir, binName)
+		lsBin := filepath.Join(binDir, binName+".bin")
+		lsOrig := filepath.Join(binDir, binName+".bin.orig")
+		if isElfBinaryFile(lsBin) {
 			_ = os.Remove(lsScript)
-			_ = os.WriteFile(lsScript, data, 0o755)
+			_ = os.Rename(lsBin, lsScript)
+			_ = os.Chmod(lsScript, 0o755)
+		} else if isElfBinaryFile(lsOrig) {
+			if data, err := os.ReadFile(lsOrig); err == nil {
+				_ = os.Remove(lsScript)
+				_ = os.WriteFile(lsScript, data, 0o755)
+			}
+			_ = os.Remove(lsBin)
 		}
-		_ = os.Remove(lsBin)
 	}
 }
 

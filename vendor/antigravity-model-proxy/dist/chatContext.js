@@ -40,8 +40,11 @@ exports.discoverContextLimit = discoverContextLimit;
 exports.getContextInformation = getContextInformation;
 /** Read-only context information. Native transcripts omit system prompts and usage metadata. */
 const fs = __importStar(require("node:fs"));
+const https = __importStar(require("node:https"));
 const path = __importStar(require("node:path"));
 const readline = __importStar(require("node:readline"));
+const zlib = __importStar(require("node:zlib"));
+const proxyAgent_1 = require("./proxy/proxyAgent");
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 const transcriptCache = new Map();
@@ -181,28 +184,53 @@ async function publicCatalog() {
         catalogExpires = Date.now() + 60000;
         try {
             // A fixed public catalog URL receives no conversation, model name or credentials.
-            const response = await fetch('https://models.dev/api.json', { signal: AbortSignal.timeout(5000) });
-            if (!response.ok || !response.body)
-                return undefined;
-            const reader = response.body.getReader();
-            const chunks = [];
-            let bytes = 0;
-            try {
-                for (;;) {
-                    const chunk = await reader.read();
-                    if (chunk.done)
-                        break;
-                    bytes += chunk.value.byteLength;
-                    if (bytes > 32 * 1024 * 1024)
-                        return undefined;
-                    chunks.push(chunk.value);
-                }
-            }
-            finally {
-                await reader.cancel().catch(() => { });
-            }
-            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+            const agent = (0, proxyAgent_1.getProxyAgent)();
+            const parsed = await new Promise((resolve) => {
+                let settled = false;
+                const done = (v) => { if (!settled) { settled = true; resolve(v); } };
+                const req = https.get('https://models.dev/api.json', {
+                    ...(agent ? { agent } : {}),
+                    headers: { 'Accept-Encoding': 'gzip, deflate', Accept: 'application/json' },
+                    timeout: 5000,
+                }, (res) => {
+                    if ((res.statusCode || 500) >= 400) {
+                        res.resume();
+                        return done(undefined);
+                    }
+                    const chunks = [];
+                    let bytes = 0;
+                    let ended = false;
+                    res.on('data', (c) => {
+                        bytes += c.length;
+                        if (bytes > 32 * 1024 * 1024) {
+                            req.destroy();
+                            return done(undefined);
+                        }
+                        chunks.push(c);
+                    });
+                    res.on('error', () => done(undefined));
+                    res.once('close', () => { if (!ended) done(undefined); });
+                    res.on('end', () => {
+                        ended = true;
+                        try {
+                            let buf = Buffer.concat(chunks);
+                            const enc = String(res.headers['content-encoding'] || '').toLowerCase().trim();
+                            if (enc === 'gzip' || enc === 'x-gzip') buf = zlib.gunzipSync(buf);
+                            else if (enc === 'deflate') buf = zlib.inflateSync(buf);
+                            else if (enc === 'br' && typeof zlib.brotliDecompressSync === 'function') buf = zlib.brotliDecompressSync(buf);
+                            const p = JSON.parse(buf.toString('utf8'));
+                            if (!p || typeof p !== 'object' || Array.isArray(p)) return done(undefined);
+                            done(p);
+                        }
+                        catch {
+                            done(undefined);
+                        }
+                    });
+                });
+                req.on('timeout', () => { req.destroy(); done(undefined); });
+                req.on('error', () => done(undefined));
+            });
+            if (!parsed)
                 return undefined;
             catalog = parsed;
             catalogExpires = Date.now() + 300000;

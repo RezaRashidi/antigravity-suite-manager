@@ -7,7 +7,16 @@ parse_cli_args() {
     while [ $# -gt 0 ]; do
         local flag_shift=0
         parse_config_flag "$1" "${2:-}" || flag_shift=$?
-        if [ "$flag_shift" -gt 0 ]; then shift "$flag_shift"; continue; fi
+        if [ "$flag_shift" -eq 255 ]; then
+            exit 1
+        elif [ "$flag_shift" -gt 0 ]; then
+            if [ "$#" -lt "$flag_shift" ]; then
+                log_err "Option '$1' requires an argument."
+                exit 1
+            fi
+            shift "$flag_shift"
+            continue
+        fi
 
         case "$1" in
             custom-models|models) COMMAND="models"; shift; CMD_ARGS=("$@"); break ;;
@@ -112,6 +121,6 @@ parse_cli_args() {
         esac
     done
     if [ ${#CMD_ARGS[@]} -gt 0 ]; then
-        apply_trailing_config_flags "${CMD_ARGS[@]}"
+        apply_trailing_config_flags "${CMD_ARGS[@]}" || exit 1
     fi
 }

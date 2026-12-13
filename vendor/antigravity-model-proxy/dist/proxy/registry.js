@@ -92,7 +92,6 @@ function getProviderHeaders(provider, apiKey = '', apiFormat) {
             throw new Error('API key could not be decrypted; save the key again.');
         if (format === 'google') {
             headers['x-goog-api-key'] = apiKey;
-            headers.Authorization = `Bearer ${apiKey}`;
         }
         else if (format === 'anthropic')
             headers['x-api-key'] = apiKey;

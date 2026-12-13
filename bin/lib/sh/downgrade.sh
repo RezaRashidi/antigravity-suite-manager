@@ -94,17 +94,22 @@ prompt_select_version() {
 
 downgrade_app() {
     auto_detect_installations
-    local target_ver="${1:-}"
-    local target_url="${2:-}"
-
-    # Filter flags from positional arguments
-    for a in "$@"; do
-        case "$a" in
-            -y|--yes) NON_INTERACTIVE=true ;;
-            -f|--force) FORCE_INSTALL=true ;;
+    local target_ver="" target_url="" pos=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -y|--yes) NON_INTERACTIVE=true; shift ;;
+            -f|--force) FORCE_INSTALL=true; shift ;;
+            --to|--target-version)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a version."; return 1; }
+                TARGET_DOWNGRADE_VER="$2"; shift 2 ;;
+            --to=*|--target-version=*) TARGET_DOWNGRADE_VER="${1#*=}"; shift ;;
+            -*) shift ;;
+            *) pos+=("$1"); shift ;;
         esac
     done
-    [ -n "$TARGET_DOWNGRADE_VER" ] && [ -z "$target_ver" ] && target_ver="$TARGET_DOWNGRADE_VER"
+    target_ver="${pos[0]:-}"
+    target_url="${pos[1]:-}"
+    [ -n "${TARGET_DOWNGRADE_VER:-}" ] && [ -z "$target_ver" ] && target_ver="$TARGET_DOWNGRADE_VER"
 
     local current_installed
     current_installed=$(get_installed_version "Antigravity-App" "$APP_INSTALL_DIR")
@@ -184,16 +189,22 @@ downgrade_app() {
 
 downgrade_ide() {
     auto_detect_installations
-    local target_ver="${1:-}"
-    local target_url="${2:-}"
-
-    for a in "$@"; do
-        case "$a" in
-            -y|--yes) NON_INTERACTIVE=true ;;
-            -f|--force) FORCE_INSTALL=true ;;
+    local target_ver="" target_url="" pos=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -y|--yes) NON_INTERACTIVE=true; shift ;;
+            -f|--force) FORCE_INSTALL=true; shift ;;
+            --to|--target-version)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a version."; return 1; }
+                TARGET_DOWNGRADE_VER="$2"; shift 2 ;;
+            --to=*|--target-version=*) TARGET_DOWNGRADE_VER="${1#*=}"; shift ;;
+            -*) shift ;;
+            *) pos+=("$1"); shift ;;
         esac
     done
-    [ -n "$TARGET_DOWNGRADE_VER" ] && [ -z "$target_ver" ] && target_ver="$TARGET_DOWNGRADE_VER"
+    target_ver="${pos[0]:-}"
+    target_url="${pos[1]:-}"
+    [ -n "${TARGET_DOWNGRADE_VER:-}" ] && [ -z "$target_ver" ] && target_ver="$TARGET_DOWNGRADE_VER"
 
     local current_installed
     current_installed=$(get_installed_version "Antigravity-IDE" "$IDE_INSTALL_DIR")
@@ -253,7 +264,7 @@ downgrade_ide() {
     log_info "Re-applying previously applied IDE patches..."
     if [ "$HAD_IDE_SELECTOR" = true ]; then
         local is_below_26
-        is_below_26=$(python3 -c "import sys; print(1 if tuple(int(x) for x in '${target_ver}'.split('.') if x.isdigit()) < (2, 6, 0) else 0)" 2>/dev/null || echo 0)
+        is_below_26=$(python3 -c "import sys; print(1 if tuple(int(x) for x in sys.argv[1].split('.') if x.isdigit()) < (2, 6, 0) else 0)" "$target_ver" 2>/dev/null || echo 0)
         if [ "$is_below_26" = "1" ]; then
             log_warn "Target IDE v${target_ver} is below v2.6.0. Selector patch requires v2.6.0+; skipping IDE selector."
         else

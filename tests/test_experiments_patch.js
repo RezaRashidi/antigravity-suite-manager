@@ -157,14 +157,13 @@ test('experiments, fork, open_ide, and context_cost patch and unpatch independen
         patchAppOpenIde(appDir);
         patchAppContextCost(appDir);
 
-        assert.ok(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8').includes('experiments_app_hook.js'));
-        assert.ok(fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8').includes('dev_ui_server.js'));
-        assert.ok(!fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8').includes("'--dev_mode'"));
+        assert.match(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8'), /experiments_app_hook\.js/);
+        assert.match(fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8'), /dev_ui_server\.js/);
+        assert.doesNotMatch(fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8'), /'--dev_mode'/);
         const patchedPreload = fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8');
-        assert.ok(patchedPreload.includes('FORK_EXP_PRELOAD_START'));
-        assert.ok(patchedPreload.includes('OPEN_IDE_PRELOAD_START'));
-        assert.ok(patchedPreload.includes('enable-open-in-ide-button'));
-        assert.ok(fs.readFileSync(path.join(distDir, 'ideInstall', 'constants.js'), 'utf8').includes('OPEN_IDE_CONST_START'));
+        assert.match(patchedPreload, /FORK_EXP_PRELOAD_START[\s\S]*OPEN_IDE_PRELOAD_START|OPEN_IDE_PRELOAD_START[\s\S]*FORK_EXP_PRELOAD_START/);
+        assert.match(patchedPreload, /enable-open-in-ide-button/);
+        assert.match(fs.readFileSync(path.join(distDir, 'ideInstall', 'constants.js'), 'utf8'), /OPEN_IDE_CONST_START/);
 
         // Idempotent second calls
         patchAppExperiments(appDir);
@@ -177,9 +176,9 @@ test('experiments, fork, open_ide, and context_cost patch and unpatch independen
         // Unpatching experiments alone keeps fork, open_ide & context_cost intact
         unpatchAppExperiments(appDir);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8'), origUtils);
-        assert.ok(fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8').includes('dev_ui_server.js'));
-        assert.ok(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8').includes('FORK_EXP_PRELOAD_START'));
-        assert.ok(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8').includes('OPEN_IDE_PRELOAD_START'));
+        assert.match(fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8'), /dev_ui_server\.js/);
+        assert.match(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8'), /FORK_EXP_PRELOAD_START/);
+        assert.match(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8'), /OPEN_IDE_PRELOAD_START/);
         patchAppExperiments(appDir);
 
         // Verify v2.38+ Promise.all([shellEnvReads.take(), ...]) layout also injects SUITE_DEV_UI_START
@@ -187,7 +186,7 @@ test('experiments, fork, open_ide, and context_cost patch and unpatch independen
         fs.writeFileSync(path.join(distDir, 'languageServer.js'), modernLs);
         patchAppContextCost(appDir);
         const patchedModernLs = fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8');
-        assert.ok(patchedModernLs.includes('SUITE_DEV_UI_START') && patchedModernLs.includes('SUITE_DEV_UI_ENV_START'), 'v2.38+ languageServer.js must inject both DEV_UI hooks');
+        assert.match(patchedModernLs, /SUITE_DEV_UI_START[\s\S]*SUITE_DEV_UI_ENV_START/, 'v2.38+ languageServer.js must inject both DEV_UI hooks');
         // Restore origLs before unpatch check
         fs.writeFileSync(path.join(distDir, 'languageServer.js'), origLs);
         patchAppConversationForking(appDir);
@@ -200,7 +199,7 @@ test('experiments, fork, open_ide, and context_cost patch and unpatch independen
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'utils.js'), 'utf8'), origUtils);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'preload.js'), 'utf8'), origPreload);
         assert.strictEqual(fs.readFileSync(path.join(distDir, 'ideInstall', 'constants.js'), 'utf8'), origConst);
-        assert.ok(!fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8').includes('dev_ui_server.js'));
+        assert.doesNotMatch(fs.readFileSync(path.join(distDir, 'languageServer.js'), 'utf8'), /dev_ui_server\.js/);
         assert.ok(!fs.existsSync(path.join(distDir, 'experiments')));
         assert.ok(!fs.existsSync(path.join(distDir, 'antigravity_fork_patch.marker')));
         assert.ok(!fs.existsSync(path.join(distDir, 'antigravity_open_ide_patch.marker')));

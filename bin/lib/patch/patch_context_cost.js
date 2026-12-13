@@ -100,6 +100,31 @@ function resolveIdeAppDir(inputPath) {
     return null;
 }
 
+function stripJetskiSiblingPatches(source) {
+    let out = String(source || '');
+    const dailyTag = '/* AGY_CLOUDCODE_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
+    const prodTag = '/* AGY_CLOUDCODE_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")';
+    const overrideOrig = 'cloudCodeUrlOverride:this._configurationService.getValue("jetski.cloudCodeUrl")';
+    const overridePatched = 'cloudCodeUrlOverride:/* AGY_CLOUDCODE_OVERRIDE */(globalThis.__agyResolveCloudCodeUrl?globalThis.__agyResolveCloudCodeUrl(this._configurationService.getValue("jetski.cloudCodeUrl")):this._configurationService.getValue("jetski.cloudCodeUrl"))';
+    const postOrig = 'const u=this.getBaseUrl(l);try{const f=await DKe(l,';
+    const postPatched = 'const u=/* AGY_CC_POST_URL */(globalThis.__agySelectCloudCodeUrl?globalThis.__agySelectCloudCodeUrl(this.getBaseUrl(l),t):this.getBaseUrl(l));try{const f=await DKe(l,';
+    const getOrig = 'const o=this.getBaseUrl(s);try{const u=await DKe(s,';
+    const getPatched = 'const o=/* AGY_CC_GET_URL */(globalThis.__agySelectCloudCodeUrl?globalThis.__agySelectCloudCodeUrl(this.getBaseUrl(s),t):this.getBaseUrl(s));try{const u=await DKe(s,';
+    out = out
+        .replace(dailyTag, () => '"https://daily-cloudcode-pa.googleapis.com"')
+        .replace(prodTag, () => '"https://cloudcode-pa.googleapis.com"')
+        .replace(overridePatched, () => overrideOrig)
+        .replace(postPatched, () => postOrig)
+        .replace(getPatched, () => getOrig);
+    try {
+        const { FORK_TARGET, FORK_REPLACEMENT } = require('./patch_conversation_forking.js');
+        out = out
+            .replaceAll(FORK_REPLACEMENT, FORK_TARGET)
+            .replaceAll('(/*FORK_EXP*/!0)', FORK_TARGET);
+    } catch (_) {}
+    return out;
+}
+
 function patchIdeContextCost(ideDir) {
     const ideAppDir = resolveIdeAppDir(ideDir);
     if (!ideAppDir) throw new Error(`IDE out/main.js not found under ${ideDir}`);
@@ -113,6 +138,7 @@ function patchIdeContextCost(ideDir) {
         let baseSource = cur;
         if (fs.existsSync(jetskiBak)) baseSource = fs.readFileSync(jetskiBak, 'utf8');
         else if (fs.existsSync(legacyBak)) baseSource = fs.readFileSync(legacyBak, 'utf8');
+        else baseSource = stripJetskiSiblingPatches(cur);
         if (!fs.existsSync(jetskiBak)) fs.writeFileSync(jetskiBak, baseSource, 'utf8');
 
         let pricingMod = null;
@@ -137,6 +163,12 @@ function patchIdeContextCost(ideDir) {
         ) {
             fs.writeFileSync(jetskiMain, patched.source, 'utf8');
         }
+    }
+    if (fs.existsSync(path.join(outDir, 'antigravity_ide_selector_patch.marker'))) {
+        try { require('./patch_multi_account_ide.js').patchIdeCloudCodeEndpoints?.(outDir); } catch (_) {}
+    }
+    if (fs.existsSync(path.join(outDir, 'antigravity_fork_patch.marker'))) {
+        try { require('./patch_conversation_forking.js').patchIdeConversationForking?.(ideDir); } catch (_) {}
     }
 
     const wbMain = path.join(outDir, 'vs', 'workbench', 'workbench.desktop.main.js');
@@ -175,7 +207,7 @@ function unpatchIdeContextCost(ideDir) {
         try { require('./patch_conversation_forking.js').patchIdeConversationForking(ideDir); } catch (_) {}
     }
     if (fs.existsSync(path.join(outDir, 'antigravity_ide_selector_patch.marker'))) {
-        try { require('./patch_multi_account_ide.js').patchIdeMultiAccount?.(ideDir); } catch (_) {}
+        try { require('./patch_multi_account_ide.js').patchIdeCloudCodeEndpoints?.(outDir); } catch (_) {}
     }
     removePatchRecorded('ide', outDir, 'context_cost');
 }

@@ -82,29 +82,42 @@ func SaveCustomEndpoint(_ context.Context, in CustomEndpointInput) (Account, err
 		}
 	}
 	apiKey := strings.TrimSpace(in.APIKey)
+	clearKey := strings.EqualFold(apiKey, "none")
 	if apiKey == "" && in.ID != "" {
 		apiKey = readRawAccountAPIKey(id)
 	}
-	doc := map[string]any{
-		"email":             id,
-		"provider":          "custom_endpoint",
-		"provider_preset":   strings.TrimSpace(in.Provider),
-		"label":             label,
-		"name":              label,
-		"auth_method":       "custom_endpoint",
-		"tier":              "Custom Endpoint",
-		"tier_type":         "Custom",
-		"plan":              "Custom Models Endpoint",
-		"base_url":          strings.TrimSpace(in.APIURL),
-		"api_url":           strings.TrimSpace(in.APIURL),
-		"api_format":        format,
-		"paid_metered":      true,
-		"discovered_models": in.DiscoveredModels,
-		"available_models":  enabledIDs,
-		"model_count":       len(enabledIDs),
-		"updated_at":        time.Now().UTC().Format(time.RFC3339),
+	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
+	doc := map[string]any{}
+	if in.ID != "" {
+		if raw, err := os.ReadFile(fp); err == nil {
+			_ = json.Unmarshal(raw, &doc)
+		}
 	}
-	if apiKey != "" && apiKey != "none" {
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	doc["email"] = id
+	doc["provider"] = "custom_endpoint"
+	doc["provider_preset"] = strings.TrimSpace(in.Provider)
+	doc["label"] = label
+	doc["name"] = label
+	doc["auth_method"] = "custom_endpoint"
+	doc["tier"] = "Custom Endpoint"
+	doc["tier_type"] = "Custom"
+	doc["plan"] = "Custom Models Endpoint"
+	doc["base_url"] = strings.TrimSpace(in.APIURL)
+	doc["api_url"] = strings.TrimSpace(in.APIURL)
+	doc["api_format"] = format
+	doc["allow_unauthorized"] = in.AllowUnauthorized
+	doc["paid_metered"] = true
+	doc["discovered_models"] = in.DiscoveredModels
+	doc["available_models"] = enabledIDs
+	doc["model_count"] = len(enabledIDs)
+	doc["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+	if clearKey {
+		delete(doc, "api_key")
+		delete(doc, "key_suffix")
+	} else if apiKey != "" {
 		doc["api_key"] = apiKey
 		if len(apiKey) > 4 {
 			doc["key_suffix"] = apiKey[len(apiKey)-4:]
@@ -112,7 +125,6 @@ func SaveCustomEndpoint(_ context.Context, in CustomEndpointInput) (Account, err
 			doc["key_suffix"] = apiKey
 		}
 	}
-	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
 	if err := writeJSONFileAtomic(fp, doc); err != nil {
 		return Account{}, err
 	}
@@ -121,19 +133,20 @@ func SaveCustomEndpoint(_ context.Context, in CustomEndpointInput) (Account, err
 		_ = SetActiveTarget(id, "both")
 	}
 	return Account{
-		Email:            id,
-		DisplayEmail:     label,
-		Provider:         "custom_endpoint",
-		ProviderPreset:   strings.TrimSpace(in.Provider),
-		APIFormat:        format,
-		APIURL:           strings.TrimSpace(in.APIURL),
-		Label:            label,
-		Name:             label,
-		Tier:             "Custom Endpoint",
-		TierType:         "Custom",
-		DiscoveredModels: in.DiscoveredModels,
-		AvailableModels:  enabledIDs,
-		ModelCount:       len(enabledIDs),
+		Email:             id,
+		DisplayEmail:      label,
+		Provider:          "custom_endpoint",
+		ProviderPreset:    strings.TrimSpace(in.Provider),
+		APIFormat:         format,
+		APIURL:            strings.TrimSpace(in.APIURL),
+		AllowUnauthorized: in.AllowUnauthorized,
+		Label:             label,
+		Name:              label,
+		Tier:              "Custom Endpoint",
+		TierType:          "Custom",
+		DiscoveredModels:  in.DiscoveredModels,
+		AvailableModels:   enabledIDs,
+		ModelCount:        len(enabledIDs),
 	}, nil
 }
 

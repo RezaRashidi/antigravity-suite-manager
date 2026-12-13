@@ -459,7 +459,11 @@ function render() {
                 ? `http://localhost:${defaultPort}/auth/callback?code=...&state=...`
                 : `http://127.0.0.1:${defaultPort}/callback?state=...&code=...`;
 
-            document.getElementById('agy-remote-oauth-backdrop')?.remove();
+            const prevBackdrop = document.getElementById('agy-remote-oauth-backdrop');
+            if (prevBackdrop) {
+                if (typeof prevBackdrop.__agyCleanup === 'function') prevBackdrop.__agyCleanup();
+                else prevBackdrop.remove();
+            }
             const backdrop = document.createElement('div');
             backdrop.id = 'agy-remote-oauth-backdrop';
             backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483642;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;';
@@ -529,6 +533,7 @@ function render() {
                 if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
                 backdrop.remove();
             };
+            backdrop.__agyCleanup = closeModal;
             xBtn.addEventListener('click', closeModal);
             backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) closeModal(); });
             window.addEventListener('keydown', onEscModal);

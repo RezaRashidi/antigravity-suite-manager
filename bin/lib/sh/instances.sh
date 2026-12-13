@@ -2,34 +2,34 @@
 # Interactive instance creation wizard orchestrator.
 
 prompt_instance_type() {
-    echo -e "${CYAN}=====================================================${NC}"
-    echo -e "${CYAN}         Create Antigravity Instance / Profile       ${NC}"
-    echo -e "${CYAN}=====================================================${NC}"
-    echo "Select Instance Type:\n  1) Antigravity App (Desktop App)\n  2) Antigravity IDE (VS Code Edition)"
+    printf '%b\n' "${CYAN}=====================================================${NC}" >&2
+    printf '%b\n' "${CYAN}         Create Antigravity Instance / Profile       ${NC}" >&2
+    printf '%b\n' "${CYAN}=====================================================${NC}" >&2
+    printf '%b\n' "Select Instance Type:\n  1) Antigravity App (Desktop App)\n  2) Antigravity IDE (VS Code Edition)" >&2
     read -rp "Enter choice [1-2]: " t_choice
     case "$t_choice" in 2|ide|IDE) echo "ide" ;; *) echo "app" ;; esac
 }
 
 prompt_history_mode() {
-    echo -e "\nSelect Chats / History Mode:\n  1) Shared (Unified conversations & artifacts) [Default]\n  2) Isolated (Dedicated private conversations)"
+    printf '%b\n' "\nSelect Chats / History Mode:\n  1) Shared (Unified conversations & artifacts) [Default]\n  2) Isolated (Dedicated private conversations)" >&2
     read -rp "Enter choice [1-2]: " m_choice
     case "$m_choice" in 2|isolated|private) echo "isolated" ;; *) echo "shared" ;; esac
 }
 
 prompt_skills_mode() {
-    echo -e "\nSelect Skills & Rules Mode:\n  1) Shared (Same ~/.gemini/config skills, rules & plugins) [Default]\n  2) Isolated (Dedicated private skills, rules, plugins & GEMINI.md)"
+    printf '%b\n' "\nSelect Skills & Rules Mode:\n  1) Shared (Same ~/.gemini/config skills, rules & plugins) [Default]\n  2) Isolated (Dedicated private skills, rules, plugins & GEMINI.md)" >&2
     read -rp "Enter choice [1-2]: " s_choice
     case "$s_choice" in 2|isolated|private) echo "isolated" ;; *) echo "shared" ;; esac
 }
 
 prompt_accounts_mode() {
-    echo -e "\nSelect Accounts Mode:\n  1) Shared (Same multi-account vault & router :41999) [Default]\n  2) Isolated (Dedicated private accounts vault & dedicated router port)"
+    printf '%b\n' "\nSelect Accounts Mode:\n  1) Shared (Same multi-account vault & router :41999) [Default]\n  2) Isolated (Dedicated private accounts vault & dedicated router port)" >&2
     read -rp "Enter choice [1-2]: " a_choice
     case "$a_choice" in 2|isolated|private) echo "isolated" ;; *) echo "shared" ;; esac
 }
 
 prompt_accent_hue() {
-    echo -e "\nSelect Icon Accent Color / Recolor Glow:\n  1) Violet / Magenta (0.52)\n  2) Emerald Green (0.33)\n  3) Amber Orange (0.12)\n  4) Royal Sapphire Blue (0.60)\n  5) Ruby Rose (0.85)\n  6) Cyan / Teal (0.45)\n  7) Original Colors (No shift)"
+    printf '%b\n' "\nSelect Icon Accent Color / Recolor Glow:\n  1) Violet / Magenta (0.52)\n  2) Emerald Green (0.33)\n  3) Amber Orange (0.12)\n  4) Royal Sapphire Blue (0.60)\n  5) Ruby Rose (0.85)\n  6) Cyan / Teal (0.45)\n  7) Original Colors (No shift)" >&2
     read -rp "Enter choice [1-7, default: 1]: " h_choice
     case "$h_choice" in 2) echo "0.33" ;; 3) echo "0.12" ;; 4) echo "0.60" ;; 5) echo "0.85" ;; 6) echo "0.45" ;; 7) echo "" ;; *) echo "0.52" ;; esac
 }
@@ -53,8 +53,14 @@ create_instance() {
     local pos=() smode="" amode="" isolated_all=false
     while [ $# -gt 0 ]; do
         case "$1" in
-            --skills|--skills-mode) smode="${2:-}"; shift 2 ;;
-            --accounts|--accounts-mode) amode="${2:-}"; shift 2 ;;
+            --skills|--skills-mode)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a mode (shared|isolated)."; return 1; }
+                smode="$2"; shift 2 ;;
+            --skills=*|--skills-mode=*) smode="${1#*=}"; shift ;;
+            --accounts|--accounts-mode)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a mode (shared|isolated)."; return 1; }
+                amode="$2"; shift 2 ;;
+            --accounts=*|--accounts-mode=*) amode="${1#*=}"; shift ;;
             --isolated-all|--full-isolated) isolated_all=true; shift ;;
             *) pos+=("$1"); shift ;;
         esac

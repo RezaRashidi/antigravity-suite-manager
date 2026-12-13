@@ -219,6 +219,10 @@ async function runTests() {
         const liveRouter = net.createServer((sock) => sock.destroy());
         await new Promise((resolve) => liveRouter.listen(0, '127.0.0.1', resolve));
         const rPort = liveRouter.address().port;
+        const prevCC = process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT;
+        const prevAI = process.env.ANTIGRAVITY_AICODE_ENDPOINT;
+        delete process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT;
+        delete process.env.ANTIGRAVITY_AICODE_ENDPOINT;
         try {
             const loaded = require(path.join(agyVscodeDir, 'extension.js'));
             const syncOut = loaded.rf({ baseEnv: { ANTIGRAVITY_ROUTER_ALIVE: '1', ANTIGRAVITY_ROUTER_PORT: String(rPort) } });
@@ -230,6 +234,8 @@ async function runTests() {
             assert.strictEqual(spawnOut.CLOUD_CODE_URL, `http://127.0.0.1:${rPort}`);
             assert.strictEqual(spawnOut.AICODE_ENDPOINT_URL, `http://127.0.0.1:${rPort}`);
         } finally {
+            if (prevCC !== undefined) process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT = prevCC;
+            if (prevAI !== undefined) process.env.ANTIGRAVITY_AICODE_ENDPOINT = prevAI;
             liveRouter.closeAllConnections?.();
             await new Promise((resolve) => liveRouter.close(resolve));
         }

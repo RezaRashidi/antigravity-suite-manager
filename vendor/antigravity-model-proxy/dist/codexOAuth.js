@@ -101,9 +101,20 @@ function openCodexBrowser(authUrl, dependencies = {}) {
     try {
         if (!/^https?:\/\//i.test(String(authUrl || "").trim())) return false;
         const { spawn } = require("node:child_process");
-        if (process.platform === "win32") spawn("rundll32", ["url.dll,FileProtocolHandler", authUrl], { detached: true, stdio: "ignore", windowsHide: true }).unref();
-        else if (process.platform === "darwin") spawn("open", [authUrl], { detached: true, stdio: "ignore" }).unref();
-        else spawn("xdg-open", [authUrl], { detached: true, stdio: "ignore" }).unref();
+        const onErr = () => {};
+        if (process.platform === "win32") {
+            const c = spawn("rundll32", ["url.dll,FileProtocolHandler", authUrl], { detached: true, stdio: "ignore", windowsHide: true });
+            c.on("error", onErr);
+            c.unref();
+        } else if (process.platform === "darwin") {
+            const c = spawn("open", [authUrl], { detached: true, stdio: "ignore" });
+            c.on("error", onErr);
+            c.unref();
+        } else {
+            const c = spawn("xdg-open", [authUrl], { detached: true, stdio: "ignore" });
+            c.on("error", onErr);
+            c.unref();
+        }
         return true;
     } catch {
         return false;
@@ -124,18 +135,34 @@ function copyCodexClipboard(text, dependencies = {}) {
         }
     } catch {}
     try {
-        const { execFileSync } = require("node:child_process");
+        const { spawn } = require("node:child_process");
         const cmds = process.platform === "darwin"
             ? [["pbcopy", []]]
             : process.platform === "win32"
                 ? [["clip", []]]
                 : [["wl-copy", []], ["xclip", ["-selection", "clipboard"]], ["xsel", ["--clipboard", "--input"]]];
-        for (const [bin, args] of cmds) {
+        const tryAsync = (idx) => {
+            if (idx >= cmds.length) return;
+            const [bin, args] = cmds[idx];
             try {
-                execFileSync(bin, args, { input: String(text), stdio: ["pipe", "ignore", "ignore"], timeout: 1500 });
-                return true;
-            } catch {}
-        }
+                const c = spawn(bin, args, { detached: true, stdio: ["pipe", "ignore", "ignore"], windowsHide: true });
+                let handled = false;
+                const next = () => {
+                    if (handled) return;
+                    handled = true;
+                    tryAsync(idx + 1);
+                };
+                c.on("error", next);
+                c.on("exit", (code) => { if (code !== 0) next(); else handled = true; });
+                c.stdin?.on("error", () => {});
+                c.stdin?.end(String(text));
+                c.unref?.();
+            } catch {
+                tryAsync(idx + 1);
+            }
+        };
+        tryAsync(0);
+        return true;
     } catch {}
     return false;
 }
@@ -663,19 +690,22 @@ async function loginCodexOAuth(options = {}, dependencies = {}) {
                 });
         });
 
+        const onAbort = () => finish(new Error("Codex login cancelled."));
         const finish = (err, result) => {
             if (finished) return;
             finished = true;
             if (timer) clearTimeout(timer);
+            options.signal?.removeEventListener("abort", onAbort);
             tokenController.abort();
+            try { server.closeAllConnections?.(); } catch {}
             try { server.close(); } catch {}
             if (err) reject(err);
             else resolve(result);
         };
 
-        const onAbort = () => finish(new Error("Codex login cancelled."));
         options.signal?.addEventListener("abort", onAbort, { once: true });
         timer = setTimeout(() => finish(new Error("Codex login timed out.")), timeoutMs);
+        timer?.unref?.();
 
         listenLoopbackWithFallback(server, options.port ?? DEFAULT_CALLBACK_PORT)
             .then((boundPort) => {

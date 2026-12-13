@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"golang.org/x/net/proxy"
 )
 
@@ -148,7 +149,7 @@ func buildTransport(proxyRaw string, allowInsecureTestTLS bool) (*http.Transport
 
 	u, err := url.Parse(proxyRaw)
 	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("invalid proxy url: %s", proxyRaw)
+		return nil, fmt.Errorf("invalid proxy url: %s", netprobe.RedactProxyURL(proxyRaw))
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme == "http" || scheme == "https" {
@@ -175,12 +176,33 @@ func buildTransport(proxyRaw string, allowInsecureTestTLS bool) (*http.Transport
 					err  error
 				}
 				ch := make(chan result, 1)
+				var mu sync.Mutex
+				abandoned := false
 				go func() {
 					c, e := dialer.Dial(network, addr)
+					mu.Lock()
+					if abandoned {
+						mu.Unlock()
+						if c != nil {
+							_ = c.Close()
+						}
+						return
+					}
 					ch <- result{c, e}
+					mu.Unlock()
 				}()
 				select {
 				case <-ctx.Done():
+					mu.Lock()
+					abandoned = true
+					select {
+					case r := <-ch:
+						if r.conn != nil {
+							_ = r.conn.Close()
+						}
+					default:
+					}
+					mu.Unlock()
 					return nil, ctx.Err()
 				case r := <-ch:
 					return r.conn, r.err
@@ -269,7 +291,40 @@ func RunMain(args []string) int {
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := newEgressHandler(authToken, allowTest, pool)
+
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 30 * time.Second,
+	}
+
+	readyPayload, _ := json.Marshal(map[string]any{
+		"port":  port,
+		"token": authToken,
+	})
+	bw := bufio.NewWriter(os.Stdout)
+	_, _ = bw.Write(readyPayload)
+	_ = bw.WriteByte('\n')
+	_ = bw.Flush()
+
+	// Exit cleanly when parent Node process closes stdin pipe or terminates.
+	go func() {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		os.Exit(0)
+	}()
+
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Fprintf(os.Stderr, "serve error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func newEgressHandler(authToken string, allowTest bool, pool *transportPool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotToken := r.Header.Get("X-Agy-Egress-Token")
 		if len(gotToken) != len(authToken) || subtle.ConstantTimeCompare([]byte(gotToken), []byte(authToken)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -310,7 +365,7 @@ func RunMain(args []string) int {
 
 		tr, err := pool.get(accountKey, proxyRaw)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			http.Error(w, netprobe.RedactProxyURL(err.Error()), http.StatusBadGateway)
 			return
 		}
 
@@ -346,7 +401,7 @@ func RunMain(args []string) int {
 
 		resp, err := tr.RoundTrip(upReq)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
+			http.Error(w, netprobe.RedactProxyURL(err.Error()), http.StatusBadGateway)
 			return
 		}
 		defer resp.Body.Close()
@@ -382,33 +437,4 @@ func RunMain(args []string) int {
 			}
 		}
 	})
-
-	srv := &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 30 * time.Second,
-	}
-
-	readyPayload, _ := json.Marshal(map[string]any{
-		"port":  port,
-		"token": authToken,
-	})
-	bw := bufio.NewWriter(os.Stdout)
-	_, _ = bw.Write(readyPayload)
-	_ = bw.WriteByte('\n')
-	_ = bw.Flush()
-
-	// Exit cleanly when parent Node process closes stdin pipe or terminates.
-	go func() {
-		_, _ = io.Copy(io.Discard, os.Stdin)
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-		os.Exit(0)
-	}()
-
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintf(os.Stderr, "serve error: %v\n", err)
-		return 1
-	}
-	return 0
 }

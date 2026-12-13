@@ -53,7 +53,8 @@ function encodeWsFrame(opcode, payloadBuf, masked = false) {
     return out;
 }
 
-function createWsFrameParser(onMessage) {
+function createWsFrameParser(onMessage, opts = {}) {
+    const requireMasked = Boolean(opts.requireMasked);
     const queue = [];
     let avail = 0;
     let fragOpcode = 0;
@@ -105,10 +106,28 @@ function createWsFrameParser(onMessage) {
             const b0 = peekAt(0);
             const b1 = peekAt(1);
             const fin = (b0 & 0x80) !== 0;
+            const rsv = b0 & 0x70;
             const opcode = b0 & 0x0f;
             const masked = (b1 & 0x80) !== 0;
             let len = b1 & 0x7f;
             let off = 2;
+
+            if (rsv !== 0) {
+                throw new Error('Non-zero WebSocket RSV bits not allowed');
+            }
+            if (requireMasked && !masked) {
+                throw new Error('Unmasked client WebSocket frame');
+            }
+            const isControl = opcode >= 0x8;
+            if (isControl) {
+                if (!fin) throw new Error('Fragmented WebSocket control frame');
+                if (opcode !== 0x8 && opcode !== 0x9 && opcode !== 0xa) {
+                    throw new Error('Unsupported WebSocket control opcode');
+                }
+                if (len >= 126) throw new Error('WebSocket control frame exceeds 125 bytes');
+            } else if (opcode !== 0x0 && opcode !== 0x1 && opcode !== 0x2) {
+                throw new Error('Unsupported WebSocket data opcode');
+            }
 
             if (len === 126) {
                 if (avail < 4) return;
@@ -146,10 +165,16 @@ function createWsFrameParser(onMessage) {
                 continue;
             }
             if (opcode !== 0) {
+                if (fragOpcode !== 0) {
+                    throw new Error('Unexpected new data frame during active WebSocket fragment');
+                }
                 fragOpcode = opcode;
                 fragChunks = [payload];
                 fragBytes = payload.length;
             } else {
+                if (fragOpcode === 0) {
+                    throw new Error('Orphan WebSocket continuation frame');
+                }
                 fragBytes += payload.length;
                 if (fragBytes > MAX_WS_FRAME_BYTES) {
                     throw new Error('Fragmented WebSocket message exceeds max size');
@@ -191,16 +216,31 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
         : tls.connect({ host: '127.0.0.1', port: lsAuth.port, rejectUnauthorized: false });
 
     const upKey = crypto.randomBytes(16).toString('base64');
-    const filteredStreams = new Set();
-    const filteredSummaryStreams = new Set();
+    const filteredStreams = new Map();
+    const filteredSummaryStreams = new Map();
     const silentStreams = new Set();
     let upHandshakeDone = false;
     let upHdrBuf = Buffer.alloc(0);
     let closed = false;
+    let expiryTimer = null;
+
+    const hasStreamId = (sid) => sid !== undefined && sid !== null && sid !== '';
+    const pruneCancelled = (map) => {
+        const now = Date.now();
+        for (const [k, meta] of map.entries()) {
+            if (meta && meta.cancelledAt && (now - meta.cancelledAt) > 30000) {
+                map.delete(k);
+            }
+        }
+    };
 
     const cleanup = () => {
         if (closed) return;
         closed = true;
+        if (expiryTimer) { clearTimeout(expiryTimer); expiryTimer = null; }
+        filteredStreams.clear();
+        filteredSummaryStreams.clear();
+        silentStreams.clear();
         if (share.wsSockets) share.wsSockets.delete(clientSocket);
         if (typeof onClose === 'function') { try { onClose(clientSocket); } catch (_) {} }
         try { clientSocket.destroy(); } catch (_) {}
@@ -208,6 +248,19 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
     };
 
     if (share.wsSockets) share.wsSockets.add(clientSocket);
+    if (share.expiresAt > 0) {
+        const rem = share.expiresAt - Date.now();
+        if (rem <= 0 || share.revoked) {
+            try { clientSocket.write(encodeWsFrame(0x8, Buffer.from([0x03, 0xf0]), false)); } catch (_) {}
+            cleanup();
+            return;
+        }
+        expiryTimer = setTimeout(() => {
+            sendToClient(0x8, Buffer.from([0x03, 0xf0]));
+            cleanup();
+        }, Math.min(rem, 2147483647));
+        if (expiryTimer.unref) expiryTimer.unref();
+    }
 
     const sendToClient = (opcode, payload) => {
         if (closed || clientSocket.destroyed) return;
@@ -241,9 +294,12 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
         if (!msg || typeof msg !== 'object') return;
 
         if (msg.type === 'ping' || msg.type === 'cancel') {
-            if (msg.type === 'cancel' && msg.streamId) {
-                filteredStreams.delete(msg.streamId);
-                filteredSummaryStreams.delete(msg.streamId);
+            if (msg.type === 'cancel' && hasStreamId(msg.streamId)) {
+                // Keep filtered stream entries marked cancelled until upstream 'end' or socket close so in-flight LS frames stay filtered
+                const fRec = filteredStreams.get(msg.streamId);
+                if (fRec) fRec.cancelledAt = Date.now();
+                const sRec = filteredSummaryStreams.get(msg.streamId);
+                if (sRec) sRec.cancelledAt = Date.now();
                 if (silentStreams.has(msg.streamId)) {
                     silentStreams.delete(msg.streamId);
                     return;
@@ -291,7 +347,7 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
                     payload: {},
                 }), 'utf8'));
                 if (msg.stream) {
-                    if (msg.streamId && silentStreams.size < MAX_TRACKED_STREAMS) silentStreams.add(msg.streamId);
+                    if (hasStreamId(msg.streamId) && silentStreams.size < MAX_TRACKED_STREAMS) silentStreams.add(msg.streamId);
                 } else {
                     sendToClient(0x1, Buffer.from(JSON.stringify({
                         streamId: msg.streamId,
@@ -301,6 +357,8 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
                 }
                 return;
             }
+            if (decision.filterList && filteredStreams.size >= MAX_TRACKED_STREAMS) pruneCancelled(filteredStreams);
+            if (decision.filterSummaries && filteredSummaryStreams.size >= MAX_TRACKED_STREAMS) pruneCancelled(filteredSummaryStreams);
             if ((decision.filterList && filteredStreams.size >= MAX_TRACKED_STREAMS)
                 || (decision.filterSummaries && filteredSummaryStreams.size >= MAX_TRACKED_STREAMS)) {
                 sendToClient(0x1, Buffer.from(JSON.stringify({
@@ -311,11 +369,11 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
                 }), 'utf8'));
                 return;
             }
-            if (decision.filterList && msg.streamId) {
-                filteredStreams.add(msg.streamId);
+            if (decision.filterList && hasStreamId(msg.streamId)) {
+                filteredStreams.set(msg.streamId, { cancelledAt: 0 });
             }
-            if (decision.filterSummaries && msg.streamId) {
-                filteredSummaryStreams.add(msg.streamId);
+            if (decision.filterSummaries && hasStreamId(msg.streamId)) {
+                filteredSummaryStreams.set(msg.streamId, { cancelledAt: 0 });
             }
             // Inject real LS CSRF token server-side inside the JSON RPC headers and scrub spoofable headers
             const nextHeaders = {};
@@ -338,9 +396,14 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
             sendToUpstream(0x1, Buffer.from(JSON.stringify(rewritten), 'utf8'));
             return;
         }
-    });
+    }, { requireMasked: true });
 
     const upstreamParser = createWsFrameParser(({ opcode, payload }) => {
+        if (share.revoked || (share.expiresAt > 0 && Date.now() >= share.expiresAt)) {
+            sendToClient(0x8, Buffer.from([0x03, 0xf0]));
+            cleanup();
+            return;
+        }
         if (opcode === 0x8) { sendToClient(0x8, payload); cleanup(); return; }
         if (opcode === 0x9) { sendToUpstream(0xa, payload); return; }
         if (opcode === 0xa) return;
@@ -353,7 +416,7 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
                 // Fail-closed: never forward unparsed text frames while filtered guest streams are active
                 return;
             }
-            if (msg && msg.streamId && filteredStreams.has(msg.streamId)) {
+            if (msg && hasStreamId(msg.streamId) && filteredStreams.has(msg.streamId)) {
                 if (msg.type === 'data' && msg.payload && typeof filterTrajectoriesObj === 'function') {
                     msg.payload = filterTrajectoriesObj(msg.payload, share.cascadeId);
                     sendToClient(0x1, Buffer.from(JSON.stringify(msg), 'utf8'));
@@ -362,7 +425,7 @@ function proxyFirewalledWebSocket({ req, clientSocket, head, lsAuth, share, opti
                 if (msg.type === 'end') {
                     filteredStreams.delete(msg.streamId);
                 }
-            } else if (msg && msg.streamId && filteredSummaryStreams.has(msg.streamId)) {
+            } else if (msg && hasStreamId(msg.streamId) && filteredSummaryStreams.has(msg.streamId)) {
                 if (msg.type === 'data' && msg.payload && typeof filterSummariesObj === 'function') {
                     msg.payload = filterSummariesObj(msg.payload, share.cascadeId, Boolean(share.allowFiles));
                     sendToClient(0x1, Buffer.from(JSON.stringify(msg), 'utf8'));

@@ -226,17 +226,10 @@ function performCodexHttp({ endpointUrl, headers, payloadStr, proxyAgent, timeou
     });
 }
 
+const { bufferStreamDecoded } = require('./stream_helpers.js');
+
 function bufferStream(stream, limit = 1024 * 1024) {
-    return new Promise((resolve) => {
-        const chunks = [];
-        let len = 0;
-        stream.on('data', (c) => {
-            len += c.length;
-            if (len <= limit) chunks.push(c);
-        });
-        stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-        stream.on('error', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    });
+    return bufferStreamDecoded(stream, limit);
 }
 
 async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, model, cascadeId, isStream, isUtility = false, clientTarget = '', getProxyAgent: customProxy }) {
@@ -421,6 +414,7 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                         resolveStream(val);
                     };
 
+                    let upResEnded = false;
                     let sseBuf = '';
                     let dataLines = [];
                     let hasCommittedHeaders = false;
@@ -569,6 +563,7 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                         }
                     });
                     upRes.on('end', () => {
+                        upResEnded = true;
                         if (settled) return;
                         if (sseBuf.trim().startsWith('data:')) dataLines.push(sseBuf.trim().slice(5).replace(/^ /, ''));
                         flushEvent();
@@ -630,6 +625,35 @@ async function forwardCodexRequest(req, res, bodyStr, { account, accountsMap, mo
                             failed: true,
                             empty: false,
                             sseError: { code: 'stream_error', message: streamErr?.message || 'Codex stream read error' },
+                            rawSample: rawEventSample.join('\n'),
+                        });
+                    });
+                    upRes.once('close', () => {
+                        if (settled || upResEnded) return;
+                        if (hasCommittedHeaders) {
+                            try {
+                                recordStreamEnd(cascadeId, {
+                                    ...usageMeta,
+                                    aborted: true,
+                                    reason: clientAborted ? 'client_closed' : 'upstream_closed',
+                                });
+                            } catch (_) {}
+                            if (!res.writableEnded && !res.destroyed) {
+                                try { res.end(); } catch (_) {}
+                            }
+                            settle({ done: true, ...(clientAborted ? { clientAborted: true } : {}) });
+                            return;
+                        }
+                        if (clientAborted) {
+                            try { recordStreamEnd(cascadeId, { ...usageMeta, aborted: true, reason: 'client_closed' }); } catch (_) {}
+                            settle({ done: true, clientAborted: true });
+                            return;
+                        }
+                        settle({
+                            done: false,
+                            failed: true,
+                            empty: false,
+                            sseError: lastSseError || { code: 'stream_closed', message: 'Codex upstream stream closed prematurely' },
                             rawSample: rawEventSample.join('\n'),
                         });
                     });

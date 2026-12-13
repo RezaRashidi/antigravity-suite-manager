@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 )
 
 func TestInstallTarballRejectsSymlinkTraversal(t *testing.T) {
@@ -77,5 +79,54 @@ func TestBuildWindowsExeCommandFormat(t *testing.T) {
 	ideCmd := buildWindowsExeCommand(context.Background(), "ide", `C:\tmp\IDE.exe`, `C:\Program Files\Antigravity IDE`)
 	if ideCmd == nil || !strings.Contains(strings.Join(ideCmd.Args, " "), "/DIR=") {
 		t.Fatalf("expected /DIR= argument on IDE installer, got %v", ideCmd.Args)
+	}
+}
+
+func TestTLSDownloadAndInstallPackageEndToEnd(t *testing.T) {
+	defer netprobe.EnableTestLoopback()()
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CACHE_DIR", filepath.Join(tmp, "cache"))
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, "cfg"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	binBytes := []byte("#!/bin/sh\necho ok\n")
+	_ = tw.WriteHeader(&tar.Header{Name: "pkg/Antigravity", Mode: 0o755, Size: int64(len(binBytes)), Typeflag: tar.TypeReg})
+	_, _ = tw.Write(binBytes)
+	_ = tw.Close()
+	_ = gw.Close()
+	tgz := buf.Bytes()
+
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/pkg.tar.gz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(tgz)
+	}))
+	defer tlsSrv.Close()
+
+	rel := &Release{
+		Target:   "app",
+		Version:  "2.40.0",
+		URL:      tlsSrv.URL + "/pkg.tar.gz",
+		Filename: "Antigravity-App-2.40.0.tar.gz",
+	}
+	archPath, err := downloadWithClient(t.Context(), tlsSrv.Client(), rel, true, nil)
+	if err != nil {
+		t.Fatalf("downloadWithClient TLS failed: %v", err)
+	}
+	dest := filepath.Join(tmp, "installed-app")
+	if err := InstallPackage(t.Context(), "app", archPath, dest, nil); err != nil {
+		t.Fatalf("InstallPackage failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dest, "Antigravity"))
+	if err != nil || string(got) != string(binBytes) {
+		t.Fatalf("unexpected extracted payload: %q (%v)", string(got), err)
 	}
 }

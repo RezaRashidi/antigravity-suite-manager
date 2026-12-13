@@ -363,6 +363,12 @@ func readJoinedEmbeddedBundle(name string) ([]byte, error) {
 		return nil, fmt.Errorf("no JS parts found in %s", spec.embedDir)
 	}
 	var b strings.Builder
+	if name != "customPreload" {
+		if coreRaw, cErr := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/runtime_core.bundle.js"); cErr == nil && len(coreRaw) > 0 {
+			b.Write(coreRaw)
+			b.WriteString("\n")
+		}
+	}
 	b.WriteString(spec.wrapHeader)
 	for i, part := range names {
 		raw, err := suiteassets.PatchFS.ReadFile(spec.embedDir + "/" + part)

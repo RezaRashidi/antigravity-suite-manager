@@ -2,6 +2,7 @@ package updater
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -66,7 +67,10 @@ func SyncSiblingBinaries(srcExe string) {
 		}
 	}
 	if repoDir := FindSuiteRepoDir(); repoDir != "" {
-		if rawHead, err := exec.Command("git", "-C", repoDir, "rev-parse", "HEAD").Output(); err == nil {
+		gitCtx, gitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rawHead, err := exec.CommandContext(gitCtx, "git", "-C", repoDir, "rev-parse", "HEAD").Output()
+		gitCancel()
+		if err == nil {
 			head := strings.TrimSpace(string(rawHead))
 			if head != "" {
 				_ = os.MkdirAll(paths.ConfigDir(), 0o700)

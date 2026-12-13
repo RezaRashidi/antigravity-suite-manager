@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"strconv"
@@ -74,6 +75,8 @@ type AppState struct {
 	lastRefresh        time.Time
 	lastErrPoll        time.Time
 	lastErrQuery       string
+	lastUsageFrom      string
+	lastUsageTo        string
 	activeTarget       string // "app" or "ide"
 
 	// Confirm-twice map for destructive actions
@@ -222,6 +225,9 @@ type AppState struct {
 	pendingUIFns []func()
 	errPollBusy  atomic.Bool
 	uiLoopActive atomic.Bool
+	snapPtr      atomic.Pointer[ViewSnapshot]
+	checkSelfFn  func(context.Context) updater.SelfCheckResult
+	fetchUsageFn func(string, string, string) (UsageDashboardData, bool)
 }
 
 func (s *AppState) isDirectHeadlessUI() bool {
@@ -261,8 +267,11 @@ func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 		ed.SingleLine = true
 	}
 	todayStr := time.Now().Format("2006-01-02")
-	st.usageFromIn.SetText(time.Now().AddDate(0, 0, -2).Format("2006-01-02"))
+	fromStr := time.Now().AddDate(0, 0, -2).Format("2006-01-02")
+	st.usageFromIn.SetText(fromStr)
 	st.usageToIn.SetText(todayStr)
+	st.lastUsageFrom = fromStr
+	st.lastUsageTo = todayStr
 	for _, item := range expDefaultsCatalog {
 		st.expToggles = append(st.expToggles, &expFlagSet{id: item.id, label: item.label})
 	}
@@ -292,73 +301,7 @@ func (s *AppState) invalidate() {
 	}
 }
 
-func summarizeToastText(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	for _, ln := range strings.Split(s, "\n") {
-		t := strings.TrimSpace(ln)
-		if t != "" {
-			if len(t) > 115 {
-				return t[:112] + "..."
-			}
-			return t
-		}
-	}
-	return s
-}
-
-func (s *AppState) setBanner(msg, errMsg string, running bool) {
-	kind := "info"
-	if errMsg != "" {
-		kind = "error"
-	} else if !running && msg != "" {
-		kind = "success"
-	}
-	s.setToast(kind, msg, errMsg, running)
-}
-
-func (s *AppState) setToast(kind, msg, errMsg string, running bool) {
-	s.mu.Lock()
-	s.toastKind = kind
-	s.jobBanner = summarizeToastText(msg)
-	s.jobErr = summarizeToastText(errMsg)
-	if running {
-		s.jobRunning = true
-	} else if s.activeJobLabel == "" && len(s.jobQueue) == 0 {
-		s.jobRunning = false
-	}
-	if !running {
-		if errMsg != "" {
-			s.toastKind = "error"
-			s.toastExpires = time.Now().Add(9 * time.Second)
-		} else if s.jobBanner != "" {
-			if kind == "warning" {
-				s.toastExpires = time.Now().Add(5 * time.Second)
-			} else {
-				s.toastExpires = time.Now().Add(4500 * time.Millisecond)
-			}
-		} else {
-			s.toastExpires = time.Time{}
-		}
-	} else {
-		s.toastKind = "info"
-		s.toastExpires = time.Time{}
-	}
-	s.mu.Unlock()
-	s.invalidate()
-}
-
-func (s *AppState) dismissBanner() {
-	s.mu.Lock()
-	s.jobBanner = ""
-	s.jobErr = ""
-	s.toastKind = ""
-	s.toastExpires = time.Time{}
-	s.mu.Unlock()
-	s.invalidate()
-}
+const asyncToastHandled = "\x00__ASYNC_TOAST_HANDLED__"
 
 func (s *AppState) sel(key string) *widget.Selectable {
 	if s.selectables == nil {
@@ -437,6 +380,8 @@ func (s *AppState) runAsync(label string, fn func() (string, error)) {
 			s.mu.Lock()
 			if err != nil {
 				lastErr = err
+			} else if out == asyncToastHandled {
+				// Toast and cliOutput were already updated on the UI thread via postUI.
 			} else if out != "" {
 				s.cliOutput = out
 				completed = append(completed, summarizeToastText(out))
@@ -466,7 +411,7 @@ func (s *AppState) runAsync(label string, fn func() (string, error)) {
 				s.jobErr = summarizeToastText(lastErr.Error())
 				s.jobBanner = ""
 				s.toastExpires = time.Now().Add(9 * time.Second)
-			} else {
+			} else if out != asyncToastHandled || len(completed) > 0 {
 				s.toastKind = "success"
 				if len(completed) > 1 {
 					s.jobBanner = summarizeToastText(strings.Join(completed, " | "))

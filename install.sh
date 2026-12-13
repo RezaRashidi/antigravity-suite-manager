@@ -17,11 +17,7 @@ TARGET_CONF="${REAL_HOME}/.config/antigravity"
 
 setup_suite_env_and_links() {
     local t_bin="${1:-$TARGET_BIN}" r_dir="${2:-$INSTALL_REPO_DIR}"
-    local py_ver
-    py_ver=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo "3")
-    local user_sp="${REAL_HOME}/.local/lib/python${py_ver}/site-packages"
-    mkdir -p "$user_sp" "$t_bin" 2>/dev/null || true
-    echo "${r_dir}/src" > "${user_sp}/antigravity_suite.pth" 2>/dev/null || true
+    mkdir -p "$t_bin" 2>/dev/null || true
 
     for lk in "${t_bin}/manage-antigravity" "${t_bin}/antigravity-suite" "${REAL_HOME}/manage-antigravity.sh" "${REAL_HOME}/manage-antigravity"; do
         ln -sfn "${t_bin}/manage-antigravity.sh" "$lk" 2>/dev/null || true
@@ -48,14 +44,13 @@ setup_suite_env_and_links() {
 }
 
 IS_LOCAL_REPO=false
-if [ -f "${SCRIPT_DIR}/src/antigravity_suite/__init__.py" ] && [ -f "${SCRIPT_DIR}/bin/manage-antigravity.sh" ]; then
+if [ -f "${SCRIPT_DIR}/go.mod" ] && [ -f "${SCRIPT_DIR}/bin/manage-antigravity.sh" ]; then
     IS_LOCAL_REPO=true
 fi
 
 if [ "$IS_LOCAL_REPO" = true ]; then
     setup_suite_env_and_links "$TARGET_BIN" "$SCRIPT_DIR"
     export ANTIGRAVITY_SUITE_DIR="$SCRIPT_DIR"
-    export PYTHONPATH="${SCRIPT_DIR}/src:${PYTHONPATH:-}"
     if [ -f "${SCRIPT_DIR}/bin/lib/sh/turbo_install.sh" ]; then
         # shellcheck source=/dev/null
         source "${SCRIPT_DIR}/bin/lib/sh/turbo_install.sh"

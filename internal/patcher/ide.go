@@ -11,6 +11,7 @@ import (
 
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
@@ -59,6 +60,10 @@ func PatchIDE(ideDir string, only []string, force bool) ([]string, error) {
 	selected := map[string]bool{}
 	for _, id := range plan {
 		selected[id] = true
+	}
+
+	if err := ValidateTargetAnchors("ide", outDir, reg, plan); err != nil {
+		return nil, err
 	}
 
 	_, _ = StageTurboBinary()
@@ -224,7 +229,7 @@ func patchIdeModels(outDir, ver string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(sp, append(out, '\n'), 0o644); err != nil {
+	if err := safefs.WriteFileAtomic(sp, append(out, '\n'), 0o644); err != nil {
 		return err
 	}
 	_ = os.WriteFile(filepath.Join(outDir, "antigravity_models_patch.marker"), []byte("ANTIGRAVITY_SUITE_MODELS_PATCH_V2|VER="+ver+"\n"), 0o644)
@@ -311,7 +316,7 @@ func unpatchIdeModels(outDir string) {
 		if json.Unmarshal(stripJSONCCommentsAndTrailingCommas(raw), &cfg) == nil {
 			delete(cfg, "jetski.cloudCodeUrl")
 			if out, err := json.MarshalIndent(cfg, "", "  "); err == nil {
-				_ = os.WriteFile(sp, append(out, '\n'), 0o644)
+				_ = safefs.WriteFileAtomic(sp, append(out, '\n'), 0o644)
 			}
 		}
 	}
@@ -343,15 +348,19 @@ func unpatchIdeCodex(outDir string) {
 }
 
 func patchIdeGeminiKey(outDir, ver string) error {
-	if err := copyEmbeddedFile("bin/lib/patch/router/gemini_byok.js", filepath.Join(outDir, "router", "gemini_byok.js"), 0o644); err != nil {
-		return err
+	for _, f := range []string{"gemini_byok.js", "gemini_byok_catalog.js", "gemini_byok_native.js"} {
+		if err := copyEmbeddedFile("bin/lib/patch/router/"+f, filepath.Join(outDir, "router", f), 0o644); err != nil {
+			return err
+		}
 	}
 	_ = os.WriteFile(filepath.Join(outDir, "antigravity_gemini_key_patch.marker"), []byte("ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V1|VER="+ver+"\n"), 0o644)
 	return RecordManifestApplied("ide", outDir, "gemini_key", ver)
 }
 
 func unpatchIdeGeminiKey(outDir string) {
-	_ = os.Remove(filepath.Join(outDir, "router", "gemini_byok.js"))
+	for _, f := range []string{"gemini_byok.js", "gemini_byok_catalog.js", "gemini_byok_native.js"} {
+		_ = os.Remove(filepath.Join(outDir, "router", f))
+	}
 	_ = os.Remove(filepath.Join(outDir, "antigravity_gemini_key_patch.marker"))
 	_ = RemoveManifestRecorded("ide", outDir, "gemini_key")
 }
@@ -442,10 +451,10 @@ func patchIdeExperiments(_ string, outDir, ver string) error {
 
 func unpatchIdeExperiments(outDir string) {
 	removeImportLine(filepath.Join(outDir, "main.js"), "antigravity-experiments-main.js")
-	for _, f := range []string{"experiments_ui_ide.js", "suite_features_ui.js", "antigravity-experiments-main.js", "experiments_catalog.cjs", "relaunch_helper.cjs", "response_exporter.cjs", "antigravity_ide_experiments_patch.marker"} {
+	for _, f := range []string{"experiments_ui_ide.js", "suite_features_ui.js", "antigravity-experiments-main.js", "relaunch_helper.cjs", "response_exporter.cjs", "antigravity_ide_experiments_patch.marker"} {
 		_ = os.Remove(filepath.Join(outDir, f))
 	}
-	_ = RemoveManifestRecorded("ide", outDir, "experiments")
+	_ = CleanupIdeManifest(outDir, "experiments")
 }
 
 func patchIdeAutoUpdater(outDir, ver string) error {
@@ -455,7 +464,15 @@ func patchIdeAutoUpdater(outDir, ver string) error {
 	if err := writeJoinedEmbeddedBundle("auto_updater_ui", filepath.Join(outDir, "auto_updater_ui.js"), 0o644); err != nil {
 		return err
 	}
-	_ = copyEmbeddedFile("bin/lib/patch/router/updater.js", filepath.Join(outDir, "router", "updater.js"), 0o644)
+	if err := copyEmbeddedFile("bin/lib/patch/router/updater.js", filepath.Join(outDir, "router", "updater.js"), 0o644); err != nil {
+		return err
+	}
+	for _, sf := range []string{"proxy_agent.js", "package.json", "pricing.js", "api_session.js"} {
+		dst := filepath.Join(outDir, "router", sf)
+		if _, err := os.Stat(dst); err != nil {
+			_ = copyEmbeddedFile("bin/lib/patch/router/"+sf, dst, 0o644)
+		}
+	}
 	if err := prependImportIfMissing(filepath.Join(outDir, "main.js"), "import './antigravity-auto-updater-main.js';\n"); err != nil {
 		return err
 	}
@@ -468,5 +485,5 @@ func unpatchIdeAutoUpdater(outDir string) {
 	for _, f := range []string{"antigravity-auto-updater-main.js", "auto_updater_ui.js", "antigravity_auto_updater_patch.marker"} {
 		_ = os.Remove(filepath.Join(outDir, f))
 	}
-	_ = RemoveManifestRecorded("ide", outDir, "auto_updater")
+	_ = CleanupIdeManifest(outDir, "auto_updater")
 }

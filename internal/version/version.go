@@ -9,21 +9,30 @@ import (
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 )
 
-// PatchMeta describes one managed patch entry in patch_versions.json.
+// PatchMeta describes one managed patch entry in patch_versions.json (schema v2).
 type PatchMeta struct {
-	Label          string            `json:"label"`
-	Description    string            `json:"description,omitempty"`
-	DataLabel      string            `json:"dataLabel,omitempty"`
-	Role           string            `json:"role,omitempty"`
-	Requires       []string          `json:"requires,omitempty"`
-	Version        string            `json:"version"`
-	Platforms      []string          `json:"platforms,omitempty"`
-	TestedVersions map[string]string `json:"testedVersions,omitempty"`
-	Targets        []string          `json:"targets"`
+	Label          string              `json:"label"`
+	Description    string              `json:"description,omitempty"`
+	DataLabel      string              `json:"dataLabel,omitempty"`
+	Role           string              `json:"role,omitempty"`
+	Requires       []string            `json:"requires,omitempty"`
+	Version        string              `json:"version"`
+	Platforms      []string            `json:"platforms,omitempty"`
+	TestedVersions map[string]string   `json:"testedVersions,omitempty"`
+	Targets        []string            `json:"targets"`
+	AppMarker      string              `json:"appMarker,omitempty"`
+	LegacyAppMark  string              `json:"legacyAppMarker,omitempty"`
+	IdeMarkerFile  string              `json:"ideMarkerFile,omitempty"`
+	LegacyIdeFile  string              `json:"legacyIdeFile,omitempty"`
+	OwnedFiles     []string            `json:"ownedFiles,omitempty"`
+	SharedFiles    []string            `json:"sharedFiles,omitempty"`
+	DataPaths      []string            `json:"dataPaths,omitempty"`
+	Anchors        map[string][]string `json:"anchors,omitempty"`
 }
 
 // PatchRegistryFile mirrors bin/lib/patch/patch_versions.json.
 type PatchRegistryFile struct {
+	Schema  int                  `json:"schema,omitempty"`
 	Patches map[string]PatchMeta `json:"patches"`
 }
 

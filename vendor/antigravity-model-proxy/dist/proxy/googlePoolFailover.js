@@ -40,6 +40,7 @@ const http = __importStar(require("node:http"));
 const https = __importStar(require("node:https"));
 const googleAccounts_1 = require("../googleAccounts");
 const googlePoolPolicy_1 = require("../googlePoolPolicy");
+const proxyAgent_1 = require("./proxyAgent");
 const nativeSubagentResponse_1 = require("./nativeSubagentResponse");
 const ERROR_LIMIT = 64 * 1024;
 function parsedRequest(body) {
@@ -234,7 +235,8 @@ async function attemptGooglePoolFailover(req, res, reqBody, errorRes, errorBody,
                 };
                 controller.signal.addEventListener('abort', abort, { once: true });
                 try {
-                    request = (options.requestFn || (target.protocol === 'http:' ? http.request : https.request))(target, { method: req.method, headers }, (upstream) => {
+                    const reqAgent = target.protocol === 'https:' && !options.requestFn ? (0, proxyAgent_1.getProxyAgent)() : undefined;
+                    request = (options.requestFn || (target.protocol === 'http:' ? http.request : https.request))(target, { method: req.method, headers, ...(reqAgent ? { agent: reqAgent } : {}) }, (upstream) => {
                         response = upstream;
                         if (settled || unavailable() || controller.signal.aborted) {
                             abort();

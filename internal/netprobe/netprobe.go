@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
@@ -73,20 +74,36 @@ func detectTunInterfaces() (bool, []string) {
 }
 
 func probeLocalPorts() []Candidate {
+	results := make([]*Candidate, len(commonLocalPorts))
+	var wg sync.WaitGroup
+	for i, item := range commonLocalPorts {
+		wg.Add(1)
+		go func(idx int, it struct {
+			Port   int
+			Scheme string
+			Label  string
+		}) {
+			defer wg.Done()
+			addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(it.Port))
+			conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+			if err == nil {
+				_ = conn.Close()
+				results[idx] = &Candidate{
+					Label:   it.Label,
+					URL:     fmt.Sprintf("%s://127.0.0.1:%d", it.Scheme, it.Port),
+					Port:    it.Port,
+					Scheme:  it.Scheme,
+					Source:  "port-probe",
+					Running: true,
+				}
+			}
+		}(i, item)
+	}
+	wg.Wait()
 	var out []Candidate
-	for _, item := range commonLocalPorts {
-		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(item.Port))
-		conn, err := net.DialTimeout("tcp", addr, 150*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			out = append(out, Candidate{
-				Label:   item.Label,
-				URL:     fmt.Sprintf("%s://127.0.0.1:%d", item.Scheme, item.Port),
-				Port:    item.Port,
-				Scheme:  item.Scheme,
-				Source:  "port-probe",
-				Running: true,
-			})
+	for _, c := range results {
+		if c != nil {
+			out = append(out, *c)
 		}
 	}
 	return out

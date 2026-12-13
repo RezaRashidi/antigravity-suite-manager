@@ -505,5 +505,41 @@ describe('Permanent Prevention & Regression Gates', () => {
                 }
             }
         }
+
+        // Regression lock: keep total .includes( occurrences across tests/test_*.js strictly <= 540
+        // (down from 625 baseline; prefer JSDOM DOM checks and behavioral execution over source string assertions).
+        const testFiles = fs.readdirSync(path.join(ROOT, 'tests')).filter((f) => f.startsWith('test_') && f.endsWith('.js'));
+        let totalIncludesCalls = 0;
+        for (const tf of testFiles) {
+            const content = fs.readFileSync(path.join(ROOT, 'tests', tf), 'utf8');
+            totalIncludesCalls += (content.match(/\.includes\(/g) || []).length;
+        }
+        assert.ok(
+            totalIncludesCalls <= 540,
+            `Shallow .includes( test assertions grew to ${totalIncludesCalls} (max allowed 540); write behavioral/JSDOM tests instead`
+        );
+
+        // Security lint parity across ALL UI scripts (not just runtime-ts): forbid innerHTML/outerHTML/eval/new Function/spawnSync
+        const uiDirs = [
+            path.join(ROOT, 'bin/lib/patch/ui'),
+            path.join(ROOT, 'bin/lib/patch/rtl'),
+            path.join(ROOT, 'bin/lib/patch/experiments/suite_features_parts'),
+        ];
+        const uiSingleFiles = [
+            path.join(ROOT, 'bin/lib/patch/experiments/experiments_ui_app.js'),
+            path.join(ROOT, 'bin/lib/patch/experiments/experiments_ui_ide.js'),
+            path.join(ROOT, 'bin/lib/patch/experiments/response_exporter.js'),
+        ];
+        const uiScripts = [
+            ...uiDirs.flatMap((d) => walkJsFiles(d)),
+            ...uiSingleFiles.filter((f) => fs.existsSync(f)),
+        ];
+        const bannedUi = [/\.innerHTML\s*[+=]/, /\.outerHTML\s*[+=]/, /\beval\s*\(/, /\bnew\s+Function\s*\(/, /\bspawnSync\s*\(/];
+        for (const f of uiScripts) {
+            const code = fs.readFileSync(f, 'utf8');
+            for (const re of bannedUi) {
+                assert.ok(!re.test(code), `Forbidden unsafe UI pattern ${re} found in ${path.relative(ROOT, f)}`);
+            }
+        }
     });
 });

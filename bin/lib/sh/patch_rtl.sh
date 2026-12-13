@@ -5,7 +5,10 @@ patch_rtl_app() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --app-dir) APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                APP_INSTALL_DIR="$2"; shift 2 ;;
+            --app-dir=*) APP_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done
@@ -28,26 +31,28 @@ patch_rtl_app() {
 
     log_info "Applying internal RTL patch to Antigravity App (${asar})..."
     local tmp; tmp=$(mktemp -d /tmp/asar_rtl_XXXXXX)
+    _AGY_TMP_CLEANUP="$tmp"
+    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
     if ! run_asar extract "$asar" "$tmp/unpacked"; then
         log_err "Failed to extract ${asar}."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! node "$p_js" --app "$tmp/unpacked"; then
         log_err "Internal RTL app patch failed."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     if ! run_asar pack "$tmp/unpacked" "$tmp/app.asar.patched" --unpack "*.node"; then
         log_err "Failed to pack patched app.asar."
-        rm -rf "$tmp"
+        rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
         return 1
     fi
 
     cp --remove-destination "$tmp/app.asar.patched" "$asar" 2>/dev/null || cp -f "$tmp/app.asar.patched" "$asar"
-    rm -rf "$tmp"
+    rm -rf "$tmp"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
 
     if grep -qa "ANTIGRAVITY_SUITE_RTL_PATCH_V1" "$asar"; then
         log_success "Internal RTL patch applied and verified in ${asar}."
@@ -61,7 +66,10 @@ patch_rtl_ide() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force|-f) FORCE_INSTALL=true; shift ;;
-            --ide-dir) IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir)
+                [ $# -ge 2 ] && [ -n "${2:-}" ] && [[ "${2:-}" != -* ]] || { log_err "Option '$1' requires a directory path."; return 1; }
+                IDE_INSTALL_DIR="$2"; shift 2 ;;
+            --ide-dir=*) IDE_INSTALL_DIR="${1#*=}"; shift ;;
             *) shift ;;
         esac
     done

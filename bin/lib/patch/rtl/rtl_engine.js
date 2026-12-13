@@ -502,8 +502,9 @@
         if (!updateUiTitles._cardTextCache) updateUiTitles._cardTextCache = new WeakMap();
         for (let i = 0; i < cards.length; i++) {
             const cardText = String(cards[i].textContent || '');
-            if (updateUiTitles._cardTextCache.get(cards[i]) === cardText) continue;
-            updateUiTitles._cardTextCache.set(cards[i], cardText);
+            const cardCacheKey = `${isRTL ? 1 : 0}:${forceRTL ? 1 : 0}:${cardText}`;
+            if (updateUiTitles._cardTextCache.get(cards[i]) === cardCacheKey) continue;
+            updateUiTitles._cardTextCache.set(cards[i], cardCacheKey);
             const cardNodes = queryWithinScope(doc, cards[i], 'span, p, div');
             for (let j = 0; j < cardNodes.length; j++) {
                 const cn = cardNodes[j];

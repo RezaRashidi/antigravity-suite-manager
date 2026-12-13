@@ -674,7 +674,6 @@ function copyTextToSystemClipboard(text, options = {}) {
     if (options.disableClipboard) return false;
     const isTestEnv = (process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT)) && typeof options.spawnSyncFn !== 'function';
     if (isTestEnv) return false;
-    const runSync = options.spawnSyncFn || spawnSync;
     const candidates = process.platform === 'darwin'
         ? [['pbcopy', []]]
         : process.platform === 'win32'
@@ -684,13 +683,38 @@ function copyTextToSystemClipboard(text, options = {}) {
                 ['xclip', ['-selection', 'clipboard']],
                 ['xsel', ['--clipboard', '--input']],
             ];
-    for (const [cmd, args] of candidates) {
-        try {
-            const res = runSync(cmd, args, { input: String(text), encoding: 'utf8', timeout: 1500, stdio: ['pipe', 'ignore', 'ignore'] });
-            if (res && res.status === 0) return true;
-        } catch (_) {}
+    if (typeof options.spawnSyncFn === 'function') {
+        for (const [cmd, args] of candidates) {
+            try {
+                const res = options.spawnSyncFn(cmd, args, { input: String(text), encoding: 'utf8', timeout: 1500, stdio: ['pipe', 'ignore', 'ignore'] });
+                if (res && res.status === 0) return true;
+            } catch (_) {}
+        }
+        return false;
     }
-    return false;
+    const runSpawn = options.spawnFn || spawn;
+    const tryAsync = (idx) => {
+        if (idx >= candidates.length) return;
+        const [cmd, args] = candidates[idx];
+        try {
+            const child = runSpawn(cmd, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
+            let settled = false;
+            const next = () => {
+                if (settled) return;
+                settled = true;
+                tryAsync(idx + 1);
+            };
+            child?.on?.('error', next);
+            child?.on?.('exit', (code) => { if (code !== 0) next(); else settled = true; });
+            child?.stdin?.on?.('error', () => {});
+            child?.stdin?.end?.(String(text));
+            child?.unref?.();
+        } catch (_) {
+            tryAsync(idx + 1);
+        }
+    };
+    tryAsync(0);
+    return true;
 }
 
 function openUrlInSystemBrowser(url, options = {}) {
@@ -701,15 +725,18 @@ function openUrlInSystemBrowser(url, options = {}) {
     try {
         if (process.platform === 'darwin') {
             const child = runSpawn('open', [url], { detached: true, stdio: 'ignore' });
+            child?.on?.('error', () => {});
             child?.unref?.();
             return true;
         }
         if (process.platform === 'win32') {
             const child = runSpawn('rundll32', ['url.dll,FileProtocolHandler', url], { detached: true, stdio: 'ignore', windowsHide: true });
+            child?.on?.('error', () => {});
             child?.unref?.();
             return true;
         }
         const child = runSpawn('xdg-open', [url], { detached: true, stdio: 'ignore' });
+        child?.on?.('error', () => {});
         child?.unref?.();
         return true;
     } catch (_) {

@@ -69,6 +69,7 @@ dispatch_unpatch_selector() {
 }
 
 _turbo_addon_cmd() {
+    [ $# -ge 2 ] || return 1
     local action="$1" addon="$2"; shift 2
     auto_detect_installations
     _resolve_patch_target_and_args "$@"

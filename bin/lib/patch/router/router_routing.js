@@ -138,7 +138,7 @@ function rewriteRequestModelInBody(rawBodyStr, nextModel) {
             return JSON.stringify(parsed);
         }
     } catch (_) {}
-    return rawBodyStr.replace(/("(?:model|modelName|model_name)"\s*:\s*")([^"]+)(")/, `$1${nextModel}$3`);
+    return rawBodyStr.replace(/("(?:model|modelName|model_name)"\s*:\s*")([^"]+)(")/, (_, p1, _m, p3) => `${p1}${nextModel}${p3}`);
 }
 
 function extractRateLimitResetTime(rawText = '') {

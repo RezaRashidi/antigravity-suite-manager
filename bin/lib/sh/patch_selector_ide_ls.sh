@@ -41,17 +41,19 @@ check_and_prep_ide_ls() {
             if [ -n "$in_arch" ]; then
                 log_info "Extracting language_server_linux_x64 from ${arch}..."
                 local tmp_rec; tmp_rec=$(mktemp -d "${safe_cache}/ls_recover_XXXXXX")
+                _AGY_TMP_CLEANUP="$tmp_rec"
+                trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
                 if tar -zxf "$arch" -C "$tmp_rec" "$in_arch" 2>/dev/null; then
                     if [ -f "${tmp_rec}/${in_arch}" ]; then
                         cp -f "${tmp_rec}/${in_arch}" "$ls_bin"
                         cp -f "${tmp_rec}/${in_arch}" "$ls_orig"
                         chmod 755 "$ls_bin" "$ls_orig"
                         recovered=1
-                        rm -rf "$tmp_rec"
+                        rm -rf "$tmp_rec"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
                         break
                     fi
                 fi
-                rm -rf "$tmp_rec"
+                rm -rf "$tmp_rec"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
             fi
         fi
     done
@@ -65,13 +67,15 @@ check_and_prep_ide_ls() {
                 local in_arch; in_arch=$(tar -ztf "$arch" 2>/dev/null | grep -m1 "bin/language_server_linux_x64$" || true)
                 if [ -n "$in_arch" ]; then
                     local tmp_rec; tmp_rec=$(mktemp -d /tmp/ls_recover_XXXXXX)
+                    _AGY_TMP_CLEANUP="$tmp_rec"
+                    trap 'rm -rf "${_AGY_TMP_CLEANUP:-}"' EXIT INT TERM
                     if tar -zxf "$arch" -C "$tmp_rec" "$in_arch" 2>/dev/null; then
                         cp -f "${tmp_rec}/${in_arch}" "$ls_bin"
                         cp -f "${tmp_rec}/${in_arch}" "$ls_orig"
                         chmod 755 "$ls_bin" "$ls_orig"
                         recovered=1
                     fi
-                    rm -rf "$tmp_rec"
+                    rm -rf "$tmp_rec"; _AGY_TMP_CLEANUP=""; trap - EXIT INT TERM
                 fi
             fi
         fi

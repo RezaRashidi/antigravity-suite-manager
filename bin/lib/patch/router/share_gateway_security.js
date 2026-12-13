@@ -15,9 +15,11 @@ const {
     SERVER_LOGIN_MAX_FAILS,
     gwState,
     sessionKeyOf,
+    tokenHint,
     formatDomainPublicUrl,
     defaultPortForScope,
     hashUserAgent,
+    normalizeServerDomain,
     extractHostname,
     persistServerConfigSync,
     parseCookies,
@@ -225,8 +227,13 @@ function sanitizeShareForClient(sh, options = {}) {
         sh.sessions instanceof Map ? sh.sessions.values() : [],
         (m) => !m.isServerSession && m.shareToken === sh.token
     );
+    const isNonAdmin = Boolean(options.nonAdmin || (options.callerShare && !options.callerShare.isServerSession));
+    const callerToken = options.callerShare?.token || options.selfToken || '';
+    const redactTokens = Boolean(options.redactTokens || (isNonAdmin && sh.token !== callerToken));
     return {
-        token: sh.token,
+        token: redactTokens ? '' : sh.token,
+        tokenHint: tokenHint(sh.token),
+        ...(redactTokens ? { tokenRedacted: true } : {}),
         scope: sh.scope || 'chat',
         cascadeId: sh.cascadeId || '',
         title: cleanTitle,
@@ -238,11 +245,11 @@ function sanitizeShareForClient(sh, options = {}) {
         accountEmail: sh.accountEmail || '',
         lanIp: sh.lanIp || displayIp,
         useDomain: useDomainUrl,
-        domainUrl,
+        domainUrl: redactTokens ? '' : domainUrl,
         allNetworks,
         port,
-        url: useDomainUrl ? domainUrl : `http://${displayIp}:${port}/s/${sh.token}`,
-        urls,
+        url: redactTokens ? '' : (useDomainUrl ? domainUrl : `http://${displayIp}:${port}/s/${sh.token}`),
+        urls: redactTokens ? [] : urls,
         createdAt: sh.createdAt,
         expiresAt: sh.expiresAt,
         viewerCount: sh.viewers ? sh.viewers.size : 0,
@@ -287,6 +294,12 @@ function mintLsBootstrapToken(lsAuth, options = {}) {
         const client = upProto === 'http:' ? http : https;
         const payload = '{}';
         return new Promise((resolve) => {
+            let settled = false;
+            const finish = (tok) => {
+                if (settled) return;
+                settled = true;
+                resolve(tok);
+            };
             const req = client.request({
                 hostname: '127.0.0.1',
                 port: lsAuth.port,
@@ -302,18 +315,21 @@ function mintLsBootstrapToken(lsAuth, options = {}) {
             }, (res) => {
                 let body = '';
                 res.setEncoding('utf8');
+                res.on('error', () => finish(''));
+                res.on('close', () => finish(''));
                 res.on('data', (c) => { if (body.length < 4096) body += c; });
                 res.on('end', () => {
                     try {
                         const parsed = JSON.parse(body);
-                        resolve(String(parsed.bootstrapToken || parsed.token || ''));
+                        finish(String(parsed.bootstrapToken || parsed.token || ''));
                     } catch (_) {
-                        resolve('');
+                        finish('');
                     }
                 });
             });
-            req.on('error', () => resolve(''));
-            req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(''); });
+            req.on('error', () => finish(''));
+            req.on('close', () => finish(''));
+            req.on('timeout', () => { try { req.destroy(); } catch (_) {} finish(''); });
             req.write(payload);
             req.end();
         });
@@ -333,16 +349,23 @@ function isEntryRateLimited(remoteIp) {
 }
 
 function pruneBoundedRateMap(map, maxEntries, now) {
+    const isActivelyLimited = (v) => Boolean(
+        v && (
+            (v.lockUntil && now < v.lockUntil) ||
+            (v.locked && v.resetAt && now < v.resetAt) ||
+            (v.count >= ENTRY_RATE_MAX_FAILS && !v.lockUntil && v.resetAt && now < v.resetAt)
+        )
+    );
     for (const [k, v] of map.entries()) {
-        if (!v || (v.lockUntil && now >= v.lockUntil) || (v.resetAt && now >= v.resetAt && (!v.lockUntil || now >= v.lockUntil))) {
+        if (!v || (!isActivelyLimited(v) && v.resetAt && now >= v.resetAt) || (v.lockUntil && now >= v.lockUntil && (!v.resetAt || now >= v.resetAt))) {
             map.delete(k);
         }
     }
-    // Evict unlocked entries before any actively locked entry so spray floods cannot bypass lockouts
+    // Evict unlocked entries before any actively locked/rate-limited entry so spray floods cannot bypass lockouts
     if (map.size >= maxEntries) {
         for (const [k, v] of map.entries()) {
             if (map.size < maxEntries) break;
-            if (!v || !v.lockUntil || now >= v.lockUntil) map.delete(k);
+            if (!isActivelyLimited(v)) map.delete(k);
         }
     }
     while (map.size >= maxEntries) {
@@ -358,9 +381,10 @@ function recordEntryFailure(remoteIp) {
     if (gwState.failedEntryAttempts.size >= 1000) pruneBoundedRateMap(gwState.failedEntryAttempts, 900, now);
     const rec = gwState.failedEntryAttempts.get(ip);
     if (!rec || now >= rec.resetAt) {
-        gwState.failedEntryAttempts.set(ip, { count: 1, resetAt: now + ENTRY_RATE_WINDOW_MS });
+        gwState.failedEntryAttempts.set(ip, { count: 1, locked: ENTRY_RATE_MAX_FAILS <= 1, resetAt: now + ENTRY_RATE_WINDOW_MS });
     } else {
         rec.count += 1;
+        if (rec.count >= ENTRY_RATE_MAX_FAILS) rec.locked = true;
     }
 }
 
@@ -402,8 +426,9 @@ function isAllowedGatewayHostHeader(req, isServerRequest = false) {
     const hostname = extractHostname(hostHdr);
     if (!hostname) return false;
     const cfgHost = extractHostname(gwState.serverConfig.domain);
-    const xfHost = (gwState.serverConfig.trustProxy && isLoopbackSocket(req?.socket))
-        ? extractHostname(String(req?.headers?.['x-forwarded-host'] || '').split(',')[0])
+    const xfRaw = String(req?.headers?.['x-forwarded-host'] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const xfHost = (gwState.serverConfig.trustProxy && isLoopbackSocket(req?.socket) && xfRaw.length)
+        ? extractHostname(xfRaw[xfRaw.length - 1])
         : '';
 
     if (cfgHost && (hostname === cfgHost || xfHost === cfgHost)) return true;
@@ -419,19 +444,38 @@ function isSameOriginGatewayRequest(req) {
     const secFetch = String(headers['sec-fetch-site'] || '').toLowerCase();
     if (secFetch === 'cross-site') return false;
     const origin = headers.origin || headers.Origin || '';
-    const host = String(headers.host || headers.Host || '').toLowerCase();
+    const host = String(headers.host || headers.Host || '').trim().toLowerCase();
     if (origin) {
         try {
             const u = new URL(origin);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
             const origHost = u.host.toLowerCase();
-            const origHostname = u.hostname.toLowerCase();
-            if (host && origHost === host) return true;
-            if (gwState.serverConfig.trustProxy && isLoopbackSocket(req?.socket)) {
-                const xfHost = String(headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase();
-                if (xfHost && origHost === xfHost) return true;
+            const overHttps = isRequestOverHttps(req);
+            const cfgDom = normalizeServerDomain(gwState.serverConfig.domain);
+            const cfgPublicUrl = formatDomainPublicUrl(cfgDom);
+            const cfgProto = cfgPublicUrl.startsWith('https://') ? 'https:' : 'http:';
+
+            if (host && origHost === host) {
+                if (overHttps) return u.protocol === 'https:';
+                if (gwState.serverConfig.enabled && cfgDom && origHost === cfgDom) {
+                    return u.protocol === cfgProto;
+                }
+                return u.protocol === 'http:';
             }
-            const cfgHost = extractHostname(gwState.serverConfig.domain);
-            if (gwState.serverConfig.enabled && cfgHost && origHostname === cfgHost) return true;
+            if (gwState.serverConfig.trustProxy && isLoopbackSocket(req?.socket)) {
+                const xfParts = String(headers['x-forwarded-host'] || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+                const xfHost = xfParts.length ? xfParts[xfParts.length - 1] : '';
+                if (xfHost && origHost === xfHost) {
+                    const isVerifiedXf = Boolean((cfgDom && xfHost === cfgDom) || (host && xfHost === host));
+                    if (!isVerifiedXf) return false;
+                    if (overHttps) return u.protocol === 'https:';
+                    if (cfgDom && xfHost === cfgDom) return u.protocol === cfgProto;
+                    return u.protocol === 'http:';
+                }
+            }
+            if (gwState.serverConfig.enabled && cfgDom && origHost === cfgDom) {
+                return overHttps ? u.protocol === 'https:' : u.protocol === cfgProto;
+            }
             return false;
         } catch (_) {
             return false;
@@ -446,8 +490,10 @@ function isSameOriginGatewayMutationAllowed(req) {
     const method = String(req?.method || 'GET').toUpperCase();
     if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
         const ct = String(headers['content-type'] || '').toLowerCase();
+        const te = String(headers['transfer-encoding'] || '').toLowerCase();
         const len = Number(headers['content-length'] || 0);
-        if (len > 0 && !ct.includes('application/json') && !ct.includes('application/proto') && !ct.includes('application/connect') && !ct.includes('application/x-www-form-urlencoded')) {
+        const hasBody = te.includes('chunked') || len > 0 || (headers['content-length'] !== undefined && String(headers['content-length']).trim() !== '0');
+        if ((hasBody || ct) && !ct.includes('application/json') && !ct.includes('application/proto') && !ct.includes('application/connect') && !ct.includes('application/x-www-form-urlencoded')) {
             return false;
         }
     }
@@ -568,10 +614,11 @@ function checkServerLoginRateLimit(ip, username) {
         if (rec.lockUntil && now < rec.lockUntil) return true;
         if (now >= rec.resetAt) gwState.loginFailures.delete(`ip:${ip}`);
     }
-    const uRec = gwState.loginFailures.get(`user:${String(username || '').toLowerCase()}`);
+    const iuKey = `ipuser:${ip}:${String(username || '').toLowerCase()}`;
+    const uRec = gwState.loginFailures.get(iuKey);
     if (uRec) {
         if (uRec.lockUntil && now < uRec.lockUntil) return true;
-        if (now >= uRec.resetAt) gwState.loginFailures.delete(`user:${String(username || '').toLowerCase()}`);
+        if (now >= uRec.resetAt) gwState.loginFailures.delete(iuKey);
     }
     return false;
 }
@@ -587,21 +634,21 @@ function recordServerLoginFailure(ip, username) {
         ipRec.count += 1;
         if (ipRec.count >= SERVER_LOGIN_MAX_FAILS) ipRec.lockUntil = now + SERVER_LOGIN_WINDOW_MS;
     }
-    // Distributed password-spray guard uses high threshold (5x) so a single attacker IP cannot DoS owner login from other IPs
-    const uKey = `user:${String(username || '').toLowerCase()}`;
-    const uRec = gwState.loginFailures.get(uKey);
+    // Scope per-username lockout strictly to the originating IP so remote attackers cannot DoS owner login
+    const iuKey = `ipuser:${ip}:${String(username || '').toLowerCase()}`;
+    const uRec = gwState.loginFailures.get(iuKey);
     if (!uRec || now >= uRec.resetAt) {
-        gwState.loginFailures.set(uKey, { count: 1, lockUntil: 0, resetAt: now + SERVER_LOGIN_WINDOW_MS });
+        gwState.loginFailures.set(iuKey, { count: 1, lockUntil: 0, resetAt: now + SERVER_LOGIN_WINDOW_MS });
     } else {
         uRec.count += 1;
-        if (uRec.count >= SERVER_LOGIN_MAX_FAILS * 5) uRec.lockUntil = now + SERVER_LOGIN_WINDOW_MS;
+        if (uRec.count >= SERVER_LOGIN_MAX_FAILS) uRec.lockUntil = now + SERVER_LOGIN_WINDOW_MS;
     }
 }
 
 function clearServerLoginFailures(ip, username) {
     gwState.loginFailures.delete(`ip:${ip}`);
-    const uKey = `user:${String(username || '').toLowerCase()}`;
-    gwState.loginFailures.delete(uKey);
+    const iuKey = `ipuser:${ip}:${String(username || '').toLowerCase()}`;
+    gwState.loginFailures.delete(iuKey);
 }
 
 function normalizeLoginNextPath(raw) {

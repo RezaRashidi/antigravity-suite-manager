@@ -13,6 +13,8 @@ __pycache__/
 /dist/
 !vendor/antigravity-model-proxy/dist/
 !vendor/antigravity-model-proxy/node_modules/**
+runtime-ts/node_modules/
+runtime-ts/dist/
 .venv/
 uv.lock
 

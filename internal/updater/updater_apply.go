@@ -140,7 +140,35 @@ func verifyFileSHA256(filePath, wantHex string) error {
 	return nil
 }
 
+func checkDownloadRedirect(r *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(r.URL.Scheme, "https") {
+		return fmt.Errorf("refusing HTTPS to %s redirect downgrade", r.URL.Scheme)
+	}
+	if err := validateUpdateFetchURL(r.URL.String()); err != nil {
+		return err
+	}
+	host := strings.ToLower(r.URL.Hostname())
+	if (host != "github.com" && host != "api.github.com") || (len(via) > 0 && !strings.EqualFold(r.URL.Host, via[0].URL.Host)) {
+		for _, hdr := range []string{"Authorization", "Cookie", "x-api-key", "x-goog-api-key"} {
+			r.Header.Del(hdr)
+		}
+	}
+	return nil
+}
+
 func downloadRawBinaryWithProgress(ctx context.Context, assetURL, assetName string, knownSize int64, ver, dstTmp string, report ProgressFn) error {
+	client := &http.Client{
+		Timeout:       3 * time.Minute,
+		Transport:     &http.Transport{Proxy: netprobe.HTTPProxyFunc()},
+		CheckRedirect: checkDownloadRedirect,
+	}
+	return downloadRawBinaryWithClient(ctx, client, assetURL, assetName, knownSize, ver, dstTmp, report)
+}
+
+func downloadRawBinaryWithClient(ctx context.Context, client *http.Client, assetURL, assetName string, knownSize int64, ver, dstTmp string, report ProgressFn) error {
 	if report == nil {
 		report = func(int, string) {}
 	}
@@ -154,21 +182,13 @@ func downloadRawBinaryWithProgress(ctx context.Context, assetURL, assetName stri
 	req.Header.Set("User-Agent", "antigravity-turbo/"+version.Current())
 	req.Header.Set("Accept", "application/octet-stream")
 	if tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
+		host := strings.ToLower(req.URL.Hostname())
+		if host == "github.com" || host == "api.github.com" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
-	client := &http.Client{
-		Timeout:   3 * time.Minute,
-		Transport: &http.Transport{Proxy: netprobe.HTTPProxyFunc()},
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return fmt.Errorf("stopped after 10 redirects")
-			}
-			host := strings.ToLower(r.URL.Hostname())
-			if host != "github.com" && host != "api.github.com" {
-				r.Header.Del("Authorization")
-			}
-			return nil
-		},
+	if client.CheckRedirect == nil {
+		client.CheckRedirect = checkDownloadRedirect
 	}
 	expectedSum := fetchReleaseSHA256(ctx, client, assetURL, assetName)
 	if expectedSum == "" {
@@ -276,9 +296,13 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 	repoDir := FindSuiteRepoDir()
 	if repoDir != "" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
 		if st, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil && st.IsDir() {
-			dirtyOut, _ := exec.Command("git", "-C", repoDir, "-c", "core.fileMode=false", "status", "--porcelain", "--untracked-files=no").Output()
+			gitStatusCtx, cancelStatus := context.WithTimeout(ctx, 10*time.Second)
+			dirtyOut, _ := exec.CommandContext(gitStatusCtx, "git", "-C", repoDir, "-c", "core.fileMode=false", "status", "--porcelain", "--untracked-files=no").Output()
+			cancelStatus()
 			if len(strings.TrimSpace(string(dirtyOut))) == 0 {
-				_ = exec.Command("git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
+				gitPullCtx, cancelPull := context.WithTimeout(ctx, 30*time.Second)
+				_ = exec.CommandContext(gitPullCtx, "git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
+				cancelPull()
 			}
 		}
 	}
@@ -333,20 +357,22 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 						}, nil
 					}
 					report(35, fmt.Sprintf("Downloading v%s release archive...", rel.Version()))
-					if latest, uErr := up.UpdateSelf(ctx, cur, selfupdate.ParseSlug(RepoSlug)); uErr == nil {
-						report(96, "Finalizing binary update...")
-						SyncSiblingBinaries(exePath)
-						report(100, fmt.Sprintf("Updated to v%s — restarting...", latest.Version()))
-						return &SelfCheckResult{
-							CurrentVersion:   cur,
-							LatestVersion:    latest.Version(),
-							RepoVersion:      repoVer,
-							UpdateAvailable:  false,
-							ReleaseAvailable: true,
-							ReleaseURL:       latest.URL,
-							AssetName:        latest.AssetName,
-						}, nil
+					latest, uErr := up.UpdateSelf(ctx, cur, selfupdate.ParseSlug(RepoSlug))
+					if uErr != nil {
+						return nil, fmt.Errorf("release archive update/checksum failed: %w", uErr)
 					}
+					report(96, "Finalizing binary update...")
+					SyncSiblingBinaries(exePath)
+					report(100, fmt.Sprintf("Updated to v%s — restarting...", latest.Version()))
+					return &SelfCheckResult{
+						CurrentVersion:   cur,
+						LatestVersion:    latest.Version(),
+						RepoVersion:      repoVer,
+						UpdateAvailable:  false,
+						ReleaseAvailable: true,
+						ReleaseURL:       latest.URL,
+						AssetName:        latest.AssetName,
+					}, nil
 				}
 			}
 		}
