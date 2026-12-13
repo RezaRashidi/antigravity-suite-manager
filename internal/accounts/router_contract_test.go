@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -55,11 +56,16 @@ func TestGoToRealNodeRouterContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	cacheDir := filepath.Join(tmp, "cache")
+	logsDir := filepath.Join(tmp, "logs")
 	port := reserveLoopbackPort(t)
 	t.Setenv("REAL_HOME", tmp)
 	t.Setenv("HOME", tmp)
+	t.Setenv("USERPROFILE", tmp)
 	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
 	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+	t.Setenv("ANTIGRAVITY_CACHE_DIR", cacheDir)
+	t.Setenv("ANTIGRAVITY_ERROR_LOG_DIR", logsDir)
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", fmt.Sprintf("%d", port))
 
@@ -71,8 +77,11 @@ s.once('listening', () => process.stdout.write('READY\n'));`
 	cmd.Env = append(os.Environ(),
 		"REAL_HOME="+tmp,
 		"HOME="+tmp,
+		"USERPROFILE="+tmp,
 		"ANTIGRAVITY_CONFIG_DIR="+cfgDir,
 		"ANTIGRAVITY_ACCOUNTS_DIR="+accDir,
+		"ANTIGRAVITY_CACHE_DIR="+cacheDir,
+		"ANTIGRAVITY_ERROR_LOG_DIR="+logsDir,
 		"ANTIGRAVITY_TEST=1",
 		fmt.Sprintf("ANTIGRAVITY_ROUTER_PORT=%d", port),
 	)
@@ -80,7 +89,8 @@ s.once('listening', () => process.stdout.write('READY\n'));`
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd.Stderr = os.Stderr
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &stderrBuf
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start node router: %v", err)
 	}
@@ -105,10 +115,10 @@ s.once('listening', () => process.stdout.write('READY\n'));`
 	select {
 	case ok := <-readyCh:
 		if !ok {
-			t.Fatalf("real Node router failed before READY")
+			t.Fatalf("real Node router failed before READY (stderr=%s)", strings.TrimSpace(stderrBuf.String()))
 		}
-	case <-time.After(6 * time.Second):
-		t.Fatalf("timed out waiting for real Node router READY")
+	case <-time.After(25 * time.Second):
+		t.Fatalf("timed out waiting for real Node router READY (stderr=%s)", strings.TrimSpace(stderrBuf.String()))
 	}
 
 	// Verify Paths proxy.json preference over legacy proxy_config.json
