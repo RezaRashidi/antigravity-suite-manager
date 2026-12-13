@@ -24,6 +24,7 @@ func launchInstanceDetached(exe string) error {
 }
 
 func (s *AppState) handleEvents(gtx layout.Context) {
+	s.uiLoopActive.Store(true)
 	s.flushPendingUI()
 	s.mu.Lock()
 	s.lastErrQuery = s.errSearchIn.Text()

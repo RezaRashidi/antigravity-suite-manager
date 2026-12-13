@@ -584,6 +584,7 @@ func TestGuiConcurrentRefreshLayoutAndWorkersRaceFree(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
 
 	st := NewAppState(nil, "", "")
+	st.uiLoopActive.Store(true)
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 

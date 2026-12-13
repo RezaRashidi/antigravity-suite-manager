@@ -221,6 +221,11 @@ type AppState struct {
 	pendingRem   *pendingRemoteUpdate
 	pendingUIFns []func()
 	errPollBusy  atomic.Bool
+	uiLoopActive atomic.Bool
+}
+
+func (s *AppState) isDirectHeadlessUI() bool {
+	return s.win == nil && !s.uiLoopActive.Load()
 }
 
 func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {

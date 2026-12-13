@@ -3,6 +3,7 @@ package backups
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -58,13 +59,15 @@ func TestCreateListAndRestoreBackup(t *testing.T) {
 		}
 	}
 
-	if st, err := os.Stat(entry.Path); err != nil || st.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("expected 0600 backup archive perms, got %v (err=%v)", st.Mode().Perm(), err)
-	}
-	if stDir, err := os.Stat(filepath.Dir(entry.Path)); err != nil || stDir.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("expected 0700 backup dir perms, got %v (err=%v)", stDir.Mode().Perm(), err)
-	}
-	if stFile, err := os.Stat(sampleFile); err != nil || stFile.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("expected 0600 restored file perms, got %v (err=%v)", stFile.Mode().Perm(), err)
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(entry.Path); err != nil || st.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("expected 0600 backup archive perms, got %v (err=%v)", st.Mode().Perm(), err)
+		}
+		if stDir, err := os.Stat(filepath.Dir(entry.Path)); err != nil || stDir.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("expected 0700 backup dir perms, got %v (err=%v)", stDir.Mode().Perm(), err)
+		}
+		if stFile, err := os.Stat(sampleFile); err != nil || stFile.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("expected 0600 restored file perms, got %v (err=%v)", stFile.Mode().Perm(), err)
+		}
 	}
 }

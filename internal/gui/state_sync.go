@@ -204,7 +204,7 @@ func (s *AppState) flushPendingUI() {
 // RefreshSync collects local state and applies synchronously when headless or marshals to the UI frame loop when windowed.
 func (s *AppState) RefreshSync() {
 	snap := s.collectRefreshSnapshot()
-	if s.win == nil {
+	if s.isDirectHeadlessUI() {
 		s.applyRefreshSnapshot(snap)
 	} else {
 		s.mu.Lock()
@@ -283,7 +283,7 @@ func (s *AppState) RefreshUsageAsync(rangeStr string) {
 		}
 		upd := &pendingUsageUpdate{okTd: okTd, td: td, okRg: okRg, rg: rg}
 		s.mu.Lock()
-		if s.win == nil {
+		if s.isDirectHeadlessUI() {
 			s.applyUsageUpdateLocked(upd)
 		} else {
 			s.pendingUsage = upd
@@ -338,14 +338,14 @@ func (s *AppState) FetchRemoteChecksAsync() {
 		if len(remoteReg) > 0 {
 			s.remotePatches = remoteReg
 		}
-		if s.win == nil {
+		if s.isDirectHeadlessUI() {
 			s.applyRemoteUpdateLocked(rem)
 		} else {
 			s.pendingRem = rem
 		}
 		s.mu.Unlock()
 		snap := s.collectRefreshSnapshot()
-		if s.win == nil {
+		if s.isDirectHeadlessUI() {
 			s.applyRefreshSnapshot(snap)
 		} else {
 			s.mu.Lock()
