@@ -42,7 +42,7 @@ function applyRequestOptions(payload, model, format, stream) {
             generation.thinkingConfig = { thinkingBudget: model.thinkingBudget };
         result.generationConfig = generation;
     }
-    else if (format === 'codex') {
+    else if (format === 'codex' || format === 'responses') {
         result.stream = stream;
         if (model.reasoningEffort !== undefined && model.reasoningEffort !== 'none') {
             result.reasoning = { ...(result.reasoning || {}), effort: model.reasoningEffort === 'xhigh' ? 'high' : model.reasoningEffort, summary: 'auto' };

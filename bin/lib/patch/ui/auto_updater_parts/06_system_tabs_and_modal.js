@@ -1,13 +1,44 @@
+let rtlRemoteFontsCache = null;
+let rtlFontsRefreshBusy = false;
+
 function renderRtlTab(turboState, nodes) {
     const ctrl = window.__antigravityRtlController;
+    const styles = window.__antigravityRtlStyles;
     const st = ctrl ? ctrl.getState() : (turboState?.rtlConfig || { isRTL: true, forceRTL: false, faFont: '', enFont: '', codeFont: '', lh: '1.6', fs: '16', fw: '' });
+    if (lastTurboState && !lastTurboState.rtlConfig) lastTurboState.rtlConfig = { ...st };
+    const getFontCatalog = () => {
+        const c = ctrl?.getFonts ? ctrl.getFonts() : null;
+        if (rtlRemoteFontsCache && Array.isArray(rtlRemoteFontsCache.all) && rtlRemoteFontsCache.all.length > 0) return rtlRemoteFontsCache;
+        if (c && (Array.isArray(c) || (Array.isArray(c.all) && c.all.length > 0))) return c;
+        return window.__AGY_RTL_FONTS__ || rtlRemoteFontsCache || { all: [], fa: [], en: [], code: [], weights: {} };
+    };
+    const triggerRefreshFonts = async (showNotice = false) => {
+        if (rtlFontsRefreshBusy) return;
+        rtlFontsRefreshBusy = true;
+        try { ctrl?.refreshFonts?.(); } catch (_) {}
+        try {
+            const res = await fetch(getRouterBase() + '/api/turbo/rtl-fonts?refresh=1');
+            const data = await res.json().catch(() => null);
+            if (data?.ok && data.fonts) {
+                rtlRemoteFontsCache = data.fonts;
+                window.__AGY_RTL_FONTS__ = data.fonts;
+                try { window.dispatchEvent(new CustomEvent('suite:rtl-fonts-updated', { detail: { fonts: data.fonts } })); } catch (_) {}
+                if (showNotice) showToast(`Refreshed ${Array.isArray(data.fonts.all) ? data.fonts.all.length : 0} system fonts`, 'ok', 2400);
+            }
+        } catch (_) {} finally {
+            rtlFontsRefreshBusy = false;
+        }
+    };
+    if (!rtlRemoteFontsCache) {
+        void triggerRefreshFonts(false);
+    }
+
     const saveRtlPatch = async (patch) => {
         if (ctrl) {
             ctrl.update(patch, true);
-        } else {
-            const r = await postTurbo('rtl', patch);
-            if (r.ok && lastTurboState) lastTurboState.rtlConfig = r.config;
         }
+        const r = await postTurbo('rtl', patch).catch(() => null);
+        if (r?.ok && lastTurboState) lastTurboState.rtlConfig = r.config;
         renderModalBody();
     };
 
@@ -17,9 +48,15 @@ function renderRtlTab(turboState, nodes) {
         return sw;
     };
 
+    const refFontsBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh Fonts', style: 'padding:4px 10px;font-size:12px;' });
+    refFontsBtn.addEventListener('click', () => { void triggerRefreshFonts(true); });
+
     const card = domEl('div', { className: 'tb-card' }, [
-        domEl('div', { text: 'RTL Layout & Typography (Alt+R)', style: 'font-weight:700;' }),
-        domEl('div', { text: 'Live Persian/Arabic BiDi formatting and readable font overrides for chat & artifacts.', style: 'font-size:13px;color:var(--tb-muted);' }),
+        domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;' }, [
+            domEl('div', { text: 'RTL Layout & Typography (Alt+R)', style: 'font-weight:700;' }),
+            refFontsBtn,
+        ]),
+        domEl('div', { text: 'Live Persian/Arabic BiDi formatting and readable font overrides for chat, queued messages & artifacts.', style: 'font-size:13px;color:var(--tb-muted);' }),
         domEl('div', { className: 'tb-row' }, [
             domEl('div', {}, [
                 domEl('div', { text: 'Enable RTL Mode', style: 'font-weight:600;' }),
@@ -36,20 +73,36 @@ function renderRtlTab(turboState, nodes) {
         ]),
     ]);
 
-    const addTextRow = (lbl, key, ph) => {
+    const addTextRow = (lbl, key, kind, ph) => {
         const curVal = Object.prototype.hasOwnProperty.call(rtlFontDrafts, key) ? rtlFontDrafts[key] : (st[key] || '');
         const inp = domEl('input', { className: 'tb-input', style: 'width:220px;', value: curVal, placeholder: ph, attrs: { 'data-tb-focus': `rtl-${key}` } });
+        const commitFont = (val) => {
+            const clean = String(val || '').trim();
+            delete rtlFontDrafts[key];
+            void saveRtlPatch({ [key]: clean });
+            showToast(`Updated ${lbl}`, 'ok');
+        };
+        inp.addEventListener('focus', () => { void triggerRefreshFonts(false); });
         inp.addEventListener('input', () => { rtlFontDrafts[key] = inp.value; });
+        inp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.defaultPrevented) {
+                e.preventDefault();
+                commitFont(inp.value);
+            }
+        });
+        if (styles && typeof styles.attachFontAutocomplete === 'function') {
+            styles.attachFontAutocomplete(document, inp, kind, getFontCatalog, (chosen) => commitFont(chosen), false);
+        }
         const apply = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Apply' });
-        apply.addEventListener('click', () => { delete rtlFontDrafts[key]; void saveRtlPatch({ [key]: inp.value.trim() }); showToast(`Updated ${lbl}`, 'ok'); });
+        apply.addEventListener('click', () => commitFont(inp.value));
         card.appendChild(domEl('div', { className: 'tb-row' }, [
             domEl('span', { text: lbl, style: 'font-weight:500;' }),
             domEl('div', { style: 'display:flex;gap:6px;' }, [inp, apply]),
         ]));
     };
-    addTextRow('FA / AR Font', 'faFont', 'Vazirmatn');
-    addTextRow('EN Font', 'enFont', 'System Default');
-    addTextRow('Code Font', 'codeFont', 'System Monospace');
+    addTextRow('FA / AR Font', 'faFont', 'fa', 'Vazirmatn');
+    addTextRow('EN Font', 'enFont', 'en', 'System Default');
+    addTextRow('Code Font', 'codeFont', 'code', 'System Monospace');
 
     const addSelectRow = (lbl, key, opts) => {
         const sel = domEl('select', { className: 'tb-input', style: 'width:180px;' }, opts.map((o) => {
@@ -60,7 +113,9 @@ function renderRtlTab(turboState, nodes) {
         sel.addEventListener('change', () => { void saveRtlPatch({ [key]: sel.value }); showToast(`Updated ${lbl}`, 'ok'); });
         card.appendChild(domEl('div', { className: 'tb-row' }, [domEl('span', { text: lbl, style: 'font-weight:500;' }), sel]));
     };
-    const fwOpts = ctrl?.getWeightOptions ? ctrl.getWeightOptions() : [{ value: '', label: 'Auto' }, { value: '400', label: 'Regular (400)' }, { value: '500', label: 'Medium (500)' }];
+    const fwOpts = styles && typeof styles.getAvailableWeights === 'function'
+        ? styles.getAvailableWeights(getFontCatalog(), st.faFont || '')
+        : (ctrl?.getWeightOptions ? ctrl.getWeightOptions() : [{ value: '', label: 'Auto' }, { value: '400', label: 'Regular (400)' }, { value: '500', label: 'Medium (500)' }]);
     const lhOpts = ctrl?.getLineHeightOptions ? ctrl.getLineHeightOptions() : [{ value: '1.5', label: '1.5' }, { value: '1.6', label: '1.6 (Default)' }, { value: '1.8', label: '1.8' }];
     const fsOpts = ctrl?.getFontSizeOptions ? ctrl.getFontSizeOptions() : [{ value: '14', label: '14px' }, { value: '15', label: '15px' }, { value: '16', label: '16px (Default)' }, { value: '18', label: '18px' }];
     addSelectRow('Font Weight', 'fw', fwOpts);

@@ -355,8 +355,8 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             catch {
                                 throw new UpstreamError('Upstream sent malformed SSE JSON.');
                             }
-                            if (chunk.error || chunk.type === 'error')
-                                throw new UpstreamError('Upstream reported a stream error.');
+                            if (chunk.error || chunk.type === 'error' || chunk.type === 'response.failed')
+                                throw new UpstreamError(chunk.response?.error?.message || chunk.error?.message || 'Upstream reported a stream error.');
                             if (cloudCode && chunk.response)
                                 chunk = chunk.response;
                             const delta = chunk.choices?.[0]?.delta;
@@ -450,7 +450,7 @@ async function runCustomModelRequest(res, primary, originalBody, isStream, allMo
                             parsed = parsed.response;
                         if ((format === 'openai' && !parsed.choices?.[0]?.message) ||
                             (format === 'anthropic' && !Array.isArray(parsed.content)) ||
-                            (format === 'codex' && !Array.isArray(parsed.output)))
+                            ((format === 'codex' || format === 'responses') && !Array.isArray(parsed.output) && typeof parsed.output_text !== 'string'))
                             throw new UpstreamError('Upstream returned an invalid completion.');
                         if (parsed.choices?.[0]?.message?.tool_calls?.length) {
                             upstreamOutput = true;

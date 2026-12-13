@@ -48,13 +48,13 @@ const codex = __importStar(require("./translators/codex"));
 const providers_1 = require("../providers");
 function getTranslator(provider, apiFormat) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
-    if (format === 'codex')
+    if (format === 'codex' || format === 'responses')
         return codex;
     return format === 'google' ? google : format === 'anthropic' ? anthropic : openai;
 }
 function translateRequest(provider, body, modelName, apiFormat, stateKey) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
-    if (format === 'codex')
+    if (format === 'codex' || format === 'responses')
         return codex.mapGeminiToCodex(body, modelName, stateKey);
     if (format === 'google')
         return google.mapGeminiToGoogle(body, modelName);
@@ -64,7 +64,7 @@ function translateRequest(provider, body, modelName, apiFormat, stateKey) {
 }
 function translateResponse(provider, response, stateKey, apiFormat, toolSchemas) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
-    if (format === 'codex')
+    if (format === 'codex' || format === 'responses')
         return codex.mapCodexToGemini(response, stateKey, toolSchemas);
     if (format === 'google')
         return google.mapGoogleToGemini(response, stateKey);
@@ -74,7 +74,7 @@ function translateResponse(provider, response, stateKey, apiFormat, toolSchemas)
 }
 function translateStreamChunk(provider, chunk, stateKey, apiFormat, streamKey, toolSchemas) {
     const format = (0, providers_1.resolveApiFormat)(provider, apiFormat);
-    if (format === 'codex')
+    if (format === 'codex' || format === 'responses')
         return codex.mapCodexChunkToGemini(chunk, stateKey, streamKey, toolSchemas);
     if (format === 'google')
         return google.mapGoogleChunkToGemini(chunk, stateKey);

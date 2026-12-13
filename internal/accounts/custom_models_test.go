@@ -36,6 +36,25 @@ func TestDiscoverEndpointModelsAllFormatsAndSaveToggleDelete(t *testing.T) {
 		t.Fatalf("OpenAI DiscoverEndpointModels failed: len=%d err=%v", len(oaiModels), err)
 	}
 
+	respModels, err := DiscoverEndpointModels(context.Background(), CustomEndpointInput{
+		Provider:  "openai-responses",
+		APIFormat: "responses",
+		APIURL:    oaiSrv.URL + "/v1/responses",
+		APIKey:    "sk-test-123",
+	})
+	if err != nil || len(respModels) != 2 {
+		t.Fatalf("OpenAI Responses DiscoverEndpointModels failed: len=%d err=%v", len(respModels), err)
+	}
+	foundRespPreset := false
+	for _, pr := range DefaultCustomPresets() {
+		if pr.ID == "openai-responses" && pr.APIFormat == "responses" {
+			foundRespPreset = true
+		}
+	}
+	if !foundRespPreset {
+		t.Fatalf("expected openai-responses preset with APIFormat=responses in DefaultCustomPresets()")
+	}
+
 	// 2. Anthropic mock server
 	anthSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

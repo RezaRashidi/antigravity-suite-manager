@@ -695,6 +695,80 @@ async function invokeWindowLoadUrl(win, url) {
             const expHtml = exporter.markdownToPrintableHtml('سلام دنیا', { fontBase64: '' });
             assert.ok(expHtml.includes('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap'), 'Printable HTML export must include Google Fonts Vazirmatn link fallback');
 
+            // 8. Queued chat messages RTL direction, font CSS coverage, live font asset @font-face & cross-frame syncExternal
+            const qDoc = makeEl('body');
+            qDoc.body = qDoc;
+            const qFaText = makeEl('div', { attrs: { 'data-queued-text-clip': '' }, children: ['پیام در صف فارسی برای تست فونت و جهت'] });
+            const qActions = makeEl('div', { attrs: { 'data-no-drag': '' }, children: [makeEl('button', { attrs: { 'data-queued-action': 'send-now' }, children: ['Send'] })] });
+            const qFaRow = makeEl('div', { attrs: { 'data-queued-msg-id': 'msg-1' }, children: [qFaText, qActions] });
+            const qEnText = makeEl('div', { attrs: { 'data-queued-text-clip': '' }, children: ['Queued English command item'] });
+            const qEnRow = makeEl('div', { attrs: { 'data-queued-msg-id': 'msg-2' }, children: [qEnText] });
+            const qCard = makeEl('div', { attrs: { 'data-testid': 'queued-messages-card' }, children: [qFaRow, qEnRow] });
+            const qDragOverlayClip = makeEl('div', { className: 'min-w-0', children: ['متن فارسی در حال جابجایی'] });
+            const qDragOverlay = makeEl('div', { attrs: { 'data-testid': 'queued-message-drag-overlay' }, children: [qDragOverlayClip] });
+            qDoc.append(qCard, qDragOverlay);
+            engine.updateScope(qDoc, qDoc.body, { isRTL: true, forceRTL: false });
+
+            assert.strictEqual(qFaText.getAttribute('dir'), 'rtl', 'Persian queued message text must receive dir="rtl"');
+            assert.strictEqual(qEnText.getAttribute('dir'), 'ltr', 'English queued message text must receive dir="ltr"');
+            assert.strictEqual(qActions.getAttribute('dir'), null, 'Queued action buttons [data-no-drag] must stay untouched');
+            assert.strictEqual(qDragOverlayClip.getAttribute('dir'), 'rtl', 'Queued drag overlay Persian text must receive dir="rtl"');
+
+            const qCss = styles.buildDynamicCSS(
+                { faFont: 'Dana', enFont: 'Inter', lh: '1.6', fs: '16' },
+                '',
+                { fa: [{ weight: 400, weightRange: '400', dataUri: 'data:font/ttf;base64,REFOR0E=', format: 'truetype' }] }
+            );
+            assert.ok(qCss.includes('[data-testid="queued-messages-card"]'), 'RTL CSS must apply configured font to queued messages card');
+            assert.ok(qCss.includes('[data-queued-msg-id]'), 'RTL CSS must style queued message rows');
+            assert.ok(qCss.includes('data:font/ttf;base64,REFOR0E='), 'Live user font data URI must be embedded in UserPersianFont @font-face');
+
+            // Live cross-frame syncExternal & refreshFonts() test on rtlCtrl
+            const refreshLogs = [];
+            const prevLog = console.log;
+            console.log = (...a) => refreshLogs.push(a.join(' '));
+            try {
+                rtlCtrl.refreshFonts();
+            } finally {
+                console.log = prevLog;
+            }
+            assert.strictEqual(typeof rtlCtrl.syncExternal, 'function', 'Controller must expose syncExternal for cross-frame live updates');
+            rtlCtrl.syncExternal(
+                { faFont: 'Dana', fs: '18', isRTL: true },
+                { all: ['Dana', 'Vazirmatn'], fa: ['Dana', 'Vazirmatn'], en: [], code: [], weights: { dana: [400, 700] } },
+                { fa: [{ weight: 400, weightRange: '400', dataUri: 'data:font/ttf;base64,TElWRQ==', format: 'truetype' }] }
+            );
+            assert.ok(injectedRtlStyle.textContent.includes('data:font/ttf;base64,TElWRQ=='), 'syncExternal must live-update stylesheet with newly installed font data URI');
+            assert.ok(injectedRtlStyle.textContent.includes('font-size: 18px'), 'syncExternal must live-update typography size');
+
+            // Host shared font file resolver & legacy config migration test
+            const rtlHostShared = require('../bin/lib/patch/rtl/rtl_host_shared.cjs');
+            const parsedList = rtlHostShared.parseFcListOutput('Dana,Dana Regular\tfa|en\t0\t80\t/nonexistent/Dana-Regular.ttf\n');
+            assert.ok(parsedList.catalog.fa.includes('Dana'), 'parseFcListOutput must classify Persian font family');
+            assert.strictEqual(parsedList.filesMap.get('dana')[0].file, '/nonexistent/Dana-Regular.ttf', 'parseFcListOutput must record font file path for live loading');
+
+            // 9. Large artifact table performance guard (>80 cells sets table dir & uses CSS inheritance instead of mutating 3000+ tds)
+            const bigArtifactDoc = makeEl('body');
+            bigArtifactDoc.body = bigArtifactDoc;
+            const bigTbl = makeEl('table');
+            for (let r = 0; r < 45; r++) {
+                const tr = makeEl('tr');
+                tr.append(
+                    makeEl(r === 0 ? 'th' : 'td', { children: [makeEl('div', { children: ['مرحله مهاجرت سیستم'] })] }),
+                    makeEl(r === 0 ? 'th' : 'td', { children: [makeEl('div', { children: ['توضیحات دقیق عملیات'] })] })
+                );
+                bigTbl.append(tr);
+            }
+            const bigArtView = makeEl('div', { attrs: { 'data-testid': 'artifact-view' }, children: [bigTbl, makeEl('p', { children: ['متن خلاصه پلن مهاجرت'] })] });
+            bigArtifactDoc.append(bigArtView);
+            const t0 = Date.now();
+            engine.updateScope(bigArtifactDoc, bigArtView, { isRTL: true, forceRTL: false });
+            const dtMs = Date.now() - t0;
+            assert.strictEqual(bigTbl.getAttribute('dir'), 'rtl', 'Large RTL table must receive dir="rtl" via sampling');
+            assert.strictEqual(bigTbl.querySelectorAll('td')[10].getAttribute('dir'), null, 'Large >80-cell table must inherit direction via CSS instead of setting dir on 1000s of cells');
+            assert.ok(qCss.includes('table[dir="rtl"] th:not([dir="ltr"])'), 'RTL CSS must propagate table[dir="rtl"] to cells via CSS');
+            assert.ok(dtMs < 500, `Large artifact updateScope took too long: ${dtMs}ms`);
+
             console.log('✓ Weighted code-stripped direction detection verified');
             console.log('✓ Streaming chat update while input focused verified');
             console.log('✓ Persian/LTR table column reversal & .md-table-host protection verified');
@@ -702,6 +776,8 @@ async function invokeWindowLoadUrl(win, url) {
             console.log('✓ Legacy migration + Multi-Account UI preservation verified');
             console.log('✓ Runtime UI mount, Vazirmatn font injection & prompt input bidi verified');
             console.log('✓ Zero-latency 1st-char Persian RTL & Lexical dir self-healing verified');
+            console.log('✓ Queued chat RTL/font styling & live user font reload verified');
+            console.log('✓ Large artifact table fast-path verified');
             console.log('All Antigravity Internal RTL tests passed successfully!');
         } catch (err) {
             console.error(err);

@@ -363,6 +363,9 @@ func patchIdeRTL(appDir, outDir, ver string) error {
 	if err := copyEmbeddedFile("bin/lib/patch/rtl/Vazirmatn-Variable.woff2", filepath.Join(outDir, "Vazirmatn-Variable.woff2"), 0o644); err != nil {
 		return err
 	}
+	if err := copyEmbeddedFile("bin/lib/patch/rtl/rtl_host_shared.cjs", filepath.Join(outDir, "rtl_host_shared.cjs"), 0o644); err != nil {
+		return err
+	}
 	if err := copyEmbeddedFile("bin/lib/patch/rtl/rtl_ide_main.js", filepath.Join(outDir, "antigravity-rtl-main.js"), 0o644); err != nil {
 		return err
 	}
@@ -413,7 +416,7 @@ func unpatchIdeRTL(_ string, outDir string) {
 			_ = os.Remove(hp + ".rtl-bak")
 		}
 	}
-	for _, f := range []string{"antigravity-rtl-main.js", "antigravity-rtl-client.js", "Vazirmatn-Variable.woff2", "antigravity_rtl_patch.marker"} {
+	for _, f := range []string{"antigravity-rtl-main.js", "rtl_host_shared.cjs", "antigravity-rtl-client.js", "Vazirmatn-Variable.woff2", "antigravity_rtl_patch.marker"} {
 		_ = os.Remove(filepath.Join(outDir, f))
 	}
 	_ = RemoveManifestRecorded("ide", outDir, "rtl")

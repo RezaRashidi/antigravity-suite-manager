@@ -155,12 +155,14 @@ function mapGeminiToCodex(geminiBody, modelName, stateKey = modelName, options =
         model: String(modelName || "gpt-6.3-astra").replace(/^models\//, ""),
         instructions,
         input,
-        parallel_tool_calls: true,
         store: false,
         stream: options.stream !== false,
     };
     if (promptCacheKey) payload.prompt_cache_key = promptCacheKey;
-    if (tools.length > 0) payload.tools = tools;
+    if (tools.length > 0) {
+        payload.tools = tools;
+        payload.parallel_tool_calls = true;
+    }
     if (effort) {
         payload.reasoning = summaryMode === "none" ? { effort } : { effort, summary: summaryMode };
     }
@@ -234,6 +236,9 @@ function mapCodexToGemini(resp, stateKey = "", toolSchemas) {
             }
             parts.push({ functionCall: { name: item.name, id: item.call_id || item.id || "", args } });
         }
+    }
+    if (!parts.length && typeof resp?.output_text === "string" && resp.output_text) {
+        parts.push({ text: resp.output_text });
     }
     const finishReason = resp?.status === "incomplete" ? "MAX_TOKENS" : "STOP";
     const usageMetadata = buildUsageMetadata(resp?.usage);

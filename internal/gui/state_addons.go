@@ -122,7 +122,14 @@ type addonUIState struct {
 	gemRows        []*addonAccountBtns
 }
 
-var cmFormats = [3]string{"openai", "anthropic", "google"}
+var cmFormats = [4]string{"openai", "responses", "anthropic", "google"}
+
+func cmFormatDisplay(format string) string {
+	if strings.EqualFold(strings.TrimSpace(format), "responses") {
+		return "OpenAI Responses (/v1/responses)"
+	}
+	return strings.ToUpper(strings.TrimSpace(format))
+}
 
 func (a *addonUIState) init() {
 	a.presets = accounts.DefaultCustomPresets()

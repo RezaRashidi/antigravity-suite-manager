@@ -52,6 +52,7 @@ var (
 func DefaultCustomPresets() []CustomEndpointPreset {
 	return []CustomEndpointPreset{
 		{ID: "openai", Label: "OpenAI Compatible (/v1)", DefaultURL: "https://api.openai.com/v1/", APIFormat: "openai"},
+		{ID: "openai-responses", Label: "OpenAI Responses (/v1/responses)", DefaultURL: "https://api.openai.com/v1/responses", APIFormat: "responses"},
 		{ID: "openrouter", Label: "OpenRouter", DefaultURL: "https://openrouter.ai/api/v1/", APIFormat: "openai"},
 		{ID: "anthropic", Label: "Anthropic (Claude)", DefaultURL: "https://api.anthropic.com/v1/", APIFormat: "anthropic"},
 		{ID: "google", Label: "Google Gemini (v1beta)", DefaultURL: "https://generativelanguage.googleapis.com/v1beta/", APIFormat: "google"},

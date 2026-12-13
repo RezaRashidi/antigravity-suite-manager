@@ -284,6 +284,7 @@ function openConfigureGateway(existing) {
     keyField.placeholder = 'Enter provider token (e.g. sk-...)';
     const formatField = selectField(body, 'API Format', 'agy-gw-format', [
         ['openai', 'OpenAI compatible'],
+        ['responses', 'OpenAI Responses (/v1/responses)'],
         ['anthropic', 'Anthropic Messages'],
         ['google', 'Google Gemini'],
     ], existing?.apiFormat || 'openai');

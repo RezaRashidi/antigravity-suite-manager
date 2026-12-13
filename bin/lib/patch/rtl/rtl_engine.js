@@ -22,6 +22,9 @@
         '.katex',
         '[data-testid="markdown-table-menu"]',
         '.user-input-buttons-container',
+        '[data-no-drag]',
+        '[data-queued-drag-grip]',
+        'button[data-queued-action]',
         '#rtl-topbar-wrapper', '#rtl-dropdown-panel',
         '#antigravity-rtl-settings-panel', '#ag-rtl-font-menu',
         '#antigravity-account-pill', '#antigravity-account-dropdown'
@@ -38,7 +41,10 @@
         '[data-aux-pane-open]',
         '[data-testid="user-input-step"]',
         '[data-testid="user-message-bubble"]',
-        '[data-testid="chat-message"]'
+        '[data-testid="chat-message"]',
+        '[data-testid="queued-messages-card"]',
+        '[data-queued-msg-id]',
+        '[data-testid="queued-message-drag-overlay"]'
     ].join(', ');
 
     const BLOCK_TAGS_SEL = [
@@ -70,6 +76,8 @@
         'p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
         'blockquote', '.markdown-alert', '.artifact-card', 'table',
         '[data-testid="user-input-step"]', '[data-testid="user-message-bubble"]',
+        '[data-testid="queued-messages-card"]', '[data-queued-msg-id]', '[data-queued-text-clip]',
+        '[data-testid="queued-message-drag-overlay"]',
         '.leading-relaxed', '.prose', '.markdown-body', '.rendered-markdown',
         '[data-testid="chat-message"]', '[data-testid="conversation-view"]',
         '[data-testid="artifact-view"]', '[data-testid="commentable-content"]',
@@ -189,8 +197,17 @@
         return null;
     }
 
+    function fastTextLen(el) {
+        if (!el) return 0;
+        const cn = el.childNodes;
+        if (cn && cn.length === 1 && cn[0].nodeType === 3) {
+            return (cn[0].nodeValue || '').length;
+        }
+        return (el.textContent || '').length;
+    }
+
     function detectWithMemo(el, isRTL, forceRTL, defaultDir) {
-        const textLen = (el.textContent || '').length;
+        const textLen = fastTextLen(el);
         const childCnt = el.children ? el.children.length : 0;
         const sig = `${isRTL ? 1 : 0}:${forceRTL ? 1 : 0}:${textLen}:${childCnt}`;
         const prev = blockMemo.get(el);
@@ -316,6 +333,27 @@
         stepMemo.set(stepEl, { sig, dir });
     }
 
+    function updateQueuedMessageEl(rowOrClipEl, forceRTL, isRTL) {
+        if (!rowOrClipEl || isExcluded(rowOrClipEl)) return;
+        const rowEl = (rowOrClipEl.closest && rowOrClipEl.closest('[data-queued-msg-id], [data-testid="queued-message-drag-overlay"]')) || rowOrClipEl;
+        let textTarget = (rowEl.matches && rowEl.matches('[data-queued-text-clip]'))
+            ? rowEl
+            : (rowEl.querySelector ? rowEl.querySelector('[data-queued-text-clip]') : null);
+        if (!textTarget && rowEl.querySelector) {
+            const candidates = rowEl.querySelectorAll('.min-w-0, .line-clamp-2, span.text-muted-foreground');
+            for (let i = 0; i < candidates.length; i++) {
+                const c = candidates[i];
+                if (!isExcluded(c) && !(c.closest && c.closest('[data-no-drag]'))) {
+                    textTarget = c;
+                    break;
+                }
+            }
+        }
+        const target = textTarget || rowEl;
+        if (!target || isExcluded(target)) return;
+        detectWithMemo(target, isRTL, forceRTL, 'auto');
+    }
+
     function updateTable(table, forceRTL, isRTL) {
         if (!table || isExcluded(table)) return;
         const host = table.closest ? table.closest('.md-table-host') : null;
@@ -326,7 +364,11 @@
         if (inner && inner.hasAttribute('dir')) inner.removeAttribute('dir');
 
         const cells = Array.from(table.querySelectorAll('th, td'));
-        const sig = `${isRTL ? 1 : 0}:${forceRTL ? 1 : 0}:${cells.length}:${(table.textContent || '').length}`;
+        const LARGE_TABLE_CELL_THRESHOLD = 80;
+        const isLargeTable = cells.length > LARGE_TABLE_CELL_THRESHOLD;
+        const sig = isLargeTable
+            ? `${isRTL ? 1 : 0}:${forceRTL ? 1 : 0}:${cells.length}:${fastTextLen(cells[0])}`
+            : `${isRTL ? 1 : 0}:${forceRTL ? 1 : 0}:${cells.length}:${(table.textContent || '').length}`;
         const prev = tableMemo.get(table);
         if (prev && prev.sig === sig && table.getAttribute('dir') === prev.dir) {
             return;
@@ -334,8 +376,39 @@
 
         if (!isRTL) {
             setDir(table, 'ltr');
-            for (let i = 0; i < cells.length; i++) setDir(cells[i], 'ltr');
+            if (!isLargeTable) {
+                for (let i = 0; i < cells.length; i++) setDir(cells[i], 'ltr');
+            }
             tableMemo.set(table, { sig, dir: 'ltr' });
+            return;
+        }
+
+        if (isLargeTable) {
+            let tableDir = 'ltr';
+            if (forceRTL) {
+                tableDir = 'rtl';
+            } else {
+                const sampleIdx = [];
+                const stride = Math.max(1, Math.floor(cells.length / 48));
+                for (let i = 0; i < cells.length && sampleIdx.length < 64; i += stride) sampleIdx.push(i);
+                let rtlCells = 0, ltrCells = 0, rtlHeaders = 0, ltrHeaders = 0;
+                for (let j = 0; j < sampleIdx.length; j++) {
+                    const cell = cells[sampleIdx[j]];
+                    const d = detectDirection(cell);
+                    if (d === 'rtl') {
+                        rtlCells++;
+                        if (cell.tagName === 'TH') rtlHeaders++;
+                    } else if (d === 'ltr') {
+                        ltrCells++;
+                        if (cell.tagName === 'TH') ltrHeaders++;
+                    }
+                }
+                if (rtlCells > 0 && (rtlCells >= ltrCells || (rtlHeaders > 0 && rtlHeaders >= ltrHeaders))) {
+                    tableDir = 'rtl';
+                }
+            }
+            setDir(table, tableDir);
+            tableMemo.set(table, { sig, dir: tableDir });
             return;
         }
 
@@ -439,19 +512,31 @@
             }
         }
 
-        // Leaf prose divs inside Artifact Viewer (e.g. raw markdown / CodeFileViewer lines without <p>)
+        // Leaf prose divs inside Artifact Viewer (skip entire table/pre/code/editor subtrees in O(N) without closest() per td)
         const artRoots = queryWithinScope(doc, rootEl, '[data-testid="artifact-view"], [data-testid="commentable-content"]');
-        for (let i = 0; i < artRoots.length; i++) {
-            const artDivs = queryWithinScope(doc, artRoots[i], 'div');
-            for (let j = 0; j < artDivs.length; j++) {
-                const dv = artDivs[j];
-                if (dv === artRoots[i] || seen.has(dv) || isExcluded(dv) || isOwnUiNode(dv)) continue;
-                if (dv.closest && dv.closest('button, .pointer-events-none, table')) continue;
-                if (dv.querySelector && dv.querySelector('p, h1, h2, h3, h4, h5, h6, ul, ol, table, blockquote, pre, div, button')) continue;
-                if (!(dv.textContent || '').trim()) continue;
-                seen.add(dv);
-                detectWithMemo(dv, isRTL, forceRTL, 'auto');
+        const SKIP_ART_TAGS = new Set(['TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'PRE', 'CODE', 'KBD', 'SAMP', 'SVG', 'BUTTON', 'SCRIPT', 'STYLE']);
+        const walkArtDivs = (node, rootNode) => {
+            if (!node || node.nodeType !== 1) return;
+            if (SKIP_ART_TAGS.has(node.tagName)) return;
+            const cls = node.classList;
+            if (cls && (cls.contains('pointer-events-none') || cls.contains('katex') || cls.contains('monaco-editor') || cls.contains('md-table-host'))) return;
+            const children = node.children || [];
+            let hasStructuralChild = false;
+            for (let k = 0; k < children.length; k++) {
+                const ch = children[k];
+                const ct = ch.tagName;
+                if (ct === 'DIV' || ct === 'P' || ct === 'H1' || ct === 'H2' || ct === 'H3' || ct === 'H4' || ct === 'H5' || ct === 'H6' || ct === 'UL' || ct === 'OL' || ct === 'TABLE' || ct === 'BLOCKQUOTE' || ct === 'PRE' || ct === 'BUTTON') {
+                    hasStructuralChild = true;
+                }
+                walkArtDivs(ch, rootNode);
             }
+            if (node !== rootNode && node.tagName === 'DIV' && !hasStructuralChild && !seen.has(node) && !isOwnUiNode(node) && fastTextLen(node) > 0) {
+                seen.add(node);
+                detectWithMemo(node, isRTL, forceRTL, 'auto');
+            }
+        };
+        for (let i = 0; i < artRoots.length; i++) {
+            walkArtDivs(artRoots[i], artRoots[i]);
         }
 
         // "For Turn" Review filter chip: [div "For Turn", div.truncate[title], button[aria-label="Clear filter"]]
@@ -490,6 +575,10 @@
             }
             if (rootEl.matches('[data-testid="user-input-step"], [data-testid="user-message-bubble"]')) {
                 updateUserInputStep(rootEl, forceRTL, isRTL);
+                return;
+            }
+            if (rootEl.matches('[data-queued-msg-id], [data-queued-text-clip], [data-testid="queued-message-drag-overlay"]')) {
+                updateQueuedMessageEl(rootEl, forceRTL, isRTL);
                 return;
             }
             if (rootEl.matches('p, h1, h2, h3, h4, h5, h6, li, blockquote, .markdown-alert, .artifact-card > span.line-clamp-3') && !isExcluded(rootEl)) {
@@ -552,6 +641,13 @@
                 if (seenTables.has(tbl)) continue;
                 seenTables.add(tbl);
                 updateTable(tbl, forceRTL, isRTL);
+            }
+
+            const queuedRows = (container.matches && container.matches('[data-queued-msg-id], [data-testid="queued-message-drag-overlay"]'))
+                ? [container]
+                : queryWithinScope(doc, container, '[data-queued-msg-id], [data-testid="queued-message-drag-overlay"]');
+            for (let i = 0; i < queuedRows.length; i++) {
+                updateQueuedMessageEl(queuedRows[i], forceRTL, isRTL);
             }
         }
 

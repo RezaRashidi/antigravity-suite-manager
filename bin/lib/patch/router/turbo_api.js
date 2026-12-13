@@ -168,24 +168,46 @@ function readTailLogs(filterText = '') {
     return out.join('\n\n');
 }
 
+function resolveSharedRtlHost() {
+    for (const rel of ['../rtl/rtl_host_shared.cjs', './rtl_host_shared.cjs']) {
+        try { return require(rel); } catch (_) {}
+    }
+    return null;
+}
+
 function readRtlConfigLocal() {
-    const fp = path.join(getRealHome(), '.config', 'antigravity', 'rtl_config.json');
+    const shared = resolveSharedRtlHost();
+    if (shared && typeof shared.loadRtlConfig === 'function') {
+        return shared.loadRtlConfig();
+    }
     const defaults = { isRTL: true, forceRTL: false, faFont: '', enFont: '', codeFont: '', lh: '1.6', fs: '16', fw: '' };
-    try {
-        if (fs.existsSync(fp)) {
-            const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-            if (parsed && typeof parsed === 'object') return { ...defaults, ...parsed };
-        }
-    } catch (_) {}
+    const fp = path.join(getRealHome(), '.config', 'antigravity', 'rtl_config.json');
+    const legacy = path.join(getRealHome(), '.antigravity-rtl.json');
+    for (const cand of [fp, legacy]) {
+        try {
+            if (fs.existsSync(cand)) {
+                const parsed = JSON.parse(fs.readFileSync(cand, 'utf8'));
+                if (parsed && typeof parsed === 'object') return { ...defaults, ...parsed };
+            }
+        } catch (_) {}
+    }
     return defaults;
 }
 
 function writeRtlConfigLocal(patch) {
+    const shared = resolveSharedRtlHost();
+    const cleanPatch = (shared && typeof shared.sanitizeConfigPatch === 'function')
+        ? shared.sanitizeConfigPatch(patch)
+        : (patch && typeof patch === 'object' ? patch : {});
     const cfgDir = path.join(getRealHome(), '.config', 'antigravity');
     fs.mkdirSync(cfgDir, { recursive: true });
     const fp = path.join(cfgDir, 'rtl_config.json');
-    const next = { ...readRtlConfigLocal(), ...(patch && typeof patch === 'object' ? patch : {}) };
-    fs.writeFileSync(fp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+    const next = { ...readRtlConfigLocal(), ...cleanPatch };
+    if (shared && typeof shared.atomicWriteJsonSync === 'function') {
+        shared.atomicWriteJsonSync(fp, next);
+    } else {
+        fs.writeFileSync(fp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+    }
     return next;
 }
 
@@ -321,6 +343,25 @@ function handleTurboApiRequest(req, res, bodyStr) {
 
     if (pathname === '/api/turbo/rtl' && req.method === 'GET') {
         sendJson(res, 200, { ok: true, config: readRtlConfigLocal() });
+        return true;
+    }
+
+    if (pathname === '/api/turbo/rtl-fonts' && req.method === 'GET') {
+        const force = /[?&]refresh=1\b/.test(String(req.url || ''));
+        const shared = resolveSharedRtlHost();
+        if (shared && typeof shared.getSystemFontsAsync === 'function') {
+            shared.getSystemFontsAsync(force).then((fonts) => {
+                sendJson(res, 200, { ok: true, fonts });
+            }).catch(() => {
+                sendJson(res, 200, { ok: true, fonts: { all: [], fa: [], en: [], code: [], weights: {} } });
+            });
+            return true;
+        }
+        runTurboJson(['fonts', '--json'], 5000).then((r) => {
+            sendJson(res, 200, { ok: true, fonts: (r.ok && r.data) ? r.data : { all: [], fa: [], en: [], code: [], weights: {} } });
+        }).catch(() => {
+            sendJson(res, 200, { ok: true, fonts: { all: [], fa: [], en: [], code: [], weights: {} } });
+        });
         return true;
     }
 

@@ -36,6 +36,7 @@ const {
     setLanguageServerAuthProvider,
     setBridgeLsAuth,
     getLanguageServerAuth,
+    resolveUpstreamProtocol,
     resolveRealTitle,
 } = require('./share_gateway_store.js');
 const {
@@ -74,7 +75,7 @@ const {
 } = require('./share_gateway_ops.js');
 const { handleGatewayRequest } = require('./share_gateway_http.js');
 
-function handleGatewayUpgrade(req, socket, head, options = {}) {
+async function handleGatewayUpgrade(req, socket, head, options = {}) {
     pruneExpiredShares();
     const modeScope = options.modeScope || 'any';
     const norm = normalizeGatewayUrl(req.url || '/');
@@ -156,6 +157,9 @@ function handleGatewayUpgrade(req, socket, head, options = {}) {
         if (unregisterWs) unregisterWs();
     };
 
+    const upProto = await resolveUpstreamProtocol(lsAuth, options);
+    if (socket.destroyed) return;
+
     if (norm.pathname === '/connect-websocket') {
         proxyFirewalledWebSocket({
             req,
@@ -163,7 +167,7 @@ function handleGatewayUpgrade(req, socket, head, options = {}) {
             head,
             lsAuth,
             share,
-            options,
+            options: { ...options, upstreamProtocol: upProto },
             evaluateRpcPermission,
             filterTrajectoriesObj,
             filterSummariesObj,
@@ -183,7 +187,6 @@ function handleGatewayUpgrade(req, socket, head, options = {}) {
 
     if (share.wsSockets) share.wsSockets.add(socket);
 
-    const upProto = options.upstreamProtocol || 'https:';
     const rawUrl = norm.normalizedRawUrl || '/';
     const upPath = lsAuth.csrfToken && rawUrl.includes('guest-proxy-session')
         ? rawUrl.replace(/guest-proxy-session/g, encodeURIComponent(lsAuth.csrfToken))

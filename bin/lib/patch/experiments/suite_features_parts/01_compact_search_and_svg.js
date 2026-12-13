@@ -294,6 +294,37 @@ function insertTextIntoComposer(text) {
     }
 }
 
+function extractUriFromReactFiber(node) {
+    if (!node || typeof node !== 'object') return '';
+    try {
+        const propsKey = Object.keys(node).find((k) => k.startsWith('__reactProps$'));
+        const directProps = propsKey ? node[propsKey] : null;
+        const pickFromProps = (p) => {
+            if (!p || typeof p !== 'object') return '';
+            const cands = [
+                p.uri, p.fileUri, p.bookmarkUri, p.path, p.filePath,
+                p.artifact?.uri, p.artifact?.fileUri,
+                p.item?.scopeItem?.value?.absolutePathUri,
+                p.item?.scopeItem?.value?.absoluteUri,
+                p.item?.file?.absoluteUri,
+            ];
+            for (const c of cands) {
+                if (typeof c === 'string' && (c.startsWith('file://') || c.startsWith('/'))) return c;
+            }
+            return '';
+        };
+        const direct = pickFromProps(directProps);
+        if (direct) return direct;
+        const fiberKey = Object.keys(node).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+        let cur = fiberKey ? node[fiberKey] : null;
+        for (let hop = 0; cur && hop < 14; hop++, cur = cur.return) {
+            const hit = pickFromProps(cur.memoizedProps);
+            if (hit) return hit;
+        }
+    } catch (_) {}
+    return '';
+}
+
 function mountFileContextMenu(isEnabledFn, sendFileActionFn) {
     if (window.__SUITE_FILE_MENU_MOUNTED__) return;
     window.__SUITE_FILE_MENU_MOUNTED__ = true;
@@ -309,9 +340,18 @@ function mountFileContextMenu(isEnabledFn, sendFileActionFn) {
 
     window.addEventListener('contextmenu', (e) => {
         if (!isEnabledFn()) return;
-        const target = e.target?.closest?.('a[href^="file://"], [data-uri^="file://"], [data-uri^="/"], [data-path^="/"]');
+        const target = e.target?.closest?.(
+            'a[href^="file://"], [data-uri^="file://"], [data-uri^="/"], [data-path^="/"], [data-file-path^="/"], [data-testid="artifact-card"], .artifact-card, .context-scope-mention'
+        );
         if (!target) return;
-        const rawUri = target.getAttribute('data-uri') || target.getAttribute('href') || target.getAttribute('data-path') || '';
+        if (e.target?.closest?.('button') && !target.matches?.('button')) return;
+        let rawUri = target.getAttribute('data-uri') || target.getAttribute('href') || target.getAttribute('data-path') || target.getAttribute('data-file-path') || '';
+        if (!rawUri) {
+            const nested = target.querySelector?.('a[href^="file://"], [data-uri^="file://"], [data-uri^="/"], [data-path^="/"]');
+            if (nested) rawUri = nested.getAttribute('data-uri') || nested.getAttribute('href') || nested.getAttribute('data-path') || '';
+        }
+        if (!rawUri) rawUri = extractUriFromReactFiber(target);
+        if (!rawUri && e.target !== target) rawUri = extractUriFromReactFiber(e.target);
         const info = parseFileReference(rawUri, target);
         if (!info || !info.cleanPath) return;
 

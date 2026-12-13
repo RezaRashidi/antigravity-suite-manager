@@ -31,7 +31,7 @@ func (s *AppState) layoutCustomModelsTab(gtx layout.Context, th *material.Theme,
 	if len(a.presets) > 0 {
 		curPreset = a.presets[a.presetIdx].Label
 	}
-	curFmt := strings.ToUpper(cmFormats[a.formatIdx])
+	curFmt := cmFormatDisplay(cmFormats[a.formatIdx])
 
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {

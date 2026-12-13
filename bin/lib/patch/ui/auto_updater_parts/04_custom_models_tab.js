@@ -12,12 +12,26 @@ function renderCustomModelsTab(turboState, nodes) {
     const savedList = Array.isArray(customModelsData.models) ? customModelsData.models.filter((m) => !m.endpointId) : [];
     const fallbackPresets = [
         { id: 'openai', label: 'OpenAI Compatible', defaultUrl: 'https://api.openai.com/v1/', apiFormat: 'openai' },
+        { id: 'openai-responses', label: 'OpenAI Responses (/v1/responses)', defaultUrl: 'https://api.openai.com/v1/responses', apiFormat: 'responses' },
         { id: 'openrouter', label: 'OpenRouter', defaultUrl: 'https://openrouter.ai/api/v1/', apiFormat: 'openai' },
         { id: 'anthropic', label: 'Anthropic', defaultUrl: 'https://api.anthropic.com/v1/', apiFormat: 'anthropic' },
         { id: 'google', label: 'Google Gemini', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta/', apiFormat: 'google' },
         { id: 'ollama', label: 'Ollama (Local)', defaultUrl: 'http://localhost:11434/v1/', apiFormat: 'openai' },
         { id: 'custom', label: 'Custom endpoint', defaultUrl: '', apiFormat: 'openai' },
     ];
+    const API_FORMAT_OPTIONS = [
+        ['openai', 'OpenAI (/v1)'],
+        ['responses', 'OpenAI Responses (/v1/responses)'],
+        ['anthropic', 'Anthropic (/v1)'],
+        ['google', 'Gemini (v1beta)'],
+    ];
+    const buildApiFormatSelect = (val) => {
+        const sel = domEl('select', { className: 'tb-input', style: 'width:100%;' },
+            API_FORMAT_OPTIONS.map(([v, t]) => domEl('option', { value: v, text: t }))
+        );
+        sel.value = API_FORMAT_OPTIONS.some(([v]) => v === val) ? val : 'openai';
+        return sel;
+    };
     const rawPresets = Array.isArray(customModelsData.presets)
         ? customModelsData.presets.filter((p) => p && p.id !== 'codex' && p.id !== 'google-cloudcode')
         : [];
@@ -46,12 +60,7 @@ function renderCustomModelsTab(turboState, nodes) {
     }
     pSel.value = cmDraft.provider || 'openai';
 
-    const fmtSel = domEl('select', { className: 'tb-input', style: 'width:100%;' }, [
-        domEl('option', { value: 'openai', text: 'OpenAI (/v1)' }),
-        domEl('option', { value: 'anthropic', text: 'Anthropic (/v1)' }),
-        domEl('option', { value: 'google', text: 'Gemini (v1beta)' }),
-    ]);
-    fmtSel.value = cmDraft.apiFormat || 'openai';
+    const fmtSel = buildApiFormatSelect(cmDraft.apiFormat || 'openai');
 
     const lblIn = domEl('input', { className: 'tb-input', style: 'width:100%;box-sizing:border-box;', value: cmDraft.label || '', placeholder: 'e.g. OpenRouter / Local Ollama / Gateway', attrs: { 'data-tb-focus': 'cm-label' } });
     const urlIn = domEl('input', { className: 'tb-input', style: 'width:100%;box-sizing:border-box;', value: cmDraft.apiUrl || '', placeholder: 'https://api.example.com/v1', attrs: { 'data-tb-focus': 'cm-url' } });
@@ -596,12 +605,7 @@ function renderCustomModelsTab(turboState, nodes) {
                 epPSel.appendChild(domEl('option', { value: ed.provider || 'custom', text: ed.provider || 'Custom' }));
             }
             epPSel.value = ed.provider || 'custom';
-            const epFmtSel = domEl('select', { className: 'tb-input', style: 'width:100%;' }, [
-                domEl('option', { value: 'openai', text: 'OpenAI (/v1)' }),
-                domEl('option', { value: 'anthropic', text: 'Anthropic (/v1)' }),
-                domEl('option', { value: 'google', text: 'Gemini (v1beta)' }),
-            ]);
-            epFmtSel.value = ed.apiFormat || 'openai';
+            const epFmtSel = buildApiFormatSelect(ed.apiFormat || 'openai');
             const epLblIn = domEl('input', { className: 'tb-input', style: 'width:100%;box-sizing:border-box;', value: ed.label || '', placeholder: 'Provider Label', attrs: { 'data-tb-focus': `cm-edit-label-${ep.email}` } });
             const epUrlIn = domEl('input', { className: 'tb-input', style: 'width:100%;box-sizing:border-box;', value: ed.apiUrl || '', placeholder: 'https://api.example.com/v1', attrs: { 'data-tb-focus': `cm-edit-url-${ep.email}` } });
             const epKeyPh = ed.keySuffix ? `Saved (••••${ed.keySuffix}) — blank keeps current, "none" clears` : 'Blank keeps existing key (or paste new key)';

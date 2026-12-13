@@ -771,3 +771,103 @@ test('patchNoGoogleSignIn bypasses SIGN_OUT and SET_INELIGIBLE in 2.39.0 auth bo
         assert.ok(events.every(ev => ev.type === 'AUTH_SUCCESS'), `Expected only AUTH_SUCCESS, got ${JSON.stringify(events)}`);
     });
 });
+
+test('mountFileContextMenu opens context menu on chat [data-testid="artifact-card"] via React Fiber uri', () => {
+    const featCode = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(ROOT, 'bin/lib/patch/experiments/suite_features_ui.js'));
+    const winListeners = {};
+    const docListeners = {};
+    const bodyChildren = [];
+    const actionsTriggered = [];
+    const fakeBody = {
+        appendChild(n) { bodyChildren.push(n); n.parentElement = fakeBody; return n; },
+    };
+    const fakeDocument = {
+        body: fakeBody,
+        documentElement: fakeBody,
+        addEventListener(ev, fn) { docListeners[ev] = fn; },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        createElement(tag) {
+            return {
+                tagName: tag.toUpperCase(),
+                style: {},
+                children: [],
+                attrs: {},
+                listeners: {},
+                setAttribute(k, v) { this.attrs[k] = String(v); },
+                getAttribute(k) { return this.attrs[k] ?? null; },
+                appendChild(c) { this.children.push(c); return c; },
+                addEventListener(ev, fn) { this.listeners[ev] = fn; },
+                contains(n) { return this === n || this.children.includes(n); },
+                remove() {
+                    const idx = bodyChildren.indexOf(this);
+                    if (idx >= 0) bodyChildren.splice(idx, 1);
+                },
+                offsetWidth: 200,
+                offsetHeight: 120,
+            };
+        },
+    };
+    const sandbox = {
+        window: null,
+        globalThis: {},
+        document: fakeDocument,
+        navigator: { clipboard: { writeText() {} } },
+        HTMLElement: Object,
+        Node: Object,
+        MutationObserver: class { observe() {} disconnect() {} },
+        setTimeout, clearTimeout, setInterval, clearInterval,
+    };
+    sandbox.window = sandbox;
+    sandbox.window.innerWidth = 1280;
+    sandbox.window.innerHeight = 800;
+    sandbox.window.addEventListener = (ev, fn) => { winListeners[ev] = fn; };
+    new Function('window', 'globalThis', 'document', 'navigator', 'MutationObserver', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', featCode)(
+        sandbox.window, sandbox.globalThis, fakeDocument, sandbox.navigator, sandbox.MutationObserver, setTimeout, clearTimeout, setInterval, clearInterval
+    );
+
+    const feats = sandbox.__antigravitySuiteFeatures;
+    assert.ok(feats && typeof feats.mountFileContextMenu === 'function');
+    feats.mountFileContextMenu(() => true, (act, p) => actionsTriggered.push({ act, p }));
+    assert.ok(typeof winListeners.contextmenu === 'function', 'contextmenu listener must be registered');
+
+    const artifactCardEl = {
+        __reactFiber$test: {
+            memoizedProps: {},
+            return: {
+                memoizedProps: { uri: 'file:///home/user/.gemini/antigravity/brain/cid1/prod_to_preprod_migration_plan.md' },
+                return: null,
+            },
+        },
+        getAttribute() { return null; },
+        matches(sel) { return sel.includes('artifact-card'); },
+        closest(sel) { return (sel.includes('artifact-card') || sel.includes('.artifact-card')) ? artifactCardEl : null; },
+        querySelector() { return null; },
+    };
+    const innerTextSpan = {
+        getAttribute() { return null; },
+        closest(sel) {
+            if (sel === 'button') return null;
+            return artifactCardEl.closest(sel);
+        },
+    };
+    let prevented = false;
+    winListeners.contextmenu({
+        target: innerTextSpan,
+        clientX: 300,
+        clientY: 220,
+        preventDefault() { prevented = true; },
+        stopPropagation() {},
+    });
+
+    assert.strictEqual(prevented, true, 'Right-click on chat artifact card must intercept contextmenu');
+    const menu = bodyChildren.find((n) => n.attrs['data-suite-file-menu'] === '1');
+    assert.ok(menu, 'Context menu must open for chat artifact card');
+    const labels = menu.children.map((b) => b.textContent);
+    assert.ok(labels.some((l) => l.includes('Attach to Chat (@prod_to_preprod_migration_plan.md)')));
+    assert.ok(labels.includes('Reveal in Folder') && labels.includes('Open Externally'));
+
+    const revealBtn = menu.children.find((b) => b.textContent === 'Reveal in Folder');
+    revealBtn.listeners.click();
+    assert.deepStrictEqual(actionsTriggered, [{ act: 'reveal', p: '/home/user/.gemini/antigravity/brain/cid1/prod_to_preprod_migration_plan.md' }]);
+});

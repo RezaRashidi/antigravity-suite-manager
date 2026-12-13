@@ -231,6 +231,7 @@ async function openModelModal(existing, mode = 'edit') {
         apiKey.placeholder = preset().keyRequired ? 'Enter provider API key' : 'Optional for local servers';
         const apiFormat = selectField(body, 'API format', 'agy-api-format', [
             ['openai', 'OpenAI compatible'],
+            ['responses', 'OpenAI Responses (/v1/responses)'],
             ['codex', 'OpenAI Codex (Responses)'],
             ['anthropic', 'Anthropic Messages'],
             ['google', 'Google Gemini'],

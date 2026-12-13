@@ -76,6 +76,8 @@ function discoverLocalLanguageServer() {
     return null;
 }
 
+const _lsProtoByPort = new Map();
+
 function callLanguageServerRpc(method, bodyObj, options = {}) {
     return new Promise((resolve) => {
         const ls = options.port && options.csrf
@@ -86,54 +88,69 @@ function callLanguageServerRpc(method, bodyObj, options = {}) {
         }
 
         const payload = JSON.stringify(bodyObj || {});
-        const proto = options.protocol === 'http:' ? http : https;
-        const reqOpts = {
-            hostname: '127.0.0.1',
-            port: ls.port,
-            path: `${LS_SERVICE_PREFIX}/${method}`,
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Connect-Protocol-Version': '1',
-                'x-codeium-csrf-token': ls.csrf,
-                'Content-Length': Buffer.byteLength(payload),
-            },
-            timeout: Number(options.timeoutMs || 4500),
-        };
-        if (proto === https) reqOpts.rejectUnauthorized = false;
+        const explicitProto = options.protocol === 'http:' || options.protocol === 'https:' ? options.protocol : '';
+        const initialProto = explicitProto || _lsProtoByPort.get(ls.port) || 'https:';
 
-        const req = proto.request(reqOpts, (res) => {
-            const chunks = [];
-            res.on('data', (c) => chunks.push(c));
-            res.on('error', (err) => {
-                resolve({ ok: false, supported: true, error: err?.message || 'LS RPC stream error' });
-            });
-            res.on('end', () => {
-                const rawText = Buffer.concat(chunks).toString('utf8');
-                let parsed = {};
-                try { parsed = rawText ? JSON.parse(rawText) : {}; } catch (_) {}
-                if (res.statusCode === 404 || parsed?.code === 'unimplemented') {
-                    return resolve({ ok: false, supported: false, statusCode: res.statusCode, error: parsed?.message || 'BYOK RPC unsupported in this version' });
-                }
-                if (res.statusCode >= 200 && res.statusCode < 300) {
-                    return resolve({ ok: true, supported: true, statusCode: res.statusCode, data: parsed });
-                }
-                return resolve({
-                    ok: false,
-                    supported: true,
-                    statusCode: res.statusCode,
-                    error: parsed?.message || rawText || `LS RPC HTTP ${res.statusCode}`,
+        const sendOnce = (protoStr, retried) => {
+            const proto = protoStr === 'http:' ? http : https;
+            const reqOpts = {
+                hostname: '127.0.0.1',
+                port: ls.port,
+                path: `${LS_SERVICE_PREFIX}/${method}`,
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Connect-Protocol-Version': '1',
+                    'x-codeium-csrf-token': ls.csrf,
+                    'Content-Length': Buffer.byteLength(payload),
+                },
+                timeout: Number(options.timeoutMs || 4500),
+            };
+            if (proto === https) reqOpts.rejectUnauthorized = false;
+
+            const req = proto.request(reqOpts, (res) => {
+                const chunks = [];
+                res.on('data', (c) => chunks.push(c));
+                res.on('error', (err) => {
+                    resolve({ ok: false, supported: true, error: err?.message || 'LS RPC stream error' });
+                });
+                res.on('end', () => {
+                    _lsProtoByPort.set(ls.port, protoStr);
+                    const rawText = Buffer.concat(chunks).toString('utf8');
+                    let parsed = {};
+                    try { parsed = rawText ? JSON.parse(rawText) : {}; } catch (_) {}
+                    if (res.statusCode === 404 || parsed?.code === 'unimplemented') {
+                        return resolve({ ok: false, supported: false, statusCode: res.statusCode, error: parsed?.message || 'BYOK RPC unsupported in this version' });
+                    }
+                    if (res.statusCode >= 200 && res.statusCode < 300) {
+                        return resolve({ ok: true, supported: true, statusCode: res.statusCode, data: parsed });
+                    }
+                    return resolve({
+                        ok: false,
+                        supported: true,
+                        statusCode: res.statusCode,
+                        error: parsed?.message || rawText || `LS RPC HTTP ${res.statusCode}`,
+                    });
                 });
             });
-        });
-        req.on('timeout', () => {
-            try { req.destroy(new Error('LS RPC timeout')); } catch (_) {}
-        });
-        req.on('error', (err) => {
-            resolve({ ok: false, supported: false, error: err && err.message ? err.message : 'LS connection error' });
-        });
-        req.write(payload);
-        req.end();
+            req.on('timeout', () => {
+                try { req.destroy(new Error('LS RPC timeout')); } catch (_) {}
+            });
+            req.on('error', (err) => {
+                const msg = String(err && err.message || '');
+                const code = String(err && err.code || '').toUpperCase();
+                if (!retried && !explicitProto && (code === 'ERR_SSL_WRONG_VERSION_NUMBER' || code === 'EPROTO' || /WRONG_VERSION_NUMBER|http request to an https server|ssl routines|socket disconnected before secure tls connection/i.test(msg))) {
+                    const altProto = protoStr === 'https:' ? 'http:' : 'https:';
+                    _lsProtoByPort.set(ls.port, altProto);
+                    return sendOnce(altProto, true);
+                }
+                resolve({ ok: false, supported: false, error: msg || 'LS connection error' });
+            });
+            req.write(payload);
+            req.end();
+        };
+
+        sendOnce(initialProto, false);
     });
 }
 

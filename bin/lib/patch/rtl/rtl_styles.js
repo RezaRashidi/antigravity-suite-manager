@@ -28,7 +28,24 @@
         return out.join(', ');
     }
 
-    function buildUserFontRules(faFont, fontBase64 = '') {
+    function pickAssetDataSuffix(assets, targetWeight) {
+        if (!Array.isArray(assets) || assets.length === 0) return '';
+        let best = null;
+        let bestDist = Infinity;
+        for (let i = 0; i < assets.length; i++) {
+            const a = assets[i];
+            if (!a || !a.dataUri) continue;
+            const w = Number(a.weight || 400);
+            const dist = Math.abs(w - targetWeight);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = a;
+            }
+        }
+        return best ? `, url('${best.dataUri}') format('${best.format || 'truetype'}')` : '';
+    }
+
+    function buildUserFontRules(faFont, fontBase64 = '', userFaAssets = null) {
         if (!faFont) return '';
         const base = faFont.replace(/[-\s]?(?:Variable|Regular|Bold|Medium|SemiBold|Light|Thin|Black)$/i, '').trim() || faFont;
         const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
@@ -36,6 +53,7 @@
         const rawCap = cap(faFont);
         const isVazirFamily = /^(?:vazirmatn(?:\s+(?:variable|regular))?|vazir)$/i.test(faFont.trim());
         const b64Suffix = (isVazirFamily && fontBase64) ? `, url('data:font/woff2;base64,${fontBase64}') format('woff2')` : '';
+        const dataFor = (w) => pickAssetDataSuffix(userFaAssets, w) || b64Suffix;
 
         const thinSrc = uniqLocals([
             `${baseCap} Thin`, `${baseCap}-Thin`, `${base} Thin`, `${base}-Thin`,
@@ -73,47 +91,55 @@
         return `
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${thinSrc}${b64Suffix};
+                src: ${thinSrc}${dataFor(100)};
                 font-weight: 100 199;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${lightSrc}${b64Suffix};
+                src: ${lightSrc}${dataFor(300)};
                 font-weight: 200 399;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${regSrc}${b64Suffix};
+                src: ${regSrc}${dataFor(400)};
                 font-weight: 400 499;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${medSrc}${b64Suffix};
+                src: ${medSrc}${dataFor(500)};
                 font-weight: 500 599;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${semiSrc}${b64Suffix};
+                src: ${semiSrc}${dataFor(600)};
                 font-weight: 600 699;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${boldSrc}${b64Suffix};
+                src: ${boldSrc}${dataFor(700)};
                 font-weight: 700 799;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
             @font-face {
                 font-family: 'UserPersianFont';
-                src: ${blackSrc}${b64Suffix};
+                src: ${blackSrc}${dataFor(900)};
                 font-weight: 800 900;
                 unicode-range: ${UNICODE_RANGE_FA};
             }
         `;
+    }
+
+    function buildDirectUserFaces(cssFamilyName, rawFontName, assets) {
+        if (!rawFontName || !Array.isArray(assets) || assets.length === 0) return '';
+        return assets.map((a) => {
+            if (!a || !a.dataUri) return '';
+            return `@font-face { font-family: '${cssFamilyName}'; src: local('${rawFontName}'), url('${a.dataUri}') format('${a.format || 'truetype'}'); font-weight: ${a.weightRange || String(a.weight || 400)}; }`;
+        }).join('\n');
     }
 
     function buildBaseFontCSS(fontBase64) {
@@ -139,6 +165,7 @@
             [data-testid="user-input-step"],
             [data-testid="user-message-bubble"],
             [data-testid="user-input-step"] [data-quotable="true"],
+            [data-queued-msg-id] [data-queued-text-clip],
             .leading-relaxed p,
             .leading-relaxed li,
             .prose p,
@@ -160,7 +187,7 @@
         `;
     }
 
-    function buildDynamicCSS(config, fontBase64) {
+    function buildDynamicCSS(config, fontBase64, userFontAssets) {
         const cfg = config || {};
         const faFont = sanitizeFontOrMetric(cfg.faFont, '');
         const enFont = sanitizeFontOrMetric(cfg.enFont, '');
@@ -173,15 +200,22 @@
         const fwStr = hasCustomFw ? String(fwNum) : '';
         const boldFwStr = hasCustomFw ? (fwNum >= 700 ? '900' : '700') : '';
         const forceRTL = Boolean(cfg.forceRTL);
+        const assetsObj = (userFontAssets && typeof userFontAssets === 'object' && !Array.isArray(userFontAssets))
+            ? userFontAssets
+            : { fa: Array.isArray(userFontAssets) ? userFontAssets : [], en: [], code: [] };
 
-        const faFontRule = buildUserFontRules(faFont, fontBase64);
+        const faFontRule = buildUserFontRules(faFont, fontBase64, assetsObj.fa);
+        const enFontRule = buildDirectUserFaces('UserEnglishFont', enFont, assetsObj.en);
+        const codeFontRule = buildDirectUserFaces('UserCodeFont', codeFont, assetsObj.code);
         const faFontName = faFont ? "'UserPersianFont', 'PersianOnlyFont', 'Vazirmatn'" : "'PersianOnlyFont', 'Vazirmatn'";
         const inlineFontFace = fontBase64 ? buildBaseFontCSS(fontBase64) : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
 
-        const enFontStr = enFont ? `'${enFont}', ui-sans-serif, system-ui, sans-serif` : 'ui-sans-serif, system-ui, sans-serif';
+        const enFontStr = enFont
+            ? (enFontRule ? `'UserEnglishFont', '${enFont}', ui-sans-serif, system-ui, sans-serif` : `'${enFont}', ui-sans-serif, system-ui, sans-serif`)
+            : 'ui-sans-serif, system-ui, sans-serif';
         const fontStack = `${faFontName}, ${enFontStr}, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji"`;
         const codeFontStr = codeFont
-            ? `'${codeFont}', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace`
+            ? (codeFontRule ? `'UserCodeFont', '${codeFont}', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace` : `'${codeFont}', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace`)
             : 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace';
 
         const forceRule = forceRTL ? `
@@ -200,6 +234,7 @@
             [data-testid="user-message-bubble"],
             [data-testid="user-input-step"] [data-quotable="true"],
             [data-testid="user-input-step"] .whitespace-pre-wrap,
+            [data-queued-msg-id] [data-queued-text-clip],
             label[for^="ask-opt-"],
             textarea[data-testid="ask-question-writein"] {
                 direction: rtl !important;
@@ -222,6 +257,8 @@
             .markdown-body p, .markdown-body li,
             [data-testid="user-input-step"] [data-quotable="true"],
             [data-testid="user-input-step"] .whitespace-pre-wrap,
+            [data-queued-msg-id] [data-queued-text-clip],
+            [data-queued-msg-id] [data-queued-text-clip] :is(p, li, span, div):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(code):not(code *),
             [contenteditable="true"],
             [contenteditable="true"] p {
                 font-weight: ${fwStr} !important;
@@ -239,6 +276,8 @@
         return `
             ${inlineFontFace}
             ${faFontRule}
+            ${enFontRule}
+            ${codeFontRule}
 
             :root {
                 --vscode-chat-font-family: ${fontStack};
@@ -289,6 +328,12 @@
             [data-testid="user-message-bubble"],
             [data-testid="user-input-step"] [data-quotable="true"],
             [data-testid="user-input-step"] .whitespace-pre-wrap,
+            [data-testid="queued-messages-card"],
+            [data-testid="queued-messages-card"] :is(p, li, a, strong, b, em, span, div):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(pre):not(code):not(code *),
+            [data-queued-msg-id],
+            [data-queued-msg-id] :is(p, li, a, strong, b, em, span, div):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(pre):not(code):not(code *),
+            [data-testid="queued-message-drag-overlay"],
+            [data-testid="queued-message-drag-overlay"] :is(p, li, a, strong, b, em, span, div):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(pre):not(code):not(code *),
             [contenteditable="true"],
             [contenteditable="true"] p,
             [contenteditable="true"] span,
@@ -332,6 +377,8 @@
             [data-testid="user-message-bubble"] [data-quotable="true"],
             [data-testid="user-message-bubble"] .whitespace-pre-wrap,
             [data-testid="user-message-bubble"] span:not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(.text-xs),
+            [data-queued-msg-id] [data-queued-text-clip],
+            [data-queued-msg-id] [data-queued-text-clip] :is(p, li, span, div):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(code):not(code *),
             [contenteditable="true"],
             [contenteditable="true"] p,
             [contenteditable="true"] span,
@@ -375,6 +422,8 @@
             [data-testid="user-input-step"] .whitespace-pre-wrap,
             [data-testid="user-message-bubble"] [data-quotable="true"],
             [data-testid="user-message-bubble"] .whitespace-pre-wrap,
+            [data-queued-msg-id] [data-queued-text-clip],
+            [data-queued-msg-id] [data-queued-text-clip] :is(p, li, span, div):not(.codicon):not([class*="codicon-"]):not(.google-symbols):not(.katex):not(.katex *):not(code):not(code *),
             [data-lexical-text="true"],
             [contenteditable="true"],
             [contenteditable="true"] p,
@@ -420,6 +469,18 @@
                 margin-left: 0 !important;
                 direction: ltr !important;
             }
+            [data-queued-msg-id] [data-queued-text-clip][dir="rtl"],
+            [data-queued-msg-id] [dir="rtl"],
+            [data-testid="queued-message-drag-overlay"] [dir="rtl"] {
+                direction: rtl !important;
+                text-align: right !important;
+                unicode-bidi: isolate !important;
+            }
+            [data-queued-msg-id] [data-no-drag],
+            [data-queued-msg-id] [data-queued-drag-grip],
+            [data-queued-msg-id] button[data-queued-action] {
+                direction: ltr !important;
+            }
 
             ${weightRule}
             ${forceRule}
@@ -453,6 +514,10 @@
                 border-right-width: 0px !important;
             }
 
+            table[dir="rtl"] th:not([dir="ltr"]),
+            table[dir="rtl"] td:not([dir="ltr"]),
+            table[dir="rtl"] th:not([dir="ltr"]) > div,
+            table[dir="rtl"] td:not([dir="ltr"]) > div,
             table th[dir="rtl"],
             table td[dir="rtl"],
             table th[dir="rtl"] > div,
@@ -460,6 +525,10 @@
                 direction: rtl !important;
                 text-align: right !important;
             }
+            table[dir="ltr"] th:not([dir="rtl"]),
+            table[dir="ltr"] td:not([dir="rtl"]),
+            table[dir="ltr"] th:not([dir="rtl"]) > div,
+            table[dir="ltr"] td:not([dir="rtl"]) > div,
             table th[dir="ltr"],
             table td[dir="ltr"],
             table th[dir="ltr"] > div,
@@ -623,7 +692,7 @@
             menu.style.cssText = `
                 display: none;
                 position: fixed;
-                z-index: 1000005;
+                z-index: 2147483500;
                 max-height: 184px;
                 overflow-y: auto;
                 border-radius: 6px;
@@ -741,7 +810,13 @@
             }
         });
 
-        return { close };
+        const winObj = doc.defaultView;
+        const onFontsUpdated = () => { if (isMine()) render(); };
+        if (winObj && winObj.addEventListener) {
+            winObj.addEventListener('suite:rtl-fonts-updated', onFontsUpdated);
+        }
+
+        return { close, refresh: () => { if (isMine()) render(); } };
     }
 
     const WEIGHT_LABELS = {

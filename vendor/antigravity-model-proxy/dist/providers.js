@@ -8,6 +8,7 @@ exports.PROVIDERS = [
     preset('gateway', 'AI Gateway (OpenAI-compatible)', 'http://127.0.0.1:8000/v1/', 'openai', true),
     preset('9router', '9Router (Local AI Gateway)', 'http://127.0.0.1:20128/v1/', 'openai', true),
     preset('openai', 'OpenAI', 'https://api.openai.com/v1/'),
+    preset('openai-responses', 'OpenAI Responses (/v1/responses)', 'https://api.openai.com/v1/responses', 'responses', true),
     preset('codex', 'OpenAI Codex (ChatGPT OAuth)', 'https://chatgpt.com/backend-api/codex/responses', 'codex', false),
     preset('anthropic', 'Anthropic', 'https://api.anthropic.com/v1/', 'anthropic'),
     preset('google', 'Google Gemini', 'https://generativelanguage.googleapis.com/v1beta/', 'google'),
@@ -52,6 +53,8 @@ function getProvider(id) {
 function resolveApiFormat(provider, override) {
     if (override)
         return override;
+    if (provider === 'openai-responses')
+        return 'responses';
     if (['deepseek', 'kimi', 'fireworks', 'lmstudio', 'llamacpp'].includes(provider))
         return 'anthropic';
     return getProvider(provider)?.apiFormat || 'openai';

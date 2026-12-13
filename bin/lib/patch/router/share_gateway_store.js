@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const tls = require('tls');
 const { logTraffic, requireParentCompat } = require('./bindings.js');
 const { encodeWsFrame } = require('./ws_proxy.js');
 
@@ -246,6 +247,74 @@ function getLanguageServerAuth() {
         }
     } catch (_) {}
     return { port: 0, csrfToken: '', mintBootstrapToken: null };
+}
+
+const UPSTREAM_PROTO_CACHE_TTL_MS = 60 * 1000;
+const _upstreamProtoCache = new Map();
+const _upstreamProtoInflight = new Map();
+
+function isProtocolMismatchError(err) {
+    if (!err) return false;
+    const code = String(err.code || '').toUpperCase();
+    const msg = String(err.message || '');
+    return (
+        code === 'ERR_SSL_WRONG_VERSION_NUMBER' ||
+        code === 'EPROTO' ||
+        /WRONG_VERSION_NUMBER|http request to an https server|ssl routines|socket disconnected before secure tls connection/i.test(msg)
+    );
+}
+
+function invalidateUpstreamProtocol(port) {
+    const p = Number(port) || 0;
+    if (p > 0) _upstreamProtoCache.delete(p);
+}
+
+function resolveUpstreamProtocol(lsAuth, options = {}) {
+    if (options && (options.upstreamProtocol === 'http:' || options.upstreamProtocol === 'https:')) {
+        return Promise.resolve(options.upstreamProtocol);
+    }
+    if (lsAuth && (lsAuth.protocol === 'http:' || lsAuth.protocol === 'https:')) {
+        return Promise.resolve(lsAuth.protocol);
+    }
+    const port = Number(lsAuth && lsAuth.port) || 0;
+    if (port <= 0) return Promise.resolve('https:');
+
+    const cached = _upstreamProtoCache.get(port);
+    if (cached && (Date.now() - cached.ts) < UPSTREAM_PROTO_CACHE_TTL_MS) {
+        return Promise.resolve(cached.proto);
+    }
+    if (_upstreamProtoInflight.has(port)) {
+        return _upstreamProtoInflight.get(port);
+    }
+
+    const p = new Promise((resolve) => {
+        let settled = false;
+        const finish = (proto, cacheIt) => {
+            if (settled) return;
+            settled = true;
+            if (cacheIt) _upstreamProtoCache.set(port, { proto, ts: Date.now() });
+            try { sock.destroy(); } catch (_) {}
+            resolve(proto);
+        };
+        const sock = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false }, () => {
+            finish('https:', true);
+        });
+        sock.setTimeout(800, () => finish('https:', false));
+        sock.on('error', (err) => {
+            const code = String(err && err.code || '').toUpperCase();
+            if (code === 'ECONNREFUSED' || code === 'ETIMEDOUT') {
+                return finish('https:', false);
+            }
+            if (isProtocolMismatchError(err) || code === 'ECONNRESET') {
+                return finish('http:', true);
+            }
+            finish('https:', false);
+        });
+    }).finally(() => {
+        _upstreamProtoInflight.delete(port);
+    });
+    _upstreamProtoInflight.set(port, p);
+    return p;
 }
 
 
@@ -584,6 +653,9 @@ module.exports = {
     setBridgeLsAuth,
     isPidAlive,
     getLanguageServerAuth,
+    isProtocolMismatchError,
+    invalidateUpstreamProtocol,
+    resolveUpstreamProtocol,
     deleteShareSessions,
     hashUserAgent,
     resolveSharesFilePath,

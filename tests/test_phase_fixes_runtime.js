@@ -1073,4 +1073,95 @@ describe('Phase 0-2 Runtime Fixes Verification', () => {
         assert.equal(ctx.__antigravityActiveAccount?.email, 'codex-free@example.com');
         assert.deepEqual(restoreCalls, ['cid-failover']);
     });
+
+    it('custom_endpoint apiFormat responses calls /v1/responses without Codex headers and translates SSE & JSON', async () => {
+        const { modelListUrl } = require('../vendor/antigravity-model-proxy/dist/modelManagement.js');
+        assert.equal(
+            modelListUrl('https://api.example.org/v1/responses', 'responses', 'custom'),
+            'https://api.example.org/v1/models'
+        );
+
+        const seenRequests = [];
+        const upstream = http.createServer((req, res) => {
+            const chunks = [];
+            req.on('data', (c) => chunks.push(c));
+            req.on('end', () => {
+                const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+                seenRequests.push({
+                    url: req.url,
+                    headers: { ...req.headers },
+                    body,
+                });
+                if (body.stream === false) {
+                    res.writeHead(200, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({
+                        id: 'resp_nonstream_1',
+                        status: 'completed',
+                        output_text: 'Non-streaming clause summary.',
+                    }));
+                    return;
+                }
+                res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+                res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Force majeure ' })}\n\n`);
+                res.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'excuses performance.' })}\n\n`);
+                res.write(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 12, output_tokens: 8, total_tokens: 20 } } })}\n\n`);
+                res.end('data: [DONE]\n\n');
+            });
+        });
+        await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+        cleanups.push(() => { upstream.closeAllConnections?.(); return new Promise((r) => upstream.close(r)); });
+
+        const epPort = upstream.address().port;
+        const epAcc = {
+            email: 'custom-responses-qa',
+            label: 'Responses QA',
+            provider: 'custom_endpoint',
+            provider_preset: 'openai-responses',
+            api_format: 'responses',
+            base_url: `http://127.0.0.1:${epPort}/v1/responses`,
+            api_url: `http://127.0.0.1:${epPort}/v1/responses`,
+            api_key: 'sk-test-responses-only',
+            discovered_models: [{ id: 'qa-savant-1.4', displayName: 'qa-savant-1.4', enabled: true }],
+            available_models: ['qa-savant-1.4'],
+        };
+
+        const runForward = (isStream) => new Promise((resolve) => {
+            const outChunks = [];
+            let statusCode = 200;
+            const resMock = new EventEmitter();
+            resMock.headersSent = false;
+            resMock.writableEnded = false;
+            resMock.destroyed = false;
+            resMock.writableNeedDrain = false;
+            resMock.writeHead = (code) => { statusCode = code; resMock.headersSent = true; };
+            resMock.write = (c) => { outChunks.push(Buffer.isBuffer(c) ? c.toString('utf8') : String(c)); return true; };
+            resMock.end = (c) => {
+                if (c) resMock.write(c);
+                resMock.writableEnded = true;
+                resolve({ status: statusCode, body: outChunks.join('') });
+            };
+            void customEndpointRouter.forwardCustomEndpointRequest({}, resMock, JSON.stringify({
+                model: 'qa-savant-1.4',
+                request: { contents: [{ role: 'user', parts: [{ text: 'Explain force majeure.' }] }] },
+            }), { account: epAcc, model: 'qa-savant-1.4', isStream, cascadeId: 'cid-resp-1' });
+        });
+
+        const streamRes = await runForward(true);
+        assert.equal(streamRes.status, 200);
+        assert.ok(streamRes.body.includes('Force majeure '));
+        assert.ok(streamRes.body.includes('excuses performance.'));
+        assert.equal(seenRequests[0].url, '/v1/responses');
+        assert.equal(seenRequests[0].headers.authorization, 'Bearer sk-test-responses-only');
+        assert.equal(seenRequests[0].headers.originator, undefined);
+        assert.equal(seenRequests[0].headers['chatgpt-account-id'], undefined);
+        assert.equal(seenRequests[0].body.model, 'qa-savant-1.4');
+        assert.equal(seenRequests[0].body.store, false);
+        assert.equal(seenRequests[0].body.stream, true);
+        assert.equal(seenRequests[0].body.parallel_tool_calls, undefined);
+
+        const nonStreamRes = await runForward(false);
+        assert.equal(nonStreamRes.status, 200);
+        const parsedNonStream = JSON.parse(nonStreamRes.body);
+        assert.equal(parsedNonStream.response?.candidates?.[0]?.content?.parts?.[0]?.text, 'Non-streaming clause summary.');
+    });
 });

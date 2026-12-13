@@ -108,7 +108,7 @@ func (s *AppState) layoutCustomEndpointInlineRows(th *material.Theme, pal AppleP
 		if len(a.presets) > 0 && a.cmInline.presetIdx < len(a.presets) {
 			curPreset = a.presets[a.cmInline.presetIdx].Label
 		}
-		curFmt := strings.ToUpper(cmFormats[a.cmInline.formatIdx])
+		curFmt := cmFormatDisplay(cmFormats[a.cmInline.formatIdx])
 		keyHint := "API Key (leave blank to keep existing)"
 		if a.cmInline.keySuffix != "" {
 			keyHint = fmt.Sprintf(`API Key saved (••••%s) — blank keeps current, "none" clears`, a.cmInline.keySuffix)

@@ -25,6 +25,9 @@ const {
     parseCookies,
     resolveRealTitle,
     renderEntryBlockedHtml,
+    isProtocolMismatchError,
+    invalidateUpstreamProtocol,
+    resolveUpstreamProtocol,
 } = require('./share_gateway_store.js');
 const { pruneExpiredShares } = require('./share_gateway_persist.js');
 const {
@@ -658,146 +661,156 @@ function handleGatewayRequest(req, res, options = {}) {
             }
         }
 
-        const upProto = options.upstreamProtocol || 'https:';
-        const upClient = upProto === 'http:' ? http : https;
-        const upHeaders = { ...req.headers };
-        upHeaders.host = `127.0.0.1:${lsAuth.port}`;
-        upHeaders.origin = `${upProto}//127.0.0.1:${lsAuth.port}`;
-        delete upHeaders.cookie;
-        delete upHeaders.referer;
-        delete upHeaders['accept-encoding']; // Simplify HTML injection & JSON filtering
-        const incomingCsrf = String(req.headers['x-codeium-csrf-token'] || '');
-        if (share.scope === 'full' && incomingCsrf && incomingCsrf !== 'guest-proxy-session') {
-            upHeaders['x-codeium-csrf-token'] = incomingCsrf;
-        } else if (lsAuth.csrfToken) {
-            upHeaders['x-codeium-csrf-token'] = lsAuth.csrfToken;
-        }
-        const isSpaPageRoute = req.method === 'GET' && !isRpc && (
-            pathname.startsWith('/c/') ||
-            pathname.startsWith('/chat/') ||
-            pathname.startsWith('/view/') ||
-            pathname.startsWith('/settings') ||
-            pathname.startsWith('/customizations') ||
-            pathname.startsWith('/sidecars') ||
-            pathname.startsWith('/feeds') ||
-            pathname.startsWith('/forked/')
-        ) && !/\.[a-z0-9]{2,6}$/i.test(pathname);
-        const effectiveRawUrl = isSpaPageRoute ? '/' : effectiveInputUrl;
-        const upPath = lsAuth.csrfToken && effectiveRawUrl.includes('guest-proxy-session')
-            ? effectiveRawUrl.replace(/guest-proxy-session/g, encodeURIComponent(lsAuth.csrfToken))
-            : effectiveRawUrl;
-        if (bodyBuf.length > 0) {
-            upHeaders['content-length'] = bodyBuf.length;
-        } else {
-            delete upHeaders['content-length'];
-        }
-        delete upHeaders['transfer-encoding'];
+        const dispatchUpstream = (upProto, retriedProto = false) => {
+            const upClient = upProto === 'http:' ? http : https;
+            const upHeaders = { ...req.headers };
+            upHeaders.host = `127.0.0.1:${lsAuth.port}`;
+            upHeaders.origin = `${upProto}//127.0.0.1:${lsAuth.port}`;
+            delete upHeaders.cookie;
+            delete upHeaders.referer;
+            delete upHeaders['accept-encoding']; // Simplify HTML injection & JSON filtering
+            const incomingCsrf = String(req.headers['x-codeium-csrf-token'] || '');
+            if (share.scope === 'full' && incomingCsrf && incomingCsrf !== 'guest-proxy-session') {
+                upHeaders['x-codeium-csrf-token'] = incomingCsrf;
+            } else if (lsAuth.csrfToken) {
+                upHeaders['x-codeium-csrf-token'] = lsAuth.csrfToken;
+            }
+            const isSpaPageRoute = req.method === 'GET' && !isRpc && (
+                pathname.startsWith('/c/') ||
+                pathname.startsWith('/chat/') ||
+                pathname.startsWith('/view/') ||
+                pathname.startsWith('/settings') ||
+                pathname.startsWith('/customizations') ||
+                pathname.startsWith('/sidecars') ||
+                pathname.startsWith('/feeds') ||
+                pathname.startsWith('/forked/')
+            ) && !/\.[a-z0-9]{2,6}$/i.test(pathname);
+            const effectiveRawUrl = isSpaPageRoute ? '/' : effectiveInputUrl;
+            const upPath = lsAuth.csrfToken && effectiveRawUrl.includes('guest-proxy-session')
+                ? effectiveRawUrl.replace(/guest-proxy-session/g, encodeURIComponent(lsAuth.csrfToken))
+                : effectiveRawUrl;
+            if (bodyBuf.length > 0) {
+                upHeaders['content-length'] = bodyBuf.length;
+            } else {
+                delete upHeaders['content-length'];
+            }
+            delete upHeaders['transfer-encoding'];
 
-        const upOpts = {
-            hostname: '127.0.0.1',
-            port: lsAuth.port,
-            path: upPath,
-            method: req.method,
-            headers: upHeaders,
-            // Safe strictly because hostname is pinned to loopback 127.0.0.1
-            ...(upProto === 'https:' ? { rejectUnauthorized: false } : {}),
+            const upOpts = {
+                hostname: '127.0.0.1',
+                port: lsAuth.port,
+                path: upPath,
+                method: req.method,
+                headers: upHeaders,
+                // Safe strictly because hostname is pinned to loopback 127.0.0.1
+                ...(upProto === 'https:' ? { rejectUnauthorized: false } : {}),
+            };
+
+            const upReq = upClient.request(upOpts, (upRes) => {
+                const ct = String(upRes.headers['content-type'] || '').toLowerCase();
+                const isHtml = ct.includes('text/html');
+                const needsFilterList = Boolean(rpcDecision && rpcDecision.filterList);
+                const needsFilterSummaries = Boolean(rpcDecision && rpcDecision.filterSummaries);
+
+                if (isHtml || needsFilterList || needsFilterSummaries) {
+                    const chunks = [];
+                    upRes.on('data', (c) => chunks.push(c));
+                    upRes.on('end', () => {
+                        let payloadBuf = Buffer.concat(chunks);
+                        const resHeaders = { ...upRes.headers };
+                        delete resHeaders['content-encoding'];
+                        delete resHeaders['transfer-encoding'];
+                        delete resHeaders['set-cookie'];
+                        delete resHeaders['content-security-policy'];
+                        delete resHeaders['cross-origin-opener-policy'];
+
+                        const finishPayload = (bootTok = '') => {
+                            if (isHtml) {
+                                resHeaders['x-frame-options'] = 'SAMEORIGIN';
+                                resHeaders['x-content-type-options'] = 'nosniff';
+                                resHeaders['referrer-policy'] = 'no-referrer';
+                                let html = sanitizeHtmlHeadForBrowser(payloadBuf.toString('utf8'), share);
+                                const inject = buildGuestInjectScript(share, { ...options, isRemoteClient: isRemoteBrowserClient(req, req.socket), bootstrapToken: bootTok });
+                                if (html.includes('</head>')) html = html.replace('</head>', inject + '\n</head>');
+                                else html = inject + '\n' + html;
+                                payloadBuf = Buffer.from(html, 'utf8');
+                            } else if (needsFilterList) {
+                                if (ct.includes('json')) {
+                                    payloadBuf = Buffer.from(filterTrajectoriesJson(payloadBuf.toString('utf8'), share.cascadeId), 'utf8');
+                                } else {
+                                    // Never leak binary protobuf list of other conversations
+                                    payloadBuf = Buffer.alloc(0);
+                                }
+                            } else if (needsFilterSummaries) {
+                                if (ct.includes('json')) {
+                                    payloadBuf = Buffer.from(filterSummariesJson(payloadBuf.toString('utf8'), share.cascadeId, Boolean(share.allowFiles)), 'utf8');
+                                } else {
+                                    payloadBuf = Buffer.alloc(0);
+                                }
+                            }
+
+                            resHeaders['content-length'] = payloadBuf.length;
+                            if (!res.headersSent) {
+                                res.writeHead(upRes.statusCode || 200, resHeaders);
+                                res.end(payloadBuf);
+                            }
+                        };
+
+                        if (isHtml && share.scope === 'full' && req.method === 'GET') {
+                            const rawHtml = payloadBuf.toString('utf8');
+                            const hasCsrf = /"?csrfToken"?\s*:\s*"[^"]+"/.test(rawHtml);
+                            if (!hasCsrf) {
+                                void mintLsBootstrapToken(lsAuth, { ...options, upstreamProtocol: upProto }).then((tok) => finishPayload(tok));
+                                return;
+                            }
+                        }
+                        finishPayload('');
+                    });
+                    upRes.on('error', () => {
+                        if (!res.headersSent) {
+                            res.writeHead(502, { 'Content-Type': 'application/json' });
+                            res.end(JSON.stringify({ error: 'Upstream response error' }));
+                        }
+                    });
+                    return;
+                }
+
+                const resHeaders = { ...upRes.headers };
+                delete resHeaders['set-cookie'];
+                delete resHeaders['connection'];
+                delete resHeaders['keep-alive'];
+                if (!res.headersSent) {
+                    res.writeHead(upRes.statusCode || 200, resHeaders);
+                }
+                upRes.pipe(res);
+                upRes.on('error', () => {
+                    if (!res.destroyed) res.destroy();
+                });
+            });
+
+            upReq.on('error', (err) => {
+                if (!retriedProto && !options.upstreamProtocol && !res.headersSent && isProtocolMismatchError(err)) {
+                    invalidateUpstreamProtocol(lsAuth.port);
+                    const altProto = upProto === 'https:' ? 'http:' : 'https:';
+                    return dispatchUpstream(altProto, true);
+                }
+                if (!res.headersSent) {
+                    res.writeHead(502, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ error: err && err.message ? err.message : 'Upstream LS error' }));
+                }
+            });
+
+            res.on('close', () => {
+                if (!res.writableEnded) upReq.destroy();
+            });
+
+            if (bodyBuf.length > 0) upReq.write(bodyBuf);
+            upReq.end();
         };
 
-        const upReq = upClient.request(upOpts, (upRes) => {
-            const ct = String(upRes.headers['content-type'] || '').toLowerCase();
-            const isHtml = ct.includes('text/html');
-            const needsFilterList = Boolean(rpcDecision && rpcDecision.filterList);
-            const needsFilterSummaries = Boolean(rpcDecision && rpcDecision.filterSummaries);
-
-            if (isHtml || needsFilterList || needsFilterSummaries) {
-                const chunks = [];
-                upRes.on('data', (c) => chunks.push(c));
-                upRes.on('end', () => {
-                    let payloadBuf = Buffer.concat(chunks);
-                    const resHeaders = { ...upRes.headers };
-                    delete resHeaders['content-encoding'];
-                    delete resHeaders['transfer-encoding'];
-                    delete resHeaders['set-cookie'];
-                    delete resHeaders['content-security-policy'];
-                    delete resHeaders['cross-origin-opener-policy'];
-
-                    const finishPayload = (bootTok = '') => {
-                        if (isHtml) {
-                            resHeaders['x-frame-options'] = 'SAMEORIGIN';
-                            resHeaders['x-content-type-options'] = 'nosniff';
-                            resHeaders['referrer-policy'] = 'no-referrer';
-                            let html = sanitizeHtmlHeadForBrowser(payloadBuf.toString('utf8'), share);
-                            const inject = buildGuestInjectScript(share, { ...options, isRemoteClient: isRemoteBrowserClient(req, req.socket), bootstrapToken: bootTok });
-                            if (html.includes('</head>')) html = html.replace('</head>', inject + '\n</head>');
-                            else html = inject + '\n' + html;
-                            payloadBuf = Buffer.from(html, 'utf8');
-                        } else if (needsFilterList) {
-                            if (ct.includes('json')) {
-                                payloadBuf = Buffer.from(filterTrajectoriesJson(payloadBuf.toString('utf8'), share.cascadeId), 'utf8');
-                            } else {
-                                // Never leak binary protobuf list of other conversations
-                                payloadBuf = Buffer.alloc(0);
-                            }
-                        } else if (needsFilterSummaries) {
-                            if (ct.includes('json')) {
-                                payloadBuf = Buffer.from(filterSummariesJson(payloadBuf.toString('utf8'), share.cascadeId, Boolean(share.allowFiles)), 'utf8');
-                            } else {
-                                payloadBuf = Buffer.alloc(0);
-                            }
-                        }
-
-                        resHeaders['content-length'] = payloadBuf.length;
-                        if (!res.headersSent) {
-                            res.writeHead(upRes.statusCode || 200, resHeaders);
-                            res.end(payloadBuf);
-                        }
-                    };
-
-                    if (isHtml && share.scope === 'full' && req.method === 'GET') {
-                        const rawHtml = payloadBuf.toString('utf8');
-                        const hasCsrf = /"?csrfToken"?\s*:\s*"[^"]+"/.test(rawHtml);
-                        if (!hasCsrf) {
-                            void mintLsBootstrapToken(lsAuth, options).then((tok) => finishPayload(tok));
-                            return;
-                        }
-                    }
-                    finishPayload('');
-                });
-                upRes.on('error', () => {
-                    if (!res.headersSent) {
-                        res.writeHead(502, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ error: 'Upstream response error' }));
-                    }
-                });
-                return;
-            }
-
-            const resHeaders = { ...upRes.headers };
-            delete resHeaders['set-cookie'];
-            delete resHeaders['connection'];
-            delete resHeaders['keep-alive'];
-            if (!res.headersSent) {
-                res.writeHead(upRes.statusCode || 200, resHeaders);
-            }
-            upRes.pipe(res);
-            upRes.on('error', () => {
-                if (!res.destroyed) res.destroy();
-            });
+        void resolveUpstreamProtocol(lsAuth, options).then((upProto) => {
+            if (!res.destroyed) dispatchUpstream(upProto, false);
         });
-
-        upReq.on('error', (err) => {
-            if (!res.headersSent) {
-                res.writeHead(502, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: err && err.message ? err.message : 'Upstream LS error' }));
-            }
-        });
-
-        res.on('close', () => {
-            if (!res.writableEnded) upReq.destroy();
-        });
-
-        if (bodyBuf.length > 0) upReq.write(bodyBuf);
-        upReq.end();
     });
 }
 

@@ -2050,3 +2050,111 @@ test('ws_proxy fails closed with 429 resource_exhausted when guest exceeds 128 f
         await new Promise((r) => mockUpSrv.close(r));
     }
 });
+
+test('LAN Share Gateway auto-detects plain HTTP Language Server when upstreamProtocol is omitted (prevents WRONG_VERSION_NUMBER)', async () => {
+    shareGw.clearAllSharesForTest();
+    const REAL_LS_CSRF = 'auto-proto-csrf-secret';
+    const ALLOWED_CID = '22222222-3333-4444-5555-666666666666';
+
+    const mockHttpLs = http.createServer((req, res) => {
+        if (req.url === '/') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end('<!doctype html><html><head><title>Jetski Web</title></head><body><div id="ls-http-ok">OK</div></body></html>');
+            return;
+        }
+        if (req.url === '/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ trajectoryId: ALLOWED_CID, proto: 'http' }));
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+    });
+    const wsUpSockets = new Set();
+    mockHttpLs.on('upgrade', (req, sock) => {
+        wsUpSockets.add(sock);
+        sock.on('close', () => wsUpSockets.delete(sock));
+        const accept = crypto.createHash('sha1').update(String(req.headers['sec-websocket-key'] || '') + '258EAFA5-E945-47DA-95CA-C5AB0DC85B11'.replace('E945', 'E914')).digest('base64');
+        sock.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    });
+    await new Promise((r) => mockHttpLs.listen(0, '127.0.0.1', r));
+    const lsPort = mockHttpLs.address().port;
+
+    // Deliberately omit `upstreamProtocol` to mirror production startShareGateway()
+    const gw = shareGw.ensureShareGatewayRunning(0, {
+        allowNewInstance: true,
+        host: '127.0.0.1',
+        lsAuthOverride: { port: lsPort, csrfToken: REAL_LS_CSRF },
+    });
+    await new Promise((r) => gw.server.once('listening', r));
+    const gwPort = gw.server.address().port;
+
+    try {
+        const created = shareGw.createShare({
+            cascadeId: ALLOWED_CID,
+            title: 'Auto Proto Chat',
+            mode: 'readonly',
+        }, { skipServerStart: true });
+        assert.equal(created.ok, true);
+        const token = created.share.token;
+        const enter = await reqHttp(gwPort, 'GET', `/s/${token}`);
+        assert.equal(enter.status, 302);
+        const cookie = String(enter.headers['set-cookie']?.[0] || '').split(';')[0];
+        assert.ok(cookie.startsWith('agy_share_sid='), 'expected session cookie');
+
+        const pageRes = await reqHttp(gwPort, 'GET', `/c/${ALLOWED_CID}`, { Cookie: cookie });
+        assert.equal(pageRes.status, 200, `Expected HTTP 200 without WRONG_VERSION_NUMBER, got ${pageRes.status}: ${pageRes.body}`);
+        assert.ok(pageRes.body.includes('ls-http-ok'));
+        assert.ok(pageRes.body.includes('Auto Proto Chat - Antigravity'));
+
+        const rpcRes = await reqHttp(
+            gwPort,
+            'POST',
+            '/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory',
+            { Cookie: cookie, 'Content-Type': 'application/json' },
+            JSON.stringify({ cascadeId: ALLOWED_CID })
+        );
+        assert.equal(rpcRes.status, 200);
+        assert.ok(rpcRes.body.includes(ALLOWED_CID));
+
+        // Verify /connect-websocket upgrade auto-detects HTTP without WRONG_VERSION_NUMBER
+        const wsRes = await new Promise((resolve, reject) => {
+            const wsKey = crypto.randomBytes(16).toString('base64');
+            const s = net.connect(gwPort, '127.0.0.1', () => {
+                s.write(
+                    `GET /connect-websocket HTTP/1.1\r\n` +
+                    `Host: 127.0.0.1:${gwPort}\r\n` +
+                    `Origin: http://127.0.0.1:${gwPort}\r\n` +
+                    `Upgrade: websocket\r\n` +
+                    `Connection: Upgrade\r\n` +
+                    `Sec-WebSocket-Key: ${wsKey}\r\n` +
+                    `Sec-WebSocket-Version: 13\r\n` +
+                    `Cookie: ${cookie}\r\n\r\n`
+                );
+            });
+            let buf = '';
+            s.setTimeout(2000, () => { s.destroy(); reject(new Error('WS upgrade timeout')); });
+            s.on('error', reject);
+            s.on('data', (d) => {
+                buf += d.toString('utf8');
+                if (buf.includes('\r\n\r\n')) {
+                    s.destroy();
+                    resolve(buf);
+                }
+            });
+        });
+        assert.ok(wsRes.startsWith('HTTP/1.1 101'), `Expected WS 101 Switching Protocols, got: ${wsRes.slice(0, 80)}`);
+
+        // Also verify ls_rpc.callLanguageServerRpc auto-falls back to HTTP when protocol omitted
+        const lsRpc = require('../bin/lib/patch/router/ls_rpc.js');
+        const directRpc = await lsRpc.callLanguageServerRpc('GetCascadeTrajectory', { cascadeId: ALLOWED_CID }, {
+            port: lsPort,
+            csrf: REAL_LS_CSRF,
+        });
+        assert.equal(directRpc.ok, true, `Expected ls_rpc auto HTTP fallback to succeed, got: ${JSON.stringify(directRpc)}`);
+    } finally {
+        for (const s of wsUpSockets) s.destroy();
+        shareGw.clearAllSharesForTest();
+        await new Promise((r) => mockHttpLs.close(r));
+    }
+});

@@ -6,9 +6,12 @@
 (function (root) {
     'use strict';
 
-    function mountIdeRtl(fontBase64, rtlConfig, systemFonts, headless, bridgeToken) {
+    function mountIdeRtl(fontBase64, rtlConfig, systemFonts, headless, bridgeToken, initialUserFontAssets) {
         if (systemFonts && Array.isArray(systemFonts.all) && systemFonts.all.length > 0) {
             window.__AGY_RTL_FONTS__ = systemFonts;
+        }
+        if (initialUserFontAssets !== undefined) {
+            window.__AGY_RTL_USER_FONTS__ = initialUserFontAssets;
         }
         if (window.__antigravity_rtl_injected) return;
         window.__antigravity_rtl_injected = true;
@@ -18,11 +21,29 @@
         const styles = window.__antigravityRtlStyles;
         if (!engine || !styles) return;
 
+        let liveUserFontAssets = (initialUserFontAssets && typeof initialUserFontAssets === 'object')
+            ? initialUserFontAssets
+            : (window.__AGY_RTL_USER_FONTS__ || null);
+        let lastFontsRefreshAt = 0;
+
         function getFonts() {
             const cached = window.__AGY_RTL_FONTS__;
             if (cached && Array.isArray(cached.all) && cached.all.length > 0) return cached;
             if (systemFonts && (Array.isArray(systemFonts) || (Array.isArray(systemFonts.all) && systemFonts.all.length > 0))) return systemFonts;
             return cached || systemFonts || { all: [], fa: [], en: [], code: [] };
+        }
+
+        function requestFontsRefresh(force) {
+            const now = Date.now();
+            if (!force && (now - lastFontsRefreshAt) < 1500) return false;
+            lastFontsRefreshAt = now;
+            try {
+                if (_rtlTok) {
+                    console.log('REFRESH_RTL_FONTS|' + _rtlTok);
+                    return true;
+                }
+            } catch (_) {}
+            return false;
         }
 
         const state = {
@@ -68,7 +89,7 @@
                 styles.ensureGoogleFontLink(document);
             }
             rtlStyle.textContent = state.isRTL
-                ? styles.buildDynamicCSS(state, '')
+                ? styles.buildDynamicCSS(state, '', liveUserFontAssets)
                 : styles.buildDisabledCSS();
         }
 
@@ -195,6 +216,7 @@
             });
 
             for (const [inp, key, kind] of [[faInput, 'faFont', 'fa'], [enInput, 'enFont', 'en'], [codeInput, 'codeFont', 'code']]) {
+                inp.addEventListener('focus', () => { void requestFontsRefresh(false); });
                 inp.addEventListener('input', () => {
                     state[key] = inp.value.trim();
                     if (key === 'faFont') rebuildWeightOptions();
@@ -293,6 +315,7 @@
         root.__antigravityRtlController = {
             getState: () => ({ ...state }),
             getFonts: () => getFonts(),
+            refreshFonts: () => requestFontsRefresh(true),
             getWeightOptions: () => (typeof styles.getAvailableWeights === 'function' ? styles.getAvailableWeights(getFonts(), state.faFont) : [{ value: '', label: 'Auto' }]),
             getLineHeightOptions: () => (typeof styles.getLineHeightOptions === 'function' ? styles.getLineHeightOptions() : [{ value: '1.6', label: '1.6 (Default)' }]),
             getFontSizeOptions: () => (typeof styles.getFontSizeOptions === 'function' ? styles.getFontSizeOptions() : [{ value: '16', label: '16px (Default)' }]),
@@ -300,6 +323,33 @@
                 if (patch && typeof patch === 'object') Object.assign(state, patch);
                 saveConfig(immediate);
                 refreshAll();
+                return { ...state };
+            },
+            syncExternal: (nextCfg, nextFonts, nextUserFontAssets) => {
+                if (nextFonts && typeof nextFonts === 'object') {
+                    window.__AGY_RTL_FONTS__ = nextFonts;
+                }
+                if (nextUserFontAssets !== undefined) {
+                    liveUserFontAssets = nextUserFontAssets;
+                    window.__AGY_RTL_USER_FONTS__ = nextUserFontAssets;
+                }
+                if (nextCfg && typeof nextCfg === 'object') {
+                    Object.assign(state, nextCfg);
+                }
+                const faEl = document.getElementById('rtl-panel-fa-font');
+                if (faEl) faEl.value = state.faFont || '';
+                const enEl = document.getElementById('rtl-panel-en-font');
+                if (enEl) enEl.value = state.enFont || '';
+                const codeEl = document.getElementById('rtl-panel-code-font');
+                if (codeEl) codeEl.value = state.codeFont || '';
+                const lhEl = document.getElementById('rtl-panel-lh');
+                if (lhEl) lhEl.value = state.lh || '1.6';
+                const fsEl = document.getElementById('rtl-panel-fs');
+                if (fsEl) fsEl.value = state.fs || '16';
+                const fwEl = document.getElementById('rtl-panel-fw');
+                if (fwEl) fwEl.value = state.fw || '';
+                refreshAll();
+                try { window.dispatchEvent(new CustomEvent('suite:rtl-fonts-updated', { detail: { fonts: getFonts() } })); } catch (_) {}
                 return { ...state };
             },
             toggle: () => { setRTLActive(!state.isRTL); return { ...state }; },

@@ -125,7 +125,7 @@ func stripRtlFromUtils(code string) string {
 
 func patchAppRTL(distDir, ver string) error {
 	rtlDir := filepath.Join(distDir, "rtl")
-	for _, f := range []string{"rtl_engine.js", "rtl_styles.js", "rtl_ui_app.js", "rtl_app_hook.js", "Vazirmatn-Variable.woff2"} {
+	for _, f := range []string{"rtl_engine.js", "rtl_styles.js", "rtl_ui_app.js", "rtl_app_hook.js", "rtl_host_shared.cjs", "Vazirmatn-Variable.woff2"} {
 		if err := copyEmbeddedFile("bin/lib/patch/rtl/"+f, filepath.Join(rtlDir, f), 0o644); err != nil {
 			return err
 		}

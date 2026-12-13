@@ -381,18 +381,36 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         }
 
         const hasStepAttrs = turnsByUserStep.size > 0 && nodes.some((n) => n.parentElement?.querySelector?.('[data-testid="user-message"][data-step-index]'));
-        const completedNodes = hasStepAttrs ? nodes : nodes.filter((n) => {
-            const h6 = n.querySelector(':scope > h6');
-            const working = h6 && h6.textContent === 'Agent working';
-            const hasSteps = Boolean(n.querySelector('[data-step-rows] > *'));
-            return !(working && !hasSteps);
-        });
-        const fallbackOffset = Math.max(0, turnsList.length - completedNodes.length);
+        const completedIndexMap = new Map();
+        if (!hasStepAttrs) {
+            let cIdx = 0;
+            for (let i = 0; i < nodes.length; i++) {
+                const n = nodes[i];
+                const h6 = n.querySelector(':scope > h6');
+                const working = h6 && h6.textContent === 'Agent working';
+                const hasSteps = Boolean(n.querySelector('[data-step-rows] > *'));
+                if (!(working && !hasSteps)) {
+                    completedIndexMap.set(n, cIdx++);
+                }
+            }
+        }
+        const fallbackOffset = Math.max(0, turnsList.length - completedIndexMap.size);
 
-        const scroller = findScrollableContainer(nodes[0]);
-        const prevScrollTop = scroller ? scroller.scrollTop : 0;
-        const prevScrollHeight = scroller ? scroller.scrollHeight : 0;
-        const wasNearBottom = scroller ? ((prevScrollHeight - prevScrollTop - scroller.clientHeight) <= 24) : false;
+        let scroller = null;
+        let prevScrollTop = 0;
+        let prevScrollHeight = 0;
+        let wasNearBottom = false;
+        let scrollerMeasured = false;
+        const ensureScrollerBaseline = () => {
+            if (scrollerMeasured) return;
+            scrollerMeasured = true;
+            scroller = findScrollableContainer(nodes[0]);
+            if (scroller) {
+                prevScrollTop = scroller.scrollTop;
+                prevScrollHeight = scroller.scrollHeight;
+                wasNearBottom = (prevScrollHeight - prevScrollTop - scroller.clientHeight) <= 24;
+            }
+        };
 
         let didMutate = false;
         for (let i = 0; i < nodes.length; i++) {
@@ -406,18 +424,19 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
                     t = turnsByUserStep.get(userStepIdx) || null;
                 }
             } else {
-                const cPos = completedNodes.indexOf(n);
-                if (cPos >= 0) t = turnsList[fallbackOffset + cPos] || null;
+                const cPos = completedIndexMap.get(n);
+                if (cPos !== undefined) t = turnsList[fallbackOffset + cPos] || null;
             }
 
             if (!t) {
                 const stale = n.querySelector(':scope > .suite-turn-telemetry-row');
-                if (stale) { stale.remove(); didMutate = true; }
+                if (stale) { ensureScrollerBaseline(); stale.remove(); didMutate = true; }
                 delete n.dataset.suiteTurnMeta;
                 continue;
             }
             const sig = `${t.model}|${t.outputTokens}|${t.thoughtsTokens || 0}|${t.cacheHitPct}|${t.tokPerSec}|${t.genMs || 0}|${t.toolWaitMs || 0}|${t.anomaly ? 1 : 0}`;
             if (n.dataset.suiteTurnMeta === sig) continue;
+            ensureScrollerBaseline();
             n.dataset.suiteTurnMeta = sig;
             let badge = n.querySelector(':scope > .suite-turn-telemetry-row');
             if (!badge) {

@@ -50,7 +50,7 @@ function patchApp(unpackedDir) {
     const rtlDestDir = path.join(distDir, 'rtl');
     fs.mkdirSync(rtlDestDir, { recursive: true });
 
-    for (const file of ['rtl_engine.js', 'rtl_styles.js', 'rtl_ui_app.js', 'rtl_app_hook.js', 'Vazirmatn-Variable.woff2']) {
+    for (const file of ['rtl_engine.js', 'rtl_styles.js', 'rtl_ui_app.js', 'rtl_app_hook.js', 'rtl_host_shared.cjs', 'Vazirmatn-Variable.woff2']) {
         fs.copyFileSync(path.join(rtlSrcDir, file), path.join(rtlDestDir, file));
     }
 
@@ -142,6 +142,7 @@ function patchIde(targetPath) {
     }
 
     fs.copyFileSync(path.join(__dirname, 'Vazirmatn-Variable.woff2'), path.join(p.outDir, 'Vazirmatn-Variable.woff2'));
+    fs.copyFileSync(path.join(__dirname, 'rtl_host_shared.cjs'), path.join(p.outDir, 'rtl_host_shared.cjs'));
     fs.writeFileSync(path.join(p.outDir, 'antigravity-rtl-client.js'), buildIdeClientBundle(__dirname), 'utf8');
     fs.copyFileSync(path.join(__dirname, 'rtl_ide_main.js'), path.join(p.outDir, 'antigravity-rtl-main.js'));
 
@@ -197,6 +198,7 @@ function unpatchIde(targetPath) {
 
     for (const f of [
         path.join(p.outDir, 'antigravity-rtl-main.js'),
+        path.join(p.outDir, 'rtl_host_shared.cjs'),
         path.join(p.outDir, 'antigravity-rtl-client.js'),
         path.join(p.outDir, 'Vazirmatn-Variable.woff2'),
         path.join(p.outDir, 'antigravity_rtl_patch.marker')

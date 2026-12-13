@@ -22,6 +22,7 @@ const {
     persistServerConfigSync,
     parseCookies,
     resolveRealTitle,
+    resolveUpstreamProtocol,
 } = require('./share_gateway_store.js');
 const { pruneExpiredShares } = require('./share_gateway_persist.js');
 
@@ -282,39 +283,40 @@ function mintLsBootstrapToken(lsAuth, options = {}) {
         return Promise.resolve(lsAuth.mintBootstrapToken()).then((t) => String(t || '')).catch(() => '');
     }
     if (!lsAuth.csrfToken) return Promise.resolve('');
-    const upProto = options.upstreamProtocol || 'https:';
-    const client = upProto === 'http:' ? http : https;
-    const payload = '{}';
-    return new Promise((resolve) => {
-        const req = client.request({
-            hostname: '127.0.0.1',
-            port: lsAuth.port,
-            path: '/auth/mint',
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(payload),
-                'x-codeium-csrf-token': lsAuth.csrfToken,
-            },
-            ...(upProto === 'https:' ? { rejectUnauthorized: false } : {}),
-            timeout: 3000,
-        }, (res) => {
-            let body = '';
-            res.setEncoding('utf8');
-            res.on('data', (c) => { if (body.length < 4096) body += c; });
-            res.on('end', () => {
-                try {
-                    const parsed = JSON.parse(body);
-                    resolve(String(parsed.bootstrapToken || parsed.token || ''));
-                } catch (_) {
-                    resolve('');
-                }
+    return resolveUpstreamProtocol(lsAuth, options).then((upProto) => {
+        const client = upProto === 'http:' ? http : https;
+        const payload = '{}';
+        return new Promise((resolve) => {
+            const req = client.request({
+                hostname: '127.0.0.1',
+                port: lsAuth.port,
+                path: '/auth/mint',
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Content-Length': Buffer.byteLength(payload),
+                    'x-codeium-csrf-token': lsAuth.csrfToken,
+                },
+                ...(upProto === 'https:' ? { rejectUnauthorized: false } : {}),
+                timeout: 3000,
+            }, (res) => {
+                let body = '';
+                res.setEncoding('utf8');
+                res.on('data', (c) => { if (body.length < 4096) body += c; });
+                res.on('end', () => {
+                    try {
+                        const parsed = JSON.parse(body);
+                        resolve(String(parsed.bootstrapToken || parsed.token || ''));
+                    } catch (_) {
+                        resolve('');
+                    }
+                });
             });
+            req.on('error', () => resolve(''));
+            req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(''); });
+            req.write(payload);
+            req.end();
         });
-        req.on('error', () => resolve(''));
-        req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(''); });
-        req.write(payload);
-        req.end();
     });
 }
 

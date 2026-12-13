@@ -136,14 +136,28 @@ function mountStallAutoRecover(isEnabledFn, getTimeoutSecFn) {
         const hasWorkingH6 = Boolean(h6 && /agent working/i.test(h6.textContent || ''));
 
         let hasPendingApproval = Boolean(view.querySelector && view.querySelector('textarea[data-testid="ask-question-writein"]'));
-        if (!hasPendingApproval && view.querySelectorAll) {
-            const btns = view.querySelectorAll('[data-testid="turn-cards-container"] button, [data-testid="agent-response"] button');
+        if (!hasPendingApproval && tail && tail.querySelectorAll) {
+            const btns = tail.querySelectorAll('button');
             for (const b of btns) {
                 if (b.disabled) continue;
                 const txt = (b.getAttribute?.('aria-label') || b.textContent || '').trim();
                 if (/^(allow|accept|proceed|approve|run command|always allow|reject|deny|submit)$/i.test(txt)) {
                     hasPendingApproval = true;
                     break;
+                }
+            }
+        }
+        if (!hasPendingApproval && view.querySelectorAll) {
+            const cards = view.querySelectorAll('[data-testid="turn-cards-container"]');
+            const lastCard = cards.length ? cards[cards.length - 1] : null;
+            if (lastCard && lastCard.querySelectorAll) {
+                for (const b of lastCard.querySelectorAll('button')) {
+                    if (b.disabled) continue;
+                    const txt = (b.getAttribute?.('aria-label') || b.textContent || '').trim();
+                    if (/^(allow|accept|proceed|approve|run command|always allow|reject|deny|submit)$/i.test(txt)) {
+                        hasPendingApproval = true;
+                        break;
+                    }
                 }
             }
         }

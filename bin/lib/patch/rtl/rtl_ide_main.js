@@ -7,39 +7,19 @@ import crypto from 'crypto';
 import { app, webFrameMain } from 'electron';
 import fs from 'fs';
 import path from 'path';
-import os from 'os';
-import { execFile } from 'child_process';
+import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const CONFIG_FILE = path.join(process.env.REAL_HOME || os.homedir(), '.antigravity-rtl.json');
-const SAFE_STR_RE = /^[\p{L}\p{N} ._-]{0,64}$/u;
-
-function sanitizeConfigPatch(obj) {
-    const clean = {};
-    if (!obj || typeof obj !== 'object') return clean;
-    for (const k of ['faFont', 'enFont', 'codeFont', 'lh', 'fs', 'fw']) {
-        if (typeof obj[k] === 'string' && SAFE_STR_RE.test(obj[k])) {
-            clean[k] = obj[k];
-        }
-    }
-    for (const k of ['isRTL', 'forceRTL', 'panelSeen']) {
-        if (typeof obj[k] === 'boolean') {
-            clean[k] = obj[k];
-        }
-    }
-    return clean;
-}
-
-let cachedFontBase64 = null;
-function getFontBase64() {
-    if (cachedFontBase64 === null) {
-        const fontPath = path.join(__dirname, 'Vazirmatn-Variable.woff2');
-        cachedFontBase64 = fs.existsSync(fontPath) ? fs.readFileSync(fontPath).toString('base64') : '';
-    }
-    return cachedFontBase64;
-}
+const requireCjs = createRequire(import.meta.url);
+const {
+    loadRtlConfig: loadSharedRtlConfig,
+    getFontBase64,
+    getSystemFontsAsync,
+    resolveUserFontAssets,
+    createWindowSyncManager,
+} = requireCjs('./rtl_host_shared.cjs');
 
 let cachedClientTemplate = null;
 function getClientTemplate() {
@@ -50,157 +30,20 @@ function getClientTemplate() {
     return cachedClientTemplate;
 }
 
-function fcWeightToCss(w) {
-    if (w <= 20) return 100;
-    if (w <= 45) return 200;
-    if (w <= 65) return 300;
-    if (w <= 90) return 400;
-    if (w <= 140) return 500;
-    if (w <= 190) return 600;
-    if (w <= 202) return 700;
-    if (w <= 207) return 800;
-    return 900;
+function isIdeRtlTargetUrl(url) {
+    const u = String(url || '');
+    if (u.includes('agy-export-')) return false;
+    const baseUrl = u.split(/[?#]/)[0];
+    const isWebview = u.startsWith('vscode-webview://');
+    return Boolean(u.includes('workbench') || u.includes('jetski') || isWebview || baseUrl.endsWith('.html') || u === '');
 }
 
-let cachedSystemFonts = null;
-let fontsPromise = null;
-function getSystemFontsAsync() {
-    if (cachedSystemFonts !== null) return Promise.resolve(cachedSystemFonts);
-    if (fontsPromise) return fontsPromise;
-    fontsPromise = new Promise((resolve) => {
-        if (process.platform === 'win32') {
-            try {
-                const rh = process.env.REAL_HOME || os.homedir();
-                const la = process.env.LOCALAPPDATA || path.join(rh, 'AppData', 'Local');
-                const cands = [
-                    process.env.ANTIGRAVITY_TURBO_BIN,
-                    path.join(rh, '.config', 'antigravity', 'bin', 'antigravity-turbo.exe'),
-                    path.join(la, 'antigravity-turbo', 'antigravity-turbo.exe'),
-                ];
-                const turboBin = cands.find((c) => c && fs.existsSync(c));
-                if (turboBin) {
-                    execFile(turboBin, ['fonts', '--json'], { timeout: 3000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, (err, stdout) => {
-                        if (!err && stdout) {
-                            try {
-                                cachedSystemFonts = JSON.parse(stdout);
-                                return resolve(cachedSystemFonts);
-                            } catch (_) {}
-                        }
-                        cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };
-                        resolve(cachedSystemFonts);
-                    });
-                    return;
-                }
-            } catch (_) {}
-            cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };
-            resolve(cachedSystemFonts);
-            return;
-        }
-        execFile('fc-list', ['--format=%{family}\t%{lang}\t%{spacing}\t%{weight}\n'], { timeout: 3000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-            if (err || !stdout) {
-                cachedSystemFonts = { all: [], fa: [], en: [], code: [], weights: {} };
-                resolve(cachedSystemFonts);
-                return;
-            }
-            const allMap = new Map();
-            const faSet = new Set();
-            const enSet = new Set();
-            const codeSet = new Set();
-            const weightsMap = new Map();
-
-            for (const line of stdout.split('\n')) {
-                if (!line) continue;
-                const parts = line.split('\t');
-                const families = parts[0] || '';
-                const lang = parts[1] || '';
-                const spacing = Number(parts[2] || '0');
-                const rawWeight = (parts[3] || '').trim();
-                const isFa = /(?:^|\|)(?:fa|ar)(?:\||$)/.test(lang);
-                const isEn = /(?:^|\|)en(?:\||$)/.test(lang);
-                const isMono = spacing === 100 || spacing === 110;
-
-                const primaryFamily = families.split(',')[0].replace(/\\-/g, '-').trim();
-                if (!primaryFamily || !SAFE_STR_RE.test(primaryFamily)) continue;
-                const key = primaryFamily.toLowerCase();
-                if (!allMap.has(key)) allMap.set(key, primaryFamily);
-                const canonical = allMap.get(key);
-                if (isFa) faSet.add(canonical);
-                if (isEn) enSet.add(canonical);
-                if (isMono) codeSet.add(canonical);
-
-                if (!weightsMap.has(key)) weightsMap.set(key, new Set());
-                const wSet = weightsMap.get(key);
-                const rangeMatch = rawWeight.match(/^\[(\d+)\s+(\d+)\]$/);
-                if (rangeMatch) {
-                    const minC = fcWeightToCss(Number(rangeMatch[1]));
-                    const maxC = fcWeightToCss(Number(rangeMatch[2]));
-                    for (let cw = 100; cw <= 900; cw += 100) {
-                        if (cw >= minC && cw <= maxC) wSet.add(cw);
-                    }
-                } else if (/^\d+$/.test(rawWeight)) {
-                    wSet.add(fcWeightToCss(Number(rawWeight)));
-                }
-            }
-
-            const sortAlpha = (iter) => Array.from(iter).sort((a, b) => a.localeCompare(b));
-            const weights = {};
-            for (const [k, set] of weightsMap.entries()) {
-                if (set.size > 0) weights[k] = Array.from(set).sort((a, b) => a - b);
-            }
-            cachedSystemFonts = {
-                all: sortAlpha(allMap.values()),
-                fa: sortAlpha(faSet),
-                en: sortAlpha(enSet),
-                code: sortAlpha(codeSet),
-                weights
-            };
-            resolve(cachedSystemFonts);
-        });
-    });
-    return fontsPromise;
-}
+const syncManager = createWindowSyncManager({ isEligibleTarget: isIdeRtlTargetUrl });
 
 void getSystemFontsAsync();
 
 export function loadRtlConfig() {
-    const defaults = {
-        faFont: '',
-        enFont: '',
-        codeFont: '',
-        lh: '1.6',
-        fs: '16',
-        fw: '',
-        isRTL: true,
-        forceRTL: false,
-        panelSeen: false
-    };
-    if (fs.existsSync(CONFIG_FILE)) {
-        try {
-            const parsed = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
-            return { ...defaults, ...sanitizeConfigPatch(parsed) };
-        } catch (_) {}
-    }
-    return defaults;
-}
-
-let saveChain = Promise.resolve();
-function saveRtlConfig(rawJson) {
-    let incoming;
-    try {
-        incoming = sanitizeConfigPatch(JSON.parse(rawJson));
-    } catch (_) {
-        return;
-    }
-    saveChain = saveChain.then(async () => {
-        let existing = {};
-        try {
-            if (fs.existsSync(CONFIG_FILE)) {
-                existing = JSON.parse(await fs.promises.readFile(CONFIG_FILE, 'utf8'));
-            }
-        } catch (_) {}
-        const merged = { ...existing, ...incoming };
-        await fs.promises.writeFile(CONFIG_FILE, JSON.stringify(merged, null, 2), 'utf8');
-    }).catch(() => {});
+    return loadSharedRtlConfig();
 }
 
 function relaxIdeSessionCspForRtlFonts(webContents) {
@@ -243,15 +86,20 @@ function relaxIdeSessionCspForRtlFonts(webContents) {
 
 app.on('browser-window-created', (_event, win) => {
     relaxIdeSessionCspForRtlFonts(win.webContents);
+    syncManager.registerWebContents(win.webContents);
     const bridgeToken = crypto.randomBytes(16).toString('hex');
     const savePrefix = `SAVE_RTL_CONFIG|${bridgeToken}|`;
+    const refreshMsg = `REFRESH_RTL_FONTS|${bridgeToken}`;
 
     win.webContents.on('console-message', (_e, ...args) => {
         const msg = (args.length === 1 && typeof args[0] === 'object' && args[0] !== null)
             ? args[0].message
             : args[1];
-        if (typeof msg === 'string' && msg.startsWith(savePrefix)) {
-            saveRtlConfig(msg.substring(savePrefix.length));
+        if (typeof msg !== 'string') return;
+        if (msg.startsWith(savePrefix)) {
+            syncManager.saveRtlConfigAndBroadcast(msg.substring(savePrefix.length));
+        } else if (msg === refreshMsg) {
+            syncManager.handleRefreshFontsRequest();
         }
     });
 
@@ -259,21 +107,20 @@ app.on('browser-window-created', (_event, win) => {
         try {
             if (!target || target.isDestroyed?.()) return;
             const url = (typeof target.getURL === 'function' ? target.getURL() : target.url) || '';
-            if (url.includes('agy-export-')) return;
-            const baseUrl = url.split(/[?#]/)[0];
-            const isWebview = url.startsWith('vscode-webview://');
-            if (!url.includes('workbench') && !url.includes('jetski') && !isWebview && !baseUrl.endsWith('.html') && url !== '') {
+            if (!isIdeRtlTargetUrl(url)) {
                 return;
             }
+            const isWebview = url.startsWith('vscode-webview://');
             const tpl = getClientTemplate();
             if (!tpl) return;
 
-            const fontBase64 = getFontBase64();
+            const fontBase64 = getFontBase64(__dirname);
             const rtlConfig = loadRtlConfig();
             const systemFonts = await getSystemFontsAsync();
+            const userFontAssets = await resolveUserFontAssets(rtlConfig);
             const tplWithMode = tpl.replace(
                 '__SYSTEM_FONTS__);',
-                `__SYSTEM_FONTS__, ${Boolean(isSubframe || isWebview)}, ${JSON.stringify(bridgeToken)});`
+                `__SYSTEM_FONTS__, ${Boolean(isSubframe || isWebview)}, ${JSON.stringify(bridgeToken)}, ${JSON.stringify(userFontAssets)});`
             );
             const clientCode = tplWithMode
                 .replaceAll('__FONT_BASE64__', fontBase64)

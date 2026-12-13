@@ -351,18 +351,22 @@ function mountResponseCopyAndSave(isEnabledFn, sendExportFn) {
         return 'Antigravity Response';
     }
 
+    const attachedToolbars = new WeakSet();
+    let lastSaveEnabled = null;
+
     function attachSaveButtons() {
+        const enabled = enabledCheck();
+        if (lastSaveEnabled !== enabled) {
+            lastSaveEnabled = enabled;
+            const existingBtns = document.querySelectorAll('.suite-response-save-btn');
+            for (const b of existingBtns) b.style.display = enabled ? '' : 'none';
+        }
+        if (!enabled) return;
         const toolbars = document.querySelectorAll('[data-testid="cascade-system-message-toolbar"]');
         for (const toolbar of toolbars) {
-            const existing = toolbar.querySelector('.suite-response-save-btn');
-            if (!enabledCheck()) {
-                if (existing) existing.style.display = 'none';
-                continue;
-            }
-            if (existing) {
-                existing.style.display = '';
-                continue;
-            }
+            if (attachedToolbars.has(toolbar)) continue;
+            attachedToolbars.add(toolbar);
+            if (toolbar.querySelector('.suite-response-save-btn')) continue;
             const copyBtn = toolbar.querySelector('button[aria-label="Copy"], button[aria-label="Copied"]');
             if (!copyBtn || !copyBtn.parentElement) continue;
 
