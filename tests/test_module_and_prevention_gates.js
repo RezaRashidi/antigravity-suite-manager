@@ -477,5 +477,33 @@ describe('Permanent Prevention & Regression Gates', () => {
             echo "APP=$APP_INSTALL_DIR IDE=$IDE_INSTALL_DIR"
         `], { encoding: 'utf8' });
         assert.ok(shOut.includes('APP=/tmp/my-app IDE=/tmp/my-ide'));
+
+        // Verify .github/workflows/*.yml has no duplicate top-level YAML keys or duplicate job keys
+        const wfDir = path.join(ROOT, '.github', 'workflows');
+        if (fs.existsSync(wfDir)) {
+            for (const f of fs.readdirSync(wfDir).filter((x) => /\.ya?ml$/i.test(x))) {
+                const lines = fs.readFileSync(path.join(wfDir, f), 'utf8').split('\n');
+                const topKeys = new Set();
+                const jobKeys = new Set();
+                let inJobs = false;
+                for (const line of lines) {
+                    if (/^\s*(?:#|$)/.test(line)) continue;
+                    const top = line.match(/^([A-Za-z_][A-Za-z0-9_-]*):\s*(?:#.*)?$/);
+                    if (top && !/^\s/.test(line)) {
+                        assert.ok(!topKeys.has(top[1]), `Duplicate top-level YAML key "${top[1]}" in ${f}`);
+                        topKeys.add(top[1]);
+                        inJobs = top[1] === 'jobs';
+                        continue;
+                    }
+                    if (inJobs) {
+                        const job = line.match(/^  ([A-Za-z_][A-Za-z0-9_-]*):\s*(?:#.*)?$/);
+                        if (job) {
+                            assert.ok(!jobKeys.has(job[1]), `Duplicate job key "${job[1]}" in ${f}`);
+                            jobKeys.add(job[1]);
+                        }
+                    }
+                }
+            }
+        }
     });
 });
