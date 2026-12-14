@@ -3,6 +3,8 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -54,8 +56,10 @@ func TestCLIOpsSubcommandsInIsolatedHome(t *testing.T) {
 		{"usage", "--json"},
 		{"models", "list", "--json"},
 		{"clean-data", "cache", "--yes", "--json"},
-		{"instances", "list", "--json"},
 		{"checksums", "--help"},
+	}
+	if runtime.GOOS != "windows" {
+		cases = append(cases, []string{"instances", "list", "--json"})
 	}
 
 	for _, args := range cases {
@@ -63,6 +67,13 @@ func TestCLIOpsSubcommandsInIsolatedHome(t *testing.T) {
 		root.SetArgs(args)
 		if err := root.Execute(); err != nil {
 			t.Fatalf("command %v failed: %v", args, err)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		root := buildRootCmd()
+		root.SetArgs([]string{"instances", "list", "--json"})
+		if err := root.Execute(); err == nil || !strings.Contains(strings.ToLower(err.Error()), "unsupported") {
+			t.Fatalf("expected instances list on windows to fail with unsupported, got %v", err)
 		}
 	}
 

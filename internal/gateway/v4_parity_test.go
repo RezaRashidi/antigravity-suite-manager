@@ -26,9 +26,15 @@ func setupIsolatedGatewayEnv(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, "config"))
 	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, "accounts"))
 	t.Setenv("ANTIGRAVITY_CACHE_DIR", filepath.Join(tmp, "cache"))
-	t.Setenv("ANTIGRAVITY_APP_DIR", filepath.Join(tmp, "missing-app"))
+	appDir := filepath.Join(tmp, "mock-app")
+	_ = os.MkdirAll(filepath.Join(appDir, "resources"), 0o755)
+	_ = os.WriteFile(filepath.Join(appDir, "resources", "app.asar"), []byte("mock-asar"), 0o644)
+	_ = os.WriteFile(filepath.Join(appDir, "resources", "suite_patches.json"), []byte(`{"schema":1,"target":"app","patches":{"selector":{"version":"4.0.4"},"models":{"version":"3.0.1"},"codex":{"version":"2.0.1"},"gemini_key":{"version":"2.0.1"}}}`), 0o644)
+	t.Setenv("ANTIGRAVITY_APP_DIR", appDir)
 	t.Setenv("ANTIGRAVITY_IDE_DIR", filepath.Join(tmp, "missing-ide"))
 	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+	invalidateInstalledPatchCache()
+	t.Cleanup(invalidateInstalledPatchCache)
 	accounts.InvalidateCache()
 }
 

@@ -133,6 +133,8 @@ func TestManualFailoverEligibilityDemotionAnd429ResetTS(t *testing.T) {
 
 func TestGeminiNativeRouteAndUIContracts(t *testing.T) {
 	setupIsolatedGatewayEnv(t)
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_ID", "test-client-id.apps.example.com")
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET", "test-client-secret-placeholder")
 	cfgDir := os.Getenv("ANTIGRAVITY_CONFIG_DIR")
 	_ = os.MkdirAll(cfgDir, 0o700)
 

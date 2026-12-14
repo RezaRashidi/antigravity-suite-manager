@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -145,8 +146,12 @@ func TestResolveTargetDowngradeCacheFallback(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 
 	// Seed two cached versions strictly older than any upstream release so downgrade behavior is deterministic online or offline.
-	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.2.tar.gz"), []byte("a"), 0o600)
-	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.1.tar.gz"), []byte("b"), 0o600)
+	ext := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.2"+ext), []byte("a"), 0o600)
+	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.1"+ext), []byte("b"), 0o600)
 	rel, err := ResolveTarget(t.Context(), "app", "downgrade", "0.0.2")
 	if err != nil || rel == nil || rel.Version != "0.0.1" {
 		t.Fatalf("expected downgrade from 0.0.2 to resolve 0.0.1, got rel=%+v err=%v", rel, err)
