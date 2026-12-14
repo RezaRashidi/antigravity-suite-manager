@@ -1,0 +1,324 @@
+package gateway
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+)
+
+func isBypassedRecord(rec *accounts.RawAccountRecord) bool {
+	if rec == nil {
+		return false
+	}
+	if rec.IsBypassed {
+		return true
+	}
+	if rec.RawDoc != nil {
+		if bp, _ := rec.RawDoc["is_bypassed"].(bool); bp {
+			return true
+		}
+	}
+	return false
+}
+
+func bypassedProjectFor(rec *accounts.RawAccountRecord) string {
+	if rec != nil {
+		if p := strings.TrimSpace(rec.CloudAICompanionProj); p != "" {
+			return p
+		}
+	}
+	return "aicode-consumers"
+}
+
+func isEligibilityRPCPath(reqPath string) bool {
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	return strings.Contains(p, "retrieveUserQuota") ||
+		strings.Contains(p, "loadCodeAssist") ||
+		strings.Contains(p, "onboardUser") ||
+		strings.Contains(p, "/operations/") ||
+		strings.Contains(p, "fetchAdminControls") ||
+		strings.Contains(p, "getAdminControls")
+}
+
+// handleEligibilitySyntheticRPC handles non-Google or bypassed control RPCs so Electron/LS
+// never blocks chat turns with "no_license" or regional Precondition errors on Codex/BYOK/bypassed accounts.
+func handleEligibilitySyntheticRPC(w http.ResponseWriter, reqPath string, rec *accounts.RawAccountRecord) bool {
+	if rec == nil {
+		return false
+	}
+	prov := strings.ToLower(strings.TrimSpace(rec.Provider))
+	if prov == "" {
+		prov = "google_oauth"
+	}
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	if prov != "google_oauth" {
+		return writeSyntheticEligibilityPayload(w, p, "custom-provider-local", false)
+	}
+	if isBypassedRecord(rec) && isEligibilityRPCPath(p) && !strings.Contains(p, "retrieveUserQuota") {
+		return writeSyntheticEligibilityPayload(w, p, bypassedProjectFor(rec), true)
+	}
+	return false
+}
+
+// handleBypassedEligibilityRecovery recovers HTTP 403/412 geo/precondition failures on bypassed Google accounts.
+func handleBypassedEligibilityRecovery(w http.ResponseWriter, reqPath string, status int, rec *accounts.RawAccountRecord) bool {
+	if rec == nil || !isBypassedRecord(rec) {
+		return false
+	}
+	if status != http.StatusForbidden && status != http.StatusPreconditionFailed {
+		return false
+	}
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	if !isEligibilityRPCPath(p) && !strings.Contains(p, "fetchLicenses") {
+		return false
+	}
+	return writeSyntheticEligibilityPayload(w, p, bypassedProjectFor(rec), true)
+}
+
+func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj string, googleBypass bool) bool {
+	switch {
+	case strings.Contains(pathOnly, "retrieveUserQuota"):
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"quotaGroups": []map[string]any{
+				{
+					"displayName": "Custom Provider",
+					"buckets": []map[string]any{
+						{"window": "5h", "remainingFraction": 1.0, "displayName": "Active Session"},
+						{"window": "weekly", "remainingFraction": 1.0, "displayName": "Weekly Limit"},
+					},
+				},
+			},
+		})
+		return true
+	case strings.Contains(pathOnly, "loadCodeAssist"):
+		tier := map[string]any{"id": "custom-provider-tier", "name": "Custom Provider"}
+		if googleBypass {
+			tier = map[string]any{"id": "g1-pro-tier", "name": "Google AI Pro", "usesGcpTos": true}
+		}
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"cloudaicompanionProject": proj,
+			"currentTier":             tier,
+			"usesGcpTos":              googleBypass,
+		})
+		return true
+	case strings.Contains(pathOnly, "onboardUser") || strings.Contains(pathOnly, "/operations/"):
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"done": true,
+			"response": map[string]any{
+				"cloudaicompanionProject": map[string]any{"id": proj},
+			},
+		})
+		return true
+	case strings.Contains(pathOnly, "fetchAdminControls") || strings.Contains(pathOnly, "getAdminControls"):
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"adminControls": map[string]any{
+				"disabled":     false,
+				"mcpEnabled":   true,
+				"agentEnabled": true,
+			},
+		})
+		return true
+	case googleBypass && strings.Contains(pathOnly, "fetchLicenses"):
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"licenses": []map[string]any{{"tier": "g1-pro-tier", "active": true}},
+		})
+		return true
+	}
+	return false
+}
+
+func isExperimentConfigRPC(reqPath string) bool {
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	return strings.Contains(p, ":listExperiments") || strings.Contains(p, ":fetchConfig") || strings.Contains(p, "/FetchConfig")
+}
+
+const defaultOrchestratorRolesJSON = `{"orchestrators":["gemini-4-neon","gemini-4-carbon","gemini-4-argon","claude-opus-5-5"],"executors":["gemini-4-hydrogen","claude-sonnet-5-5"]}`
+
+var serverLayerExperimentIDs = []string{
+	"enable-conversation-forking",
+	"enable-fork-in-new-worktree",
+	"enable-fork-at-historical-step",
+	"conversationForking",
+	"enable-context-usage-indicator",
+	"enable-cost-accumulator",
+	"enable-pricing-fallback",
+	"enable-resource-manager",
+	"enable-speed-telemetry",
+	"enable-orchestrator-model-selection",
+	"enable-thinking-stall-watchdog",
+}
+
+func resolveServerExperimentBool(flags map[string]any, id string) bool {
+	if flags == nil {
+		return true
+	}
+	if b, ok := flags[id].(bool); ok {
+		return b
+	}
+	return true
+}
+
+func upsertProtoFlagArray(arr []any, flags map[string]any) ([]any, bool) {
+	changed := false
+	byName := make(map[string]map[string]any, len(arr))
+	for _, item := range arr {
+		if m, ok := item.(map[string]any); ok {
+			if name, okN := m["name"].(string); okN && name != "" {
+				byName[name] = m
+			}
+		}
+	}
+
+	applyBool := func(id string, enabled bool) {
+		if existing, ok := byName[id]; ok {
+			_, hasInt := existing["intValue"]
+			_, hasStr := existing["stringValue"]
+			_, hasFloat := existing["floatValue"]
+			if _, hasBool := existing["boolValue"]; hasBool || (!hasInt && !hasStr && !hasFloat) {
+				if cur, okB := existing["boolValue"].(bool); !okB || cur != enabled {
+					existing["boolValue"] = enabled
+					changed = true
+				}
+			}
+			if curEn, hasEn := existing["enabled"]; hasEn {
+				if b, okB := curEn.(bool); !okB || b != enabled {
+					existing["enabled"] = enabled
+					changed = true
+				}
+			}
+			return
+		}
+		entry := map[string]any{"name": id, "boolValue": enabled}
+		arr = append(arr, entry)
+		byName[id] = entry
+		changed = true
+	}
+
+	for _, id := range serverLayerExperimentIDs {
+		applyBool(id, resolveServerExperimentBool(flags, id))
+	}
+	if resolveServerExperimentBool(flags, "enable-conversation-forking") {
+		applyBool("enable-fork-provenance", true)
+		applyBool("enable-fork-with-subagents", true)
+	}
+	if resolveServerExperimentBool(flags, "enable-orchestrator-model-selection") {
+		if existing, ok := byName["orchestrator-model-roles"]; !ok {
+			entry := map[string]any{"name": "orchestrator-model-roles", "stringValue": defaultOrchestratorRolesJSON}
+			arr = append(arr, entry)
+			byName["orchestrator-model-roles"] = entry
+			changed = true
+		} else if sv, okS := existing["stringValue"].(string); !okS || strings.TrimSpace(sv) == "" {
+			existing["stringValue"] = defaultOrchestratorRolesJSON
+			changed = true
+		}
+	}
+	return arr, changed
+}
+
+func applyServerFlagMap(obj map[string]any, flags map[string]any) bool {
+	changed := false
+	for _, id := range serverLayerExperimentIDs {
+		enabled := resolveServerExperimentBool(flags, id)
+		if cur, ok := obj[id].(bool); !ok || cur != enabled {
+			obj[id] = enabled
+			changed = true
+		}
+	}
+	return changed
+}
+
+// injectExperimentsOverrides merges local experiments.json server-layer flags into :listExperiments / :fetchConfig responses
+// while strictly preserving protobuf JSON field types (flags/experimentFlags as repeated arrays, never unknown top-level fields).
+func injectExperimentsOverrides(raw []byte, reqPath string) []byte {
+	var doc map[string]any
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		doc = map[string]any{}
+	} else if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return raw
+	}
+	prefs := readExperimentsConfigMap()
+	flags, _ := prefs["flags"].(map[string]any)
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	isFetchConfig := strings.Contains(p, ":fetchConfig") || strings.Contains(p, "/FetchConfig")
+	isListExp := p == "" || strings.Contains(p, "listExperiments")
+	changed := false
+
+	// Standard ListExperimentsResponse shape: { experimentIds: [...], flags: [{ name, boolValue }, ...] }
+	_, hasExpCfg := doc["experimentConfig"]
+	_, hasFlags := doc["flags"]
+	if isListExp && !hasFlags && !hasExpCfg {
+		doc["flags"] = []any{}
+	}
+	if flagArr, ok := doc["flags"].([]any); ok {
+		if nextArr, touched := upsertProtoFlagArray(flagArr, flags); touched {
+			doc["flags"] = nextArr
+			changed = true
+		}
+	} else if flagMap, ok := doc["flags"].(map[string]any); ok {
+		if applyServerFlagMap(flagMap, flags) {
+			doc["flags"] = flagMap
+			changed = true
+		}
+	}
+
+	// Standard FetchConfigResponse shape: { experimentConfig: { experimentFlags: [{ name, boolValue }, ...] } }
+	if isFetchConfig {
+		if _, ok := doc["experimentConfig"].(map[string]any); !ok {
+			doc["experimentConfig"] = map[string]any{"experimentFlags": []any{}}
+		}
+	}
+	if expCfg, ok := doc["experimentConfig"].(map[string]any); ok {
+		expFlags, okArr := expCfg["experimentFlags"].([]any)
+		if !okArr {
+			expFlags = []any{}
+		}
+		if nextArr, touched := upsertProtoFlagArray(expFlags, flags); touched {
+			expCfg["experimentFlags"] = nextArr
+			doc["experimentConfig"] = expCfg
+			changed = true
+		}
+	}
+
+	if expArr, ok := doc["experiments"].([]any); ok {
+		if nextArr, touched := upsertProtoFlagArray(expArr, flags); touched {
+			doc["experiments"] = nextArr
+			changed = true
+		}
+	} else if expMap, ok := doc["experiments"].(map[string]any); ok {
+		if applyServerFlagMap(expMap, flags) {
+			doc["experiments"] = expMap
+			changed = true
+		}
+	}
+
+	if fvMap, ok := doc["flagValues"].(map[string]any); ok {
+		if applyServerFlagMap(fvMap, flags) {
+			doc["flagValues"] = fvMap
+			changed = true
+		}
+	}
+
+	if _, hasCtx := doc["contextUsageIndicatorEnabled"]; hasCtx {
+		doc["contextUsageIndicatorEnabled"] = resolveServerExperimentBool(flags, "enable-context-usage-indicator")
+		changed = true
+	}
+	if cfVal, hasCF := doc["conversationForking"]; hasCF {
+		enabled := resolveServerExperimentBool(flags, "conversationForking")
+		if cfObj, ok := cfVal.(map[string]any); ok {
+			cfObj["enabled"] = enabled
+		} else {
+			doc["conversationForking"] = map[string]any{"enabled": enabled}
+		}
+		changed = true
+	}
+
+	if !changed {
+		return raw
+	}
+	if out, err := json.Marshal(doc); err == nil {
+		return out
+	}
+	return raw
+}

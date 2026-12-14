@@ -52,7 +52,7 @@
 
 ## ۴. اصلاح موتور همگام‌ساز (Merger Engine Fix)
 بدون نیاز به دستکاری کدهای IDE، موتور سینک در سورس کد مخزن به شرح زیر اصلاح شد:
-1. ایجاد ماژول [checkpoint_sync.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/checkpoint_sync.py) جهت تولید پی‌لود باینری `build_step23_payload` و تزریق گام ۲۳ در دیتابیس‌های فاقد چک‌پوینت با متد `ensure_db_checkpoint_title`.
-2. فراخوانی خودکار `ensure_db_checkpoint_title` در [item_persistence.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/item_persistence.py) به محض سینک گفتگو.
-3. پشتیبانی از رونویسی و استخراج گام ۲۳ در [synthesizer_classify.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/synthesizer_classify.py) و [synthesizer_build.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/synthesizer_build.py).
+1. ایجاد ماژول [checkpoint_sync.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/checkpoint_sync.py) جهت تولید پی‌لود باینری `build_step23_payload` و تزریق گام ۲۳ در دیتابیس‌های فاقد چک‌پوینت با متد `ensure_db_checkpoint_title`.
+2. فراخوانی خودکار `ensure_db_checkpoint_title` در [item_persistence.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/item_persistence.py) به محض سینک گفتگو.
+3. پشتیبانی از رونویسی و استخراج گام ۲۳ در [synthesizer_classify.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/synthesizer_classify.py) و [synthesizer_build.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/synthesizer_build.py).
 4. پس از اجرای سینک، گام ۲۳ به دیتابیس `95ccec1a-a0ef-489f-9a34-55990309e128.db` اضافه شد و عنوان `Persian Greeting` به صورت پایدار و بدون پس‌رفت تثبیت گردید.

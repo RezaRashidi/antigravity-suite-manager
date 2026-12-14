@@ -168,7 +168,7 @@ func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
 	if err := downloadRawBinaryWithProgress(context.Background(), sumsSrv.URL+"/none/"+assetName, assetName, int64(len(payload)), "9.9.9", filepath.Join(tmp, "none.bin"), nil); err == nil {
 		t.Fatal("expected fail-closed error when neither SHA256SUMS.txt nor checksums.txt exists")
 	}
-	if err := validateUpdateFetchURL("http://example.com/SHA256SUMS.txt"); err == nil {
+	if err := validateUpdateFetchURL(context.Background(), "http://example.com/SHA256SUMS.txt"); err == nil {
 		t.Fatal("expected non-loopback http:// URL to be rejected")
 	}
 
@@ -226,4 +226,49 @@ func TestFilesEqualFastAndRemoteFetchAndApplyGuard(t *testing.T) {
 		t.Fatalf("expected Authorization header stripped across redirect, still had %q", crossReq.Header.Get("Authorization"))
 	}
 	_ = tlsCl
+}
+
+func TestUpdaterHostAllowlistHeaderStripAndSizeLimit(t *testing.T) {
+	if err := validateUpdateFetchURL(context.Background(), "https://evil.example.com/release.bin"); err == nil {
+		t.Fatal("expected non-GitHub HTTPS host to be rejected")
+	}
+	if err := validateUpdateFetchURL(context.Background(), "https://github.com/RezaRashidi/antigravity-suite-manager/releases"); err != nil {
+		// Note: DNS lookup might fail in offline test environments; only assert allowlist rejection for non-GitHub hosts.
+		if err.Error() == `refusing non-GitHub update host "github.com"` {
+			t.Fatalf("github.com must be in allowlist: %v", err)
+		}
+	}
+
+	defer netprobe.EnableTestLoopback()()
+	originReq, _ := http.NewRequest(http.MethodGet, "https://github.com/org/repo/releases/download/v1.0.0/bin", nil)
+	crossReq, _ := http.NewRequest(http.MethodGet, "https://127.0.0.1:4443/cdn/bin", nil)
+	crossReq.Header.Set("Authorization", "Bearer secret")
+	crossReq.Header.Set("Proxy-Authorization", "Basic secret")
+	crossReq.Header.Set("X-Agy-Session-Token", "tok-secret")
+	crossReq.Header.Set("Cookie", "sid=abc")
+	if err := checkDownloadRedirect(crossReq, []*http.Request{originReq}); err != nil {
+		t.Fatalf("unexpected redirect check error: %v", err)
+	}
+	for _, hdr := range []string{"Authorization", "Proxy-Authorization", "X-Agy-Session-Token", "Cookie"} {
+		if got := crossReq.Header.Get(hdr); got != "" {
+			t.Fatalf("expected %s stripped on redirect, got %q", hdr, got)
+		}
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rel/SHA256SUMS.txt":
+			_, _ = w.Write([]byte("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  big.bin\n"))
+		case "/rel/big.bin":
+			w.Header().Set("Content-Length", "9999999999")
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	err := downloadRawBinaryWithClient(context.Background(), srv.Client(), srv.URL+"/rel/big.bin", "big.bin", 9999999999, "9.9.9", filepath.Join(t.TempDir(), "out.bin"), nil)
+	if err == nil {
+		t.Fatal("expected oversized download to be rejected")
+	}
 }

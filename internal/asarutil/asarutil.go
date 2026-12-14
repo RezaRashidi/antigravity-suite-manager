@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
@@ -53,10 +52,11 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 	}
 	defer r.Close()
 
-	cleanDest := filepath.Clean(destDir)
-	if err := os.MkdirAll(cleanDest, 0o755); err != nil {
+	er, err := safefs.OpenExtractRoot(destDir, 0o755)
+	if err != nil {
 		return nil, err
 	}
+	defer er.Close()
 	unpackedSrcRoot := filepath.Clean(asarPath + ".unpacked")
 	budget := maxAsarTotalBytes
 
@@ -65,31 +65,17 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 		if rel == "" {
 			continue
 		}
-		target := filepath.Join(cleanDest, filepath.FromSlash(rel))
-		if !safefs.IsWithinDir(cleanDest, target) {
-			continue
-		}
 		if f.IsDir() {
-			if err := safefs.EnsureSafeDir(cleanDest, target, 0o755); err != nil {
+			if err := er.MkdirAll(rel, 0o755); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		if f.IsLink() {
-			if err := safefs.ValidateSafeSymlinkTarget(cleanDest, target, f.Link); err != nil {
-				return nil, err
-			}
-			_ = os.Remove(target)
-			if err := os.Symlink(f.Link, target); err != nil && runtime.GOOS != "windows" {
+			if err := er.Symlink(rel, f.Link); err != nil {
 				return nil, err
 			}
 			continue
-		}
-		if err := safefs.EnsureSafeDir(cleanDest, filepath.Dir(target), 0o755); err != nil {
-			return nil, err
-		}
-		if lfi, err := os.Lstat(target); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
-			_ = os.Remove(target)
 		}
 		mode := os.FileMode(0o644)
 		if f.Executable {
@@ -112,7 +98,7 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 			if err != nil {
 				return nil, fmt.Errorf("read unpacked %s: %w", src, err)
 			}
-			_, wErr := safefs.WriteStreamAtomic(target, srcFile, mode, maxAsarEntryBytes, &budget)
+			_, wErr := er.WriteStream(rel, srcFile, mode, maxAsarEntryBytes, &budget)
 			_ = srcFile.Close()
 			if wErr != nil {
 				return nil, wErr
@@ -123,7 +109,7 @@ func Extract(asarPath, destDir string) (map[string]bool, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := safefs.WriteStreamAtomic(target, sr, mode, maxAsarEntryBytes, &budget); err != nil {
+		if _, err := er.WriteStream(rel, sr, mode, maxAsarEntryBytes, &budget); err != nil {
 			return nil, err
 		}
 	}

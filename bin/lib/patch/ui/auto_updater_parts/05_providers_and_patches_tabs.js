@@ -8,6 +8,7 @@ function renderCodexTab(turboState, nodes) {
         stopCodexOAuthPoll();
         let ticks = 0;
         codexOAuthPollTimer = setInterval(async () => {
+            if (document.hidden) return;
             ticks += 1;
             if (!codexOAuthSession || codexOAuthSession.sessionId !== sessionId || ticks > 180) { stopCodexOAuthPoll(); return; }
             const st = await getMultiAccount(`codex-login-status?sessionId=${encodeURIComponent(sessionId)}`);
@@ -18,7 +19,8 @@ function renderCodexTab(turboState, nodes) {
                 codexCbDraft = '';
                 if (st.email) applyAccountSwitchAndNotify(st.email, st, codexSwitchTgt);
                 await fetchCheck(true);
-                showToast(`Added Codex account: ${st.email || 'ready'}`, 'ok');
+                const addedName = st.account ? getTurboAccountDisplayName(st.account) : (getTurboAccountNameByEmail(st.email) || 'ready');
+                showToast(`Added Codex account: ${addedName}`, 'ok');
             } else if (st.status === 'error' || st.status === 'expired') {
                 stopCodexOAuthPoll();
                 codexOAuthSession = null;
@@ -48,7 +50,7 @@ function renderCodexTab(turboState, nodes) {
             codexCbDraft = '';
             if (r.account?.email) applyAccountSwitchAndNotify(r.account.email, r, codexSwitchTgt);
             await fetchCheck(true);
-            showToast(`Added Codex account: ${r.account?.email || 'ready'}`, 'ok');
+            showToast(`Added Codex account: ${getTurboAccountDisplayName(r.account) || 'ready'}`, 'ok');
         } else {
             showToast(r?.error || 'Codex login failed', 'err');
         }
@@ -64,7 +66,7 @@ function renderCodexTab(turboState, nodes) {
             codexCbDraft = '';
             if (r.account?.email) applyAccountSwitchAndNotify(r.account.email, r, codexSwitchTgt);
             await fetchCheck(true);
-            showToast(`Imported Codex CLI account: ${r.account?.email || 'ready'}`, 'ok');
+            showToast(`Imported Codex CLI account: ${getTurboAccountDisplayName(r.account) || 'ready'}`, 'ok');
         } else {
             showToast(r?.error || 'Could not import ~/.codex/auth.json', 'err');
         }
@@ -121,6 +123,7 @@ function renderCodexTab(turboState, nodes) {
         : (lastAccState?.bindings?.__shared_app_ide !== false);
     const switchTgt = isSharedScope ? 'both' : getViewTarget();
     for (const a of codexAccounts) {
+        const dispName = getTurboAccountDisplayName(a);
         const isAct = String(a.email || '').toLowerCase() === actDefault;
         const qStr = (a.quotas || []).map((q) => `${q.window || q.family}:${Math.round(q.percent ?? (q.fraction * 100))}%`).join(' • ') || 'No quota synced yet';
         const useBtn = domEl('button', { className: isAct ? 'tb-btn sec' : 'tb-btn', type: 'button', disabled: !active, text: isAct ? '✓ Active' : 'Use in App/IDE' });
@@ -129,13 +132,13 @@ function renderCodexTab(turboState, nodes) {
             if (!r?.ok || r.skipped) { showToast(r?.reason || r?.error || 'Could not switch account', 'err'); return; }
             applyAccountSwitchAndNotify(a.email, r, switchTgt);
             await fetchCheck(false);
-            showToast(`Switched to ${a.display_email || a.email}`, 'ok');
+            showToast(`Switched to ${dispName}`, 'ok');
         });
         const refBtn = domEl('button', { className: 'tb-btn sec', type: 'button', disabled: !active, text: '↻ Refresh' });
-        refBtn.addEventListener('click', async () => { await fetch(getRouterBase() + `/api/multi-account/state?refresh=1&wait=1&force=1&email=${encodeURIComponent(a.email)}`); await fetchCheck(false); showToast('Refreshed Codex quota', 'ok'); });
+        refBtn.addEventListener('click', async () => { await agyFetch(getRouterBase() + `/api/multi-account/state?refresh=1&wait=1&force=1&email=${encodeURIComponent(a.email)}`); await fetchCheck(false); showToast('Refreshed Codex quota', 'ok'); });
         const rmBtn = confirmTwiceBtn('codex-rm:' + a.email, 'Log Out', 'Confirm Log Out?', 'tb-btn sec', async () => {
             const rr = await postMultiAccount('remove', { email: a.email });
-            if (rr?.ok) { await fetchCheck(false); showToast(`Removed ${a.display_email || a.email}`, 'ok'); }
+            if (rr?.ok) { await fetchCheck(false); showToast(`Removed ${dispName}`, 'ok'); }
             else showToast(rr?.error || 'Log out failed', 'err');
         });
         if (!rmBtn.classList.contains('warn')) rmBtn.style.color = 'var(--tb-red)';
@@ -193,7 +196,7 @@ function renderCodexTab(turboState, nodes) {
 function renderGeminiKeyTab(turboState, nodes) {
     const active = renderAddonPatchGuard(turboState, 'gemini_key', 'Gemini API Key (BYOK)', nodes);
     if (active && nativeByokStatus === null) {
-        void fetch(getRouterBase() + '/api/multi-account/native-gemini-key').then((x) => x.json()).then((st) => {
+        void agyFetch(getRouterBase() + '/api/multi-account/native-gemini-key').then((x) => x.json()).then((st) => {
             nativeByokStatus = st;
             renderModalBody();
         }).catch(() => {});
@@ -632,7 +635,7 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
     loadRelBtn.addEventListener('click', async () => {
         loadRelBtn.disabled = true;
         try {
-            const res = await fetch(getRouterBase() + `/api/turbo/releases?target=${encodeURIComponent(target)}`);
+            const res = await agyFetch(getRouterBase() + `/api/turbo/releases?target=${encodeURIComponent(target)}`);
             const data = await res.json();
             listBox.replaceChildren();
             for (const r of (data.releases || []).slice(0, 6)) {

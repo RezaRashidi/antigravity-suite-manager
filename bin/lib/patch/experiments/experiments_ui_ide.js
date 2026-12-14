@@ -1,5 +1,5 @@
 /**
- * Antigravity IDE Experiment Flags UI, Artifact Width & Prompt-Bar Context/Cost Pill.
+ * Antigravity IDE Internal Experiment Flags UI, Artifact Width & Controller.
  * Pure DOM builders (Trusted Types safe, zero innerHTML).
  */
 (function (root) {
@@ -18,7 +18,17 @@
             uiSeen: Boolean(initialPayload?.uiSeen),
         };
         const boot = Object.assign({}, bootFlags || state.flags);
-        const feat = root?.__antigravitySuiteFeatures || null;
+        const _common = root?.__AntigravitySuiteUICommon || null;
+        const ideExpScope = _common?.scope || ((typeof window !== 'undefined' && window.__AntigravityRuntimeTS?.DisposableScope)
+            ? new window.__AntigravityRuntimeTS.DisposableScope()
+            : { add() { return () => {}; }, on() { return () => {}; }, interval() { return () => {}; }, dispose() {} });
+
+        if (!_common && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            window.addEventListener('pagehide', () => {
+                ideExpScope.dispose();
+                window.__ANTIGRAVITY_SUITE_IDE_EXPERIMENTS_LOADED__ = false;
+            }, { once: true });
+        }
 
         function el(tag, css, children, attrs) {
             const node = document.createElement(tag);
@@ -50,13 +60,17 @@
                 if (!cur || typeof cur !== 'object' || Array.isArray(cur)) cur = {};
                 for (const it of LIST) cur[it.id] = Boolean(state.flags[it.id]);
                 window.localStorage.setItem(k, JSON.stringify(cur));
-                globalThis.__SUITE_SIDEBAR_LIMIT = Number(state.config.sidebarChatLimit || 0);
-                globalThis.__SUITE_CONTEXT_TARGET = Number(state.config.contextTarget || 0);
-                globalThis.__SUITE_AUTO_RECOVER_STALL = state.flags['enable-auto-recover-stall'] !== false;
-                globalThis.__SUITE_THINKING_STALL_TIMEOUT_SEC = state.flags['enable-thinking-stall-watchdog'] === false
-                    ? 0
-                    : Number(state.config.thinkingStallTimeoutSec !== undefined ? state.config.thinkingStallTimeoutSec : 100);
-                globalThis.__SUITE_WORKING_STALL_TIMEOUT_SEC = Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90);
+                if (_common && typeof _common.setExpSnapshot === 'function') {
+                    _common.setExpSnapshot({ flags: state.flags, config: state.config });
+                } else {
+                    globalThis.__SUITE_SIDEBAR_LIMIT = Number(state.config.sidebarChatLimit || 0);
+                    globalThis.__SUITE_CONTEXT_TARGET = Number(state.config.contextTarget || 0);
+                    globalThis.__SUITE_AUTO_RECOVER_STALL = state.flags['enable-auto-recover-stall'] !== false;
+                    globalThis.__SUITE_THINKING_STALL_TIMEOUT_SEC = state.flags['enable-thinking-stall-watchdog'] === false
+                        ? 0
+                        : Number(state.config.thinkingStallTimeoutSec !== undefined ? state.config.thinkingStallTimeoutSec : 100);
+                    globalThis.__SUITE_WORKING_STALL_TIMEOUT_SEC = Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90);
+                }
             } catch (_) {}
         }
 
@@ -80,19 +94,26 @@
         }
 
         let saveTimer = null;
+        ideExpScope.add(() => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } });
+        function emitUpdated() {
+            try { window.dispatchEvent(new CustomEvent('suite:flags-updated', { detail: { flags: state.flags, config: state.config, pendingRestart: hasPendingRestart() } })); } catch (_) {}
+        }
         function saveConfig(immediate) {
             syncLocalStorage();
             applyArtifactWidthStyle();
-            if (feat) feat.applyCompactLayout(Boolean(state.flags['enable-compact-layout']));
+            emitUpdated();
             const flush = () => {
                 saveTimer = null;
                 const payload = { flags: state.flags, config: state.config, uiSeen: state.uiSeen };
                 try { if (_tok) console.log('SAVE_EXPERIMENTS_CONFIG|' + _tok + '|' + JSON.stringify(payload)); } catch (_) {}
                 try {
                     const _rb = (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || 'http://127.0.0.1:41999';
+                    const _hdr = { 'Content-Type': 'application/json' };
+                    const _stk = (typeof window !== 'undefined' && (window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN)) || '';
+                    if (_stk) _hdr['X-Agy-Session-Token'] = String(_stk).trim();
                     fetch(_rb + '/api/experiments', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: _hdr,
                         body: JSON.stringify(payload),
                     }).catch(() => {});
                 } catch (_) {}
@@ -109,170 +130,8 @@
 
         syncLocalStorage();
         applyArtifactWidthStyle();
-        if (feat) {
-            feat.applyCompactLayout(Boolean(state.flags['enable-compact-layout']));
-            feat.mountFileContextMenu(
-                () => state.flags['enable-file-context-menu'] !== false,
-                (action, filePath) => { if (_tok) console.log('SUITE_FILE_ACTION|' + _tok + '|' + JSON.stringify({ action, filePath })); }
-            );
-            feat.mountFullTextSearch(() => state.flags['enable-fulltext-search'] !== false);
-            feat.mountSpeedTelemetry(() => state.flags['enable-speed-telemetry'] !== false);
-            feat.mountStallAutoRecover?.(
-                () => state.flags['enable-auto-recover-stall'] !== false,
-                () => Number(state.config.workingStallTimeoutSec !== undefined ? state.config.workingStallTimeoutSec : 90)
-            );
-            feat.mountResponseCopyAndSave?.(
-                () => state.flags['enable-clean-copy-and-save'] !== false,
-                (exportPayload) => { if (_tok) console.log('SUITE_EXPORT_RESPONSE|' + _tok + '|' + JSON.stringify(exportPayload)); }
-            );
-            feat.mountCostIconGuard?.();
-        }
+        if (headless) return;
 
-        // Prompt-bar lightweight Context Window + Cost Pill inside chat / jetski frames
-        function mountContextCostPill() {
-            if (!state.flags['enable-context-usage-indicator'] && !state.flags['enable-cost-accumulator']) return;
-            const fmtTok = (n) => {
-                if (n >= 1e6) return (n / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'M';
-                if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, '') + 'k';
-                return String(Math.round(n || 0));
-            };
-            const fmtUsd = (v) => (v >= 1 ? '$' + v.toFixed(2) : '$' + Number(v || 0).toFixed(4));
-
-            let latestData = null;
-            let popOpen = false;
-            let popEl = null;
-
-            const ringFg = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-            const ringBg = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-            const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-            svg.setAttribute('width', '14');
-            svg.setAttribute('height', '14');
-            svg.setAttribute('viewBox', '0 0 16 16');
-            svg.style.cssText = 'transform:rotate(-90deg);flex-shrink:0;';
-            const r = 6;
-            const c = 2 * Math.PI * r;
-            ringBg.setAttribute('cx', '8'); ringBg.setAttribute('cy', '8'); ringBg.setAttribute('r', String(r));
-            ringBg.setAttribute('fill', 'none'); ringBg.setAttribute('stroke', 'currentColor'); ringBg.setAttribute('stroke-opacity', '0.25'); ringBg.setAttribute('stroke-width', '2');
-            ringFg.setAttribute('cx', '8'); ringFg.setAttribute('cy', '8'); ringFg.setAttribute('r', String(r));
-            ringFg.setAttribute('fill', 'none'); ringFg.setAttribute('stroke', '#3b82f6'); ringFg.setAttribute('stroke-width', '2');
-            ringFg.setAttribute('stroke-dasharray', String(c)); ringFg.setAttribute('stroke-dashoffset', String(c)); ringFg.setAttribute('stroke-linecap', 'round');
-            svg.appendChild(ringBg);
-            svg.appendChild(ringFg);
-
-            const txtSpan = el('span', 'font-variant-numeric:tabular-nums;font-size:11px;font-weight:500;', '0%');
-            const pill = el('button', 'display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 7px;border-radius:999px;border:1px solid rgba(128,128,128,0.22);background:transparent;color:inherit;cursor:pointer;font-size:11px;opacity:0.88;margin-left:4px;', [svg, txtSpan], { id: 'suite-ide-context-cost-pill', type: 'button', title: 'Context Window & Session Cost' });
-
-            function closePop() {
-                popOpen = false;
-                if (popEl) { popEl.remove(); popEl = null; }
-            }
-
-            function renderPop() {
-                if (!popEl) return;
-                popEl.replaceChildren();
-                const d = latestData || { currentContextTokens: 0, contextLimit: 200000, contextPct: 0, totalInputTokens: 0, totalCacheReadTokens: 0, totalOutputTokens: 0, cacheHitPct: 0, sessionCostUsd: 0, cacheSavingsUsd: 0, model: 'Unknown' };
-                popEl.appendChild(el('div', 'display:flex;justify-content:space-between;font-weight:600;margin-bottom:6px;', [
-                    el('span', '', 'Context & Cost'),
-                    el('span', 'opacity:0.8;', `${d.contextPct || 0}%`),
-                ]));
-                const bar = el('div', 'height:6px;width:100%;border-radius:999px;background:rgba(128,128,128,0.25);overflow:hidden;margin-bottom:8px;');
-                const pct = Math.min(100, Number(d.contextPct || 0));
-                const col = pct >= 85 ? '#ef4444' : pct >= 65 ? '#f59e0b' : '#3b82f6';
-                bar.appendChild(el('div', `height:100%;width:${pct}%;background:${col};`));
-                popEl.appendChild(bar);
-                const cs = String(d.lastTurnCacheStatus || 'unknown');
-                const lastCacheRow = cs === 'hit'
-                    ? ['Last Turn Cache', `CACHED · ${d.lastTurnCacheHitPct || 0}% (${fmtTok(d.lastTurnCacheReadTokens)} / ${fmtTok(d.lastTurnPromptTokens)})`, '#34d399']
-                    : cs === 'miss'
-                        ? ['Last Turn Cache', `NOT CACHED · 0% (0 / ${fmtTok(d.lastTurnPromptTokens)})`, '#f59e0b']
-                        : cs === 'below_min'
-                            ? ['Last Turn Cache', `<1024 tok (${fmtTok(d.lastTurnPromptTokens)})`, '']
-                            : null;
-                const rows = [
-                    ['Model', String(d.model || 'Unknown')],
-                    ['Context', `${fmtTok(d.currentContextTokens)} / ${fmtTok(d.contextLimit)}`],
-                    ['Input / Cache', `${fmtTok(d.totalInputTokens)} / ${fmtTok(d.totalCacheReadTokens)} (${d.cacheHitPct || 0}%)`],
-                    lastCacheRow,
-                    ['Output', fmtTok(d.totalOutputTokens)],
-                    ['Session Cost', fmtUsd(d.sessionCostUsd)],
-                    ['Cache Saved', fmtUsd(d.cacheSavingsUsd)],
-                ].filter(Boolean);
-                for (const [k, v, valCol] of rows) {
-                    popEl.appendChild(el('div', 'display:flex;justify-content:space-between;gap:12px;padding:2px 0;font-size:11.5px;', [
-                        el('span', 'opacity:0.7;', k),
-                        el('span', `font-variant-numeric:tabular-nums;font-weight:500;${valCol ? `color:${valCol};` : ''}`, v),
-                    ]));
-                }
-            }
-
-            pill.addEventListener('click', (e) => {
-                e.stopPropagation();
-                if (popOpen) { closePop(); return; }
-                popOpen = true;
-                popEl = el('div', 'position:fixed;z-index:999999;width:270px;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,#1e1e1e);color:var(--vscode-editorWidget-foreground,#e4e4e7);border:1px solid var(--vscode-editorWidget-border,rgba(255,255,255,0.16));box-shadow:0 10px 28px rgba(0,0,0,0.45);font-size:12px;direction:ltr;');
-                document.body.appendChild(popEl);
-                renderPop();
-                const rect = pill.getBoundingClientRect();
-                popEl.style.left = Math.max(8, Math.min(window.innerWidth - 278, rect.left)) + 'px';
-                popEl.style.top = Math.max(8, rect.top - popEl.offsetHeight - 8) + 'px';
-            });
-            document.addEventListener('click', (e) => { if (popOpen && popEl && !popEl.contains(e.target) && !pill.contains(e.target)) closePop(); });
-
-            function detectCascade() {
-                try { if (typeof window.__antigravityDetectCascadeId === 'function') return window.__antigravityDetectCascadeId(pill); } catch (_) {}
-                const m = (window.location.href || '').match(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/i);
-                return m ? m[0] : '';
-            }
-
-            async function refreshPill() {
-                const cid = detectCascade();
-                try {
-                    const _rb = (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || 'http://127.0.0.1:41999';
-                    const res = await fetch(`${_rb}/api/usage/active?cascadeId=${encodeURIComponent(cid || '')}`);
-                    if (!res.ok) return;
-                    const data = await res.json();
-                    latestData = data;
-                    const ratio = Math.min(1, Number(data.contextPct || 0) / 100);
-                    ringFg.setAttribute('stroke-dashoffset', String(c * (1 - ratio)));
-                    ringFg.setAttribute('stroke', ratio >= 0.85 ? '#ef4444' : ratio >= 0.65 ? '#f59e0b' : '#3b82f6');
-                    const parts = [];
-                    if (state.flags['enable-context-usage-indicator']) parts.push(`${Math.round(Number(data.contextPct || 0))}%`);
-                    if (state.flags['enable-cost-accumulator'] && Number(data.sessionCostUsd || 0) > 0) parts.push(fmtUsd(data.sessionCostUsd));
-                    txtSpan.textContent = parts.join(' · ') || '0%';
-                    if (popOpen) renderPop();
-                } catch (_) {}
-            }
-
-            function attachPill() {
-                if (document.getElementById('suite-ide-context-cost-pill')) return;
-                if (document.querySelector('[data-suite-context-indicator="native"]')) return;
-                const anchor = document.getElementById('antigravity-account-pill') || document.querySelector('[data-testid="model-selector-trigger"]');
-                if (anchor && anchor.parentElement) {
-                    anchor.parentElement.insertBefore(pill, anchor.nextSibling);
-                    void refreshPill();
-                }
-            }
-            attachPill();
-            if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
-                let idePillMoTid = null;
-                const idePillObs = new MutationObserver(() => {
-                    if (document.hidden || idePillMoTid) return;
-                    if (document.getElementById('suite-ide-context-cost-pill') || document.querySelector('[data-suite-context-indicator="native"]')) return;
-                    idePillMoTid = setTimeout(() => { idePillMoTid = null; attachPill(); }, 300);
-                });
-                idePillObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
-            }
-            setInterval(() => { if (!document.hidden && !document.getElementById('suite-ide-context-cost-pill')) attachPill(); }, 15000);
-            setInterval(() => { if (!document.hidden && document.getElementById('suite-ide-context-cost-pill')) void refreshPill(); }, 12000);
-        }
-
-        if (headless) {
-            mountContextCostPill();
-            return;
-        }
-        mountContextCostPill();
-
-        // Main workbench statusbar UI + floating flags panel
         const switchRefs = new Map();
         const widthBtns = new Map();
         const thinkingBtns = new Map();
@@ -296,7 +155,8 @@
             const pending = hasPendingRestart();
             if (btn) {
                 btn.textContent = pending ? '⚙ Flags •' : '⚙ Flags';
-                btn.style.color = pending ? '#f59e0b' : '#38bdf8';
+                const isIdeDark = /\bvs-dark\b|\bhc-black\b|\bdark\b/i.test((document.body?.className || '') + ' ' + (document.documentElement?.className || ''));
+                btn.style.color = pending ? (isIdeDark ? '#fbbf24' : '#b45309') : (isIdeDark ? '#38bdf8' : '#0284c7');
             }
             for (const [id, sw] of switchRefs.entries()) {
                 const on = Boolean(state.flags[id]);
@@ -357,7 +217,7 @@
             for (const grp of [
                 { key: 'ui', title: 'Editor & UI (Live)' },
                 { key: 'fork', title: 'Conversation Forking' },
-                { key: 'agent', title: 'Agent & Telemetry (Restart Required)' },
+                { key: 'agent', title: 'Agent & Modules' },
             ]) {
                 const items = LIST.filter((it) => it.group === grp.key);
                 if (!items.length) continue;
@@ -468,7 +328,7 @@
             const restartBtn = el('button', 'padding:4px 10px;border:none;border-radius:6px;background:#f59e0b;color:#18181b;font-size:11px;font-weight:700;cursor:pointer;', 'Restart IDE', { type: 'button' });
             restartBtn.addEventListener('click', triggerRestart);
             restartBanner = el('div', 'display:none;align-items:center;justify-content:space-between;gap:8px;padding:7px 9px;border-radius:7px;background:rgba(245,158,11,0.14);border:1px solid rgba(245,158,11,0.32);margin-top:8px;', [
-                el('span', 'font-size:11px;color:#fbbf24;', 'Boot/server flag changed'),
+                el('span', 'font-size:11px;color:var(--vscode-editorWarning-foreground,#d97706);', 'Boot/server flag changed'),
                 restartBtn,
             ]);
 
@@ -497,11 +357,6 @@
             return panel;
         }
 
-        function tryInsertStatusBar() {
-            // Consolidated Flags & Usage inside Turbo; LAN Share statusbar item lives in standalone share_ui.js.
-            syncUi();
-        }
-
         root.__antigravityFlagsController = {
             getCatalog: () => LIST.slice(),
             getState: () => ({ flags: { ...state.flags }, config: { ...state.config }, pendingRestart: hasPendingRestart() }),
@@ -509,25 +364,25 @@
                 state.flags[id] = Boolean(val);
                 saveConfig(true);
                 syncUi();
-                try { window.dispatchEvent(new CustomEvent('suite:flags-updated', { detail: { flags: state.flags, config: state.config, pendingRestart: hasPendingRestart() } })); } catch (_) {}
                 return { flags: { ...state.flags }, pendingRestart: hasPendingRestart() };
             },
             setConfig: (patch) => {
                 if (patch && typeof patch === 'object') Object.assign(state.config, patch);
                 saveConfig(true);
                 syncUi();
-                try { window.dispatchEvent(new CustomEvent('suite:flags-updated', { detail: { flags: state.flags, config: state.config, pendingRestart: hasPendingRestart() } })); } catch (_) {}
                 return { config: { ...state.config }, pendingRestart: hasPendingRestart() };
             },
             enableRecommended: () => {
                 for (const it of LIST) state.flags[it.id] = true;
                 saveConfig(true);
                 syncUi();
-                try { window.dispatchEvent(new CustomEvent('suite:flags-updated', { detail: { flags: state.flags, config: state.config, pendingRestart: hasPendingRestart() } })); } catch (_) {}
                 return { flags: { ...state.flags }, pendingRestart: hasPendingRestart() };
             },
             relaunch: () => triggerRestart(),
-            openUsage: (scope, range) => { if (feat && typeof feat.openUsageDashboardModal === 'function') feat.openUsageDashboardModal(scope || 'all', 'overview', '', range || '7d'); },
+            openUsage: (scope, range) => {
+                const fn = root?.__antigravitySuiteFeatures?.openUsageDashboardModal;
+                if (typeof fn === 'function') fn(scope || 'all', 'overview', '', range || '7d');
+            },
             openShare: () => {
                 if (root.__antigravityShareController && typeof root.__antigravityShareController.openShare === 'function') {
                     root.__antigravityShareController.openShare();
@@ -538,7 +393,7 @@
                 : false,
         };
 
-        document.addEventListener('click', (e) => {
+        ideExpScope.on(document, 'click', (e) => {
             if (!isOpen) return;
             const panel = document.getElementById('antigravity-flags-settings-panel');
             const btn = document.getElementById('antigravity-flags-statusbar-btn');
@@ -546,9 +401,9 @@
             if (btn && (btn === e.target || btn.contains(e.target))) return;
             closePanel();
         });
-        document.addEventListener('keydown', (e) => { if (isOpen && e.key === 'Escape') closePanel(); });
+        ideExpScope.on(document, 'keydown', (e) => { if (isOpen && e.key === 'Escape') closePanel(); });
 
-        window.addEventListener('suite:experiments-sync', (ev) => {
+        ideExpScope.on(window, 'suite:experiments-sync', (ev) => {
             const cfg = ev?.detail?.config;
             if (cfg && typeof cfg === 'object') {
                 Object.assign(state.config, cfg);
@@ -556,7 +411,7 @@
                 syncUi();
             }
         });
-        tryInsertStatusBar();
+        syncUi();
     }
 
     if (root) root.__antigravityMountIdeExperiments = mountIdeExperiments;

@@ -70,4 +70,14 @@ func TestPathsDetectionAndVersionReading(t *testing.T) {
 	if err := SaveInstallOverrides(appDir+"$evil", ideDir); err == nil {
 		t.Fatalf("expected error on unsafe override chars")
 	}
+
+	// macOS Contents/Resources/app/out/main.js layout
+	macIDE := filepath.Join(tmp, "Antigravity IDE.app")
+	_ = os.MkdirAll(filepath.Join(macIDE, "Contents", "Resources", "app", "out"), 0o755)
+	_ = os.WriteFile(filepath.Join(macIDE, "Contents", "Resources", "app", "out", "main.js"), []byte("// mac main"), 0o644)
+	_ = os.WriteFile(filepath.Join(macIDE, "Contents", "Resources", "app", "product.json"), []byte(`{"ideVersion":"2.11.0"}`), 0o644)
+	macInfo := DetectIDE(macIDE)
+	if !macInfo.Installed || macInfo.Version != "2.11.0" {
+		t.Fatalf("expected macOS IDE detection, got %+v", macInfo)
+	}
 }

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 const ident = `[A-Za-z_$][\w$]*`
@@ -284,7 +286,7 @@ const (
 
 // PatchIdeConversationForking enables conversationForking in IDE core files.
 func PatchIdeConversationForking(ideDir string) {
-	outDir := filepath.Join(ideDir, "resources", "app", "out")
+	outDir := filepath.Join(paths.ResolveIDEAppDir(ideDir), "out")
 	for _, rel := range []string{"main.js", filepath.Join("vs", "workbench", "workbench.desktop.main.js"), filepath.Join("jetskiAgent", "main.js")} {
 		p := filepath.Join(outDir, rel)
 		raw, err := os.ReadFile(p)
@@ -309,7 +311,7 @@ func PatchIdeConversationForking(ideDir string) {
 
 // UnpatchIdeConversationForking reverts conversationForking in IDE core files.
 func UnpatchIdeConversationForking(ideDir string) {
-	outDir := filepath.Join(ideDir, "resources", "app", "out")
+	outDir := filepath.Join(paths.ResolveIDEAppDir(ideDir), "out")
 	for _, rel := range []string{"main.js", filepath.Join("vs", "workbench", "workbench.desktop.main.js"), filepath.Join("jetskiAgent", "main.js")} {
 		p := filepath.Join(outDir, rel)
 		raw, err := os.ReadFile(p)

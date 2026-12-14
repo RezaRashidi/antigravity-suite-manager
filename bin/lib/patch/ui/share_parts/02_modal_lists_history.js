@@ -1,5 +1,16 @@
 function attachShareModalLists(m) {
     const { formState, srvForm, fg, muted, border, inputBg, bg, dark, statusMsg, modal, tabBarSlot, formSlot, listSlot, setStatus, flashBtnLabel, fmtRel, fmtTime } = m;
+    const clrOk = dark ? '#34d399' : '#047857';
+    const clrWarn = dark ? '#fbbf24' : '#b45309';
+    const clrErr = dark ? '#f87171' : '#b91c1c';
+    const clrBlue = dark ? '#60a5fa' : '#1d4ed8';
+    const shFetch = (url, opts) => {
+        if (typeof agyShareFetch === 'function') return agyShareFetch(url, opts);
+        const hdr = Object.assign({}, (opts && opts.headers) || {});
+        const tok = (typeof window !== 'undefined' && (window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN)) || '';
+        if (tok && !hdr['X-Agy-Session-Token']) hdr['X-Agy-Session-Token'] = String(tok).trim();
+        return fetch(url, Object.assign({}, opts || {}, { headers: hdr }));
+    };
         m.emitShareCounts = function emitShareCounts(data) {
             if (!data) return;
             const shares = Array.isArray(data.shares) ? data.shares : [];
@@ -16,7 +27,7 @@ function attachShareModalLists(m) {
         m.buildConnStatusRow = function buildConnStatusRow(item, isServerSess) {
             const wrap = el('div', 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:10.5px;', [], { 'data-conn-status': '1' });
             const connected = Boolean(item.isConnected);
-            const dotColor = connected ? '#34d399' : '#94a3b8';
+            const dotColor = connected ? clrOk : '#64748b';
             const badgeBg = connected ? 'rgba(16,185,129,0.16)' : (dark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.06)');
             const badgeBorder = connected ? 'rgba(16,185,129,0.45)' : border;
             const labelText = connected ? '● Connected' : '○ Offline';
@@ -64,12 +75,12 @@ function attachShareModalLists(m) {
                 try { await navigator.clipboard.writeText(sh.url); } catch (_) { urlInput.select(); document.execCommand('copy'); }
                 flashBtnLabel(copyBtn, 'Copied');
             });
-            const revBtn = el('button', 'padding:4px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:#f87171;font-size:11px;font-weight:600;cursor:pointer;', 'Revoke', { type: 'button' });
+            const revBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:${clrErr};font-size:11px;font-weight:600;cursor:pointer;`, 'Revoke', { type: 'button' });
             revBtn.addEventListener('click', async () => {
                 revBtn.disabled = true;
                 revBtn.textContent = 'Revoking...';
                 try {
-                    const rr = await fetch(`${getRouterBase()}/api/share/revoke`, {
+                    const rr = await shFetch(`${getRouterBase()}/api/share/revoke`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ token: sh.token }),
@@ -78,7 +89,7 @@ function attachShareModalLists(m) {
                     if (!rr.ok || rj.ok === false) {
                         revBtn.disabled = false;
                         revBtn.textContent = 'Revoke';
-                        statusMsg.style.color = '#f87171';
+                        statusMsg.style.color = clrErr;
                         statusMsg.textContent = rj.error || 'Failed to revoke share link.';
                         return;
                     }
@@ -94,13 +105,13 @@ function attachShareModalLists(m) {
                         m.emitShareCounts(m.latestData);
                         m.renderActiveListSection(m.latestData);
                     }
-                    statusMsg.style.color = '#fbbf24';
+                    statusMsg.style.color = clrWarn;
                     statusMsg.textContent = 'Share link revoked immediately.';
                     void m.silentRefreshStatusOnly();
                 } catch (_) {
                     revBtn.disabled = false;
                     revBtn.textContent = 'Revoke';
-                    statusMsg.style.color = '#f87171';
+                    statusMsg.style.color = clrErr;
                     statusMsg.textContent = 'Router request failed.';
                 }
             });
@@ -110,7 +121,7 @@ function attachShareModalLists(m) {
                 b.addEventListener('click', async () => {
                     b.disabled = true;
                     try {
-                        const ur = await fetch(`${getRouterBase()}/api/share/update`, {
+                        const ur = await shFetch(`${getRouterBase()}/api/share/update`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ token: sh.token, ...patchObj }),
@@ -156,7 +167,7 @@ function attachShareModalLists(m) {
                 ]);
                 for (const u of copyExtraUrls) {
                     const lbl = u.isNginx ? `Nginx: https://${u.ip}` : `${u.ip} (${u.iface})`;
-                    const b = el('button', `padding:1px 6px;border-radius:5px;border:1px solid ${u.isNginx ? 'rgba(16,185,129,0.5)' : border};background:transparent;color:${u.isNginx ? '#34d399' : fg};font-size:10px;font-family:monospace;cursor:pointer;`, lbl, { type: 'button', title: `Copy ${u.url}` });
+                    const b = el('button', `padding:1px 6px;border-radius:5px;border:1px solid ${u.isNginx ? 'rgba(16,185,129,0.5)' : border};background:transparent;color:${u.isNginx ? clrOk : fg};font-size:10px;font-family:monospace;cursor:pointer;`, lbl, { type: 'button', title: `Copy ${u.url}` });
                     b.addEventListener('click', async () => {
                         try { await navigator.clipboard.writeText(u.url); } catch (_) {}
                         flashBtnLabel(b, 'Copied');
@@ -176,7 +187,7 @@ function attachShareModalLists(m) {
             if (sh.activeSessions > 0 || sh.entryConsumed) {
                 const resetBtn = mkLiveToggle('Reset Lock', false, { resetLock: true });
                 resetBtn.style.borderColor = '#f59e0b';
-                resetBtn.style.color = '#fbbf24';
+                resetBtn.style.color = clrWarn;
                 secBadges.push(resetBtn);
             }
             if (isFull) {
@@ -215,12 +226,12 @@ function attachShareModalLists(m) {
                 }
                 for (const sess of sessList) {
                     const sRow = el('div', `padding:8px 10px;border-radius:8px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:5px;`);
-                    const revokeSessBtn = el('button', 'padding:3px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:#f87171;font-size:10.5px;font-weight:600;cursor:pointer;', 'Revoke', { type: 'button' });
+                    const revokeSessBtn = el('button', `padding:3px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:${clrErr};font-size:10.5px;font-weight:600;cursor:pointer;`, 'Revoke', { type: 'button' });
                     revokeSessBtn.addEventListener('click', async () => {
                         revokeSessBtn.disabled = true;
                         revokeSessBtn.textContent = 'Revoking...';
                         try {
-                            const kr = await fetch(`${getRouterBase()}/api/share/server/revoke-sessions`, {
+                            const kr = await shFetch(`${getRouterBase()}/api/share/server/revoke-sessions`, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({ sessionKey: sess.sessionKey }),
@@ -229,7 +240,7 @@ function attachShareModalLists(m) {
                             sRow.remove();
                             if (kj?.server && m.latestData) m.latestData.server = kj.server;
                             m.renderActiveListSection(m.latestData);
-                            statusMsg.style.color = '#fbbf24';
+                            statusMsg.style.color = clrWarn;
                             statusMsg.textContent = `Revoked session for ${sess.ip}.`;
                         } catch (_) {
                             revokeSessBtn.disabled = false;
@@ -299,10 +310,10 @@ function attachShareModalLists(m) {
 
             const listWrap = el('div', 'display:flex;flex-direction:column;gap:6px;max-height:380px;overflow-y:auto;padding-right:2px;');
             const badgeStyles = {
-                connected: { bg: 'rgba(16,185,129,0.16)', bd: 'rgba(16,185,129,0.45)', fg: '#34d399', lbl: 'Connected' },
-                created: { bg: 'rgba(59,130,246,0.16)', bd: 'rgba(59,130,246,0.45)', fg: '#60a5fa', lbl: 'Created' },
-                expired: { bg: 'rgba(245,158,11,0.16)', bd: 'rgba(245,158,11,0.45)', fg: '#fbbf24', lbl: 'Expired' },
-                revoked: { bg: 'rgba(239,68,68,0.16)', bd: 'rgba(239,68,68,0.45)', fg: '#f87171', lbl: 'Revoked' },
+                connected: { bg: 'rgba(16,185,129,0.16)', bd: 'rgba(16,185,129,0.45)', fg: clrOk, lbl: 'Connected' },
+                created: { bg: 'rgba(59,130,246,0.16)', bd: 'rgba(59,130,246,0.45)', fg: clrBlue, lbl: 'Created' },
+                expired: { bg: 'rgba(245,158,11,0.16)', bd: 'rgba(245,158,11,0.45)', fg: clrWarn, lbl: 'Expired' },
+                revoked: { bg: 'rgba(239,68,68,0.16)', bd: 'rgba(239,68,68,0.45)', fg: clrErr, lbl: 'Revoked' },
             };
 
             for (const ev of filtered) {

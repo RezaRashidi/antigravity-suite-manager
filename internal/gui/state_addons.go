@@ -183,47 +183,6 @@ func (s *AppState) findPatchStatus(target, patchID string) (patcher.TargetPatchS
 	return patcher.TargetPatchStatus{}, false
 }
 
-func (s *AppState) syncAddonRows(accList []accounts.Account) {
-	a := &s.addons
-	prevEp := map[string]*cmEndpointRowBtns{}
-	for _, r := range a.cmEndpoints {
-		prevEp[r.email] = r
-	}
-	a.cmEndpoints = nil
-	a.codexRows = nil
-	a.gemRows = nil
-	for _, acc := range accList {
-		switch acc.Provider {
-		case "custom_endpoint":
-			row := prevEp[acc.Email]
-			if row == nil {
-				row = &cmEndpointRowBtns{email: acc.Email}
-				row.modelList.Axis = layout.Vertical
-				row.searchIn.SingleLine = true
-				row.manualIn.SingleLine = true
-			}
-			row.modelChecks = nil
-			disc := acc.DiscoveredModels
-			if len(disc) == 0 && len(acc.AvailableModels) > 0 {
-				for _, mid := range acc.AvailableModels {
-					disc = append(disc, accounts.DiscoveredModel{ID: mid, DisplayName: mid, Enabled: true})
-				}
-			}
-			for _, dm := range disc {
-				row.modelChecks = append(row.modelChecks, &cmDiscModelRow{
-					model:  dm,
-					toggle: widget.Bool{Value: dm.Enabled},
-				})
-			}
-			a.cmEndpoints = append(a.cmEndpoints, row)
-		case "codex_oauth":
-			a.codexRows = append(a.codexRows, &addonAccountBtns{email: acc.Email})
-		case "gemini_api_key":
-			a.gemRows = append(a.gemRows, &addonAccountBtns{email: acc.Email})
-		}
-	}
-}
-
 func (s *AppState) requestPatchToggle(target, patchID string, enable bool) {
 	st, ok := s.findPatchStatus(target, patchID)
 	if !ok {

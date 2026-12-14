@@ -189,10 +189,39 @@
     }
     return "";
   }
+  function isLocalDaemonUrl(url) {
+    const raw = String(url || "").trim();
+    if (!raw) return false;
+    if (raw.startsWith("/api/") || raw.startsWith("/_auth/")) return true;
+    const g = globalThis;
+    const routerHost = typeof g["__AGY_ROUTER_HOST__"] === "string" ? g["__AGY_ROUTER_HOST__"].trim().replace(/\/+$/, "") : "";
+    if (routerHost && (raw === routerHost || raw.startsWith(routerHost + "/"))) return true;
+    try {
+      const parsed = new URL(raw, "http://127.0.0.1");
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      const h = parsed.hostname.toLowerCase();
+      return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+    } catch {
+      return false;
+    }
+  }
+  async function agyAuthFetch(url, init = {}) {
+    const headers = new Headers(init.headers ?? void 0);
+    const tok = getGlobalSessionToken();
+    if (tok && isLocalDaemonUrl(url) && !headers.has("X-Agy-Session-Token")) {
+      headers.set("X-Agy-Session-Token", tok);
+    }
+    return fetch(url, { ...init, headers });
+  }
   function getGlobalSessionToken() {
     const g = globalThis;
-    const tok = g["__ANTIGRAVITY_SESSION_TOKEN"];
-    return typeof tok === "string" ? tok.trim() : "";
+    for (const key of ["__ANTIGRAVITY_SESSION_TOKEN", "__ANTIGRAVITY_SESSION_TOKEN__", "__AGY_SESSION_TOKEN__"]) {
+      const tok = g[key];
+      if (typeof tok === "string" && tok.trim()) {
+        return tok.trim();
+      }
+    }
+    return "";
   }
 
   // src/index.ts
@@ -204,9 +233,12 @@
     clearNode,
     replaceChildrenText,
     sanitizeHref,
-    fetchJson
+    fetchJson,
+    agyAuthFetch
   };
   if (typeof globalThis !== "undefined") {
-    globalThis["__AntigravityRuntimeTS"] = AntigravityRuntimeTS;
+    const g = globalThis;
+    g["__AntigravityRuntimeTS"] = AntigravityRuntimeTS;
+    g["__agyAuthFetch"] = agyAuthFetch;
   }
 })();

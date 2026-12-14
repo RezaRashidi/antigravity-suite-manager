@@ -173,7 +173,10 @@ func newUnpatchCmd(appDirOv, ideDirOv *string) *cobra.Command {
 				}
 				ids = patcher.FilterPurgeIDsForRemainingTargets(ids, remApp, remIDE)
 				if len(ids) > 0 {
-					n, _ := patcher.PurgePatchData(ids)
+					n, err := patcher.PurgePatchData(ids)
+					if err != nil {
+						return err
+					}
 					fmt.Printf("[OK] Purged %d saved data item(s) for: %s\n", n, strings.Join(ids, ", "))
 				}
 			}
@@ -186,12 +189,15 @@ func newUnpatchCmd(appDirOv, ideDirOv *string) *cobra.Command {
 }
 
 func newChecksumsCmd(ideDirOv *string) *cobra.Command {
-	var csVerify, csJSON bool
+	var csVerify, csFix, csJSON bool
 	cmd := &cobra.Command{
 		Use:   "checksums [ide-dir]",
 		Short: "Verify or sync Antigravity IDE product.json SHA-256 checksums",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if csVerify && csFix {
+				return fmt.Errorf("cannot combine --verify and --fix")
+			}
 			dir := paths.DetectIDE(*ideDirOv).Dir
 			if len(args) > 0 {
 				dir = args[0]
@@ -237,6 +243,7 @@ func newChecksumsCmd(ideDirOv *string) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&csVerify, "verify", false, "Verify only without modifying product.json")
+	cmd.Flags().BoolVar(&csFix, "fix", false, "Fix/sync product.json checksums")
 	cmd.Flags().BoolVar(&csJSON, "json", false, "Output JSON")
 	return cmd
 }

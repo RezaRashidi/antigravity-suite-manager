@@ -1,10 +1,11 @@
-const assert = require('assert');
+const { describe, test } = require('node:test');
+const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-async function runTests() {
-    console.log('Running Chat Switch Model Refresh Tests...');
+describe('Chat Switch Model Refresh', () => {
+test('restores per-chat account and model on switch and persists in-chat changes', async () => {
     const uiSrc = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'multi_account_ui.js'));
 
     let currentCid = 'chat-aaa-1111';
@@ -166,11 +167,5 @@ async function runTests() {
     const lastBind = bindCalls[bindCalls.length - 1];
     assert(lastBind, 'Binding call must be recorded when model changes');
     assert.strictEqual(lastBind.body.model, 'Gemini 3.8 Flash (High)', 'Model update must be sent to router bind API');
-
-    console.log('✓ Chat switch model refresh tests passed!');
-}
-
-runTests().catch((err) => {
-    console.error(err);
-    process.exit(1);
+});
 });

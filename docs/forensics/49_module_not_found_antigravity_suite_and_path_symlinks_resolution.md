@@ -8,7 +8,7 @@ curl -fsSL https://raw.githubusercontent.com/RezaRashidi/antigravity-suite-manag
 Execution failed with the following traceback:
 ```
 Traceback (most recent call last):
-  File "/home/reza/.local/bin/antigravity-detect.py", line 15, in <module>
+  File "/home/user/.local/bin/antigravity-detect.py", line 15, in <module>
     from antigravity_suite.detect import (
 ModuleNotFoundError: No module named 'antigravity_suite'
 ```

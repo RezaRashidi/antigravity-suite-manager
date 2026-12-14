@@ -7,8 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAllowedHostsAndTransportPool(t *testing.T) {
@@ -56,17 +59,54 @@ func TestAllowedHostsAndTransportPool(t *testing.T) {
 		t.Fatalf("expected empty pool after reset, got %d", afterReset)
 	}
 
-	if !isLoopbackHostPort("127.0.0.1:41999") || !isLoopbackHostPort("localhost") || !isLoopbackHostPort("[::1]:80") {
-		t.Fatal("expected loopback hosts to match")
+	if !isLoopbackHostPort("127.0.0.1:41999") || !isLoopbackHostPort("localhost") || !isLoopbackHostPort("[::1]:80") || !isLoopbackHostPort("[::1]") || !isLoopbackHostPort("::1") {
+		t.Fatal("expected loopback hosts (including bare IPv6 ::1/[::1]) to match")
+	}
+	if !isAllowedTargetHost("[::1]", true) || !isAllowedTargetHost("::1", true) {
+		t.Fatal("expected bare IPv6 loopback allowed when allowTest=true")
 	}
 	if isLoopbackHostPort("example.com:80") || isLoopbackHostPort("bad:host:port") {
 		t.Fatal("expected non-loopback or invalid hosts rejected")
+	}
+
+	// Verify NewHTTPClientOpts pools transports across calls with different Timeouts
+	c1, err := NewHTTPClientOpts("direct", 5*time.Second, false, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := NewHTTPClientOpts("direct", 15*time.Second, false, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c1.Transport != c2.Transport {
+		t.Fatal("expected NewHTTPClientOpts to reuse pooled transport")
+	}
+	if c1.Timeout != 5*time.Second || c2.Timeout != 15*time.Second {
+		t.Fatal("expected per-client Timeout preserved on pooled transport")
+	}
+
+	// Verify pool.getForTarget keeps InsecureSkipVerify off for non-loopback hosts even when allowInsecureTestTLS=true
+	trRemote, err := pool.getForTarget("u@example.com", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trRemote.TLSClientConfig != nil && trRemote.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("expected InsecureSkipVerify=false for non-loopback target")
+	}
+	trLoop, err := pool.getForTarget("u@example.com", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trLoop.TLSClientConfig == nil || !trLoop.TLSClientConfig.InsecureSkipVerify {
+		t.Fatal("expected InsecureSkipVerify=true for loopback test target")
 	}
 	if tr, err := buildTransport("http://127.0.0.1:8080", false); err != nil || tr == nil {
 		t.Fatalf("expected http transport: %v", err)
 	}
 	if tr, err := buildTransport("socks5h://user:pass@127.0.0.1:1080", false); err != nil || tr == nil {
 		t.Fatalf("expected socks5h transport: %v", err)
+	} else if tr.Proxy != nil {
+		t.Fatalf("expected tr.Proxy == nil for socks5h transport")
 	}
 	tok := randomHexToken(8)
 	if len(tok) != 16 {
@@ -135,5 +175,90 @@ func TestEgressHTTPHandlerAuthStrippingAndStreaming(t *testing.T) {
 	body, _ := io.ReadAll(resOk.Body)
 	if resOk.StatusCode != 200 || string(body) != "proxied-ok:/v1internal:test" {
 		t.Fatalf("unexpected forward response status=%d body=%q", resOk.StatusCode, string(body))
+	}
+}
+
+func TestEgressAutoProxyAndSOCKS5HHandshake(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	_ = os.WriteFile(filepath.Join(cfgDir, "proxy.json"), []byte(`{"mode":"auto","enabled":true,"url":""}`), 0o600)
+
+	// Start a local HTTP proxy server to verify auto mode honors HTTPS_PROXY while direct ignores it.
+	var proxyHits int
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("auto-proxied"))
+	}))
+	defer proxySrv.Close()
+	t.Setenv("HTTP_PROXY", proxySrv.URL)
+	t.Setenv("HTTPS_PROXY", proxySrv.URL)
+	ResetTransportPool("")
+	defer ResetTransportPool("")
+
+	autoCli, err := NewHTTPClientWithOptions(ClientOptions{AutoProxy: true, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("NewHTTPClientWithOptions auto failed: %v", err)
+	}
+	resp, err := autoCli.Get("http://example.org/ping")
+	if err != nil {
+		t.Fatalf("auto proxy request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if proxyHits == 0 {
+		t.Fatalf("expected auto mode to route through HTTP_PROXY")
+	}
+
+	// Verify explicit direct ignores HTTP_PROXY.
+	trDirect, err := buildTransport("direct", false)
+	if err != nil {
+		t.Fatalf("buildTransport direct failed: %v", err)
+	}
+	if trDirect.Proxy != nil {
+		t.Fatalf("expected direct transport Proxy == nil")
+	}
+
+	// Verify socks5h:// connects to a local SOCKS5 listener and sends domain name (ATYP=0x03).
+	socksLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socksLn.Close()
+	atypCh := make(chan byte, 1)
+	go func() {
+		conn, aErr := socksLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		buf := make([]byte, 256)
+		n, _ := conn.Read(buf)
+		if n >= 2 && buf[0] == 0x05 {
+			_, _ = conn.Write([]byte{0x05, 0x00})
+		}
+		n, _ = conn.Read(buf)
+		if n >= 4 {
+			atypCh <- buf[3]
+			_, _ = conn.Write([]byte{0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
+		}
+	}()
+
+	socksCli, err := NewHTTPClientOpts("socks5h://"+socksLn.Addr().String(), 3*time.Second, false, false, false)
+	if err != nil {
+		t.Fatalf("socks5h NewHTTPClientOpts failed: %v", err)
+	}
+	if resS, errS := socksCli.Get("http://remote-host.example.org/test"); errS == nil {
+		_ = resS.Body.Close()
+	}
+	select {
+	case atyp := <-atypCh:
+		if atyp != 0x03 {
+			t.Fatalf("expected SOCKS5 domain-name ATYP=0x03 for socks5h, got 0x%02x", atyp)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SOCKS5 handshake")
 	}
 }

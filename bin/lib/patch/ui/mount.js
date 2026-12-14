@@ -570,9 +570,12 @@
                         );
                     }
                     if (effDetail?.email && (!activeAcc || !Array.isArray(activeAcc.quotas) || !activeAcc.quotas.length)) {
+                        const stateHdr = {};
+                        const tok = window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN || '';
+                        if (tok) stateHdr['X-Agy-Session-Token'] = String(tok).trim();
                         rpcTasks.push(
                             Promise.race([
-                                fetch(`${routerHost}/api/multi-account/state`)
+                                fetch(`${routerHost}/api/multi-account/state`, { headers: stateHdr })
                                     .then(r => r.json())
                                     .then(st => {
                                         const found = (st?.accounts || []).find(a => a?.email?.toLowerCase() === String(effDetail.email).toLowerCase());

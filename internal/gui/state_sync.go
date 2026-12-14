@@ -47,8 +47,7 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 	s.errors = snap.errs
 	s.logTail = snap.tail
 	s.expFlags = snap.expMap
-	s.modelsOnline[50998] = snap.m50998
-	s.modelsOnline[50999] = snap.m50999
+	s.modelsOnline[41999] = snap.daemon41999
 	s.lastRefresh = snap.refreshedAt
 	s.lastErrPoll = snap.refreshedAt
 
@@ -85,20 +84,29 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 	syncPatch("app", snap.appPatches)
 	syncPatch("ide", snap.idePatches)
 
-	for _, ef := range s.expToggles {
-		if v, ok := snap.expMap[ef.id]; ok {
-			ef.toggle.Value = v
+	s.syncExpTogglesLocked(snap.expMap)
+	s.pricing.syncFromDisk(false)
+
+	prevInst := make(map[string]*instanceRowBtn, len(s.instBtns))
+	for _, ib := range s.instBtns {
+		prevInst[ib.inst.ID] = ib
+	}
+	nextInst := make([]*instanceRowBtn, 0, len(snap.insts))
+	for _, in := range snap.insts {
+		if existing := prevInst[in.ID]; existing != nil {
+			existing.inst = in
+			nextInst = append(nextInst, existing)
 		} else {
-			ef.toggle.Value = true
+			nextInst = append(nextInst, &instanceRowBtn{inst: in})
 		}
 	}
+	s.instBtns = nextInst
 
-	s.instBtns = make([]*instanceRowBtn, 0, len(snap.insts))
-	for _, in := range snap.insts {
-		s.instBtns = append(s.instBtns, &instanceRowBtn{inst: in})
+	prevAcc := make(map[string]*accountRowBtns, len(s.accRows))
+	for _, r := range s.accRows {
+		prevAcc[r.email] = r
 	}
-
-	s.accRows = make([]*accountRowBtns, 0, len(snap.accSnap.Accounts))
+	nextAcc := make([]*accountRowBtns, 0, len(snap.accSnap.Accounts))
 	for _, a := range snap.accSnap.Accounts {
 		actionURL := a.ActionURL
 		if actionURL == "" {
@@ -107,20 +115,47 @@ func (s *AppState) applyRefreshSnapshot(snap *refreshSnapshot) {
 		if actionURL == "" {
 			actionURL = a.VerifyURL
 		}
-		s.accRows = append(s.accRows, &accountRowBtns{email: a.Email, verifyURL: actionURL})
+		if existing := prevAcc[a.Email]; existing != nil {
+			existing.verifyURL = actionURL
+			nextAcc = append(nextAcc, existing)
+		} else {
+			nextAcc = append(nextAcc, &accountRowBtns{email: a.Email, verifyURL: actionURL})
+		}
 	}
+	s.accRows = nextAcc
 	s.syncAddonRows(snap.accSnap.Accounts)
 
-	s.backupRows = make([]*backupRowBtn, 0, len(snap.bkList))
+	prevBk := make(map[string]*backupRowBtn, len(s.backupRows))
+	for _, br := range s.backupRows {
+		prevBk[br.entry.Path] = br
+	}
+	nextBk := make([]*backupRowBtn, 0, len(snap.bkList))
 	for _, bk := range snap.bkList {
-		s.backupRows = append(s.backupRows, &backupRowBtn{entry: bk})
+		if existing := prevBk[bk.Path]; existing != nil {
+			existing.entry = bk
+			nextBk = append(nextBk, existing)
+		} else {
+			nextBk = append(nextBk, &backupRowBtn{entry: bk})
+		}
 	}
+	s.backupRows = nextBk
 
-	s.candBtns = make([]*candBtn, 0, len(snap.netRep.Candidates))
-	for _, c := range snap.netRep.Candidates {
-		s.candBtns = append(s.candBtns, &candBtn{cand: c})
+	prevCand := make(map[string]*candBtn, len(s.candBtns))
+	for _, cb := range s.candBtns {
+		prevCand[cb.cand.URL] = cb
 	}
+	nextCand := make([]*candBtn, 0, len(snap.netRep.Candidates))
+	for _, c := range snap.netRep.Candidates {
+		if existing := prevCand[c.URL]; existing != nil {
+			existing.cand = c
+			nextCand = append(nextCand, existing)
+		} else {
+			nextCand = append(nextCand, &candBtn{cand: c})
+		}
+	}
+	s.candBtns = nextCand
 	s.errCopyBtns = make([]widget.Clickable, len(snap.errs))
+	s.pruneSelectablesLocked()
 	s.publishSnapshotLocked()
 	s.mu.Unlock()
 }
@@ -183,20 +218,32 @@ func (s *AppState) flushPendingUI() {
 	s.pendingUsage = nil
 	remUpd := s.pendingRem
 	s.pendingRem = nil
-	fns := s.pendingUIFns
+	fns := append([]func(){}, s.pendingUIFns...)
 	s.pendingUIFns = nil
+	updated := false
 	if usageUpd != nil {
 		s.applyUsageUpdateLocked(usageUpd)
+		updated = true
 	}
 	if remUpd != nil {
 		s.applyRemoteUpdateLocked(remUpd)
+		updated = true
 	}
+	if updated {
+		s.publishSnapshotLocked()
+	}
+	s.mu.Unlock()
+
 	for _, fn := range fns {
 		if fn != nil {
 			fn()
 		}
 	}
-	s.mu.Unlock()
+	if len(fns) > 0 {
+		s.mu.Lock()
+		s.publishSnapshotLocked()
+		s.mu.Unlock()
+	}
 	if snap != nil {
 		s.applyRefreshSnapshot(snap)
 	}
@@ -244,6 +291,7 @@ func fetchUsageDashboardHTTP(rangeStr, fromStr, toStr string) (UsageDashboardDat
 	if reqErr != nil {
 		return out, false
 	}
+	setRouterAuthHeader(req)
 	resp, err := (&http.Client{Timeout: 3500 * time.Millisecond}).Do(req)
 	if err != nil || resp == nil {
 		return out, false
@@ -298,6 +346,7 @@ func (s *AppState) RefreshUsageAsync(rangeStr string) {
 		s.mu.Lock()
 		if s.isDirectHeadlessUI() {
 			s.applyUsageUpdateLocked(upd)
+			s.publishSnapshotLocked()
 		} else {
 			s.pendingUsage = upd
 		}
@@ -356,6 +405,7 @@ func (s *AppState) FetchRemoteChecksAsync() {
 		} else {
 			s.pendingRem = rem
 		}
+		s.publishSnapshotLocked()
 		s.mu.Unlock()
 		snap := s.collectRefreshSnapshot()
 		if s.isDirectHeadlessUI() {

@@ -10,7 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
 // Result represents one entry check in product.json.
@@ -54,6 +55,21 @@ func FindProductJSON(ideDir string) string {
 	return ""
 }
 
+func resolveChecksumTarget(outDir, rel string) (string, error) {
+	if strings.TrimSpace(rel) == "" || strings.ContainsRune(rel, 0) {
+		return "", fmt.Errorf("invalid empty checksum path %q", rel)
+	}
+	nativeRel := filepath.FromSlash(rel)
+	if filepath.IsAbs(rel) || filepath.IsAbs(nativeRel) || filepath.VolumeName(nativeRel) != "" || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "\\") {
+		return "", fmt.Errorf("absolute checksum path %q disallowed", rel)
+	}
+	target := filepath.Join(outDir, nativeRel)
+	if !safefs.IsWithinDir(outDir, target) {
+		return "", fmt.Errorf("checksum path %q escapes %s", rel, outDir)
+	}
+	return target, nil
+}
+
 // Verify checks all product.json checksums against files in out/.
 func Verify(ideDir string) ([]Result, error) {
 	prodPath := FindProductJSON(ideDir)
@@ -73,7 +89,10 @@ func Verify(ideDir string) ([]Result, error) {
 	results := make([]Result, 0, len(csMap))
 	for rel, expVal := range csMap {
 		expStr, _ := expVal.(string)
-		target := filepath.Join(outDir, filepath.FromSlash(rel))
+		target, tErr := resolveChecksumTarget(outDir, rel)
+		if tErr != nil {
+			return nil, tErr
+		}
 		actual, err := ComputeFile(target)
 		if err != nil {
 			results = append(results, Result{File: rel, Expected: expStr, Actual: "", Match: false})
@@ -111,7 +130,10 @@ func Sync(ideDir string, dryRun bool) (updated int, total int, err error) {
 	total = len(csMap)
 	for rel, expVal := range csMap {
 		expStr, _ := expVal.(string)
-		target := filepath.Join(outDir, filepath.FromSlash(rel))
+		target, tErr := resolveChecksumTarget(outDir, rel)
+		if tErr != nil {
+			return updated, total, tErr
+		}
 		actual, err := ComputeFile(target)
 		if err != nil {
 			continue
@@ -128,12 +150,7 @@ func Sync(ideDir string, dryRun bool) (updated int, total int, err error) {
 			return updated, total, err
 		}
 		outBytes = append(outBytes, '\n')
-		tmp := fmt.Sprintf("%s.%d.%d.tmp", prodPath, os.Getpid(), time.Now().UnixNano())
-		if err := os.WriteFile(tmp, outBytes, 0o644); err != nil {
-			return updated, total, err
-		}
-		if err := os.Rename(tmp, prodPath); err != nil {
-			_ = os.Remove(tmp)
+		if err := safefs.WriteFileAtomic(prodPath, outBytes, 0o644); err != nil {
 			return updated, total, err
 		}
 	}

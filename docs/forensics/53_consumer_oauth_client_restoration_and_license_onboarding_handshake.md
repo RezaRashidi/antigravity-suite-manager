@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-When authenticating a personal Google account (`aisummerreza@gmail.com`) through the Account Selector web UI (`/api/multi-account/login`), the account was flagged as `NO LICENSE` (`license_status: "no_license"`, HTTP 403 `SUBSCRIPTION_REQUIRED: You do not have a valid license of this product`). However, when signing in directly through Antigravity's native login modal, authentication succeeded and full quota access (4 quota buckets, Paid Pro / Google One AI) was granted immediately.
+When authenticating a personal Google account (`user1@example.com`) through the Account Selector web UI (`/api/multi-account/login`), the account was flagged as `NO LICENSE` (`license_status: "no_license"`, HTTP 403 `SUBSCRIPTION_REQUIRED: You do not have a valid license of this product`). However, when signing in directly through Antigravity's native login modal, authentication succeeded and full quota access (4 quota buckets, Paid Pro / Google One AI) was granted immediately.
 
 Cross-component tracing across the language server binary, OAuth exchange engine, and upstream Google telemetry revealed three coupled causes:
 1. **OAuth Client ID Collision (Enterprise vs. Consumer):** The Account Selector was defaulting to the Enterprise GCP Client ID (`884354919052`) instead of the Consumer Client ID (`1071006060591`). Upstream Google authorization gateways reject standard consumer Gmail accounts under Enterprise client IDs unless provisioned by a GCP Cloud Code administrator.
@@ -94,7 +94,7 @@ When sending requests to `https://daily-cloudcode-pa.googleapis.com/v1internal:r
 2. **Direct Upstream Verification:**
    Calling `retrieveUserQuotaSummary` with the updated token and `User-Agent: Antigravity/2.23.1` returned `HTTP 200` with 4 quota buckets (Gemini & Claude limits).
 3. **Router State API (`/api/multi-account/state?refresh=1`):**
-   Verified that `aisummerreza@gmail.com` reports:
+   Verified that `user1@example.com` reports:
    - `license_status: "ok"`
    - `tier_type: "Paid Pro"`
    - Active quota tracking and model list intact.

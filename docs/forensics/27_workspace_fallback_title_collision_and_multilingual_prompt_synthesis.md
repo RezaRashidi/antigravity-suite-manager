@@ -61,7 +61,7 @@ if cand.endswith(" Chat"):
 
 به جای استفاده از روش‌های حدسی NLP یا استاپ‌وردهای زبانی، منطق سیستم بر اساس **شناخت دقیق عناوینی که کد می‌تواند برای این چت بسازد** پیاده‌سازی شد:
 
-### ۱. محاسبه عناوین قابل ساخت برای هر ورک‌اسپیس ([title_fallback.py](file:///home/demo-model/.antigravity-suite-manager/src/antigravity_suite/history/title_fallback.py))
+### ۱. محاسبه عناوین قابل ساخت برای هر ورک‌اسپیس ([title_fallback.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/title_fallback.py))
 تابع `get_constructible_fallback_titles(workspace)` دقیقاً عناوینی را که خود مرجر ممکن است بر اساس نام ورک‌اسپیس چت بسازد محاسبه می‌کند:
 - برای چت `e069face` با ورک‌اسپیس `WorkspaceAlpha`، مجموعه عناوین قابل ساخت شامل موارد زیر است:
   `{"gateway chat", "gateway", "conversation", "untitled conversation", "new chat", "chat"}`
@@ -71,7 +71,7 @@ if cand.endswith(" Chat"):
 
 ### ۲. حذف کامل ماژول ساختگی `title_topic.py`
 - فایل `src/antigravity_suite/history/title_topic.py` به طور کامل حذف گردید.
-- کلیه وابستگی‌های آن در [title_sanitizer.py](file:///home/demo-model/.antigravity-suite-manager/src/antigravity_suite/history/title_sanitizer.py) و [title_resolver.py](file:///home/demo-model/.antigravity-suite-manager/src/antigravity_suite/history/title_resolver.py) پاکسازی شد.
+- کلیه وابستگی‌های آن در [title_sanitizer.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/title_sanitizer.py) و [title_resolver.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/title_resolver.py) پاکسازی شد.
 
 ### ۳. رعایت سقف سخت‌گیرانه خطوط کد (حداکثر ۱۰۰ خط)
 - تمام فایل‌های کدی ایجاد یا اصلاح‌شده در کل مخزن (`src/`، `bin/`، `scripts/`) زیر ۱۰۰ خط هستند.
@@ -81,7 +81,7 @@ if cand.endswith(" Chat"):
 ## ۴. نتایج اعتبارسنجی و تست‌ها
 
 ۱. **تست‌های واحد رگرسیون:**
-   - فایل تستی [tests/test_title_fallback_constructible.py](file:///home/demo-model/.antigravity-suite-manager/tests/test_title_fallback_constructible.py) اجرا شد و صحت تفکیک عناوین اصیل خاتمه‌یافته با کلمه `Chat` تایید شد.
+   - فایل تستی [tests/test_title_fallback_constructible.py](file:///home/user/.antigravity-suite-manager/tests/test_title_fallback_constructible.py) اجرا شد و صحت تفکیک عناوین اصیل خاتمه‌یافته با کلمه `Chat` تایید شد.
    - اجرای ۱۶۸ تست کل پروژه (`pytest tests/`) با موفقیت ۱۰۰٪ پاس شد.
 
 ۲. **بررسی عدم وجود فایل کدی بالای ۱۰۰ خط:**

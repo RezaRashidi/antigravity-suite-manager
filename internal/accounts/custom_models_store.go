@@ -10,13 +10,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 // SaveCustomEndpoint persists a URL-discovered Custom Endpoint as an account and syncs custom_models.json.
-func SaveCustomEndpoint(_ context.Context, in CustomEndpointInput) (Account, error) {
+func SaveCustomEndpoint(ctx context.Context, in CustomEndpointInput) (Account, error) {
 	if strings.TrimSpace(in.APIURL) == "" {
 		return Account{}, fmt.Errorf("endpoint URL is required")
+	}
+	if err := netprobe.ValidateCustomEndpointURL(ctx, in.APIURL); err != nil {
+		return Account{}, err
+	}
+	if strings.TrimSpace(in.ID) != "" {
+		if _, err := safeAccountFilePath(in.ID); err != nil {
+			return Account{}, err
+		}
 	}
 	if len(in.DiscoveredModels) == 0 {
 		return Account{}, fmt.Errorf("load models from URL before saving")
@@ -64,12 +73,24 @@ func SaveCustomEndpoint(_ context.Context, in CustomEndpointInput) (Account, err
 		baseID := "custom-" + sanitizeAccountSlug(label)
 		id = baseID
 		accDir := AccountsDir()
-		for idx := 2; idx < 1000; idx++ {
+		foundFree := false
+		for idx := 2; idx <= 1000; idx++ {
 			if _, statErr := os.Stat(filepath.Join(accDir, sanitizeAccountFilename(id)+".json")); statErr != nil {
+				foundFree = true
 				break
 			}
 			id = fmt.Sprintf("%s-%d", baseID, idx)
 		}
+		if !foundFree {
+			id = fmt.Sprintf("%s-%d", baseID, time.Now().UnixNano())
+			if _, statErr := os.Stat(filepath.Join(accDir, sanitizeAccountFilename(id)+".json")); statErr == nil {
+				return Account{}, fmt.Errorf("failed allocating unique custom endpoint id")
+			}
+		}
+	}
+	fp, fpErr := safeAccountFilePath(id)
+	if fpErr != nil {
+		return Account{}, fpErr
 	}
 	format := strings.ToLower(strings.TrimSpace(in.APIFormat))
 	if format == "" {
@@ -86,46 +107,47 @@ func SaveCustomEndpoint(_ context.Context, in CustomEndpointInput) (Account, err
 	if apiKey == "" && in.ID != "" {
 		apiKey = readRawAccountAPIKey(id)
 	}
-	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
-	doc := map[string]any{}
-	if in.ID != "" {
-		if raw, err := os.ReadFile(fp); err == nil {
-			_ = json.Unmarshal(raw, &doc)
+	if err := mergeAccountDoc(fp, func(doc map[string]any) bool {
+		if in.ID == "" {
+			clear(doc)
 		}
-	}
-	if doc == nil {
-		doc = map[string]any{}
-	}
-	doc["email"] = id
-	doc["provider"] = "custom_endpoint"
-	doc["provider_preset"] = strings.TrimSpace(in.Provider)
-	doc["label"] = label
-	doc["name"] = label
-	doc["auth_method"] = "custom_endpoint"
-	doc["tier"] = "Custom Endpoint"
-	doc["tier_type"] = "Custom"
-	doc["plan"] = "Custom Models Endpoint"
-	doc["base_url"] = strings.TrimSpace(in.APIURL)
-	doc["api_url"] = strings.TrimSpace(in.APIURL)
-	doc["api_format"] = format
-	doc["allow_unauthorized"] = in.AllowUnauthorized
-	doc["paid_metered"] = true
-	doc["discovered_models"] = in.DiscoveredModels
-	doc["available_models"] = enabledIDs
-	doc["model_count"] = len(enabledIDs)
-	doc["updated_at"] = time.Now().UTC().Format(time.RFC3339)
-	if clearKey {
-		delete(doc, "api_key")
-		delete(doc, "key_suffix")
-	} else if apiKey != "" {
-		doc["api_key"] = apiKey
-		if len(apiKey) > 4 {
-			doc["key_suffix"] = apiKey[len(apiKey)-4:]
-		} else {
-			doc["key_suffix"] = apiKey
+		doc["email"] = id
+		doc["provider"] = "custom_endpoint"
+		doc["provider_preset"] = strings.TrimSpace(in.Provider)
+		doc["label"] = label
+		doc["name"] = label
+		doc["auth_method"] = "custom_endpoint"
+		doc["tier"] = "Custom Endpoint"
+		doc["tier_type"] = "Custom"
+		doc["plan"] = "Custom Models Endpoint"
+		doc["base_url"] = strings.TrimSpace(in.APIURL)
+		doc["api_url"] = strings.TrimSpace(in.APIURL)
+		doc["api_format"] = format
+		doc["allow_unauthorized"] = in.AllowUnauthorized
+		doc["paid_metered"] = true
+		if in.ContextWindow > 0 {
+			doc["context_window"] = in.ContextWindow
 		}
-	}
-	if err := writeJSONFileAtomic(fp, doc); err != nil {
+		if len(in.CustomHeaders) > 0 {
+			doc["custom_headers"] = in.CustomHeaders
+		}
+		doc["discovered_models"] = in.DiscoveredModels
+		doc["available_models"] = enabledIDs
+		doc["model_count"] = len(enabledIDs)
+		doc["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+		if clearKey {
+			delete(doc, "api_key")
+			delete(doc, "key_suffix")
+		} else if apiKey != "" {
+			doc["api_key"] = apiKey
+			if len(apiKey) > 4 {
+				doc["key_suffix"] = apiKey[len(apiKey)-4:]
+			} else {
+				doc["key_suffix"] = "****"
+			}
+		}
+		return true
+	}); err != nil {
 		return Account{}, err
 	}
 	_ = syncCustomModelsJSONFromDiskAccounts()
@@ -152,6 +174,10 @@ func SaveCustomEndpoint(_ context.Context, in CustomEndpointInput) (Account, err
 
 // ToggleCustomEndpointModel toggles one model inside a saved custom_endpoint account and syncs custom_models.json.
 func ToggleCustomEndpointModel(id, modelID string, enabled bool) error {
+	fp, fpErr := safeAccountFilePath(id)
+	if fpErr != nil {
+		return fpErr
+	}
 	if raw, online, postErr := postRouterJSON("/api/turbo/custom-models/endpoint/models", map[string]any{
 		"id":            id,
 		"toggleModelId": modelID,
@@ -173,7 +199,8 @@ func ToggleCustomEndpointModel(id, modelID string, enabled bool) error {
 			return postErr
 		}
 	}
-	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
+	unlock := lockAccountPath(fp)
+	defer unlock()
 	raw, err := os.ReadFile(fp)
 	if err != nil {
 		return err
@@ -192,6 +219,10 @@ func ToggleCustomEndpointModel(id, modelID string, enabled bool) error {
 
 // SaveCustomEndpointModels updates the full discovered/enabled model list for a saved custom_endpoint account.
 func SaveCustomEndpointModels(id string, models []DiscoveredModel) error {
+	fp, fpErr := safeAccountFilePath(id)
+	if fpErr != nil {
+		return fpErr
+	}
 	if raw, online, postErr := postRouterJSON("/api/turbo/custom-models/endpoint/models", map[string]any{
 		"id":               id,
 		"discoveredModels": models,
@@ -212,7 +243,8 @@ func SaveCustomEndpointModels(id string, models []DiscoveredModel) error {
 			return postErr
 		}
 	}
-	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
+	unlock := lockAccountPath(fp)
+	defer unlock()
 	raw, err := os.ReadFile(fp)
 	if err != nil {
 		return err
@@ -252,6 +284,10 @@ func saveEndpointFromDiskDoc(fp string, acc Account) error {
 
 // DeleteCustomEndpoint removes a saved Custom Endpoint account and cleans custom_models.json.
 func DeleteCustomEndpoint(id string) error {
+	fp, fpErr := safeAccountFilePath(id)
+	if fpErr != nil {
+		return fpErr
+	}
 	if raw, online, postErr := postRouterJSON("/api/turbo/custom-models/endpoint/delete", map[string]any{"id": id}, 4*time.Second); online {
 		var out struct {
 			OK    bool   `json:"ok"`
@@ -269,8 +305,10 @@ func DeleteCustomEndpoint(id string) error {
 			return postErr
 		}
 	}
-	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
+	unlock := lockAccountPath(fp)
 	_ = os.Remove(fp)
+	unlock()
+	InvalidateCache()
 	return syncCustomModelsJSONFromDiskAccounts()
 }
 

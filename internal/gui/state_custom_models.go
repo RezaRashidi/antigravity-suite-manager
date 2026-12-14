@@ -99,8 +99,12 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 	a.cmActivateBool.Update(gtx)
 
 	if a.cmLoadBtn.Clicked(gtx) {
+		presetID := "custom"
+		if len(a.presets) > 0 && a.presetIdx >= 0 && a.presetIdx < len(a.presets) {
+			presetID = a.presets[a.presetIdx].ID
+		}
 		in := accounts.CustomEndpointInput{
-			Provider:  a.presets[a.presetIdx].ID,
+			Provider:  presetID,
 			APIFormat: cmFormats[a.formatIdx],
 			APIURL:    strings.TrimSpace(a.cmURLIn.Text()),
 			APIKey:    strings.TrimSpace(a.cmKeyIn.Text()),
@@ -123,7 +127,7 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 			}
 			s.postUI(func() {
 				if a.cmDiscoverSeq != reqSeq {
-					s.setToastLocked("info", "Discarded stale discovery result", "", false)
+					s.setToast("info", "Discarded stale discovery result", "", false)
 					return
 				}
 				prevEnabled := map[string]bool{}
@@ -193,7 +197,9 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 	}
 
 	if a.cmManualAdd.Clicked(gtx) {
-		if slug := strings.TrimSpace(a.cmManualIn.Text()); slug != "" {
+		if slug := strings.TrimSpace(a.cmManualIn.Text()); slug == "" {
+			s.setToast("warning", "Enter a model ID first", "", false)
+		} else {
 			foundExisting := false
 			for _, r := range a.cmDiscovered {
 				if strings.EqualFold(r.model.ID, slug) {
@@ -240,9 +246,13 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 			s.setBanner("", "Enable at least 1 model before saving", false)
 			return
 		}
+		presetID := "custom"
+		if len(a.presets) > 0 && a.presetIdx >= 0 && a.presetIdx < len(a.presets) {
+			presetID = a.presets[a.presetIdx].ID
+		}
 		in := accounts.CustomEndpointInput{
 			Label:            strings.TrimSpace(a.cmLabelIn.Text()),
-			Provider:         a.presets[a.presetIdx].ID,
+			Provider:         presetID,
 			APIFormat:        cmFormats[a.formatIdx],
 			APIURL:           strings.TrimSpace(a.cmURLIn.Text()),
 			APIKey:           strings.TrimSpace(a.cmKeyIn.Text()),
@@ -353,7 +363,7 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 				ch := make(chan reloadRes, 1)
 				s.postUI(func() {
 					if a.cmReloadSeq[targetAcc.Email] != rSeq {
-						s.setToastLocked("info", "Discarded stale model reload", "", false)
+						s.setToast("info", "Discarded stale model reload", "", false)
 						ch <- reloadRes{stale: true}
 						return
 					}
@@ -418,7 +428,9 @@ func (s *AppState) handleCustomModelEvents(gtx layout.Context) {
 			setInlineEnabled(false, "Disabled")
 		}
 		if row.manualAdd.Clicked(gtx) {
-			if slug := strings.TrimSpace(row.manualIn.Text()); slug != "" {
+			if slug := strings.TrimSpace(row.manualIn.Text()); slug == "" {
+				s.setToast("warning", "Enter a model ID first", "", false)
+			} else {
 				found := false
 				for _, mc := range row.modelChecks {
 					if strings.EqualFold(mc.model.ID, slug) {

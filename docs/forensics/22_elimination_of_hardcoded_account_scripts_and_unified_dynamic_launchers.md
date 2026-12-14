@@ -27,7 +27,7 @@ Furthermore, updating the app on disk while an instance was running left stale p
 ## 3. Implementation & Resolution
 
 ### A. Unified Dynamic Launcher Generator (`app_launcher.sh`)
-Created [app_launcher.sh](file:///home/reza/PhpstormProjects/antigravity-suite-manager/bin/lib/sh/app_launcher.sh) containing:
+Created [app_launcher.sh](file:///home/user/Workspace/antigravity-suite-manager/bin/lib/sh/app_launcher.sh) containing:
 * `write_dynamic_app_launcher()`: Parameterized generator taking target path, profile root, user data dir, WM class, desktop name, icon paths, password store flags, and symlink aliases.
   * Injects `--restart` and `-r` CLI switches.
   * Checks `/proc/<pid>/exe` for `(deleted)` references to automatically restart instances when binaries are updated on disk.
@@ -35,13 +35,13 @@ Created [app_launcher.sh](file:///home/reza/PhpstormProjects/antigravity-suite-m
 * `write_app_desktop_entry()`: Parameterized `.desktop` generator eliminating duplicated desktop entries.
 
 ### B. Unified Instance Setup (`instance_app.sh`)
-Created [instance_app.sh](file:///home/reza/PhpstormProjects/antigravity-suite-manager/bin/lib/sh/instance_app.sh) containing:
+Created [instance_app.sh](file:///home/user/Workspace/antigravity-suite-manager/bin/lib/sh/instance_app.sh) containing:
 * `setup_app_instance(iid)`: Configures Instance 1 (Primary), Instance 2 (Account 2), or any Custom Instance ($N$) dynamically.
 * `setup_app_profile_symlinks()`: Handles symlink trees for shared configs and conversations.
 * Backward-compatible aliases `setup_account_1` and `setup_account_2` delegate directly to `setup_app_instance 1` and `setup_app_instance 2`.
 
 ### C. Primary Icon Synchronization (`icons_primary.sh`)
-Created [icons_primary.sh](file:///home/reza/PhpstormProjects/antigravity-suite-manager/bin/lib/sh/icons_primary.sh) providing `ensure_primary_icons()`.
+Created [icons_primary.sh](file:///home/user/Workspace/antigravity-suite-manager/bin/lib/sh/icons_primary.sh) providing `ensure_primary_icons()`.
 
 ### D. Deletion of Bespoke Files
 Permanently removed:

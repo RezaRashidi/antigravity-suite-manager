@@ -77,7 +77,7 @@
    ```
 
 3. **Complete Restoration of Trashed & Missing Conversations**:
-   * Recovered all 15 active conversations from `/home/reza/.config/antigravity/backups/trash/` and historical pools.
+   * Recovered all 15 active conversations from `/home/user/.config/antigravity/backups/trash/` and historical pools.
    * Restored both SQLite databases and brain logs (`transcript.jsonl`, `transcript_full.jsonl`).
    * Removed all 15 UUIDs from `sync_manifest.json["tombstones"]` across all profile roots.
 

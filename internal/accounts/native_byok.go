@@ -3,7 +3,6 @@ package accounts
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/shirou/gopsutil/v4/process"
 )
@@ -28,15 +28,6 @@ type GeminiApiKeyStatus struct {
 	ErrorMessage   string `json:"errorMessage,omitempty"`
 	RestartMessage string `json:"restartMessage,omitempty"`
 	LSPort         int    `json:"lsPort,omitempty"`
-}
-
-func loopbackTLSClient(timeout time.Duration) *http.Client {
-	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
-	}
 }
 
 // DiscoverLanguageServer locates the active local Antigravity language_server HTTPS port and CSRF token.
@@ -153,6 +144,11 @@ func SetNativeGeminiApiKey(ctx context.Context, apiKey string) error {
 
 // SaveProviderAccount stores a multi-provider account (gemini_api_key, codex_oauth, openai_api_key) to disk and syncs live router.
 func SaveProviderAccount(provider, label, apiKey, baseURL string, paidMetered bool) (Account, error) {
+	if strings.TrimSpace(baseURL) != "" {
+		if err := netprobe.ValidateCustomEndpointURL(context.Background(), baseURL); err != nil {
+			return Account{}, err
+		}
+	}
 	if raw, online, err := postRouterJSON("/api/multi-account/add-provider", map[string]any{
 		"provider":    provider,
 		"label":       label,
@@ -189,9 +185,16 @@ func SaveProviderAccount(provider, label, apiKey, baseURL string, paidMetered bo
 	}
 	slug := sanitizeAccountSlug(cleanLabel)
 	id := prefix + slug
-	suffix := apiKey
-	if len(suffix) > 4 {
-		suffix = suffix[len(suffix)-4:]
+	fp, fpErr := safeAccountFilePath(id)
+	if fpErr != nil {
+		return Account{}, fpErr
+	}
+	trimKey := strings.TrimSpace(apiKey)
+	suffix := ""
+	if len(trimKey) > 4 {
+		suffix = trimKey[len(trimKey)-4:]
+	} else if len(trimKey) > 0 {
+		suffix = "****"
 	}
 	doc := map[string]any{
 		"email":          id,
@@ -202,14 +205,16 @@ func SaveProviderAccount(provider, label, apiKey, baseURL string, paidMetered bo
 		"tier":           tier,
 		"tier_type":      tierType,
 		"paid_metered":   paidMetered,
-		"api_key":        strings.TrimSpace(apiKey),
+		"api_key":        trimKey,
 		"key_suffix":     suffix,
 		"base_url":       strings.TrimSpace(baseURL),
 		"license_status": "ok",
 		"updated_at":     time.Now().UTC().Format(time.RFC3339),
 	}
-	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
-	if err := writeJSONFileAtomic(fp, doc); err != nil {
+	unlock := lockAccountPath(fp)
+	err := writeJSONFileAtomic(fp, doc)
+	unlock()
+	if err != nil {
 		return Account{}, err
 	}
 	return Account{
@@ -239,7 +244,11 @@ func ImportCodexCLIAuth() (Account, error) {
 			return res.Account, nil
 		}
 	}
-	codexFile := filepath.Join(paths.HomeDir(), ".codex", "auth.json")
+	codexHome := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if codexHome == "" {
+		codexHome = filepath.Join(paths.HomeDir(), ".codex")
+	}
+	codexFile := filepath.Join(codexHome, "auth.json")
 	raw, err := os.ReadFile(codexFile)
 	if err != nil {
 		return Account{}, fmt.Errorf("read %s: %w", codexFile, err)
@@ -274,29 +283,42 @@ func ImportCodexCLIAuth() (Account, error) {
 		label = "Codex CLI"
 	}
 	id := "codex-" + sanitizeAccountSlug(label)
-	doc := map[string]any{
-		"email":              id,
-		"provider":           "codex_oauth",
-		"label":              label,
-		"name":               label,
-		"auth_method":        "codex_oauth",
-		"tier":               "ChatGPT Codex",
-		"tier_type":          "Codex",
-		"paid_metered":       false,
-		"chatgpt_account_id": acctID,
-		"license_status":     "ok",
-		"available_models":   append([]string(nil), defaultCodexModelIDs...),
-		"model_count":        len(defaultCodexModelIDs),
-		"token": map[string]any{
+	fp, fpErr := safeAccountFilePath(id)
+	if fpErr != nil {
+		return Account{}, fpErr
+	}
+	if err := mergeAccountDoc(fp, func(doc map[string]any) bool {
+		doc["email"] = id
+		doc["provider"] = "codex_oauth"
+		doc["label"] = label
+		doc["name"] = label
+		doc["display_email"] = em
+		doc["auth_method"] = "codex_oauth"
+		doc["tier"] = "ChatGPT Codex"
+		if tt, _ := doc["tier_type"].(string); strings.TrimSpace(tt) == "" {
+			doc["tier_type"] = "Codex"
+		}
+		if _, ok := doc["paid_metered"]; !ok {
+			doc["paid_metered"] = false
+		}
+		doc["chatgpt_account_id"] = acctID
+		doc["license_status"] = "ok"
+		for _, k := range []string{"refresh_error", "license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "rate_limit_error"} {
+			delete(doc, k)
+		}
+		if _, ok := doc["available_models"]; !ok {
+			doc["available_models"] = append([]string(nil), defaultCodexModelIDs...)
+			doc["model_count"] = len(defaultCodexModelIDs)
+		}
+		doc["token"] = map[string]any{
 			"access_token":  parsed.Tokens.AccessToken,
 			"refresh_token": parsed.Tokens.RefreshToken,
 			"id_token":      parsed.Tokens.IDToken,
 			"token_type":    "Bearer",
-		},
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	}
-	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
-	if err := writeJSONFileAtomic(fp, doc); err != nil {
+		}
+		doc["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+		return true
+	}); err != nil {
 		return Account{}, err
 	}
 	return Account{
@@ -304,6 +326,7 @@ func ImportCodexCLIAuth() (Account, error) {
 		Provider:         "codex_oauth",
 		Label:            label,
 		Name:             label,
+		DisplayEmail:     em,
 		Tier:             "ChatGPT Codex",
 		TierType:         "Codex",
 		ChatGPTAccountID: acctID,

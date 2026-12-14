@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/shirou/gopsutil/v4/process"
 )
 
@@ -42,6 +43,8 @@ func IsAntigravityRunning(target string) bool {
 	if err != nil {
 		return false
 	}
+	appDir := strings.ToLower(filepath.Clean(paths.DetectApp("").Dir))
+	ideDir := strings.ToLower(filepath.Clean(paths.DetectIDE("").Dir))
 	selfPid := int32(os.Getpid())
 	for _, p := range procs {
 		if p.Pid == selfPid {
@@ -54,7 +57,10 @@ func IsAntigravityRunning(target string) bool {
 		ln := strings.ToLower(name)
 		exe, _ := p.Exe()
 		le := strings.ToLower(exe)
-		if !strings.Contains(ln, "antigravity") && !strings.Contains(le, "antigravity") {
+		cleanLE := strings.ToLower(filepath.Clean(exe))
+		matchesDetectedApp := appDir != "" && appDir != "." && (cleanLE == appDir || strings.HasPrefix(cleanLE, appDir+string(filepath.Separator)))
+		matchesDetectedIDE := ideDir != "" && ideDir != "." && (cleanLE == ideDir || strings.HasPrefix(cleanLE, ideDir+string(filepath.Separator)))
+		if !strings.Contains(ln, "antigravity") && !strings.Contains(le, "antigravity") && !matchesDetectedApp && !matchesDetectedIDE {
 			continue
 		}
 		if strings.Contains(ln, "turbo") || strings.Contains(ln, "language_server") {
@@ -62,11 +68,11 @@ func IsAntigravityRunning(target string) bool {
 		}
 		switch target {
 		case "ide":
-			if strings.Contains(le, "antigravity-ide") || strings.Contains(le, "antigravity ide") || strings.Contains(ln, "antigravity ide") || strings.Contains(le, "/opt/antigravity/") || strings.Contains(le, "/usr/share/antigravity/") {
+			if matchesDetectedIDE || strings.Contains(le, "antigravity-ide") || strings.Contains(le, "antigravity ide") || strings.Contains(ln, "antigravity ide") || strings.Contains(le, "/opt/antigravity/") || strings.Contains(le, "/usr/share/antigravity/") {
 				return true
 			}
 		case "app":
-			if strings.Contains(le, "antigravity2") || strings.Contains(le, "antigravity-x64") || (!strings.Contains(le, "ide") && !strings.Contains(le, "/opt/antigravity/") && !strings.Contains(le, "/usr/share/antigravity/") && strings.Contains(ln, "antigravity")) {
+			if matchesDetectedApp || strings.Contains(le, "antigravity2") || strings.Contains(le, "antigravity-x64") || (!matchesDetectedIDE && !strings.Contains(le, "ide") && !strings.Contains(le, "/opt/antigravity/") && !strings.Contains(le, "/usr/share/antigravity/") && strings.Contains(ln, "antigravity")) {
 				return true
 			}
 		default:
@@ -79,7 +85,9 @@ func IsAntigravityRunning(target string) bool {
 // Relaunch waits for waitPID to exit (up to 15s) and launches execPath detached with args.
 func Relaunch(waitPID int32, execPath string, args []string) error {
 	if waitPID > 0 {
-		WaitExit(waitPID, 15*time.Second)
+		if !WaitExit(waitPID, 15*time.Second) {
+			return fmt.Errorf("process %d did not exit within timeout", waitPID)
+		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	if strings.TrimSpace(execPath) == "" {

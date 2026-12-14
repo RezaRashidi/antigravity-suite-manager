@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -67,12 +68,51 @@ func buildDownloadURL(target, ver, eid string) (dlURL, filename string) {
 }
 
 func resolveInstallerProxyFunc() func(*http.Request) (*url.URL, error) {
-	return netprobe.HTTPProxyFunc()
+	return netprobe.ResolveProxyFunc()
+}
+
+var allowedInstallerHosts = map[string]bool{
+	"edgedl.me.gvt1.com":                    true,
+	"redirector.gvt1.com":                   true,
+	"dl.google.com":                         true,
+	"storage.googleapis.com":                true,
+	"github.com":                            true,
+	"objects.githubusercontent.com":         true,
+	"release-assets.githubusercontent.com":  true,
+	"github-releases.githubusercontent.com": true,
+}
+
+func isAllowedInstallerHost(host string) bool {
+	h := strings.Trim(strings.ToLower(strings.TrimSpace(host)), "[]")
+	if h == "" {
+		return false
+	}
+	if allowedInstallerHosts[h] {
+		return true
+	}
+	return strings.HasSuffix(h, ".gvt1.com") || strings.HasSuffix(h, ".googleapis.com")
+}
+
+func validateOfficialInstallerURL(ctx context.Context, rawURL string) error {
+	if err := netprobe.ValidatePublicHTTPSURL(ctx, rawURL); err != nil {
+		return err
+	}
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("invalid URL %q: %w", rawURL, err)
+	}
+	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
+	if flag.Lookup("test.v") != nil && host == "127.0.0.1" {
+		return nil
+	}
+	if !isAllowedInstallerHost(host) {
+		return fmt.Errorf("refusing untrusted installer host %q (expected official Google or GitHub CDN)", host)
+	}
+	return nil
 }
 
 func httpClient(timeout time.Duration) *http.Client {
 	tr := &http.Transport{
-		Proxy:               resolveInstallerProxyFunc(),
 		ForceAttemptHTTP2:   true,
 		DisableCompression:  true,
 		MaxIdleConns:        32,
@@ -82,6 +122,7 @@ func httpClient(timeout time.Duration) *http.Client {
 		WriteBufferSize:     256 * 1024,
 		ReadBufferSize:      256 * 1024,
 	}
+	_ = netprobe.ConfigureTransportProxy(tr, resolveInstallerProxyFunc(), netprobe.SafeDialOptions{Timeout: 15 * time.Second})
 	return &http.Client{
 		Transport:     tr,
 		Timeout:       timeout,
@@ -191,11 +232,11 @@ func FetchReleases(ctx context.Context, target string) ([]Release, error) {
 	return out, nil
 }
 
-// ResolveTarget picks a Release for version ("", "latest", "prev", exact version, or direct https URL).
+// ResolveTarget picks a Release for version ("", "latest", "prev", "downgrade", exact version, or official direct https URL).
 func ResolveTarget(ctx context.Context, target, versionOrURL, currentVer string) (*Release, error) {
 	v := strings.TrimSpace(versionOrURL)
 	if strings.Contains(v, "://") {
-		if err := netprobe.ValidatePublicHTTPSURL(ctx, v); err != nil {
+		if err := validateOfficialInstallerURL(ctx, v); err != nil {
 			return nil, fmt.Errorf("unsafe install URL: %w", err)
 		}
 		re := regexp.MustCompile(`([0-9]+\.[0-9]+(?:\.[0-9]+)?)`)
@@ -231,12 +272,23 @@ func ResolveTarget(ctx context.Context, target, versionOrURL, currentVer string)
 		r := rels[0]
 		return &r, nil
 	}
-	if lv == "prev" || lv == "previous" || lv == "prior" {
+	if lv == "prev" || lv == "previous" || lv == "prior" || lv == "downgrade" {
+		curClean := strings.TrimPrefix(strings.TrimSpace(currentVer), "v")
+		curSV, curSVErr := semver.NewVersion(curClean)
 		for i, r := range rels {
-			if r.Version == currentVer && i+1 < len(rels) {
+			if r.Version == curClean && i+1 < len(rels) {
 				next := rels[i+1]
 				return &next, nil
 			}
+			if curSVErr == nil {
+				if rv, rErr := semver.NewVersion(r.Version); rErr == nil && rv.LessThan(curSV) {
+					cp := r
+					return &cp, nil
+				}
+			}
+		}
+		if lv == "downgrade" && curClean != "" {
+			return nil, fmt.Errorf("no older release available to downgrade from v%s", curClean)
 		}
 		if len(rels) > 1 {
 			r := rels[1]

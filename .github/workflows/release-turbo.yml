@@ -148,7 +148,7 @@ jobs:
           ANTIGRAVITY_TEST: '1'
           GOFLAGS: '-mod=mod'
         run: |
-          awk 'FNR==1{c=0} {c++} ENDFILE{if(c>500) {print FILENAME ": " c " lines"; err=1}} END{exit err}' $(find cmd internal -name '*.go' ! -name '*_test.go')
+          wc -l $(find cmd internal -name '*.go' ! -name '*_test.go') | awk '$1 > 500 && $2 != "total" {print; err=1} END{exit err}'
           go vet ./...
           GOOS=windows GOARCH=amd64 go vet ./...
           GOOS=windows GOARCH=arm64 go vet ./...
@@ -223,8 +223,15 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
       - name: Install Gio Linux arm64 dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
+      - name: Build TypeScript UI bundles
+        run: |
+          npm --prefix runtime-ts ci --ignore-scripts
+          npm --prefix runtime-ts run build
       - name: Vet, Test & Build Linux arm64 binary
         env:
           ANTIGRAVITY_TEST: '1'

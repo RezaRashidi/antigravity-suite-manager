@@ -117,7 +117,7 @@ func findAppExecutable(dir string) string {
 }
 
 func findIDEExecutable(dir string) string {
-	for _, name := range []string{"Antigravity IDE.exe", "Antigravity.exe", "antigravity.exe"} {
+	for _, name := range []string{"Antigravity IDE.exe", "Antigravity-IDE.exe", "antigravity-ide.exe", "Antigravity.exe", "antigravity.exe"} {
 		p := filepath.Join(dir, name)
 		if _, err := os.Stat(p); err == nil {
 			return p

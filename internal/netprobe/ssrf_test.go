@@ -2,6 +2,7 @@ package netprobe
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -96,5 +97,63 @@ func TestCustomEndpointRedirectCheckerStripsAPIKeysAndBlocksDowngrade(t *testing
 	uLocal2, _ := url.Parse("https://127.0.0.1:8001/v1")
 	if err := checker(mkReq(uLocal2), []*http.Request{mkReq(uLocal1)}); err != nil {
 		t.Fatalf("expected loopback-to-loopback HTTPS redirect allowed, got %v", err)
+	}
+
+	// Multi-hop redirect localhost -> evil -> 127.0.0.1 MUST be blocked (via[len(via)-1] check)
+	hop1, _ := url.Parse("https://localhost:8000/v1")
+	hop2, _ := url.Parse("https://evil.example.org/bounce")
+	hop3, _ := url.Parse("https://127.0.0.1:41999/secret")
+	if err := checker(mkReq(hop3), []*http.Request{mkReq(hop1), mkReq(hop2)}); err == nil {
+		t.Fatalf("expected multi-hop localhost -> remote -> 127.0.0.1 redirect to be blocked")
+	}
+
+	// Verify extended sensitive headers are stripped on cross-host redirect
+	extCross := mkReq(u3Cross)
+	extCross.Header.Set("Proxy-Authorization", "Basic abc")
+	extCross.Header.Set("X-Agy-Session-Token", "sess-123")
+	extCross.Header.Set("X-Turbo-Token", "turbo-123")
+	extCross.Header.Set("X-Codeium-Csrf-Token", "csrf-123")
+	extCross.Header.Set("api-key", "raw-api-key")
+	if err := checker(extCross, []*http.Request{mkReq(u1)}); err != nil {
+		t.Fatalf("unexpected cross-host error: %v", err)
+	}
+	for _, h := range []string{"Proxy-Authorization", "X-Agy-Session-Token", "X-Turbo-Token", "X-Codeium-Csrf-Token", "api-key"} {
+		if extCross.Header.Get(h) != "" {
+			t.Fatalf("expected %s stripped on cross-host redirect, got %q", h, extCross.Header.Get(h))
+		}
+	}
+
+	// Verify CGNAT, 0.0.0.0/8, and 255.255.255.255 are disallowed remote IPs
+	for _, ipStr := range []string{"100.64.0.1", "0.0.0.1", "255.255.255.255"} {
+		if !IsDisallowedRemoteIP(net.ParseIP(ipStr)) {
+			t.Fatalf("expected %s to be disallowed remote IP", ipStr)
+		}
+	}
+}
+
+func TestSafeDialContextBlocksSSRF(t *testing.T) {
+	dial := NewSafeDialContext(SafeDialOptions{AllowLoopback: false})
+	for _, addr := range []string{
+		"127.0.0.1:41999",
+		"[::1]:41999",
+		"169.254.169.254:80",
+		"10.0.0.1:8080",
+		"192.168.1.1:8080",
+		"localhost:8080",
+		"metadata.google.internal:80",
+	} {
+		if c, err := dial(context.Background(), "tcp", addr); err == nil {
+			_ = c.Close()
+			t.Fatalf("expected SafeDialContext(AllowLoopback=false) to block %s", addr)
+		}
+	}
+
+	// Custom endpoints with AllowLoopback=true allow explicit loopback but still block metadata & RFC1918
+	localDial := NewSafeDialContext(SafeDialOptions{AllowLoopback: true})
+	for _, addr := range []string{"169.254.169.254:80", "10.0.0.1:8080", "192.168.1.1:8080"} {
+		if c, err := localDial(context.Background(), "tcp", addr); err == nil {
+			_ = c.Close()
+			t.Fatalf("expected SafeDialContext(AllowLoopback=true) to still block %s", addr)
+		}
 	}
 }

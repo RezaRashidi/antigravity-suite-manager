@@ -3,10 +3,12 @@
 package gui
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"strings"
 	"sync"
+	"time"
 
 	"gioui.org/font"
 	"gioui.org/font/gofont"
@@ -19,7 +21,9 @@ var (
 )
 
 func fcMatchFile(pattern string) string {
-	out, err := exec.Command("fc-match", "-f", "%{file}", pattern).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "fc-match", "-f", "%{file}", "--", pattern).Output()
 	if err != nil {
 		return ""
 	}
@@ -27,7 +31,9 @@ func fcMatchFile(pattern string) string {
 }
 
 func detectGnomeFontFamily() string {
-	out, err := exec.Command("gsettings", "get", "org.gnome.desktop.interface", "font-name").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gsettings", "get", "org.gnome.desktop.interface", "font-name").Output()
 	if err != nil {
 		return ""
 	}

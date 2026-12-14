@@ -47,7 +47,7 @@ async function handleChatModelRestoration(cid) {
                     state.bindings[cid] = { email: state.bindings[cid] || curEmail, model: restored };
                 }
                 lastSavedModels[cid] = restored;
-                void fetch(apiH() + "/api/multi-account/bind", {
+                void agyFetch(apiH() + "/api/multi-account/bind", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ cascadeId: cid, email: curEmail, model: restored })
@@ -59,6 +59,12 @@ async function handleChatModelRestoration(cid) {
     }
 }
 const apiH = () => window.__AGY_ROUTER_HOST__ || localStorage.getItem("agy_router_host") || "http://127.0.0.1:41999";
+function agyFetch(url, opts) {
+    const hdr = Object.assign({}, (opts && opts.headers) || {});
+    const tok = (typeof window !== 'undefined' && (window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN)) || '';
+    if (tok && !hdr['X-Agy-Session-Token']) hdr['X-Agy-Session-Token'] = String(tok).trim();
+    return fetch(url, Object.assign({}, opts || {}, { headers: hdr }));
+}
 const detectHostTarget = () => {
     if (typeof window !== 'undefined') {
         if (window.__AGY_UPDATER_TARGET__ === 'ide' || window.__AGY_UPDATER_TARGET__ === 'app') return window.__AGY_UPDATER_TARGET__;
@@ -124,8 +130,9 @@ function isPromptCurrentlyRunning() {
     return false;
 }
 function showPromptSwitchNotice(email, viaFailover = false) {
-    const em = String(email || '').trim();
-    if (!em) return;
+    const raw = String(email || '').trim();
+    if (!raw) return;
+    const em = getAccountLabelByEmail(raw);
     _switchChipText = viaFailover ? `Switched to ${em} (Smart)` : `Switched to ${em}`;
     if (_switchChipTimer) clearTimeout(_switchChipTimer);
     _switchChipTimer = setTimeout(() => {
@@ -175,7 +182,7 @@ async function fetchState(force = false, waitRefresh = false, targetEmail = null
             const qs = params.length ? '?' + params.join('&') : '';
             const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
             const tid = ac ? setTimeout(() => ac.abort(), waitRefresh ? 8500 : 2500) : null;
-            const r = await fetch(apiH() + "/api/multi-account/state" + qs, ac ? { signal: ac.signal } : undefined);
+            const r = await agyFetch(apiH() + "/api/multi-account/state" + qs, ac ? { signal: ac.signal } : undefined);
             if (tid) clearTimeout(tid);
             res = await r.json();
             if (emKey) lastAccRefresh[emKey] = Date.now();
@@ -323,8 +330,9 @@ function getAccountDisplayEmail(a) {
     if (a.display_email) return String(a.display_email);
     const em = String(a.email || '');
     const prov = String(a.provider || 'google_oauth');
-    if (prov === 'codex_oauth' && /^codex-/i.test(em) && em.slice(6).includes('@')) {
-        return em.slice(6);
+    if (prov === 'codex_oauth' || /^codex-/i.test(em)) {
+        if (a.label && String(a.label).includes('@')) return String(a.label);
+        if (/^codex-/i.test(em) && em.slice(6).includes('@')) return em.slice(6);
     }
     return em;
 }
@@ -332,9 +340,28 @@ function getAccountShortName(a) {
     if (!a) return 'Account';
     const prov = String(a.provider || 'google_oauth');
     const disp = getAccountDisplayEmail(a);
-    if (prov === 'codex_oauth') return disp.includes('@') ? disp.split('@')[0] : (a.label || disp);
-    if (prov !== 'google_oauth' && a.label) return String(a.label);
+    if (prov === 'codex_oauth' || /^codex-/i.test(String(a.email || ''))) {
+        const lbl = String(a.label || '');
+        const raw = disp.includes('@') ? disp : (lbl.includes('@') ? lbl : (lbl || disp));
+        return raw.includes('@') ? raw.split('@')[0] : raw.replace(/^codex-/i, '');
+    }
+    if (prov !== 'google_oauth' && a.label) {
+        const lbl = String(a.label);
+        return lbl.includes('@') ? lbl.split('@')[0] : lbl;
+    }
     return disp.includes('@') ? disp.split('@')[0] : disp;
+}
+function getAccountLabelByEmail(em) {
+    const raw = String(em || '').trim();
+    if (!raw) return '';
+    const low = raw.toLowerCase();
+    const acc = (state?.accounts || []).find(a => a?.email && String(a.email).toLowerCase() === low);
+    if (acc) return getAccountShortName(acc);
+    if (/^codex-/i.test(raw)) {
+        const rest = raw.slice(6);
+        return rest.includes('@') ? rest.split('@')[0] : rest;
+    }
+    return raw.includes('@') ? raw.split('@')[0] : raw;
 }
 function formatCompactResetShort(b) {
     if (!b) return '';
@@ -391,7 +418,8 @@ function pickRowQuotaDisplay(a) {
         }
         if (w7) rings.push({ bucket: w7, label: 'Codex 7d', pct: pctOf(w7) });
     } else {
-        // Show only Gemini quotas (5-hour and weekly) for Google accounts; Free tier only has weekly (1 circle).
+        // Google accounts: match v3.0.2 2-circle Gemini display (5-hour and 7d weekly for Paid Pro/Ultra; 1 circle for Free).
+        // Fall back to Claude windows only when no Gemini bucket exists.
         const g5 = pickMin(qs.filter(q => q.family === 'gemini' && q.window === '5h'));
         const gWk = pickMin(qs.filter(q => q.family === 'gemini' && q.window === 'weekly'))
             || (!g5 ? pickMin(qs.filter(q => q.family === 'gemini')) : null);
@@ -400,6 +428,17 @@ function pickRowQuotaDisplay(a) {
         if (g5 && !isFree) rings.push({ bucket: g5, label: 'Gemini 5h', pct: pctOf(g5) });
         if (gWk) rings.push({ bucket: gWk, label: 'Gemini 7d', pct: pctOf(gWk) });
         else if (g5 && isFree) rings.push({ bucket: g5, label: 'Gemini', pct: pctOf(g5) });
+        if (!rings.length) {
+            const c5 = pickMin(qs.filter(q => q.family === 'claude' && q.window === '5h'));
+            const cWk = pickMin(qs.filter(q => q.family === 'claude' && q.window === 'weekly'))
+                || (!c5 ? pickMin(qs.filter(q => q.family === 'claude')) : null);
+            if (c5 && !isFree) rings.push({ bucket: c5, label: 'Claude 5h', pct: pctOf(c5) });
+            if (cWk && cWk !== c5) rings.push({ bucket: cWk, label: isFree ? 'Claude' : 'Claude 7d', pct: pctOf(cWk) });
+        }
+        if (!rings.length) {
+            const anyB = pickMin(qs);
+            if (anyB) rings.push({ bucket: anyB, label: anyB.label || 'Quota', pct: pctOf(anyB) });
+        }
     }
     if (!rings.length) return null;
 
@@ -411,7 +450,7 @@ function pickRowQuotaDisplay(a) {
 }
 function buildQuotaRingSvg(pct, title) {
     const clamped = Math.max(0, Math.min(100, Math.round(pct)));
-    const strokeClr = clamped >= 50 ? '#10b981' : (clamped >= 20 ? '#f59e0b' : '#ef4444');
+    const strokeClr = clamped >= 50 ? 'var(--agy-green, #047857)' : (clamped >= 20 ? 'var(--agy-amber, #b45309)' : 'var(--agy-red, #b91c1c)');
     if (typeof document.createElementNS !== 'function') {
         return uiEl('span', { text: `${clamped}%`, style: `font-size:10px;color:${strokeClr};`, attrs: { title } });
     }
@@ -557,14 +596,49 @@ function getActive() {
     const firstVisible = (state.accounts || []).find(isAccountVisibleInSelector);
     return firstVisible || state.accounts?.[0] || { email: "Account" };
 }
-async function doLogout(em) {
+const _pendingLogoutConfirm = {};
+async function doLogout(em, triggerBtn = null) {
     if (!em) return;
-    const accObj = (state.accounts || []).find(x => x.email?.toLowerCase() === String(em).toLowerCase());
-    const disp = accObj ? (getAccountDisplayEmail(accObj) || em) : em;
-    if (!confirm(`Log out and remove ${disp}?`)) return;
-    const wasActive = getActive()?.email?.toLowerCase() === String(em).toLowerCase();
+    const emKey = String(em).toLowerCase();
+    const accObj = (state.accounts || []).find(x => x.email?.toLowerCase() === emKey);
+    const disp = accObj ? (getAccountDisplayEmail(accObj) || getAccountShortName(accObj) || em) : getAccountLabelByEmail(em);
+    const now = Date.now();
+    const armedViaBtn = Boolean(triggerBtn && triggerBtn.dataset && triggerBtn.dataset.confirmLogout === '1');
+    const armedViaMap = Boolean(_pendingLogoutConfirm[emKey] && _pendingLogoutConfirm[emKey] > now);
+    if (!armedViaBtn && !armedViaMap) {
+        _pendingLogoutConfirm[emKey] = now + 4500;
+        if (triggerBtn && triggerBtn.dataset) {
+            if (!triggerBtn.dataset.origLabel) triggerBtn.dataset.origLabel = triggerBtn.textContent || 'Log Out';
+            triggerBtn.dataset.confirmLogout = '1';
+            triggerBtn.textContent = 'Confirm Remove?';
+            if (triggerBtn.style) {
+                triggerBtn.style.background = 'var(--agy-red, #b91c1c)';
+                triggerBtn.style.color = '#ffffff';
+                triggerBtn.style.borderColor = 'transparent';
+            }
+            if (triggerBtn._agyConfirmTimer) clearTimeout(triggerBtn._agyConfirmTimer);
+            triggerBtn._agyConfirmTimer = setTimeout(() => {
+                if (triggerBtn.dataset) {
+                    delete triggerBtn.dataset.confirmLogout;
+                    if (triggerBtn.dataset.origLabel) triggerBtn.textContent = triggerBtn.dataset.origLabel;
+                }
+                if (triggerBtn.style) {
+                    triggerBtn.style.background = '';
+                    triggerBtn.style.color = '';
+                    triggerBtn.style.borderColor = '';
+                }
+                delete _pendingLogoutConfirm[emKey];
+            }, 4500);
+        } else {
+            toast(`Click Log Out again to remove ${disp}`, 3800);
+        }
+        return;
+    }
+    delete _pendingLogoutConfirm[emKey];
+    if (triggerBtn?._agyConfirmTimer) clearTimeout(triggerBtn._agyConfirmTimer);
+    const wasActive = getActive()?.email?.toLowerCase() === emKey;
     try { if (window.antigravityMultiAccount?.removeAccount) await window.antigravityMultiAccount.removeAccount(em); } catch (_) {}
-    try { await fetch(apiH() + "/api/multi-account/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: em }) }); } catch (_) {}
+    try { await agyFetch(apiH() + "/api/multi-account/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: em }) }); } catch (_) {}
     state.accounts = (state.accounts || []).filter(x => x.email?.toLowerCase() !== String(em).toLowerCase());
     document.getElementById("agy-acc-dd")?.classList.remove("open"); document.getElementById("agy-flyout")?.classList.remove("visible");
     render();
@@ -616,7 +690,7 @@ function buildAccItemNodes(accounts, activeEmail) {
                 uiEl('span', { className: 'agy-drag-handle', text: '⋮⋮', attrs: { title: 'Drag to reorder' } }),
                 uiEl('div', { className: 'agy-acc-text-col' }, [
                     uiEl('span', { className: 'agy-acc-email-text', text: getAccountShortName(a) }),
-                    isPrim ? uiEl('span', { style: 'color:#eab308;font-size:11px;flex-shrink:0;', text: '★', attrs: { title: 'Primary Account' } }) : null,
+                    isPrim ? uiEl('span', { style: 'color:var(--agy-gold, #a16207);font-size:11px;flex-shrink:0;', text: '★', attrs: { title: 'Primary Account' } }) : null,
                     uiEl('span', { className: 'agy-tier-slot' }, tierEl ? [tierEl] : []),
                     uiEl('span', { className: 'agy-status-slot' }, statusEl ? [statusEl] : []),
                 ]),
@@ -649,7 +723,7 @@ async function persistAccountOrder(emails) {
         }
     } catch (_) {}
     try {
-        await fetch(apiH() + "/api/multi-account/reorder", {
+        await agyFetch(apiH() + "/api/multi-account/reorder", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ order: emails })

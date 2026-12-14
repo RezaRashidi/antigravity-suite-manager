@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestHTTPProxyFuncModesAndLegacyFallback(t *testing.T) {
@@ -45,5 +46,95 @@ func TestHTTPProxyFuncModesAndLegacyFallback(t *testing.T) {
 	rep := Discover()
 	if rep.TunNames == nil || rep.Candidates == nil {
 		t.Fatalf("expected non-nil slices from Discover()")
+	}
+
+	// Verify env proxy password redaction in Candidate.URL
+	t.Setenv("HTTPS_PROXY", "http://alice:supersecret@127.0.0.1:7890")
+	ResetCache()
+	repEnv := Discover()
+	for _, c := range repEnv.Candidates {
+		if c.Source == "env" && (c.URL == "http://alice:supersecret@127.0.0.1:7890") {
+			t.Fatalf("expected env proxy password redacted in Candidate.URL, got %q", c.URL)
+		}
+	}
+	t.Setenv("HTTPS_PROXY", "")
+	ResetCache()
+}
+
+func TestNewSafeHTTPClientAllowsLocalProxyAndPoolsTransport(t *testing.T) {
+	ResetCache()
+	defer ResetCache()
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("via-proxy"))
+	}))
+	defer proxySrv.Close()
+
+	blockedLocal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer blockedLocal.Close()
+
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	_ = os.WriteFile(filepath.Join(cfgDir, "proxy.json"), []byte(`{"mode":"http","url":"`+proxySrv.URL+`"}`), 0o600)
+
+	c1 := NewSafeHTTPClient(5 * time.Second)
+	c2 := NewSafeHTTPClient(10 * time.Second)
+	if c1.Transport != c2.Transport {
+		t.Fatalf("expected pooled Transport reuse across NewSafeHTTPClient calls")
+	}
+
+	// Request through local proxy succeeds (SafeDialContext allows the resolved proxy addr)
+	res, err := c1.Get("http://example.org/test")
+	if err != nil {
+		t.Fatalf("expected request via local HTTP proxy to succeed, got: %v", err)
+	}
+	_ = res.Body.Close()
+
+	// Direct dial to a non-proxy loopback port must still be blocked
+	_ = os.WriteFile(filepath.Join(cfgDir, "proxy.json"), []byte(`{"mode":"direct"}`), 0o600)
+	cDirect := NewSafeHTTPClient(5 * time.Second)
+	if res2, err := cDirect.Get(blockedLocal.URL); err == nil {
+		_ = res2.Body.Close()
+		t.Fatalf("expected direct loopback request to %s to be blocked", blockedLocal.URL)
+	}
+}
+
+func TestSOCKS5HProxyConfigUsesSOCKS5DialerNotHTTPProxyURL(t *testing.T) {
+	ResetCache()
+	defer ResetCache()
+
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	_ = os.WriteFile(filepath.Join(cfgDir, "proxy.json"), []byte(`{"mode":"manual","url":"socks5h://alice:secret@127.0.0.1:10808"}`), 0o600)
+
+	// HTTPProxyFunc normalizes socks5h -> socks5 so raw http.Transport.Proxy callers never fail on scheme "socks5h".
+	req := httptest.NewRequest(http.MethodGet, "https://example.org", nil)
+	if u, err := HTTPProxyFunc()(req); err != nil || u == nil || u.Scheme != "socks5" {
+		t.Fatalf("expected normalized socks5 scheme from HTTPProxyFunc, got %v (%v)", u, err)
+	}
+
+	// ResolveProxyFunc preserves socks5h, and ConfigureTransportProxy clears tr.Proxy & sets SOCKS5 DialContext.
+	tr := &http.Transport{}
+	if err := ConfigureTransportProxy(tr, ResolveProxyFunc(), SafeDialOptions{Timeout: 2 * time.Second}); err != nil {
+		t.Fatalf("ConfigureTransportProxy failed: %v", err)
+	}
+	if tr.Proxy != nil {
+		t.Fatalf("expected tr.Proxy == nil for socks5h:// transport")
+	}
+	if tr.DialContext == nil {
+		t.Fatalf("expected non-nil SOCKS5 DialContext")
 	}
 }

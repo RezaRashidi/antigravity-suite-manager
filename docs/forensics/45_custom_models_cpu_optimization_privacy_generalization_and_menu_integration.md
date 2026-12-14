@@ -4,7 +4,7 @@
 - **Incident & Motivation**:
   1. **CPU & Latency Spikes**: Users experienced elevated CPU usage and rendering lag while typing or streaming responses in the chat interface.
   2. **Model Selector Desynchronization & White Screen Glitches**: Deleting models or rapid UI toggling occasionally left the model selector dropdown in a stale state or triggered renderer exceptions if unexpected proto schemas were encountered.
-  3. **Privacy & Generalization Leakage**: Code audits identified hardcoded personal user directories (`/home/reza`), default personal models (`default="reza"`), and proprietary URLs that violated privacy standards and prevented public release.
+  3. **Privacy & Generalization Leakage**: Code audits identified hardcoded personal user directories (`/home/user`), default personal models (`default="personal"`), and proprietary URLs that violated privacy standards and prevented public release.
   4. **Patch Lifecycle Integration**: Users requested an integrated, one-click patch/unpatch mechanism accessible directly from the interactive Antigravity Control Center and main management menus.
 - **Root Causes**:
   - Unbounded DOM tree scanning in `customPreload.js` `MutationObserver`, querying tens of thousands of DOM elements on every keystroke or streaming token.
@@ -161,9 +161,9 @@ session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
 ### 3.5 Privacy Sanitization & Generalization
 A thorough automated audit was conducted across Python, Bash, JavaScript, and Markdown files:
 1. **Dynamic Path Resolution**:
-   - Replaced all hardcoded `/home/reza` references with `os.path.expanduser('~')` or dynamic root relative discovery (`Path(__file__).resolve().parents[...]`).
+   - Replaced all hardcoded `/home/user` references with `os.path.expanduser('~')` or dynamic root relative discovery (`Path(__file__).resolve().parents[...]`).
 2. **Model CLI & Test Generalization**:
-   - Changed `default="reza"` in `src/antigravity_suite/cli/models.py` to `default="gpt-4o"`.
+   - Changed `default="personal"` in `src/antigravity_suite/cli/models.py` to `default="gpt-4o"`.
    - Generalized test suites in `tests/test_custom_models_cli.py` and `tests/test_title_fallback_constructible.py` to use neutral RFC example providers (`test-provider`, `WorkspaceAlpha`).
 3. **URL Standardization**:
    - Standardized all default gateway placeholders across UI, CLI, and docs to RFC 2606 compliant example domains (`https://api.example.com/v1/`).

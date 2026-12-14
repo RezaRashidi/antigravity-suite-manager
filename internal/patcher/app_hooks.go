@@ -41,71 +41,9 @@ var (
 )
 
 func patchAppModels(distDir, ver string) error {
-	mpDir := filepath.Join(distDir, "modelPatch")
-	if err := copyEmbeddedDir("vendor/antigravity-model-proxy/dist", mpDir); err != nil {
-		return err
-	}
-	if err := copyEmbeddedFile("bin/lib/patch/router/custom_endpoint_router.js", filepath.Join(distDir, "router", "custom_endpoint_router.js"), 0o644); err != nil {
-		return err
-	}
-
-	mainPath := filepath.Join(distDir, "main.js")
-	if raw, err := os.ReadFile(mainPath); err == nil {
-		code := string(raw)
-		const marker = "/* antigravity-model-patch: vendor-runtime-v1 */"
-		if !strings.Contains(code, marker) {
-			loc := reAppWhenReady.FindStringIndex(code)
-			if loc != nil {
-				inject := marker + "\nrequire('./modelPatch/desktop').install(() => require('./languageServer').getLsPort());\n"
-				code = code[:loc[0]] + inject + code[loc[0]:]
-				if err := os.WriteFile(mainPath, []byte(code), 0o644); err != nil {
-					return err
-				}
-			}
-		}
-	}
-
-	lsPath := filepath.Join(distDir, "languageServer.js")
-	if raw, err := os.ReadFile(lsPath); err == nil {
-		code := string(raw)
-		const marker = "/* antigravity-model-patch: vendor-runtime-v1 */"
-		if !strings.Contains(code, marker) {
-			if m := reLsFnAnchor.FindStringIndex(code); m != nil {
-				inject := "\n    " + marker + "\n    const __antigravityModelPatchUrl = options.wsl ? undefined : 'http://localhost:' + await require('./modelPatch/proxy').startProxy();\n    if (__antigravityModelPatchUrl && typeof lsDefaults_1 !== 'undefined') {\n        lsDefaults_1.LS_API_SERVER_URL = __antigravityModelPatchUrl;\n        lsDefaults_1.LS_CLOUD_CODE_ENDPOINT = __antigravityModelPatchUrl;\n    }\n"
-				code = code[:m[1]] + inject + code[m[1]:]
-			}
-			// Scope args rewrite strictly to startLanguageServer so out-of-scope functions never hit ReferenceError.
-			code = replaceInStartLanguageServer(code, func(fnBody string) string {
-				return reLsArgsSpreadEnd.ReplaceAllString(fnBody, `$1
-        if (__antigravityModelPatchUrl) {
-            for (let i = 0; i < args.length; i++) {
-                if (args[i] === '--api_server_url' || args[i] === '--cloud_code_endpoint') {
-                    args[i + 1] = __antigravityModelPatchUrl;
-                }
-            }
-            args.push('--inference_api_server_url', __antigravityModelPatchUrl);
-        }`)
-			})
-			if err := os.WriteFile(lsPath, []byte(code), 0o644); err != nil {
-				return err
-			}
-		}
-	}
-
-	preloadPath := filepath.Join(distDir, "preload.js")
-	if raw, err := os.ReadFile(preloadPath); err == nil {
-		code := string(raw)
-		const marker = "/* antigravity-model-patch: vendor-runtime-v1 */"
-		if !strings.Contains(code, marker) {
-			if cp, err := readJoinedEmbeddedBundle("customPreload"); err == nil {
-				appendCode := fmt.Sprintf("\n;%s\n(() => {\nconst exports = {};\n%s\n})();\n", marker, string(cp))
-				if err := os.WriteFile(preloadPath, []byte(code+appendCode), 0o644); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	_ = os.WriteFile(filepath.Join(distDir, "antigravity_models_patch.marker"), []byte("ANTIGRAVITY_SUITE_MODELS_PATCH_V2|VER="+ver+"\n"), 0o644)
+	_ = os.RemoveAll(filepath.Join(distDir, "modelPatch"))
+	_ = os.Remove(filepath.Join(distDir, "router", "custom_endpoint_router.js"))
+	_ = os.WriteFile(filepath.Join(distDir, "antigravity_models_patch.marker"), []byte("ANTIGRAVITY_SUITE_MODELS_PATCH_V3|VER="+ver+"\n"), 0o644)
 	return RecordManifestApplied("app", distDir, "models", ver)
 }
 
@@ -168,21 +106,8 @@ func replaceInStartLanguageServer(code string, apply func(string) string) string
 	return code[:loc[0]] + apply(code[loc[0]:endIdx]) + code[endIdx:]
 }
 
-func copyEmbeddedCodexRuntime(targetDir string) {
-	mpDir := filepath.Join(targetDir, "modelPatch")
-	for _, rel := range []string{"codexOAuth.js", "codexAccounts.js", "proxy/shared.js", "proxy/translators/utils.js", "proxy/translators/codex.js"} {
-		dst := filepath.Join(mpDir, filepath.FromSlash(rel))
-		if _, err := os.Stat(dst); err == nil {
-			continue
-		}
-		if err := copyEmbeddedFile("vendor/antigravity-model-proxy/dist/"+rel, dst, 0o644); err != nil {
-			continue
-		}
-	}
-}
-
 func patchAppSelector(distDir, ver string) error {
-	for _, f := range []string{"multi_account_router.js", "experiments_catalog.js"} {
+	for _, f := range []string{"agy_turbo_client.js", "experiments_catalog.js", "relaunch_helper.js"} {
 		if err := copyEmbeddedFile("bin/lib/patch/"+f, filepath.Join(distDir, f), 0o644); err != nil {
 			return err
 		}
@@ -190,27 +115,8 @@ func patchAppSelector(distDir, ver string) error {
 	if err := writeJoinedEmbeddedBundle("multi_account_ui", filepath.Join(distDir, "multi_account_ui.js"), 0o644); err != nil {
 		return err
 	}
-	if err := copyEmbeddedDir("bin/lib/patch/router", filepath.Join(distDir, "router")); err != nil {
-		return err
-	}
-	// Modular isolation: Codex, Gemini Key, and Custom Endpoint routers are installed by their dedicated patches.
-	// Never delete an already-installed add-on router when selector is re-applied during multi-patch runs.
-	addonRouters := []struct {
-		files      []string
-		markerFile string
-	}{
-		{[]string{"codex_router.js"}, "antigravity_codex_patch.marker"},
-		{[]string{"gemini_byok.js", "gemini_byok_catalog.js", "gemini_byok_native.js"}, "antigravity_gemini_key_patch.marker"},
-		{[]string{"custom_endpoint_router.js"}, "antigravity_models_patch.marker"},
-	}
-	for _, addon := range addonRouters {
-		if _, err := os.Stat(filepath.Join(distDir, addon.markerFile)); err == nil {
-			continue
-		}
-		for _, rf := range addon.files {
-			_ = os.Remove(filepath.Join(distDir, "router", rf))
-		}
-	}
+	_ = os.RemoveAll(filepath.Join(distDir, "router"))
+	_ = os.Remove(filepath.Join(distDir, "multi_account_router.js"))
 	for _, uiFile := range []string{"styles.css", "flyout.js", "mount.js", "vpn_banner.js"} {
 		if err := copyEmbeddedFile("bin/lib/patch/ui/"+uiFile, filepath.Join(distDir, "ui", uiFile), 0o644); err != nil {
 			return err
@@ -250,7 +156,7 @@ func patchAppSelector(distDir, ver string) error {
 		code = reRouterWaitBlock.ReplaceAllString(code, "")
 		code = reAiCodeEnvBlock.ReplaceAllString(code, "")
 		code = reLsByokBlock.ReplaceAllString(code, "")
-		const bootSnippet = "/* AGY_ROUTER_BOOT_START */ try { globalThis.__agyRouterStartPromise = new Promise((r) => { try { const mod = require('./multi_account_router.js'); try { mod.ensureHealthyPrimaryTokenFile?.(); } catch (_) {} const rp = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999; let s = mod.startMultiAccountRouter(rp); const finish = () => r(); if (!s || s.listening || typeof s.once !== 'function') finish(); else { s.once('listening', finish); s.once('error', finish); const t = setTimeout(finish, 1500); if (t && typeof t.unref === 'function') t.unref(); } if (!globalThis.__agyRouterTakeoverTimer) { globalThis.__agyRouterTakeoverTimer = setInterval(() => { try { if (s && s.listening) return; const sock = require('net').createConnection({ host: '127.0.0.1', port: rp }); sock.setTimeout(150); sock.once('connect', () => { try { sock.destroy(); } catch (_) {} }); const retry = () => { try { sock.destroy(); } catch (_) {} try { s = mod.startMultiAccountRouter(rp); } catch (_) {} }; sock.once('timeout', retry); sock.once('error', retry); } catch (_) {} }, 5000); if (globalThis.__agyRouterTakeoverTimer.unref) globalThis.__agyRouterTakeoverTimer.unref(); } } catch (_) { r(); } }); } catch (_) {} /* AGY_ROUTER_BOOT_END */\n"
+		const bootSnippet = "/* AGY_ROUTER_BOOT_START */ try { globalThis.__agyRouterStartPromise = (async () => { try { const rp = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999; const cli = require('./agy_turbo_client.js'); await cli.ensureGoDaemonRunning(rp, 2500); if (!globalThis.__agyRouterTakeoverTimer) { globalThis.__agyRouterTakeoverTimer = setInterval(() => { try { void cli.ensureGoDaemonRunning(rp, 1500).catch(() => {}); } catch (_) {} }, 5000); if (globalThis.__agyRouterTakeoverTimer.unref) globalThis.__agyRouterTakeoverTimer.unref(); } } catch (_) {} })(); } catch (_) {} /* AGY_ROUTER_BOOT_END */\n"
 		code = bootSnippet + code
 		if reLsFnAnchor.MatchString(code) {
 			waitSnippet := "$1\n    /* AGY_ROUTER_WAIT_START */\n    try { globalThis.__agyLsLastArgs = { port, csrf, options }; globalThis.__agyLsLastCsrf = csrf || ''; if (port) globalThis.__agyLsLastPort = port; if (globalThis.__agyRouterStartPromise) await globalThis.__agyRouterStartPromise; } catch (_) {}\n    /* AGY_ROUTER_WAIT_END */"
@@ -258,9 +164,9 @@ func patchAppSelector(distDir, ver string) error {
 		}
 		code = reCloudCodeEndpointFlag.ReplaceAllString(code, `'--cloud_code_endpoint',\n            (process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || 'http://127.0.0.1:41999')`)
 		if reLsEnvAnchor.MatchString(code) {
-			code = replaceFirstSubmatch(reLsEnvAnchor, code, "$1\n        /* AGY_AICODE_ENDPOINT_START */\n        const __agyEp = (process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || ('http://127.0.0.1:' + (Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999)));\n        if (!env['AICODE_ENDPOINT_URL']) env['AICODE_ENDPOINT_URL'] = __agyEp;\n        if (!env['GOOGLE_GEMINI_BASE_URL']) env['GOOGLE_GEMINI_BASE_URL'] = __agyEp.replace(/\\/+$/, '') + '/gemini-native';\n        try { let __t = 0; const __iv = setInterval(() => { __t++; const p = (typeof getLsPort === 'function' ? getLsPort() : 0) || globalThis.__agyLsLastPort || port || 0; if (p > 0) { globalThis.__agyLsLastPort = p; try { require('./router/ls_rpc.js').recordLsRuntimeInfo({ port: p, csrf }); } catch (_) {} clearInterval(__iv); } else if (__t >= 30) { clearInterval(__iv); } }, 300); if (__iv && __iv.unref) __iv.unref(); } catch (_) {}\n        /* AGY_AICODE_ENDPOINT_END */")
+			code = replaceFirstSubmatch(reLsEnvAnchor, code, "$1\n        /* AGY_AICODE_ENDPOINT_START */\n        const __agyEp = (process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || ('http://127.0.0.1:' + (Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999)));\n        if (!env['AICODE_ENDPOINT_URL']) env['AICODE_ENDPOINT_URL'] = __agyEp;\n        if (!env['GOOGLE_GEMINI_BASE_URL']) env['GOOGLE_GEMINI_BASE_URL'] = __agyEp.replace(/\\/+$/, '') + '/gemini-native';\n        try { let __t = 0; const __iv = setInterval(() => { __t++; const p = (typeof getLsPort === 'function' ? getLsPort() : 0) || globalThis.__agyLsLastPort || port || 0; if (p > 0) { globalThis.__agyLsLastPort = p; try { require('./agy_turbo_client.js').recordLsRuntimeInfo({ port: p, csrf }); } catch (_) {} clearInterval(__iv); } else if (__t >= 30) { clearInterval(__iv); } }, 300); if (__iv && __iv.unref) __iv.unref(); } catch (_) {}\n        /* AGY_AICODE_ENDPOINT_END */")
 		}
-		code += "\n/* AGY_LS_BYOK_START */\ntry {\n    exports.getLsCsrf = () => globalThis.__agyLsLastCsrf || '';\n    exports.getLsRuntimeInfo = () => ({ port: (typeof getLsPort === 'function' ? getLsPort() : 0) || globalThis.__agyLsLastPort || 0, csrf: globalThis.__agyLsLastCsrf || '' });\n    exports.restartLanguageServer = async function restartLanguageServer() {\n        if (globalThis.__agyLsRestarting) return { ok: false, busy: true };\n        const now = Date.now();\n        if (globalThis.__agyLsLastRestartAt && (now - globalThis.__agyLsLastRestartAt) < 30000) {\n            return { ok: false, cooldown: true, error: 'Language server restart in cooldown (30s)' };\n        }\n        const st = globalThis.__agyLsLastArgs;\n        if (!st || typeof startAndMonitorLanguageServer !== 'function') return { ok: false, error: 'Language server not started yet' };\n        globalThis.__agyLsRestarting = true;\n        globalThis.__agyLsLastRestartAt = now;\n        try {\n            if (typeof setIntentionalTermination === 'function') setIntentionalTermination(true);\n            if (typeof killLanguageServer === 'function') await killLanguageServer();\n            if (typeof setIntentionalTermination === 'function') setIntentionalTermination(false);\n            const h = await startAndMonitorLanguageServer(0, st.csrf, st.options || {});\n            const np = (h && h.port) || (typeof getLsPort === 'function' ? getLsPort() : 0);\n            if (np) globalThis.__agyLsLastPort = np;\n            try { require('./router/ls_rpc.js').recordLsRuntimeInfo({ port: np, csrf: st.csrf, pid: h?.process?.pid || 0 }); } catch (_) {}\n            return { ok: true, port: np };\n        } catch (e) {\n            return { ok: false, error: e && e.message ? e.message : String(e) };\n        } finally {\n            globalThis.__agyLsRestarting = false;\n        }\n    };\n} catch (_) {}\n/* AGY_LS_BYOK_END */\n"
+		code += "\n/* AGY_LS_BYOK_START */\ntry {\n    exports.getLsCsrf = () => globalThis.__agyLsLastCsrf || '';\n    exports.getLsRuntimeInfo = () => ({ port: (typeof getLsPort === 'function' ? getLsPort() : 0) || globalThis.__agyLsLastPort || 0, csrf: globalThis.__agyLsLastCsrf || '' });\n    exports.restartLanguageServer = async function restartLanguageServer() {\n        if (globalThis.__agyLsRestarting) return { ok: false, busy: true };\n        const now = Date.now();\n        if (globalThis.__agyLsLastRestartAt && (now - globalThis.__agyLsLastRestartAt) < 30000) {\n            return { ok: false, cooldown: true, error: 'Language server restart in cooldown (30s)' };\n        }\n        const st = globalThis.__agyLsLastArgs;\n        if (!st || typeof startAndMonitorLanguageServer !== 'function') return { ok: false, error: 'Language server not started yet' };\n        globalThis.__agyLsRestarting = true;\n        globalThis.__agyLsLastRestartAt = now;\n        try {\n            if (typeof setIntentionalTermination === 'function') setIntentionalTermination(true);\n            if (typeof killLanguageServer === 'function') await killLanguageServer();\n            if (typeof setIntentionalTermination === 'function') setIntentionalTermination(false);\n            const h = await startAndMonitorLanguageServer(0, st.csrf, st.options || {});\n            const np = (h && h.port) || (typeof getLsPort === 'function' ? getLsPort() : 0);\n            if (np) globalThis.__agyLsLastPort = np;\n            try { require('./agy_turbo_client.js').recordLsRuntimeInfo({ port: np, csrf: st.csrf, pid: h?.process?.pid || 0 }); } catch (_) {}\n            return { ok: true, port: np };\n        } catch (e) {\n            return { ok: false, error: e && e.message ? e.message : String(e) };\n        } finally {\n            globalThis.__agyLsRestarting = false;\n        }\n    };\n} catch (_) {}\n/* AGY_LS_BYOK_END */\n"
 		if err := os.WriteFile(lsPath, []byte(code), 0o644); err != nil {
 			return err
 		}
@@ -297,35 +203,30 @@ func patchAppSelector(distDir, ver string) error {
 }
 
 func patchAppCodex(distDir, ver string) error {
-	copyEmbeddedCodexRuntime(distDir)
-	if err := copyEmbeddedFile("bin/lib/patch/router/codex_router.js", filepath.Join(distDir, "router", "codex_router.js"), 0o644); err != nil {
-		return err
-	}
-	_ = os.WriteFile(filepath.Join(distDir, "antigravity_codex_patch.marker"), []byte("ANTIGRAVITY_SUITE_CODEX_PATCH_V1|VER="+ver+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(distDir, "antigravity_codex_patch.marker"), []byte("ANTIGRAVITY_SUITE_CODEX_PATCH_V2|VER="+ver+"\n"), 0o644)
 	return RecordManifestApplied("app", distDir, "codex", ver)
 }
 
 func patchAppGeminiKey(distDir, ver string) error {
-	for _, f := range []string{"gemini_byok.js", "gemini_byok_catalog.js", "gemini_byok_native.js"} {
-		if err := copyEmbeddedFile("bin/lib/patch/router/"+f, filepath.Join(distDir, "router", f), 0o644); err != nil {
-			return err
-		}
-	}
-	_ = os.WriteFile(filepath.Join(distDir, "antigravity_gemini_key_patch.marker"), []byte("ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V1|VER="+ver+"\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(distDir, "antigravity_gemini_key_patch.marker"), []byte("ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V2|VER="+ver+"\n"), 0o644)
 	return RecordManifestApplied("app", distDir, "gemini_key", ver)
 }
 
 func patchAppExperiments(distDir, ver string) error {
-	if err := copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", filepath.Join(distDir, "experiments_catalog.js"), 0o644); err != nil {
+	if err := ensureSharedSuiteHookAssets("app", distDir, false); err != nil {
 		return err
 	}
-	for _, f := range []string{"experiments_app_hook.js", "experiments_ide_main.js", "experiments_ui_app.js", "experiments_ui_ide.js", "relaunch_helper.js", "response_exporter.js"} {
+	if err := copyEmbeddedFile("bin/lib/patch/relaunch_helper.js", filepath.Join(distDir, "relaunch_helper.js"), 0o644); err != nil {
+		return err
+	}
+	for _, f := range []string{"experiments_app_hook.js", "experiments_ui_app.js"} {
 		if err := copyEmbeddedFile("bin/lib/patch/experiments/"+f, filepath.Join(distDir, "experiments", f), 0o644); err != nil {
 			return err
 		}
 	}
-	if err := writeJoinedEmbeddedBundle("suite_features_ui", filepath.Join(distDir, "experiments", "suite_features_ui.js"), 0o644); err != nil {
-		return err
+	// Clean up legacy bundled/moved files when upgrading from monolithic experiments < 4.0.0.
+	for _, stale := range []string{"suite_features_ui.js", "response_exporter.js", "relaunch_helper.js", "experiments_ide_main.js", "experiments_ui_ide.js"} {
+		_ = os.Remove(filepath.Join(distDir, "experiments", stale))
 	}
 
 	utilsPath := filepath.Join(distDir, "utils.js")
@@ -398,15 +299,9 @@ func patchAppAutoUpdater(distDir, ver string) error {
 	if err := copyEmbeddedFile("bin/lib/patch/auto_updater_app_hook.js", filepath.Join(distDir, "auto_updater_app_hook.js"), 0o644); err != nil {
 		return err
 	}
-	if err := copyEmbeddedFile("bin/lib/patch/router/updater.js", filepath.Join(distDir, "router", "updater.js"), 0o644); err != nil {
-		return err
-	}
-	for _, sf := range []string{"proxy_agent.js", "package.json", "pricing.js", "api_session.js"} {
-		dst := filepath.Join(distDir, "router", sf)
-		if _, statErr := os.Stat(dst); statErr != nil {
-			if cErr := copyEmbeddedFile("bin/lib/patch/router/"+sf, dst, 0o644); cErr != nil {
-				return cErr
-			}
+	if _, statErr := os.Stat(filepath.Join(distDir, "agy_turbo_client.js")); statErr != nil {
+		if cErr := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(distDir, "agy_turbo_client.js"), 0o644); cErr != nil {
+			return cErr
 		}
 	}
 

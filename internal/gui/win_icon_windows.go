@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -19,6 +20,7 @@ import (
 var (
 	modUser32          = syscall.NewLazyDLL("user32.dll")
 	modShell32         = syscall.NewLazyDLL("shell32.dll")
+	modDwmapi          = syscall.NewLazyDLL("dwmapi.dll")
 	procEnumWin        = modUser32.NewProc("EnumWindows")
 	procWinPid         = modUser32.NewProc("GetWindowThreadProcessId")
 	procIsVis          = modUser32.NewProc("IsWindowVisible")
@@ -29,9 +31,11 @@ var (
 	procGetClassNameW  = modUser32.NewProc("GetClassNameW")
 	procGetWindowRect  = modUser32.NewProc("GetWindowRect")
 	procLoadImg        = modUser32.NewProc("LoadImageW")
+	procDestroyIcon    = modUser32.NewProc("DestroyIcon")
 	procSendMsgTimeout = modUser32.NewProc("SendMessageTimeoutW")
 	procMetrics        = modUser32.NewProc("GetSystemMetrics")
 	procSetAppI        = modShell32.NewProc("SetCurrentProcessExplicitAppUserModelID")
+	procDwmSetAttr     = modDwmapi.NewProc("DwmSetWindowAttribute")
 
 	winIconOnce     sync.Once
 	winEnumCbOnce   sync.Once
@@ -39,9 +43,39 @@ var (
 	winTargetPID    uint32
 	winBigHIcon     uintptr
 	winSmallHIcon   uintptr
+	winDarkTitle    atomic.Bool
+	winHwndMu       sync.Mutex
 	winStampedHwnds = map[uintptr]bool{}
 	winShownHwnds   = map[uintptr]bool{}
 )
+
+func applyDwmDarkMode(hwnd uintptr, dark bool) {
+	if hwnd == 0 || procDwmSetAttr.Find() != nil {
+		return
+	}
+	var val uint32
+	if dark {
+		val = 1
+	}
+	// DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win11 / Win10 20H1+), fallback 19 (older Win10).
+	r, _, _ := procDwmSetAttr.Call(hwnd, 20, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	if r != 0 {
+		_, _, _ = procDwmSetAttr.Call(hwnd, 19, uintptr(unsafe.Pointer(&val)), unsafe.Sizeof(val))
+	}
+}
+
+func setWinDarkTitleMode(dark bool) {
+	winDarkTitle.Store(dark)
+	winHwndMu.Lock()
+	hwnds := make([]uintptr, 0, len(winStampedHwnds))
+	for h := range winStampedHwnds {
+		hwnds = append(hwnds, h)
+	}
+	winHwndMu.Unlock()
+	for _, h := range hwnds {
+		applyDwmDarkMode(h, dark)
+	}
+}
 
 const (
 	winImageIcon     = 1
@@ -91,13 +125,19 @@ func winEnumCallback(hwnd uintptr, lparam uintptr) uintptr {
 		logStartupEvent(fmt.Sprintf("Window HWND=0x%X class=%s vis=%d->%d iconic=%d rect=(%d,%d)-(%d,%d)", hwnd, cls, vis, visAfter, iconic, rc.Left, rc.Top, rc.Right, rc.Bottom))
 	}
 	visNow, _, _ := procIsVis.Call(hwnd)
-	if visNow == 0 || winStampedHwnds[hwnd] {
+	winHwndMu.Lock()
+	alreadyStamped := winStampedHwnds[hwnd]
+	winHwndMu.Unlock()
+	if visNow == 0 || alreadyStamped {
 		return 1
 	}
+	applyDwmDarkMode(hwnd, winDarkTitle.Load())
 	var res uintptr
 	_, _, _ = procSendMsgTimeout.Call(hwnd, winWmSetIcon, winIconSmall, winSmallHIcon, winSmtoAbortHung, 120, uintptr(unsafe.Pointer(&res)))
 	_, _, _ = procSendMsgTimeout.Call(hwnd, winWmSetIcon, winIconBig, winBigHIcon, winSmtoAbortHung, 120, uintptr(unsafe.Pointer(&res)))
+	winHwndMu.Lock()
 	winStampedHwnds[hwnd] = true
+	winHwndMu.Unlock()
 	return 1
 }
 
@@ -139,6 +179,12 @@ func startWindowIconEnforcer() {
 			hSmall = hBig
 		}
 		winTargetPID = uint32(os.Getpid())
+		if winBigHIcon != 0 && winBigHIcon != hBig && winBigHIcon != hSmall {
+			_, _, _ = procDestroyIcon.Call(winBigHIcon)
+		}
+		if winSmallHIcon != 0 && winSmallHIcon != winBigHIcon && winSmallHIcon != hBig && winSmallHIcon != hSmall {
+			_, _, _ = procDestroyIcon.Call(winSmallHIcon)
+		}
 		winBigHIcon = hBig
 		winSmallHIcon = hSmall
 		winEnumCbOnce.Do(func() {
@@ -152,7 +198,10 @@ func startWindowIconEnforcer() {
 			defer func() { _ = recover() }()
 			for i := 0; i < 15; i++ {
 				_, _, _ = procEnumWin.Call(winEnumCbPtr, 0)
-				if len(winStampedHwnds) > 0 && i >= 3 {
+				winHwndMu.Lock()
+				stampedCnt := len(winStampedHwnds)
+				winHwndMu.Unlock()
+				if stampedCnt > 0 && i >= 3 {
 					break
 				}
 				time.Sleep(250 * time.Millisecond)

@@ -102,6 +102,10 @@ func Palette(dark bool) ApplePalette {
 var (
 	cachedShaperOnce sync.Once
 	cachedShaper     *text.Shaper
+	lightThemeOnce   sync.Once
+	darkThemeOnce    sync.Once
+	lightTheme       *material.Theme
+	darkTheme        *material.Theme
 )
 
 func getSystemShaper() *text.Shaper {
@@ -111,8 +115,7 @@ func getSystemShaper() *text.Shaper {
 	return cachedShaper
 }
 
-// NewAppleTheme builds the Gio Material theme backed by cached OS system fonts and M3 palette colors.
-func NewAppleTheme(dark bool) (*material.Theme, ApplePalette) {
+func buildAppleTheme(dark bool) *material.Theme {
 	th := material.NewTheme()
 	th.Shaper = getSystemShaper()
 	th.TextSize = unit.Sp(16)
@@ -121,7 +124,22 @@ func NewAppleTheme(dark bool) (*material.Theme, ApplePalette) {
 	th.Fg = pal.Text
 	th.ContrastBg = pal.PrimaryBtn
 	th.ContrastFg = pal.PrimaryTxt
-	return th, pal
+	return th
+}
+
+// NewAppleTheme returns the cached singleton Gio Material theme backed by OS system fonts and M3 palette colors.
+func NewAppleTheme(dark bool) (*material.Theme, ApplePalette) {
+	pal := Palette(dark)
+	if dark {
+		darkThemeOnce.Do(func() {
+			darkTheme = buildAppleTheme(true)
+		})
+		return darkTheme, pal
+	}
+	lightThemeOnce.Do(func() {
+		lightTheme = buildAppleTheme(false)
+	})
+	return lightTheme, pal
 }
 
 func fillRect(gtx layout.Context, size image.Point, radius unit.Dp, fill, border color.NRGBA) {

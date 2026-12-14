@@ -16,13 +16,12 @@ import (
 
 // Section 2: Patches & Updates (App & IDE Updates Check + Patch Matrix + Releases + Custom Models Proxy)
 func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
-	patches := s.appPatches
+	s.mu.Lock()
+	patches := append([]patcher.TargetPatchStatus(nil), s.appPatches...)
+	rels := append([]*releaseBtn(nil), s.appRelBtns...)
 	if s.activeTarget == "ide" {
-		patches = s.idePatches
-	}
-	rels := s.appRelBtns
-	if s.activeTarget == "ide" {
-		rels = s.ideRelBtns
+		patches = append([]patcher.TargetPatchStatus(nil), s.idePatches...)
+		rels = append([]*releaseBtn(nil), s.ideRelBtns...)
 	}
 	appLat := "?"
 	if len(s.appReleases) > 0 {
@@ -32,6 +31,11 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 	if len(s.ideReleases) > 0 {
 		ideLat = s.ideReleases[0].Version
 	}
+	appVer := s.appInfo.Version
+	ideVer := s.ideInfo.Version
+	scLatest := s.selfCheck.LatestVersion
+	modelsOnline := s.modelsOnline[41999]
+	s.mu.Unlock()
 	var children []layout.FlexChild
 	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Patches, App/IDE Updates & Releases")))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -75,9 +79,9 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 				acts = append(acts, appleButton(th, pal, &s.updateRepoBtn, "Update Repo (Linux)", false).Layout)
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-				layout.Rigid(withSel(m3Title(th, pal, fmt.Sprintf("App v%s -> v%s   •   IDE v%s -> v%s", fallbackDash(s.appInfo.Version), appLat, fallbackDash(s.ideInfo.Version), ideLat)), pal, s.sel("pu:hdr")).Layout),
+				layout.Rigid(withSel(m3Title(th, pal, fmt.Sprintf("App v%s -> v%s   •   IDE v%s -> v%s", fallbackDash(appVer), appLat, fallbackDash(ideVer), ideLat)), pal, s.sel("pu:hdr")).Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(8)}.Layout(gtx, withSel(m3Sub(th, pal, fmt.Sprintf("Turbo Engine v%s (Latest v%s)", version.Current(), fallbackDash(s.getSelfCheck().LatestVersion))), pal, s.sel("pu:sub")).Layout)
+					return layout.Inset{Top: unit.Dp(3), Bottom: unit.Dp(8)}.Layout(gtx, withSel(m3Sub(th, pal, fmt.Sprintf("Turbo Engine v%s (Latest v%s)", version.Current(), fallbackDash(scLatest))), pal, s.sel("pu:sub")).Layout)
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), acts...)
@@ -179,11 +183,15 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			var pRows []layout.FlexChild
 			pRows = append(pRows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				unpatchLbl := "Unpatch All"
+				if s.isConfirmArmed("unpatch-all:" + s.activeTarget) {
+					unpatchLbl = "Confirm Unpatch?"
+				}
 				rowBtns := []layout.Widget{
 					m3Title(th, pal, strings.ToUpper(s.activeTarget)+" Patches & Checksums").Layout,
 					appleButton(th, pal, &s.patchAllBtn, mainPatchLbl, mainPatchAccent).Layout,
 					appleButton(th, pal, &s.forceRepatchBtn, "Force Re-Patch", false).Layout,
-					appleDangerButton(th, pal, &s.unpatchAllBtn, "Unpatch All").Layout,
+					appleDangerButton(th, pal, &s.unpatchAllBtn, unpatchLbl).Layout,
 				}
 				if s.activeTarget == "ide" {
 					rowBtns = append(rowBtns, appleButton(th, pal, &s.syncChecksumsBtn, "Sync IDE Checksums", false).Layout)
@@ -326,16 +334,12 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 	}))
 
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		ideStat := "Stopped"
-		if s.modelsOnline[50998] {
-			ideStat = "Running (:50998)"
-		}
 		appStat := "Stopped"
-		if s.modelsOnline[50999] {
-			appStat = "Running (:50999)"
+		if modelsOnline {
+			appStat = "Running (Go :41999)"
 		}
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
-			return withSel(m3BodyBold(th, pal, fmt.Sprintf("Custom Models Proxy Bridge — App Proxy: %s • IDE Proxy: %s", appStat, ideStat)), pal, s.sel("pu:models")).Layout(gtx)
+			return withSel(m3BodyBold(th, pal, fmt.Sprintf("Unified Go Router & Custom Models Daemon: %s", appStat)), pal, s.sel("pu:models")).Layout(gtx)
 		})
 	}))
 

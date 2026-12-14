@@ -26,6 +26,7 @@ find_turbo_bin() {
 }
 
 TURBO_BIN="$(find_turbo_bin)" || { echo "Error: antigravity-turbo binary not found in PATH or ~/.local/bin." >&2; exit 1; }
+while [ "${1:-}" = "--no-auto-update" ]; do shift; done
 CMD="${1:-gui}"
 shift || true
 
@@ -60,8 +61,17 @@ case "$CMD" in
     downgrade|all|app|ide) exec "$TURBO_BIN" install "$CMD" "$@" ;;
     bench|speed-test|benchmark) exec "$TURBO_BIN" benchmark "$@" ;;
     backup|backups) exec "$TURBO_BIN" backups "$@" ;;
-    migrate-chats|merge-history|history) exec "$TURBO_BIN" history "$@" ;;
+    migrate-chats) exec "$TURBO_BIN" history migrate "$@" ;;
+    merge-history) exec "$TURBO_BIN" history merge "$@" ;;
+    history) exec "$TURBO_BIN" history "$@" ;;
     fix-checksums|patch-checksums|checksums) exec "$TURBO_BIN" checksums --fix "$@" ;;
+    create-instance) exec "$TURBO_BIN" instances create "$@" ;;
+    list-instances) exec "$TURBO_BIN" instances list "$@" ;;
+    remove-instance) exec "$TURBO_BIN" instances remove "$@" ;;
+    set-history) exec "$TURBO_BIN" instances set-history "$@" ;;
+    set-skills) exec "$TURBO_BIN" instances set-skills "$@" ;;
+    set-accounts) exec "$TURBO_BIN" instances set-accounts "$@" ;;
+    detect|usage|clean-data|models) exec "$TURBO_BIN" "$CMD" "$@" ;;
     multi-account|multiaccount|accounts) exec "$TURBO_BIN" accounts "$@" ;;
     update-repo|self-update|update-self) exec "$TURBO_BIN" self-update "$@" ;;
     help|-h|--help) exec "$TURBO_BIN" --help ;;

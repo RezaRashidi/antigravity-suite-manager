@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -83,7 +84,7 @@ func TestDiscoverEndpointModelsAllFormatsAndSaveToggleDelete(t *testing.T) {
 		Provider:  "google",
 		APIFormat: "google",
 		APIURL:    gemSrv.URL + "/v1beta",
-		APIKey:    "AIzaSyDummyKeyForMockTest1234567890",
+		APIKey:    "test-gemini-key-placeholder",
 	})
 	if err != nil || len(gemModels) != 1 || gemModels[0].ID != "gemini-2.5-pro" {
 		t.Fatalf("Google Gemini DiscoverEndpointModels failed: %+v err=%v", gemModels, err)
@@ -176,5 +177,17 @@ func TestDiscoverEndpointModelsAllFormatsAndSaveToggleDelete(t *testing.T) {
 	}
 	if got := readRawAccountAPIKey("custom-local"); got != "scoped-key" {
 		t.Fatalf("expected custom-local key under ANTIGRAVITY_ACCOUNTS_DIR, got %q", got)
+	}
+
+	// S7: DiscoverEndpointModels MUST fail closed if stored ID's BaseURL differs from caller APIURL.
+	_ = os.WriteFile(filepath.Join(tmp, ".config", "antigravity", "accounts", "custom-pinned.json"), []byte(`{"email":"custom-pinned","provider":"custom_endpoint","base_url":"https://trusted.example.com/v1","api_key":"secret-token-123"}`), 0o600)
+	if _, err := DiscoverEndpointModels(context.Background(), CustomEndpointInput{
+		ID:     "custom-pinned",
+		APIURL: "https://evil.example.org/v1",
+	}); err == nil || !strings.Contains(err.Error(), "different endpoint URL") {
+		t.Fatalf("expected DiscoverEndpointModels to fail closed on mismatched URL, got %v", err)
+	}
+	if comparableEndpointURL("HTTPS://Trusted.Example.COM:443/v1/") != comparableEndpointURL("https://trusted.example.com/v1") {
+		t.Fatalf("expected comparableEndpointURL to normalize case, default port, and trailing slash")
 	}
 }

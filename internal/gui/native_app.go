@@ -14,6 +14,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
@@ -48,11 +49,12 @@ var navLabels = [11]string{
 
 func logStartupEvent(msg string) {
 	p := filepath.Join(paths.CacheDir(), "turbo_startup.log")
-	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
 	if st, err := os.Stat(p); err == nil && st.Size() > 256*1024 {
-		_ = os.WriteFile(p, nil, 0o644)
+		_ = safefs.WriteFileAtomic(p, nil, 0o600)
 	}
-	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		_ = os.Chmod(p, 0o600)
 		_, _ = fmt.Fprintf(f, "[%s] %s\n", time.Now().Format(time.RFC3339), msg)
 		_ = f.Close()
 	}
@@ -72,15 +74,24 @@ func RunNativeWindow(appDirOverride, ideDirOverride string) error {
 				os.Exit(1)
 			}
 		}()
+		logStartupEvent("Initializing AppState & pre-warming theme before window creation")
+		st := newShellAppState(nil, appDirOverride, ideDirOverride)
+		// Pre-load system fonts & theme BEFORE mapping the OS window so Frame 1 renders immediately
+		// in the exact Light/Dark palette without a black/dark startup flash.
+		_, _ = NewAppleTheme(st.dark)
+		applyPlatformWindowTheme(st.dark)
+		st.setBanner("Loading installed instances & accounts...", "", true)
+
 		w := new(app.Window)
+		st.mu.Lock()
+		st.win = w
+		st.mu.Unlock()
 		w.Option(
 			app.Title("Antigravity Turbo v"+version.Current()),
 			app.Size(unit.Dp(1080), unit.Dp(760)),
 			app.MinSize(unit.Dp(520), unit.Dp(480)),
 		)
-		logStartupEvent("Window created; initializing AppState")
-		st := newShellAppState(w, appDirOverride, ideDirOverride)
-		st.setBanner("Loading installed instances & accounts...", "", true)
+		logStartupEvent("Window created with pre-warmed theme")
 		err := runWindowLoop(w, st, func() {
 			logStartupEvent("First frame rendered")
 			startWindowIconEnforcer()

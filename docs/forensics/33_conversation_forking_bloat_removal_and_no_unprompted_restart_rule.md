@@ -23,7 +23,7 @@ Following a patch intended to activate **Conversation Forking** (`enable-convers
 Deep AST and string inspection of the patching logic revealed how the bloat entered the environment:
 
 ### A. Rogue Map Hook & Developer Flag Injection in `ui/mount.js`
-The script `/home/reza/.local/bin/lib/patch/ui/mount.js` contained an aggressive monkey-patch intercepting `Map.prototype.set` and `Map.prototype.get`:
+The script `/home/user/.local/bin/lib/patch/ui/mount.js` contained an aggressive monkey-patch intercepting `Map.prototype.set` and `Map.prototype.get`:
 - It matched map keys related to `inputComponent` and forcibly injected:
   ```javascript
   value.showAutonomousModeToggle = true;
@@ -73,12 +73,12 @@ Conversation forking strictly and exclusively relies on:
 It **DOES NOT** require `userCohort`, `devMode`, `battleModeFeature`, or `autonomousModeToggle`.
 
 ### B. Patch Cleanup Implemented
-1. **`/home/reza/.local/bin/lib/patch/patch_conversation_forking.js`**:
+1. **`/home/user/.local/bin/lib/patch/patch_conversation_forking.js`**:
    - Replaced `PRELOAD_FORK_SNIPPET` to inject only the three conversation-forking flags.
    - Added explicit deletion of `enable-battle-mode`, `enable-battle-contrib-variants`, `enable-battle-mode-custom-agents`, `jetski-autonomous-mode`, and `labs-autonomous-mode`.
    - Explicitly removes `jetski.developer.featureEnvironmentOverride` from `localStorage`.
    - Stripped `--dev_mode` injection from `patchAppConversationForking` and restored clean language server spawning.
-2. **`/home/reza/.local/bin/lib/patch/ui/mount.js`**:
+2. **`/home/user/.local/bin/lib/patch/ui/mount.js`**:
    - Removed all `Map.prototype.set/get` hooks for `inputComponent` and `battleModeFeature`.
    - Removed `devMode = true` and `userCohort = "google"`.
    - Added proactive sanitization logic executing on DOM mount to cleanse residual LevelDB cache keys.

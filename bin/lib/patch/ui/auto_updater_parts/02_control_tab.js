@@ -27,7 +27,7 @@ async function triggerApply(mode, extra) {
     const target = extra?.target || getViewTarget();
     try {
         const endpoint = '/api/turbo/apply';
-        const res = await fetch(getRouterBase() + endpoint, {
+        const res = await agyFetch(getRouterBase() + endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ target, mode, ...(extra || {}) }),
@@ -104,14 +104,11 @@ function closeTurboAndOpenUsage(range = 'today') {
     if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
     if (modalEscapeHandler) { window.removeEventListener('keydown', modalEscapeHandler); modalEscapeHandler = null; }
     document.getElementById('suite-turbo-modal-backdrop')?.remove();
-    const fCtrl = window.__antigravityFlagsController;
     const feat = window.__antigravitySuiteFeatures;
-    if (fCtrl?.openUsage) {
-        fCtrl.openUsage('all', range || 'today');
-    } else if (feat?.openUsageDashboardModal) {
+    if (typeof feat?.openUsageDashboardModal === 'function') {
         feat.openUsageDashboardModal('all', 'overview', '', range || 'today');
     } else {
-        showToast('Usage Dashboard patch is not active yet — apply Experiments patch', 'warn');
+        showToast('Telemetry & Usage Dashboard patch is not active yet — apply Telemetry patch', 'warn');
     }
 }
 
@@ -174,7 +171,7 @@ function renderControlCenterTab(info, turboState, nodes) {
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
             domEl('div', {}, [
                 domEl('div', { text: 'System & Updates Overview', style: 'font-weight:700;font-size:15.5px;' }),
-                domEl('div', { text: `Active Account: ${lastAccState?.active_default || '-'} • Proxy: ${String(turboState?.proxyConfig?.mode || 'auto').toUpperCase()}`, style: 'font-size:13px;color:var(--tb-muted);margin-top:2px;' }),
+                domEl('div', { text: `Active Account: ${getTurboAccountNameByEmail(lastAccState?.active_default) || '-'} • Proxy: ${String(turboState?.proxyConfig?.mode || 'auto').toUpperCase()}`, style: 'font-size:13px;color:var(--tb-muted);margin-top:2px;' }),
             ]),
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [updAllPatchesBtn, checkAllBtn, scBtn, guiBtn, shareBtn, starLink]),
         ]),
@@ -276,7 +273,7 @@ function renderControlCenterTab(info, turboState, nodes) {
     const tdTopModel = tdMods[0]?.model || '-';
     const tdTopModelTok = tdMods[0] ? `${fmtTokCompact(tdMods[0].totalTokens)} tok` : 'No turns yet';
     const tdBadges = [
-        ...tdAccs.slice(0, 4).map((a) => domEl('span', { className: 'tb-badge', text: `${a.email.split('@')[0]}: ${fmtTokCompact(a.totalTokens)}` })),
+        ...tdAccs.slice(0, 4).map((a) => domEl('span', { className: 'tb-badge', text: `${getTurboAccountShortName(a.email)}: ${fmtTokCompact(a.totalTokens)}` })),
         ...tdMods.slice(0, 3).map((m) => domEl('span', { className: 'tb-badge', text: `${m.model}: ${fmtTokCompact(m.totalTokens)}` })),
     ];
     nodes.push(domEl('div', { className: 'tb-card' }, [
@@ -397,7 +394,7 @@ function renderControlCenterTab(info, turboState, nodes) {
                         domEl('span', { text: `${title}  •  ${isInst ? `v${verStr || '?'}` : 'Not Installed'}${latestLabel}`, style: 'font-weight:600;font-size:14.5px;' }),
                         instStatusPill,
                     ]),
-                    domEl('div', { text: isInst ? dirPath : `Not installed on this machine — click Install ${kind.toUpperCase()} to set up`, style: 'font-size:13px;color:var(--tb-muted);word-break:break-all;margin-top:4px;' }),
+                    domEl('div', { text: isInst ? dirPath : `Not installed on this machine — click Install ${kind.toUpperCase()} to set up`, style: 'font-size:13px;color:var(--tb-muted);overflow-wrap:anywhere;margin-top:4px;' }),
                 ]),
                 domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;' }, [pBtn, actionBtn, updEngineBtn]),
             ]),

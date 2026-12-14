@@ -64,11 +64,11 @@ func (s *AppState) layoutNetworkAndUsage(gtx layout.Context, th *material.Theme,
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			var bWidgets []layout.Widget
-			bWidgets = append(bWidgets, appleButton(th, pal, &s.benchGoBtn, "Latency Bench (Proxy vs Direct)", true).Layout)
-			if s.isFeatureVisible("restart_services") {
-				bWidgets = append(bWidgets, appleButton(th, pal, &s.benchFullBtn, "Full AI Speed Benchmark (TTFT & LS)", false).Layout)
-			}
-			bWidgets = append(bWidgets, appleButton(th, pal, &s.usageBtn, "Token Usage Summary", false).Layout)
+			bWidgets = append(bWidgets,
+				appleButton(th, pal, &s.benchGoBtn, "Latency Bench (Proxy vs Direct)", true).Layout,
+				appleButton(th, pal, &s.benchFullBtn, "Full Network & TLS Benchmark", false).Layout,
+				appleButton(th, pal, &s.usageBtn, "Token Usage Summary", false).Layout,
+			)
 			if s.isFeatureVisible("restart_services") {
 				bWidgets = append(bWidgets, appleButton(th, pal, &s.restartSvcBtn, "Restart Services (Linux)", false).Layout)
 			}

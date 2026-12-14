@@ -17,8 +17,12 @@ import (
 
 // Section 0: Control Center — Unified Health/Updates Summary + Clear App/IDE/Clone Cards
 func (s *AppState) layoutControlCenter(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
-	appTotal, appPatched, appOutdated, appMissing, _, _ := patcher.SummarizeTargetPatches(s.appPatches)
-	ideTotal, idePatched, ideOutdated, ideMissing, _, _ := patcher.SummarizeTargetPatches(s.idePatches)
+	s.mu.Lock()
+	appPatches := append([]patcher.TargetPatchStatus(nil), s.appPatches...)
+	idePatches := append([]patcher.TargetPatchStatus(nil), s.idePatches...)
+	s.mu.Unlock()
+	appTotal, appPatched, appOutdated, appMissing, _, _ := patcher.SummarizeTargetPatches(appPatches)
+	ideTotal, idePatched, ideOutdated, ideMissing, _, _ := patcher.SummarizeTargetPatches(idePatches)
 
 	var children []layout.FlexChild
 	children = append(children, layout.Rigid(s.sectionHeading(th, pal, "Control Center — Apps, Updates & Instances")))
@@ -56,6 +60,7 @@ func (s *AppState) layoutOverviewCard(
 	appTotal, appPatched, appOutdated, appMissing int,
 	ideTotal, idePatched, ideOutdated, ideMissing int,
 ) layout.Dimensions {
+	s.mu.Lock()
 	appLat := "?"
 	if len(s.appReleases) > 0 {
 		appLat = s.appReleases[0].Version
@@ -64,6 +69,12 @@ func (s *AppState) layoutOverviewCard(
 	if len(s.ideReleases) > 0 {
 		ideLat = s.ideReleases[0].Version
 	}
+	appInfo := s.appInfo
+	ideInfo := s.ideInfo
+	accSnap := s.accSnapshot
+	proxyMode := s.proxyCfg.Mode
+	sc := s.selfCheck
+	s.mu.Unlock()
 
 	renderKpi := func(key, title, val, sub string, toneColor color.NRGBA, updBtn *widget.Clickable, updLbl string) layout.Widget {
 		return func(gtx layout.Context) layout.Dimensions {
@@ -107,7 +118,7 @@ func (s *AppState) layoutOverviewCard(
 
 	routerState := "Offline (Disk)"
 	routerTone := pal.Amber
-	if s.accSnapshot.RouterOnline {
+	if accSnap.RouterOnline {
 		routerState = "Online (:41999)"
 		routerTone = pal.Green
 	}
@@ -125,7 +136,7 @@ func (s *AppState) layoutOverviewCard(
 	}
 	totalOutdated := appOutdated + ideOutdated
 	totalMissing := appMissing + ideMissing
-	anyUnpatched := (s.appInfo.Installed && appPatched == 0) || (s.ideInfo.Installed && idePatched == 0)
+	anyUnpatched := (appInfo.Installed && appPatched == 0) || (ideInfo.Installed && idePatched == 0)
 	updPatchLbl := "Check Patch Updates"
 	updPatchAccent := false
 	if anyUnpatched {
@@ -142,9 +153,9 @@ func (s *AppState) layoutOverviewCard(
 	appVal, appSub, appBadgeTone := "Not Installed", "Ready to install v"+appLat, pal.Red
 	var appUpdBtn *widget.Clickable
 	appUpdTxt := ""
-	if s.appInfo.Installed {
-		appVal = "v" + fallbackDash(s.appInfo.Version)
-		if appLat != "?" && patcher.CompareVersions(appLat, s.appInfo.Version) > 0 {
+	if appInfo.Installed {
+		appVal = "v" + fallbackDash(appInfo.Version)
+		if appLat != "?" && patcher.CompareVersions(appLat, appInfo.Version) > 0 {
 			appSub = fmt.Sprintf("Update -> v%s", appLat)
 			appBadgeTone = pal.Accent
 			appUpdBtn = &s.appKpiUpdateBtn
@@ -165,9 +176,9 @@ func (s *AppState) layoutOverviewCard(
 	ideVal, ideSub, ideBadgeTone := "Not Installed", "Ready to install v"+ideLat, pal.Red
 	var ideUpdBtn *widget.Clickable
 	ideUpdTxt := ""
-	if s.ideInfo.Installed {
-		ideVal = "v" + fallbackDash(s.ideInfo.Version)
-		if ideLat != "?" && patcher.CompareVersions(ideLat, s.ideInfo.Version) > 0 {
+	if ideInfo.Installed {
+		ideVal = "v" + fallbackDash(ideInfo.Version)
+		if ideLat != "?" && patcher.CompareVersions(ideLat, ideInfo.Version) > 0 {
 			ideSub = fmt.Sprintf("Update -> v%s", ideLat)
 			ideBadgeTone = pal.Accent
 			ideUpdBtn = &s.ideKpiUpdateBtn
@@ -205,8 +216,8 @@ func (s *AppState) layoutOverviewCard(
 				return m3ResponsiveGrid(gtx, unit.Dp(190), unit.Dp(8), unit.Dp(8),
 					renderKpi("app", "Antigravity App", appVal, appSub, appBadgeTone, appUpdBtn, appUpdTxt),
 					renderKpi("ide", "Antigravity IDE", ideVal, ideSub, ideBadgeTone, ideUpdBtn, ideUpdTxt),
-					renderKpi("turbo", "Turbo Engine", "v"+version.Current(), "Latest v"+fallbackDash(s.getSelfCheck().LatestVersion), pal.Accent, nil, ""),
-					renderKpi("router", "Router & Active", fallbackDash(s.accSnapshot.ActiveDefault), routerState+" • Proxy "+strings.ToUpper(s.proxyCfg.Mode), routerTone, nil, ""),
+					renderKpi("turbo", "Turbo Engine", "v"+version.Current(), "Latest v"+fallbackDash(sc.LatestVersion), pal.Accent, nil, ""),
+					renderKpi("router", "Router & Active", fallbackDash(accSnap.ActiveDefault), routerState+" • Proxy "+strings.ToUpper(proxyMode), routerTone, nil, ""),
 				)
 			}),
 		)

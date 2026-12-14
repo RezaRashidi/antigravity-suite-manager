@@ -172,6 +172,15 @@ const EXPERIMENT_CATALOG = [
         defaultEnabled: true,
     },
     {
+        id: 'enable-pricing-fallback',
+        label: 'Fallback Pricing for Unknown Models',
+        description: 'Estimate cost for unlisted/future models using configurable default & family rates',
+        group: 'agent',
+        layer: 'both',
+        requiresRestart: false,
+        defaultEnabled: true,
+    },
+    {
         id: 'enable-resource-manager',
         label: 'Resource Manager',
         description: 'Show Settings -> Running view for tasks & terminals',
@@ -272,6 +281,23 @@ function sanitizeWorkingStallTimeoutSec(val) {
     return Math.min(600, Math.max(30, n));
 }
 
+function sanitizeDefaultModelPricing(val) {
+    const def = { input: 2.0, output: 12.0, cacheRead: 0.2 };
+    if (!val || typeof val !== 'object') return def;
+    const pick = (v, fb) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 0 && n <= 10000 ? n : fb;
+    };
+    if (Array.isArray(val) && val.length === 3) {
+        return { input: pick(val[0], def.input), output: pick(val[1], def.output), cacheRead: pick(val[2], def.cacheRead) };
+    }
+    return {
+        input: pick(val.input, def.input),
+        output: pick(val.output, def.output),
+        cacheRead: pick(val.cacheRead !== undefined ? val.cacheRead : val.cache_read, def.cacheRead),
+    };
+}
+
 function getDefaultConfig() {
     return {
         artifactWidth: 'default',
@@ -279,6 +305,7 @@ function getDefaultConfig() {
         contextTarget: 0,
         thinkingStallTimeoutSec: DEFAULT_THINKING_STALL_TIMEOUT_SEC,
         workingStallTimeoutSec: DEFAULT_WORKING_STALL_TIMEOUT_SEC,
+        defaultModelPricing: { input: 2.0, output: 12.0, cacheRead: 0.2 },
     };
 }
 
@@ -311,6 +338,9 @@ function sanitizeExperimentsPayload(raw) {
         }
         if (srcCfg.workingStallTimeoutSec !== undefined) {
             config.workingStallTimeoutSec = sanitizeWorkingStallTimeoutSec(srcCfg.workingStallTimeoutSec);
+        }
+        if (srcCfg.defaultModelPricing !== undefined) {
+            config.defaultModelPricing = sanitizeDefaultModelPricing(srcCfg.defaultModelPricing);
         }
         if (typeof raw.uiSeen === 'boolean') {
             uiSeen = raw.uiSeen;

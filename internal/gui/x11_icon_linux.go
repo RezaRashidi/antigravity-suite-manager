@@ -85,7 +85,8 @@ static int turbo_apply_x11_window_icon(unsigned long target_pid, unsigned long *
 import "C"
 
 import (
-	"image/color"
+	"image"
+	"image/draw"
 	"os"
 	"time"
 	"unsafe"
@@ -101,12 +102,20 @@ func buildX11CardinalIcon() []C.ulong {
 		if err != nil || rgba == nil {
 			continue
 		}
+		b := rgba.Bounds()
+		nrgba := image.NewNRGBA(image.Rect(0, 0, sz, sz))
+		draw.Draw(nrgba, nrgba.Bounds(), rgba, b.Min, draw.Src)
 		data = append(data, C.ulong(sz), C.ulong(sz))
 		for y := 0; y < sz; y++ {
+			rowStart := y * nrgba.Stride
 			for x := 0; x < sz; x++ {
+				off := rowStart + x*4
+				r := nrgba.Pix[off]
+				g := nrgba.Pix[off+1]
+				bl := nrgba.Pix[off+2]
+				a := nrgba.Pix[off+3]
 				// _NET_WM_ICON expects non-premultiplied ARGB packed into 32-bit pixels per C.ulong.
-				nrgba := color.NRGBAModel.Convert(rgba.At(x, y)).(color.NRGBA)
-				argb := (uint32(nrgba.A) << 24) | (uint32(nrgba.R) << 16) | (uint32(nrgba.G) << 8) | uint32(nrgba.B)
+				argb := (uint32(a) << 24) | (uint32(r) << 16) | (uint32(g) << 8) | uint32(bl)
 				data = append(data, C.ulong(argb))
 			}
 		}
@@ -118,12 +127,12 @@ func startWindowIconEnforcer() {
 	if os.Getenv("DISPLAY") == "" {
 		return
 	}
-	cardinal := buildX11CardinalIcon()
-	if len(cardinal) == 0 {
-		return
-	}
 	pid := C.ulong(os.Getpid())
 	go func() {
+		cardinal := buildX11CardinalIcon()
+		if len(cardinal) == 0 {
+			return
+		}
 		delays := []time.Duration{
 			120 * time.Millisecond,
 			280 * time.Millisecond,

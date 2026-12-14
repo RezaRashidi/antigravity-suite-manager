@@ -47,6 +47,15 @@ func TestCLIOpsSubcommandsInIsolatedHome(t *testing.T) {
 		{"history", "list", "--source", gemDir, "--json"},
 		{"backups", "create", "--category", "suite", "--label", "cli-test", "--json"},
 		{"backups", "list", "--json"},
+		{"accounts", "set-primary", "user1@example.com", "--json"},
+		{"accounts", "set-active", "user1@example.com", "--json"},
+		{"accounts", "remove", "user1@example.com", "--json"},
+		{"detect", "--json"},
+		{"usage", "--json"},
+		{"models", "list", "--json"},
+		{"clean-data", "cache", "--yes", "--json"},
+		{"instances", "list", "--json"},
+		{"checksums", "--help"},
 	}
 
 	for _, args := range cases {
@@ -54,6 +63,21 @@ func TestCLIOpsSubcommandsInIsolatedHome(t *testing.T) {
 		root.SetArgs(args)
 		if err := root.Execute(); err != nil {
 			t.Fatalf("command %v failed: %v", args, err)
+		}
+	}
+
+	// Verify strict version validation rejects CLI flags and URLs in install / detached-update
+	for _, badArgs := range [][]string{
+		{"install", "app", "--version", "--flag-injection"},
+		{"install", "app", "--version", "https://evil.example.org/app.tar.gz"},
+		{"detached-update", "--target", "app", "--version", "--bad"},
+		{"checksums", "--verify", "--fix"},
+		{"clean-data", "app"},
+	} {
+		root := buildRootCmd()
+		root.SetArgs(badArgs)
+		if err := root.Execute(); err == nil {
+			t.Fatalf("expected %v to fail validation", badArgs)
 		}
 	}
 }

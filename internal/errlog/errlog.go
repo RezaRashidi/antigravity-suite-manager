@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
@@ -31,7 +33,15 @@ const (
 var (
 	reRotatedName = regexp.MustCompile(`^errors-(\d{4}-\d{2}-\d{2})(?:\.\d+)?\.jsonl$`)
 	writeMu       sync.Mutex
+	dirLogStates  = map[string]*dirLogState{}
 )
+
+type dirLogState struct {
+	activeSize   int64
+	activeDay    string
+	lastPruneDay string
+	initialized  bool
+}
 
 // Record mirrors the JSONL schema shared between Go daemon, router, CLI, and GUI.
 type Record struct {
@@ -84,39 +94,122 @@ func GenerateID(now time.Time) string {
 
 // RotateIfNeeded performs daily + 200MB size rotation and prunes archives older than RetentionDays (7 days).
 func RotateIfNeeded(opts Options) ([]string, error) {
-	dir := strings.TrimSpace(opts.Dir)
-	if dir == "" {
-		dir = Dir()
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	return rotateIfNeededLocked(opts)
+}
+
+func getOrCreateDirLogStateLocked(dir string) *dirLogState {
+	if st := dirLogStates[dir]; st != nil {
+		return st
 	}
+	if len(dirLogStates) >= 32 {
+		for k := range dirLogStates {
+			delete(dirLogStates, k)
+			break
+		}
+	}
+	st := &dirLogState{}
+	dirLogStates[dir] = st
+	return st
+}
+
+func rotateIfNeededLocked(opts Options) ([]string, error) {
+	dir, now, retDays, maxBytes := resolveRotateParams(opts)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	now := opts.Now
+	todayStr := now.Format("2006-01-02")
+	activePath := filepath.Join(dir, ActiveFilename)
+	st := getOrCreateDirLogStateLocked(dir)
+	if fileInfo, err := os.Stat(activePath); err == nil {
+		st.activeSize = fileInfo.Size()
+		st.activeDay = fileInfo.ModTime().Format("2006-01-02")
+		if fileInfo.Size() > 0 && (st.activeDay != todayStr || fileInfo.Size() >= maxBytes) {
+			dst := nextArchivePath(dir, st.activeDay)
+			if rErr := os.Rename(activePath, dst); rErr != nil {
+				return nil, fmt.Errorf("rotate active error log: %w", rErr)
+			}
+			st.activeSize = 0
+			st.activeDay = todayStr
+		}
+	} else {
+		st.activeSize = 0
+		st.activeDay = todayStr
+	}
+	st.initialized = true
+	st.lastPruneDay = todayStr
+	return pruneArchivesLocked(dir, now, retDays)
+}
+
+func resolveRotateParams(opts Options) (dir string, now time.Time, retDays int, maxBytes int64) {
+	dir = strings.TrimSpace(opts.Dir)
+	if dir == "" {
+		dir = Dir()
+	}
+	now = opts.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	retDays := opts.RetentionDays
+	retDays = opts.RetentionDays
 	if retDays <= 0 {
 		retDays = RetentionDays
 	}
-	maxBytes := opts.MaxSingleFileBytes
+	maxBytes = opts.MaxSingleFileBytes
 	if maxBytes <= 0 {
 		maxBytes = MaxSingleFileBytes
 	}
+	return dir, now, retDays, maxBytes
+}
 
+func prepareActiveWriteLocked(opts Options, incomingBytes int64) (string, error) {
+	dir, now, retDays, maxBytes := resolveRotateParams(opts)
 	todayStr := now.Format("2006-01-02")
-	activePath := filepath.Join(dir, ActiveFilename)
-	if st, err := os.Stat(activePath); err == nil && st.Size() > 0 {
-		activeDay := st.ModTime().Format("2006-01-02")
-		if activeDay != todayStr || st.Size() >= maxBytes {
-			dst := nextArchivePath(dir, activeDay)
-			_ = os.Rename(activePath, dst)
+	st := getOrCreateDirLogStateLocked(dir)
+
+	// Fast path: directory already initialized today and active file stays below size cap.
+	// When tests pass explicit Now or MaxSingleFileBytes, stat activePath so os.Chtimes/os.WriteFile fixtures are honored.
+	needStat := !st.initialized || st.activeDay != todayStr || st.activeSize+incomingBytes > maxBytes || !opts.Now.IsZero() || opts.MaxSingleFileBytes > 0
+	rotated := false
+	if needStat {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", err
+		}
+		activePath := filepath.Join(dir, ActiveFilename)
+		if fi, err := os.Stat(activePath); err == nil {
+			st.activeSize = fi.Size()
+			st.activeDay = fi.ModTime().Format("2006-01-02")
+			if fi.Size() > 0 && (st.activeDay != todayStr || fi.Size() >= maxBytes) {
+				dst := nextArchivePath(dir, st.activeDay)
+				if rErr := os.Rename(activePath, dst); rErr != nil {
+					return "", fmt.Errorf("rotate active error log: %w", rErr)
+				}
+				st.activeSize = 0
+				st.activeDay = todayStr
+				rotated = true
+			}
+		} else {
+			st.activeSize = 0
+			st.activeDay = todayStr
 		}
 	}
+	if !st.initialized || rotated || st.lastPruneDay != todayStr {
+		if _, err := pruneArchivesLocked(dir, now, retDays); err != nil {
+			return "", err
+		}
+		st.lastPruneDay = todayStr
+	}
+	st.initialized = true
+	return dir, nil
+}
 
+func pruneArchivesLocked(dir string, now time.Time, retDays int) ([]string, error) {
 	cutoffDay := now.AddDate(0, 0, -retDays).Format("2006-01-02")
 	var kept []string
-	ents, _ := os.ReadDir(dir)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
 	for _, ent := range ents {
 		if ent.IsDir() {
 			continue
@@ -182,10 +275,8 @@ func Log(rec Record, opts Options) (Record, error) {
 		rec.Category = "error"
 	}
 	rec.Error = redact.Text(rec.Error)
-	rec.BodySnippet = redact.Text(rec.BodySnippet)
-	if len(rec.BodySnippet) > 1500 {
-		rec.BodySnippet = rec.BodySnippet[:1500]
-	}
+	rec.Reason = redact.Text(rec.Reason)
+	rec.BodySnippet = truncateUTF8(redact.Text(rec.BodySnippet), 1500)
 	rec.Path = redact.Text(rec.Path)
 	rec.Proxy = redact.ProxyURL(rec.Proxy)
 
@@ -201,21 +292,41 @@ func Log(rec Record, opts Options) (Record, error) {
 
 	writeMu.Lock()
 	defer writeMu.Unlock()
-	if _, rErr := RotateIfNeeded(Options{
+	activeDir, rErr := prepareActiveWriteLocked(Options{
 		Dir:                dir,
 		RetentionDays:      opts.RetentionDays,
 		MaxSingleFileBytes: opts.MaxSingleFileBytes,
 		Now:                now,
-	}); rErr != nil {
+	}, int64(len(line)))
+	if rErr != nil {
 		return rec, rErr
 	}
-	f, err := os.OpenFile(filepath.Join(dir, ActiveFilename), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(filepath.Join(activeDir, ActiveFilename), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return rec, err
 	}
-	defer f.Close()
-	_, wErr := f.Write(line)
-	return rec, wErr
+	n, wErr := f.Write(line)
+	cErr := f.Close()
+	if n > 0 {
+		if st := dirLogStates[activeDir]; st != nil {
+			st.activeSize += int64(n)
+		}
+	}
+	if wErr != nil {
+		return rec, wErr
+	}
+	return rec, cErr
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }
 
 // ReadTailAppLogs reads redacted tail lines from Antigravity App/IDE main.log and language_server.log.
@@ -282,8 +393,101 @@ func readFileTail(filePath string, maxBytes int64, maxLines int, filterLower str
 			kept = append(kept, ln)
 		}
 	}
-	if len(kept) > maxLines {
+	if maxLines > 0 && len(kept) > maxLines {
 		kept = kept[len(kept)-maxLines:]
 	}
 	return strings.Join(kept, "\n")
+}
+
+// ReadRecent scans recent structured error records from logs/errors*.jsonl newest-first.
+func ReadRecent(filterErrorID, search, model, category string, limit int) []Record {
+	if limit <= 0 {
+		limit = 50
+	}
+	dir := Dir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return []Record{}
+	}
+	type fileMeta struct {
+		name     string
+		isActive bool
+		modTime  time.Time
+	}
+	var files []fileMeta
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "errors") || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		var mod time.Time
+		if info, iErr := e.Info(); iErr == nil {
+			mod = info.ModTime()
+		}
+		files = append(files, fileMeta{
+			name:     e.Name(),
+			isActive: e.Name() == ActiveFilename,
+			modTime:  mod,
+		})
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if files[i].isActive != files[j].isActive {
+			return files[i].isActive
+		}
+		if !files[i].modTime.Equal(files[j].modTime) {
+			return files[i].modTime.After(files[j].modTime)
+		}
+		return files[i].name > files[j].name
+	})
+
+	idQ := strings.ToLower(strings.TrimSpace(filterErrorID))
+	searchQ := strings.ToLower(strings.TrimSpace(search))
+	modelQ := strings.ToLower(strings.TrimSpace(model))
+	catQ := strings.ToLower(strings.TrimSpace(category))
+	var out []Record
+	for _, fm := range files {
+		raw := readFileTail(filepath.Join(dir, fm.name), 2*1024*1024, 0, "")
+		if raw == "" {
+			continue
+		}
+		lines := strings.Split(raw, "\n")
+		for idx := len(lines) - 1; idx >= 0; idx-- {
+			t := strings.TrimSpace(lines[idx])
+			if t == "" {
+				continue
+			}
+			var rec Record
+			if json.Unmarshal([]byte(t), &rec) != nil {
+				continue
+			}
+			if idQ != "" && !strings.Contains(strings.ToLower(rec.ErrorID), idQ) {
+				continue
+			}
+			if modelQ != "" && !strings.Contains(strings.ToLower(rec.Model), modelQ) {
+				continue
+			}
+			if catQ != "" && !strings.EqualFold(strings.TrimSpace(rec.Category), catQ) {
+				continue
+			}
+			if searchQ != "" {
+				hay := strings.ToLower(strings.Join([]string{
+					rec.ErrorID, rec.Model, rec.Account, rec.Error, rec.Reason, rec.Path, rec.Category,
+				}, " "))
+				if !strings.Contains(hay, searchQ) {
+					continue
+				}
+			}
+			out = append(out, rec)
+		}
+		if len(out) >= limit {
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TS > out[j].TS })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	if out == nil {
+		return []Record{}
+	}
+	return out
 }

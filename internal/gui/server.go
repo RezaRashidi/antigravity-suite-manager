@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/ncruces/zenity"
@@ -47,6 +49,35 @@ type Server struct {
 	job   JobState
 	appOv string
 	ideOv string
+}
+
+var reValidInstallVersion = regexp.MustCompile(`^(latest|prev|prior|v?[0-9]+\.[0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.-]+)?)$`)
+
+var allowedInstallHosts = map[string]bool{
+	"github.com":                            true,
+	"objects.githubusercontent.com":         true,
+	"release-assets.githubusercontent.com":  true,
+	"github-releases.githubusercontent.com": true,
+	"edgedl.me.gvt1.com":                    true,
+	"redirector.gvt1.com":                   true,
+	"dl.google.com":                         true,
+	"storage.googleapis.com":                true,
+}
+
+func validateOfficialInstallURL(ctx context.Context, raw string) error {
+	clean := strings.TrimSpace(raw)
+	if err := netprobe.ValidatePublicHTTPSURL(ctx, clean); err != nil {
+		return err
+	}
+	u, err := url.Parse(clean)
+	if err != nil || u.User != nil || !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("invalid install URL")
+	}
+	host := strings.Trim(strings.ToLower(u.Hostname()), "[]")
+	if allowedInstallHosts[host] || strings.HasSuffix(host, ".gvt1.com") || strings.HasSuffix(host, ".googleapis.com") {
+		return nil
+	}
+	return fmt.Errorf("untrusted install URL host %q (expected official Google or GitHub CDN)", host)
 }
 
 // NewServer constructs a Turbo GUI control server.
@@ -104,6 +135,8 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		raw, _ := webFS.ReadFile("web/index.html")
 		html := strings.ReplaceAll(string(raw), "__TURBO_TOKEN__", s.token)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		_, _ = w.Write([]byte(html))
 	})
 	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
@@ -190,8 +223,14 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			return
 		}
 		if rawU := strings.TrimSpace(req.URL); rawU != "" {
-			if err := netprobe.ValidatePublicHTTPSURL(r.Context(), rawU); err != nil {
+			if err := validateOfficialInstallURL(r.Context(), rawU); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if rawV := strings.TrimSpace(req.Version); rawV != "" {
+			if !reValidInstallVersion.MatchString(rawV) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid install version"})
 				return
 			}
 		}
@@ -223,12 +262,18 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			if !req.SkipPatch {
 				cb("patch", 90, "Applying Turbo patches...")
 				if req.Target == "ide" {
-					_, _ = patcher.PatchIDE(info.Dir, nil, true)
+					if _, err := patcher.PatchIDE(info.Dir, nil, true); err != nil {
+						return err
+					}
 				} else {
-					_, _ = patcher.PatchApp(info.Dir, nil, true)
+					if _, err := patcher.PatchApp(info.Dir, nil, true); err != nil {
+						return err
+					}
 				}
 			}
-			_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: s.appOv, IDEDir: s.ideOv})
+			if _, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: s.appOv, IDEDir: s.ideOv}); err != nil {
+				return err
+			}
 			return nil
 		})
 		writeJSON(w, 200, map[string]any{"ok": ok})
@@ -277,10 +322,17 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 		}
 		cfg := readProxyCfg()
 		oldURL, _ := cfg["url"].(string)
+		oldPass, _ := cfg["password"].(string)
 		for k, v := range req {
 			if k == "url" {
 				if inURL, ok := v.(string); ok {
 					cfg["url"] = preserveMaskedProxyPassword(oldURL, inURL)
+					continue
+				}
+			}
+			if k == "password" {
+				if inPass, ok := v.(string); ok {
+					cfg["password"] = redact.PreserveMasked(inPass, oldPass)
 					continue
 				}
 			}
@@ -370,12 +422,10 @@ func (s *Server) Start(port int) (string, *http.Server, error) {
 			writeJSON(w, 404, map[string]string{"error": "executable not found"})
 			return
 		}
-		cmd := exec.Command(exe)
-		if err := cmd.Start(); err != nil {
+		if err := launchInstanceDetached(InstanceItem{Name: req.Target, Executable: exe, IsPrimary: true}); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		go func() { _ = cmd.Wait() }()
 		writeJSON(w, 200, map[string]any{"ok": true, "executable": exe})
 	})
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {

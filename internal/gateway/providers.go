@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,14 +9,37 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
 
-func classifyHTTPStatus(status int, body []byte) ErrorDecision {
-	msg := redact.Text(strings.TrimSpace(string(body)))
-	if len(msg) > 400 {
-		msg = msg[:400]
+func resolveAdapterClient(c HTTPDoer, allowUnauth bool) HTTPDoer {
+	if allowUnauth {
+		if unauthCli, err := egress.NewHTTPClientWithOptions(readActiveProxyClientOptions(true)); err == nil {
+			return unauthCli
+		}
 	}
+	if c != nil {
+		return c
+	}
+	if cli, err := egress.NewHTTPClientWithOptions(readActiveProxyClientOptions(false)); err == nil {
+		return cli
+	}
+	return &http.Client{Timeout: 60 * time.Second}
+}
+
+func applyCustomHeaders(req *http.Request, headers map[string]string) {
+	for k, v := range headers {
+		if !strings.EqualFold(k, "Host") {
+			req.Header.Set(k, v)
+		}
+	}
+}
+
+func classifyHTTPStatus(status int, body []byte) ErrorDecision {
+	redacted := redact.Text(strings.TrimSpace(string(body)))
+	msg := usage.FormatHTTPAbortReason(status, []byte(redacted))
 	d := ErrorDecision{StatusCode: status, Message: msg}
 	switch {
 	case status == 401 || status == 403:
@@ -43,6 +65,7 @@ type OpenAIAdapter struct {
 	Name   string // "openai" | "codex" | "custom_endpoint"
 }
 
+// ID returns the configured adapter identifier ("openai", "codex", or "custom_endpoint").
 func (a *OpenAIAdapter) ID() string {
 	if a.Name != "" {
 		return a.Name
@@ -50,10 +73,12 @@ func (a *OpenAIAdapter) ID() string {
 	return "openai"
 }
 
+// ClassifyError maps an upstream HTTP status and response body into a failover ErrorDecision.
 func (a *OpenAIAdapter) ClassifyError(status int, body []byte) ErrorDecision {
 	return classifyHTTPStatus(status, body)
 }
 
+// FetchCatalog queries an OpenAI-compatible /models endpoint and returns normalized ModelSpecs.
 func (a *OpenAIAdapter) FetchCatalog(ctx context.Context, acct AccountRef) ([]ModelSpec, error) {
 	base := strings.TrimRight(strings.TrimSpace(acct.BaseURL), "/")
 	if base == "" {
@@ -66,7 +91,8 @@ func (a *OpenAIAdapter) FetchCatalog(ctx context.Context, acct AccountRef) ([]Mo
 	if acct.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+acct.APIKey)
 	}
-	resp, err := a.Client.Do(req)
+	applyCustomHeaders(req, acct.CustomHeaders)
+	resp, err := resolveAdapterClient(a.Client, acct.AllowUnauth).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -92,56 +118,33 @@ func (a *OpenAIAdapter) FetchCatalog(ctx context.Context, acct AccountRef) ([]Mo
 	return out, nil
 }
 
+// StreamGenerate translates a GenerateRequest to Chat Completions or Responses SSE and emits StreamChunks.
 func (a *OpenAIAdapter) StreamGenerate(ctx context.Context, acct AccountRef, req GenerateRequest, emit EventSink) (UsageStats, error) {
 	base := strings.TrimRight(strings.TrimSpace(acct.BaseURL), "/")
 	if base == "" {
 		base = "https://api.openai.com/v1"
 	}
 	useResponses := strings.EqualFold(acct.APIType, "responses") || strings.EqualFold(acct.APIType, "codex") || a.ID() == "codex"
-	endpoint := base + "/chat/completions"
-	if useResponses {
-		endpoint = base + "/responses"
-	}
+	endpoint := resolveOpenAIEndpoint(base, useResponses)
 	bodyMap := buildOpenAIPayload(acct, req, useResponses)
-	rawBody, err := json.Marshal(bodyMap)
+	if a.ID() == "codex" || strings.EqualFold(acct.APIType, "codex") {
+		decorateCodexPayload(acct, req, bodyMap)
+	}
+	resp, decBody, err := a.postStreamWith400Fallback(ctx, acct, endpoint, bodyMap)
 	if err != nil {
 		return UsageStats{}, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
-	if err != nil {
-		return UsageStats{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	key := acct.APIKey
-	if key == "" {
-		key = acct.AccessToken
-	}
-	if key != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+key)
-	}
-	for k, v := range acct.CustomHeaders {
-		if !strings.EqualFold(k, "Host") {
-			httpReq.Header.Set(k, v)
-		}
-	}
-
-	resp, err := a.Client.Do(httpReq)
-	if err != nil {
-		return UsageStats{}, err
-	}
-	decBody, dErr := OpenDecodedBody(resp)
-	if dErr != nil {
-		return UsageStats{}, dErr
-	}
+	_ = resp
 	defer decBody.Close()
-	if resp.StatusCode >= 400 {
-		errRaw, _ := io.ReadAll(io.LimitReader(decBody, 64*1024))
-		return UsageStats{}, &UpstreamHTTPError{Decision: a.ClassifyError(resp.StatusCode, errRaw)}
-	}
 
 	var usage UsageStats
 	var emittedReason bool
+	var outChunks int
+	pendingFnCalls := map[string]*pendingToolCall{}
+	var dsmlBuf *dsmlStreamBuffer
+	if !useResponses {
+		dsmlBuf = &dsmlStreamBuffer{}
+	}
 	err = StreamSSEEvents(ctx, decBody, func(evName, data string) error {
 		if data == "[DONE]" {
 			return nil
@@ -150,16 +153,35 @@ func (a *OpenAIAdapter) StreamGenerate(ctx context.Context, acct AccountRef, req
 		if json.Unmarshal([]byte(data), &obj) != nil {
 			return nil
 		}
-		chunk := translateOpenAIChunk(evName, obj, &usage)
+		if errObj, ok := obj["error"].(map[string]any); ok {
+			msg, _ := errObj["message"].(string)
+			return &UpstreamHTTPError{Decision: classifyHTTPStatus(502, []byte(msg))}
+		}
+		chunk := translateOpenAIChunkWithDSML(evName, obj, &usage, pendingFnCalls, dsmlBuf)
 		if chunk.FinishReason != "" {
 			emittedReason = true
+		}
+		if chunk.Text != "" || chunk.Thinking != "" || len(chunk.ToolCalls) > 0 {
+			outChunks++
 		}
 		if chunk.Text != "" || chunk.Thinking != "" || len(chunk.ToolCalls) > 0 || chunk.FinishReason != "" || chunk.Usage != nil {
 			return emit(chunk)
 		}
 		return nil
 	})
-	if err == nil && !emittedReason {
+	if err == nil && dsmlBuf != nil {
+		remTxt, remCalls := dsmlBuf.Flush()
+		if remTxt != "" || len(remCalls) > 0 {
+			outChunks++
+			if !emittedReason {
+				emittedReason = true
+				_ = emit(StreamChunk{Text: remTxt, ToolCalls: remCalls, FinishReason: "STOP"})
+			} else {
+				_ = emit(StreamChunk{Text: remTxt, ToolCalls: remCalls})
+			}
+		}
+	}
+	if err == nil && !emittedReason && outChunks > 0 {
 		_ = emit(StreamChunk{FinishReason: "STOP"})
 	}
 	return usage, err
@@ -173,15 +195,59 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 	if useResponses {
 		input := make([]map[string]any, 0, len(req.Messages))
 		for _, m := range req.Messages {
-			content := make([]map[string]any, 0, len(m.Parts))
-			for _, p := range m.Parts {
-				if p.Type == "image_url" && p.URL != "" {
-					content = append(content, map[string]any{"type": "input_image", "image_url": p.URL})
-				} else if p.Text != "" {
-					content = append(content, map[string]any{"type": "input_text", "text": p.Text})
+			var content []map[string]any
+			flushContent := func() {
+				if len(content) > 0 {
+					input = append(input, map[string]any{"role": m.Role, "content": content})
+					content = nil
 				}
 			}
-			input = append(input, map[string]any{"role": m.Role, "content": content})
+			for _, p := range m.Parts {
+				switch p.Type {
+				case "thinking":
+					continue
+				case "image_url":
+					if p.URL != "" {
+						content = append(content, map[string]any{"type": "input_image", "image_url": p.URL})
+					}
+				case "tool_use":
+					flushContent()
+					args := p.ArgsJSON
+					if args == "" {
+						args = "{}"
+					}
+					cid := p.ID
+					if cid == "" {
+						cid = "call_" + p.Name
+					}
+					input = append(input, map[string]any{
+						"type":      "function_call",
+						"call_id":   cid,
+						"name":      p.Name,
+						"arguments": args,
+					})
+				case "tool_result":
+					flushContent()
+					cid := p.ID
+					if cid == "" {
+						cid = "call_" + p.Name
+					}
+					input = append(input, map[string]any{
+						"type":    "function_call_output",
+						"call_id": cid,
+						"output":  p.Text,
+					})
+				default:
+					if p.Text != "" {
+						txtType := "input_text"
+						if m.Role == "assistant" {
+							txtType = "output_text"
+						}
+						content = append(content, map[string]any{"type": txtType, "text": p.Text})
+					}
+				}
+			}
+			flushContent()
 		}
 		p := map[string]any{
 			"model":            req.Model,
@@ -189,11 +255,25 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 			"stream":           true,
 			"prompt_cache_key": PromptCacheKey(req.CascadeID, acct.Provider, req.Model),
 		}
+		if req.SystemPrompt != "" {
+			p["instructions"] = req.SystemPrompt
+		}
 		if req.MaxOutputTokens > 0 {
 			p["max_output_tokens"] = req.MaxOutputTokens
 		}
 		if eff != "" && eff != "none" {
 			p["reasoning"] = map[string]any{"effort": eff}
+		}
+		if len(req.Tools) > 0 {
+			tools := make([]map[string]any, 0, len(req.Tools))
+			for _, t := range req.Tools {
+				params, _ := CoerceProtobufSchemaTypes(t.Parameters).(map[string]any)
+				if params == nil {
+					params = map[string]any{"type": "object", "properties": map[string]any{}}
+				}
+				tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "parameters": params})
+			}
+			p["tools"] = tools
 		}
 		return p
 	}
@@ -202,25 +282,76 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 		msgs = append(msgs, map[string]any{"role": "system", "content": req.SystemPrompt})
 	}
 	for _, m := range req.Messages {
-		var txt strings.Builder
+		var txt, thinking strings.Builder
 		var parts []map[string]any
+		var toolCalls []map[string]any
 		hasImg := false
 		for _, p := range m.Parts {
-			if p.Type == "image_url" && p.URL != "" {
-				hasImg = true
-				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": p.URL}})
-			} else if p.Text != "" {
-				txt.WriteString(p.Text)
-				parts = append(parts, map[string]any{"type": "text", "text": p.Text})
+			switch p.Type {
+			case "thinking":
+				if p.Text != "" {
+					thinking.WriteString(p.Text)
+				}
+				continue
+			case "image_url":
+				if p.URL != "" {
+					hasImg = true
+					parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": p.URL}})
+				}
+			case "tool_use":
+				args := p.ArgsJSON
+				if args == "" {
+					args = "{}"
+				}
+				cid := p.ID
+				if cid == "" {
+					cid = "call_" + p.Name
+				}
+				toolCalls = append(toolCalls, map[string]any{
+					"id":       cid,
+					"type":     "function",
+					"function": map[string]any{"name": p.Name, "arguments": args},
+				})
+			case "tool_result":
+				cid := p.ID
+				if cid == "" {
+					cid = "call_" + p.Name
+				}
+				msgs = append(msgs, map[string]any{"role": "tool", "tool_call_id": cid, "content": p.Text})
+			default:
+				if p.Text != "" {
+					txt.WriteString(p.Text)
+					parts = append(parts, map[string]any{"type": "text", "text": p.Text})
+				}
 			}
 		}
-		if hasImg {
+		if len(toolCalls) > 0 {
+			msg := map[string]any{"role": "assistant", "tool_calls": toolCalls}
+			if txt.Len() > 0 {
+				msg["content"] = txt.String()
+			}
+			if thinking.Len() > 0 {
+				msg["reasoning_content"] = thinking.String()
+			}
+			msgs = append(msgs, msg)
+		} else if hasImg {
 			msgs = append(msgs, map[string]any{"role": m.Role, "content": parts})
-		} else {
+		} else if txt.Len() > 0 {
 			msgs = append(msgs, map[string]any{"role": m.Role, "content": txt.String()})
 		}
 	}
-	out := map[string]any{"model": req.Model, "messages": msgs, "stream": true}
+	out := map[string]any{"model": req.Model, "messages": msgs, "stream": true, "stream_options": map[string]any{"include_usage": true}}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			params, _ := CoerceProtobufSchemaTypes(t.Parameters).(map[string]any)
+			if params == nil {
+				params = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			tools = append(tools, map[string]any{"type": "function", "function": map[string]any{"name": t.Name, "description": t.Description, "parameters": params}})
+		}
+		out["tools"] = tools
+	}
 	if req.MaxOutputTokens > 0 {
 		out["max_completion_tokens"] = req.MaxOutputTokens
 	}
@@ -228,202 +359,4 @@ func buildOpenAIPayload(acct AccountRef, req GenerateRequest, useResponses bool)
 		out["temperature"] = *req.Temperature
 	}
 	return out
-}
-
-func translateOpenAIChunk(evName string, obj map[string]any, usage *UsageStats) StreamChunk {
-	var out StreamChunk
-	// Responses API events
-	tStr, _ := obj["type"].(string)
-	if tStr == "" {
-		tStr = evName
-	}
-	switch tStr {
-	case "response.output_text.delta":
-		out.Text, _ = obj["delta"].(string)
-		return out
-	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
-		out.Thinking, _ = obj["delta"].(string)
-		return out
-	case "response.completed":
-		if respObj, ok := obj["response"].(map[string]any); ok {
-			if u, ok := respObj["usage"].(map[string]any); ok {
-				usage.InputTokens = intFromMap(u, "input_tokens")
-				usage.OutputTokens = intFromMap(u, "output_tokens")
-				out.Usage = &UsageStats{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens}
-			}
-		}
-		out.FinishReason = "STOP"
-		return out
-	}
-	// Chat Completions choices
-	if choices, ok := obj["choices"].([]any); ok && len(choices) > 0 {
-		if c0, ok := choices[0].(map[string]any); ok {
-			if delta, ok := c0["delta"].(map[string]any); ok {
-				out.Text, _ = delta["content"].(string)
-				if rc, ok := delta["reasoning_content"].(string); ok && rc != "" {
-					out.Thinking = rc
-				}
-			}
-			if fr, ok := c0["finish_reason"].(string); ok && fr != "" {
-				out.FinishReason = strings.ToUpper(fr)
-			}
-		}
-	}
-	if u, ok := obj["usage"].(map[string]any); ok {
-		usage.InputTokens = intFromMap(u, "prompt_tokens")
-		usage.OutputTokens = intFromMap(u, "completion_tokens")
-		out.Usage = &UsageStats{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens}
-	}
-	return out
-}
-
-// GeminiBYOKAdapter talks natively to Google Generative Language API using x-goog-api-key (no Bearer header).
-type GeminiBYOKAdapter struct {
-	Client HTTPDoer
-}
-
-func (a *GeminiBYOKAdapter) ID() string { return "gemini_api_key" }
-
-func (a *GeminiBYOKAdapter) ClassifyError(status int, body []byte) ErrorDecision {
-	return classifyHTTPStatus(status, body)
-}
-
-func (a *GeminiBYOKAdapter) FetchCatalog(ctx context.Context, acct AccountRef) ([]ModelSpec, error) {
-	base := strings.TrimRight(strings.TrimSpace(acct.BaseURL), "/")
-	if base == "" {
-		base = "https://generativelanguage.googleapis.com/v1beta"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("x-goog-api-key", acct.APIKey)
-	resp, err := a.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("gemini catalog HTTP %d: %s", resp.StatusCode, redact.Text(string(raw)))
-	}
-	var payload struct {
-		Models []struct {
-			Name             string `json:"name"`
-			DisplayName      string `json:"displayName"`
-			InputTokenLimit  int    `json:"inputTokenLimit"`
-			OutputTokenLimit int    `json:"outputTokenLimit"`
-		} `json:"models"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, err
-	}
-	out := make([]ModelSpec, 0, len(payload.Models))
-	for _, m := range payload.Models {
-		id := strings.TrimPrefix(m.Name, "models/")
-		if id != "" {
-			out = append(out, ModelSpec{
-				ID:            id,
-				DisplayName:   m.DisplayName,
-				Provider:      a.ID(),
-				ContextWindow: m.InputTokenLimit,
-				MaxOutput:     m.OutputTokenLimit,
-				SupportsTools: true,
-			})
-		}
-	}
-	return out, nil
-}
-
-func (a *GeminiBYOKAdapter) StreamGenerate(ctx context.Context, acct AccountRef, req GenerateRequest, emit EventSink) (UsageStats, error) {
-	base := strings.TrimRight(strings.TrimSpace(acct.BaseURL), "/")
-	if base == "" {
-		base = "https://generativelanguage.googleapis.com/v1beta"
-	}
-	u := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", base, req.Model)
-	contents := make([]map[string]any, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		role := "user"
-		if m.Role == "assistant" || m.Role == "model" {
-			role = "model"
-		}
-		parts := make([]map[string]any, 0, len(m.Parts))
-		for _, p := range m.Parts {
-			if p.Text != "" {
-				parts = append(parts, map[string]any{"text": p.Text})
-			}
-		}
-		contents = append(contents, map[string]any{"role": role, "parts": parts})
-	}
-	rawBody, _ := json.Marshal(map[string]any{"contents": contents})
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(rawBody))
-	if err != nil {
-		return UsageStats{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-goog-api-key", acct.APIKey)
-
-	resp, err := a.Client.Do(httpReq)
-	if err != nil {
-		return UsageStats{}, err
-	}
-	decBody, dErr := OpenDecodedBody(resp)
-	if dErr != nil {
-		return UsageStats{}, dErr
-	}
-	defer decBody.Close()
-	if resp.StatusCode >= 400 {
-		errRaw, _ := io.ReadAll(io.LimitReader(decBody, 64*1024))
-		return UsageStats{}, &UpstreamHTTPError{Decision: a.ClassifyError(resp.StatusCode, errRaw)}
-	}
-	var usage UsageStats
-	var emittedReason bool
-	err = StreamSSEEvents(ctx, decBody, func(_, data string) error {
-		var obj map[string]any
-		if json.Unmarshal([]byte(data), &obj) != nil {
-			return nil
-		}
-		var chunk StreamChunk
-		if um, ok := obj["usageMetadata"].(map[string]any); ok {
-			usage.InputTokens = intFromMap(um, "promptTokenCount")
-			usage.OutputTokens = intFromMap(um, "candidatesTokenCount")
-			chunk.Usage = &UsageStats{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens}
-		}
-		if cands, ok := obj["candidates"].([]any); ok && len(cands) > 0 {
-			if c0, ok := cands[0].(map[string]any); ok {
-				if content, ok := c0["content"].(map[string]any); ok {
-					if parts, ok := content["parts"].([]any); ok {
-						for _, rp := range parts {
-							pm, _ := rp.(map[string]any)
-							txt, _ := pm["text"].(string)
-							if thought, _ := pm["thought"].(bool); thought {
-								chunk.Thinking += txt
-							} else {
-								chunk.Text += txt
-							}
-						}
-					}
-				}
-				if fr, ok := c0["finishReason"].(string); ok && fr != "" {
-					chunk.FinishReason = fr
-					emittedReason = true
-				}
-			}
-		}
-		if chunk.Text != "" || chunk.Thinking != "" || chunk.FinishReason != "" || chunk.Usage != nil {
-			return emit(chunk)
-		}
-		return nil
-	})
-	if err == nil && !emittedReason {
-		_ = emit(StreamChunk{FinishReason: "STOP"})
-	}
-	return usage, err
-}
-
-func intFromMap(m map[string]any, key string) int {
-	if v, ok := m[key].(float64); ok {
-		return int(v)
-	}
-	return 0
 }

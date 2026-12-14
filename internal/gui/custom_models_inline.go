@@ -212,10 +212,14 @@ func (s *AppState) handleCustomEndpointInlineEvents(gtx layout.Context, row *cmE
 			return
 		}
 		modsSnap := cmEndpointModelsSlice(row.modelChecks)
+		presetID := "custom"
+		if len(a.presets) > 0 && a.cmInline.presetIdx >= 0 && a.cmInline.presetIdx < len(a.presets) {
+			presetID = a.presets[a.cmInline.presetIdx].ID
+		}
 		in := accounts.CustomEndpointInput{
 			ID:        row.email,
 			Label:     strings.TrimSpace(a.cmInline.labelIn.Text()),
-			Provider:  a.presets[a.cmInline.presetIdx].ID,
+			Provider:  presetID,
 			APIFormat: cmFormats[a.cmInline.formatIdx],
 			APIURL:    u,
 			APIKey:    strings.TrimSpace(a.cmInline.keyIn.Text()),
@@ -259,10 +263,14 @@ func (s *AppState) handleCustomEndpointInlineEvents(gtx layout.Context, row *cmE
 			a.cmInline.statusErr = true
 			return
 		}
+		presetID := "custom"
+		if len(a.presets) > 0 && a.cmInline.presetIdx >= 0 && a.cmInline.presetIdx < len(a.presets) {
+			presetID = a.presets[a.cmInline.presetIdx].ID
+		}
 		in := accounts.CustomEndpointInput{
 			ID:               row.email,
 			Label:            strings.TrimSpace(a.cmInline.labelIn.Text()),
-			Provider:         a.presets[a.cmInline.presetIdx].ID,
+			Provider:         presetID,
 			APIFormat:        cmFormats[a.cmInline.formatIdx],
 			APIURL:           u,
 			APIKey:           strings.TrimSpace(a.cmInline.keyIn.Text()),

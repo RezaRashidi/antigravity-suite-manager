@@ -39,7 +39,7 @@ func installHicolorTurboIcons(home string) {
 	_ = EnsureTurboPNG(pixDst, true)
 	if cacheBin, err := exec.LookPath("gtk-update-icon-cache"); err == nil && cacheBin != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = exec.CommandContext(ctx, cacheBin, "-f", "-t", hicolorRoot).Run()
+		_ = exec.CommandContext(ctx, cacheBin, "-f", "-t", "--", hicolorRoot).Run()
 		cancel()
 	}
 }
@@ -167,7 +167,7 @@ func Apply(opts Options) ([]string, error) {
 			if dir == desktopDir {
 				if gioBin, err := exec.LookPath("gio"); err == nil && gioBin != "" {
 					ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-					_ = exec.CommandContext(ctx, gioBin, "set", dst, "metadata::trusted", "true").Run()
+					_ = exec.CommandContext(ctx, gioBin, "set", "--", dst, "metadata::trusted", "true").Run()
 					cancel()
 				}
 			}
@@ -177,7 +177,7 @@ func Apply(opts Options) ([]string, error) {
 	if !opts.Remove {
 		if dbBin, err := exec.LookPath("update-desktop-database"); err == nil && dbBin != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			_ = exec.CommandContext(ctx, dbBin, appsDir).Run()
+			_ = exec.CommandContext(ctx, dbBin, "--", appsDir).Run()
 			cancel()
 		}
 	}

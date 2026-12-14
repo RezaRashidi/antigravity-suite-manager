@@ -244,6 +244,9 @@ func (s *AppState) layoutFlagsAndUsage(gtx layout.Context, th *material.Theme, p
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, fChildren...)
 		})
 	}))
+	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return s.layoutDefaultPricingCard(gtx, th, pal)
+	}))
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.layoutCliOutputCard(gtx, th, pal) }))
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
 }

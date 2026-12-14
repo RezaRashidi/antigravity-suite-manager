@@ -1,0 +1,315 @@
+package sharegw
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/gorilla/websocket"
+)
+
+var (
+	lsSchemeMu    sync.Mutex
+	lsSchemeCache = map[int]string{}
+	reHasExt      = regexp.MustCompile(`\.[a-zA-Z0-9]{2,6}$`)
+)
+
+func isTestRuntime() bool {
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
+		return true
+	}
+	if len(os.Args) > 0 {
+		exe := strings.ToLower(os.Args[0])
+		if strings.HasSuffix(exe, ".test") || strings.HasSuffix(exe, ".test.exe") {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) resolveLSAuth() LSAuthInfo {
+	s.mu.RLock()
+	cur := s.lsAuth
+	s.mu.RUnlock()
+	if cur.Port > 0 {
+		return cur
+	}
+	if isTestRuntime() {
+		return cur
+	}
+	fp := filepath.Join(paths.ConfigDir(), "ls_runtime.json")
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return cur
+	}
+	var doc struct {
+		Port int    `json:"port"`
+		CSRF string `json:"csrf"`
+		PID  int    `json:"pid"`
+	}
+	if json.Unmarshal(raw, &doc) == nil && doc.Port > 0 && strings.TrimSpace(doc.CSRF) != "" {
+		return LSAuthInfo{Port: doc.Port, CSRFToken: strings.TrimSpace(doc.CSRF), PID: doc.PID}
+	}
+	return cur
+}
+
+func setGuestCookie(w http.ResponseWriter, token, sid string, overHTTPS bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     guestSessionCookieName,
+		Value:    token + ":" + sid,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   overHTTPS,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (s *Server) resolveGuestFromCookie(r *http.Request) (ShareEntry, string, bool) {
+	c, err := r.Cookie(guestSessionCookieName)
+	if err != nil || c == nil {
+		return ShareEntry{}, "", false
+	}
+	tok, sid, ok := strings.Cut(c.Value, ":")
+	if !ok || tok == "" || sid == "" {
+		return ShareEntry{}, "", false
+	}
+	s.mu.RLock()
+	cfg := s.cfg
+	entry, exists := s.shares[tok]
+	if !exists || entry.Revoked || (entry.ExpiresAt > 0 && time.Now().UnixMilli() >= entry.ExpiresAt) {
+		s.mu.RUnlock()
+		return ShareEntry{}, "", false
+	}
+	if !isSocketAllowedForShare(entry, r, cfg) {
+		s.mu.RUnlock()
+		return ShareEntry{}, "", false
+	}
+	ip := ResolveClientIP(r, cfg.TrustProxy)
+	uaHash := hashUserAgent(r.Header.Get("User-Agent"))
+	valid := s.verifyGuestSessionLocked(tok, sid, entry, cfg, ip, uaHash, websocket.IsWebSocketUpgrade(r))
+	s.mu.RUnlock()
+	if !valid {
+		return ShareEntry{}, "", false
+	}
+	return entry, sid, true
+}
+
+func rewriteShareUpstreamPath(r *http.Request, csrf string) (upPath, rawQuery string, isSPA bool) {
+	_, _, p, _, _ := parseSharePath(r.URL.Path)
+	isSPA = strings.EqualFold(r.Method, http.MethodGet) && !isConnectRPCPath(p) && !reHasExt.MatchString(p) &&
+		(strings.HasPrefix(p, "/c/") || strings.HasPrefix(p, "/chat/") || strings.HasPrefix(p, "/view/") ||
+			strings.HasPrefix(p, "/forked/") || p == "/settings" || p == "/customizations" || p == "/sidecars" || p == "/feeds")
+	rawQuery = r.URL.RawQuery
+	if isSPA {
+		p = "/"
+	}
+	if csrf != "" && strings.Contains(rawQuery, "guest-proxy-session") {
+		rawQuery = strings.ReplaceAll(rawQuery, "guest-proxy-session", url.QueryEscape(csrf))
+	}
+	return p, rawQuery, isSPA
+}
+
+func getLSSchemeOrder(port int) []string {
+	lsSchemeMu.Lock()
+	cached := lsSchemeCache[port]
+	lsSchemeMu.Unlock()
+	if cached == "https" {
+		return []string{"https", "http"}
+	}
+	return []string{"http", "https"}
+}
+
+func setLSSchemeCached(port int, scheme string) {
+	lsSchemeMu.Lock()
+	lsSchemeCache[port] = scheme
+	lsSchemeMu.Unlock()
+}
+
+func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls LSAuthInfo, entry *ShareEntry) {
+	var bodyBuf []byte
+	if r.Body != nil {
+		var err error
+		bodyBuf, err = io.ReadAll(io.LimitReader(r.Body, maxRPCBodyBytes+1))
+		if err != nil || len(bodyBuf) > maxRPCBodyBytes {
+			http.Error(w, `{"error":"Payload too large"}`, http.StatusRequestEntityTooLarge)
+			return
+		}
+	}
+
+	_, _, effectivePath, _, _ := parseSharePath(r.URL.Path)
+	var dec RPCDecision
+	isRPC := isConnectRPCPath(effectivePath)
+	isGetOrHead := strings.EqualFold(r.Method, http.MethodGet) || strings.EqualFold(r.Method, http.MethodHead)
+	if isRPC && isGetOrHead && len(bodyBuf) > 0 {
+		http.Error(w, `{"error":"GET/HEAD must not include a request body"}`, http.StatusBadRequest)
+		return
+	}
+	if isRPC && entry != nil && entry.Scope != "full" {
+		checkBuf := bodyBuf
+		if isGetOrHead {
+			checkBuf = ExtractConnectGetMessageBuf(r.URL.RequestURI())
+		}
+		dec = EvaluateRPCPermission(effectivePath, checkBuf, entry)
+		if !dec.Allowed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(maxInt(403, dec.Status))
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"code":    "permission_denied",
+				"message": "Blocked by share policy (" + dec.Reason + ")",
+			})
+			return
+		}
+		if dec.EmptySafeResponse {
+			ct := strings.ToLower(r.Header.Get("Content-Type"))
+			if strings.Contains(ct, "json") || ct == "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte("{}"))
+			} else {
+				w.Header().Set("Content-Type", "application/proto")
+				w.WriteHeader(http.StatusOK)
+			}
+			return
+		}
+	}
+
+	upPath, upQuery, _ := rewriteShareUpstreamPath(r, ls.CSRFToken)
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	isRemote := isRemoteBrowserClient(r, cfg)
+
+	schemes := getLSSchemeOrder(ls.Port)
+	targetScheme := schemes[0]
+	targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", targetScheme, ls.Port))
+	isWS := websocket.IsWebSocketUpgrade(r)
+	transport := lsSharedTransport
+	if isWS {
+		transport = lsWSTransport
+	}
+
+	var rp *httputil.ReverseProxy
+	rp = &httputil.ReverseProxy{
+		Transport:     transport,
+		FlushInterval: -1, // immediate SSE / chunked flush
+		Director: func(upReq *http.Request) {
+			upReq.URL.Scheme = targetURL.Scheme
+			upReq.URL.Host = targetURL.Host
+			upReq.URL.Path = upPath
+			upReq.URL.RawPath = ""
+			upReq.URL.RawQuery = upQuery
+			upReq.Host = targetURL.Host
+			stripHeaders := []string{
+				"Cookie", "Referer", "Accept-Encoding", "Keep-Alive",
+				"X-Agy-Session-Token", "X-Turbo-Token", "X-Agy-Gateway-Internal",
+				"X-Agy-Remote-Gateway", "X-Agy-Share-Scope",
+			}
+			if !isWS {
+				stripHeaders = append(stripHeaders, "Connection")
+			}
+			for _, h := range stripHeaders {
+				upReq.Header.Del(h)
+			}
+			upReq.Header.Set("Origin", fmt.Sprintf("%s://%s", targetScheme, targetURL.Host))
+			if ls.CSRFToken != "" {
+				if entry != nil && entry.Scope == "full" {
+					if cur := strings.TrimSpace(upReq.Header.Get("x-codeium-csrf-token")); cur == "" || cur == "guest-proxy-session" {
+						upReq.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
+					}
+				} else {
+					upReq.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
+				}
+			}
+			upReq.Body = io.NopCloser(bytes.NewReader(bodyBuf))
+			upReq.ContentLength = int64(len(bodyBuf))
+		},
+		ModifyResponse: func(upRes *http.Response) error {
+			setLSSchemeCached(ls.Port, targetScheme)
+			ct := strings.ToLower(upRes.Header.Get("Content-Type"))
+			isHTML := strings.Contains(ct, "text/html")
+			needsList := dec.FilterList
+			needsSum := dec.FilterSummaries
+			if !isHTML && !needsList && !needsSum {
+				upRes.Header.Del("Set-Cookie")
+				return nil
+			}
+			payload, rErr := io.ReadAll(io.LimitReader(upRes.Body, maxBufferedUpstreamSize+1))
+			_ = upRes.Body.Close()
+			if rErr != nil || len(payload) > maxBufferedUpstreamSize {
+				return fmt.Errorf("upstream response exceeded %d bytes", maxBufferedUpstreamSize)
+			}
+			for _, h := range []string{"Set-Cookie", "Content-Encoding", "Transfer-Encoding", "Content-Security-Policy", "Content-Security-Policy-Report-Only", "Cross-Origin-Opener-Policy", "Content-Length"} {
+				upRes.Header.Del(h)
+			}
+			if isHTML {
+				upRes.Header.Set("X-Frame-Options", "SAMEORIGIN")
+				upRes.Header.Set("X-Content-Type-Options", "nosniff")
+				upRes.Header.Set("Referrer-Policy", "no-referrer")
+				upRes.Header.Set("Content-Security-Policy", gatewayHTMLCSP)
+				txt := sanitizeHTMLHeadForBrowser(string(payload), entry)
+				bootTok := ""
+				isSrvSess := entry == nil
+				if (isSrvSess || (entry != nil && entry.Scope == "full")) && strings.EqualFold(r.Method, http.MethodGet) && !reHTMLCsrf.MatchString(txt) {
+					bootTok = s.mintLSBootstrapToken(r.Context(), ls)
+				}
+				inject := buildGuestHTMLInjection(entry, isSrvSess, isRemote, bootTok)
+				if strings.Contains(txt, "</head>") {
+					txt = strings.Replace(txt, "</head>", inject+"\n</head>", 1)
+				} else {
+					txt = inject + "\n" + txt
+				}
+				payload = []byte(txt)
+			} else if needsList {
+				if strings.Contains(ct, "json") && entry != nil {
+					cid := entry.CascadeID
+					if cid == "" {
+						cid = entry.ConversationID
+					}
+					payload = filterTrajectoriesJSON(payload, cid)
+				} else {
+					payload = []byte{} // fail closed for binary protobuf
+				}
+			} else if needsSum {
+				if strings.Contains(ct, "json") && entry != nil {
+					cid := entry.CascadeID
+					if cid == "" {
+						cid = entry.ConversationID
+					}
+					payload = filterSummariesJSON(payload, cid, effectiveAllowFiles(entry))
+				} else {
+					payload = []byte{}
+				}
+			}
+			upRes.Body = io.NopCloser(bytes.NewReader(payload))
+			upRes.ContentLength = int64(len(payload))
+			upRes.Header.Set("Content-Length", strconv.Itoa(len(payload)))
+			return nil
+		},
+		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, pErr error) {
+			if len(schemes) > 1 && targetScheme == schemes[0] && r.Context().Err() == nil {
+				targetScheme = schemes[1]
+				targetURL, _ = url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", targetScheme, ls.Port))
+				setLSSchemeCached(ls.Port, targetScheme)
+				rp.ServeHTTP(rw, req.Clone(context.WithoutCancel(req.Context())))
+				return
+			}
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(rw).Encode(map[string]any{"ok": false, "error": "Language Server unreachable: " + pErr.Error()})
+		},
+	}
+	rp.ServeHTTP(w, r)
+}

@@ -86,10 +86,10 @@ function renderAccountsTab(turboState, nodes) {
     refBtn.addEventListener('click', async () => {
         refBtn.disabled = true;
         const [res] = await Promise.all([
-            fetch(getRouterBase() + '/api/multi-account/state?refresh=1&wait=1&force=1').then((x) => x.json()).catch(() => null),
+            agyFetch(getRouterBase() + '/api/multi-account/state?refresh=1&wait=1&force=1').then((x) => x.json()).catch(() => null),
             postTurbo('cli-action', { action: 'accounts' }).catch(() => null),
         ]);
-        const freshState = await fetch(getRouterBase() + '/api/multi-account/state').then((x) => x.json()).catch(() => res);
+        const freshState = await agyFetch(getRouterBase() + '/api/multi-account/state').then((x) => x.json()).catch(() => res);
         if (freshState && freshState.accounts) lastAccState = freshState;
         else if (res && res.accounts) lastAccState = res;
         await fetchCheck(false);
@@ -109,7 +109,7 @@ function renderAccountsTab(turboState, nodes) {
         applyAccountSwitchAndNotify(r.email, r, switchScope);
         renderModalBody();
         void fetchCheck(false);
-        showToast(`Smart switched to ${r.email}`, 'ok');
+        showToast(`Smart switched to ${getTurboAccountNameByEmail(r.email)}`, 'ok');
     });
 
     const paidFailBtn = domEl('button', {
@@ -133,7 +133,10 @@ function renderAccountsTab(turboState, nodes) {
         renderModalBody();
     });
 
-    const primEmail = (accList.find((x) => x.is_primary)?.email) || '-';
+    const primAcc = accList.find((x) => x.is_primary);
+    const primEmail = primAcc ? (getTurboAccountDisplayName(primAcc) || '-') : '-';
+    const activeAppDisp = getTurboAccountNameByEmail(activeAppEmail) || 'None';
+    const activeIdeDisp = getTurboAccountNameByEmail(activeIdeEmail) || 'None';
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
             domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center;' }, [addGoogleBtn, sharedBtn]),
@@ -150,17 +153,17 @@ function renderAccountsTab(turboState, nodes) {
         domEl('div', { className: 'tb-kpi-grid' }, [
             domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:5px;' }, [
                 domEl('div', { text: 'Antigravity App Active', style: 'font-size:13px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: activeAppEmail || 'None', style: 'font-weight:700;font-size:14.5px;word-break:break-all;' }),
+                domEl('div', { text: activeAppDisp, style: 'font-weight:700;font-size:14.5px;overflow-wrap:anywhere;' }),
                 domEl('span', { className: 'tb-badge sel', text: isSharedScope ? 'Shared w/ IDE (:41999)' : 'App Only' }),
             ]),
             domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:5px;' }, [
                 domEl('div', { text: 'Antigravity IDE Active', style: 'font-size:13px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: activeIdeEmail || 'None', style: 'font-weight:700;font-size:14.5px;word-break:break-all;' }),
+                domEl('div', { text: activeIdeDisp, style: 'font-weight:700;font-size:14.5px;overflow-wrap:anywhere;' }),
                 domEl('span', { className: 'tb-badge sel', text: isSharedScope ? 'Shared w/ App (:41999)' : 'IDE Only' }),
             ]),
             domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:5px;' }, [
                 domEl('div', { text: '★ Startup Default (Fallback)', style: 'font-size:13px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: primEmail, style: 'font-weight:700;font-size:14.5px;word-break:break-all;' }),
+                domEl('div', { text: primEmail, style: 'font-weight:700;font-size:14.5px;overflow-wrap:anywhere;' }),
                 domEl('span', { className: 'tb-badge', text: policy === 'smart' ? 'Smart Quota Failover' : 'Strict Manual' }),
             ]),
         ]),
@@ -171,6 +174,8 @@ function renderAccountsTab(turboState, nodes) {
     ]));
 
     accList.forEach((a, idx) => {
+        const prov = String(a.provider || 'google_oauth');
+        const shownName = getTurboAccountDisplayName(a);
         const emLow = String(a.email || '').toLowerCase();
         const isAppAct = emLow === String(activeAppEmail || '').toLowerCase();
         const isIdeAct = emLow === String(activeIdeEmail || '').toLowerCase();
@@ -193,7 +198,7 @@ function renderAccountsTab(turboState, nodes) {
                 if (!r.skipped) applyAccountSwitchAndNotify(a.email, r, 'both');
                 renderModalBody();
                 void fetchCheck(false);
-                showToast(r.skipped ? `Skipped: ${r.reason}` : `Active account locked to ${a.email}`, r.skipped ? 'err' : 'ok');
+                showToast(r.skipped ? `Skipped: ${r.reason}` : `Active account locked to ${shownName}`, r.skipped ? 'err' : 'ok');
             });
             scopeBtns.push(setActBtn);
         } else {
@@ -204,7 +209,7 @@ function renderAccountsTab(turboState, nodes) {
                 if (!r.skipped) applyAccountSwitchAndNotify(a.email, r, 'app');
                 renderModalBody();
                 void fetchCheck(false);
-                showToast(r.skipped ? `Skipped: ${r.reason}` : `Antigravity App account set to ${a.email}`, r.skipped ? 'err' : 'ok');
+                showToast(r.skipped ? `Skipped: ${r.reason}` : `Antigravity App account set to ${shownName}`, r.skipped ? 'err' : 'ok');
             });
             const setIdeBtn = domEl('button', { className: isIdeAct ? 'tb-btn sec' : 'tb-btn', type: 'button', text: isIdeAct ? '✓ IDE Active' : 'Use in IDE' });
             setIdeBtn.addEventListener('click', async () => {
@@ -213,7 +218,7 @@ function renderAccountsTab(turboState, nodes) {
                 if (!r.skipped) applyAccountSwitchAndNotify(a.email, r, 'ide');
                 renderModalBody();
                 void fetchCheck(false);
-                showToast(r.skipped ? `Skipped: ${r.reason}` : `Antigravity IDE account set to ${a.email}`, r.skipped ? 'err' : 'ok');
+                showToast(r.skipped ? `Skipped: ${r.reason}` : `Antigravity IDE account set to ${shownName}`, r.skipped ? 'err' : 'ok');
             });
             scopeBtns.push(setAppBtn, setIdeBtn);
         }
@@ -221,22 +226,22 @@ function renderAccountsTab(turboState, nodes) {
         refOneBtn.addEventListener('click', async () => {
             refOneBtn.disabled = true;
             refOneBtn.textContent = 'Refreshing...';
-            const res = await fetch(getRouterBase() + `/api/multi-account/state?refresh=1&wait=1&force=1&email=${encodeURIComponent(a.email)}`).then((x) => x.json()).catch(() => null);
+            const res = await agyFetch(getRouterBase() + `/api/multi-account/state?refresh=1&wait=1&force=1&email=${encodeURIComponent(a.email)}`).then((x) => x.json()).catch(() => null);
             refOneBtn.disabled = false;
             refOneBtn.textContent = '↻ Refresh';
             if (res && res.accounts) {
                 lastAccState = res;
                 renderModalBody();
-                showToast(`Refreshed ${a.email}`, 'ok');
+                showToast(`Refreshed ${shownName}`, 'ok');
             } else {
-                showToast(`Could not refresh ${a.email}`, 'err');
+                showToast(`Could not refresh ${shownName}`, 'err');
             }
         });
         const primBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: a.is_primary ? '★ Startup Default' : 'Set ★ Startup Default' });
         primBtn.addEventListener('click', async () => {
             await postMultiAccount('set-primary', { email: a.email });
             await fetchCheck(false);
-            showToast(`Set ${a.email} as ★ Startup Default`, 'ok');
+            showToast(`Set ${shownName} as ★ Startup Default`, 'ok');
         });
         const upBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↑', disabled: idx === 0 });
         upBtn.addEventListener('click', async () => {
@@ -253,8 +258,6 @@ function renderAccountsTab(turboState, nodes) {
             await fetchCheck(false);
         });
 
-        const prov = String(a.provider || 'google_oauth');
-        const shownName = a.display_email || a.label || a.email;
         const provPill = prov === 'codex_oauth' ? 'CODEX' : (prov === 'gemini_api_key' ? 'GEMINI KEY' : (prov === 'custom_endpoint' ? 'CUSTOM' : (prov === 'openai_api_key' ? 'OPENAI KEY' : 'GOOGLE')));
         const rmBtn = confirmTwiceBtn('acc-rm:' + a.email, 'Remove', 'Confirm Remove?', 'tb-btn sec', async () => {
             const r = await postMultiAccount('remove', { email: a.email });
@@ -292,7 +295,7 @@ function renderAccountsTab(turboState, nodes) {
 
 async function loadCustomModelsData() {
     try {
-        const res = await fetch(getRouterBase() + '/api/turbo/custom-models').then((r) => r.json());
+        const res = await agyFetch(getRouterBase() + '/api/turbo/custom-models').then((r) => r.json());
         if (res && res.ok) {
             customModelsData = res;
             renderModalBody();

@@ -51,3 +51,27 @@ func TestVerifyAndSyncChecksums(t *testing.T) {
 		t.Fatalf("unexpected FormatSyncSummary(0, 11): %q", sum)
 	}
 }
+
+func TestVerifyAndSyncRejectPathTraversal(t *testing.T) {
+	for _, badRel := range []string{"../../../etc/passwd", "/etc/passwd", "../secret.js"} {
+		tmp := t.TempDir()
+		outDir := filepath.Join(tmp, "resources", "app", "out")
+		if err := os.MkdirAll(outDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		prodPath := filepath.Join(tmp, "resources", "app", "product.json")
+		raw, _ := json.Marshal(map[string]any{
+			"ideVersion": "2.10.0",
+			"checksums":  map[string]string{badRel: "abc"},
+		})
+		if err := os.WriteFile(prodPath, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Verify(tmp); err == nil {
+			t.Fatalf("expected Verify to reject unsafe checksum path %q", badRel)
+		}
+		if _, _, err := Sync(tmp, false); err == nil {
+			t.Fatalf("expected Sync to reject unsafe checksum path %q", badRel)
+		}
+	}
+}

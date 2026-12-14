@@ -205,16 +205,26 @@ type asyncJob struct {
 }
 
 var expDefaultsCatalog = []struct {
-	id    string
-	label string
+	id         string
+	label      string
+	defaultVal bool
 }{
-	{"enable-input-draft-persistence", "Input Draft Persistence"},
-	{"configure-artifact-width", "Configurable Artifact Width"},
-	{"enable-conversation-forking", "Conversation Forking"},
-	{"enable-context-usage-indicator", "Context Usage Indicator"},
-	{"enable-auto-recover-stall", "Auto-Recover Thinking Stall"},
-	{"enable-clean-copy-and-save", "Clean Copy & Save Responses"},
-	{"enable-fulltext-search", "Fulltext Search"},
-	{"enable-speed-telemetry", "Speed Telemetry"},
-	{"enable-open-in-ide-button", "Open in IDE Button"},
+	{"enable-input-draft-persistence", "Input Draft Persistence", true},
+	{"configure-artifact-width", "Configurable Artifact Width", true},
+	{"enable-conversation-forking", "Conversation Forking", true},
+	{"enable-fork-in-new-worktree", "Fork in New Worktree", true},
+	{"enable-fork-at-historical-step", "Fork at Historical Step", true},
+	{"enable-context-usage-indicator", "Context Usage Indicator", true},
+	{"enable-cost-accumulator", "Real USD Cost Accumulator", true},
+	{"enable-pricing-fallback", "Fallback Pricing for Unknown Models", true},
+	{"enable-orchestrator-model-selection", "Orchestrator Model Selection", true},
+	{"enable-resource-manager", "Resource Manager", true},
+	{"enable-thinking-stall-watchdog", "Thinking Stall Watchdog", true},
+	{"enable-auto-recover-stall", "Auto-Recover Thinking Stall", true},
+	{"enable-clean-copy-and-save", "Clean Copy & Save Responses", true},
+	{"enable-lan-chat-share", "LAN Chat Share Gateway", true},
+	{"enable-fulltext-search", "Fulltext Search", true},
+	{"enable-speed-telemetry", "Speed Telemetry", true},
+	{"enable-open-in-ide-button", "Open in IDE Button", true},
+	{"enable-compact-layout", "Compact Layout", false},
 }

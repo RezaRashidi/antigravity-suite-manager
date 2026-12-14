@@ -21,25 +21,16 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
 
 func writeConfigJSONFile(dst string, data any) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
-	}
 	raw, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.%d.%d.tmp", dst, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return safefs.WriteFileAtomic(dst, append(raw, '\n'), 0o600)
 }
 
 func readExperimentsFlagsFile() map[string]bool {
@@ -65,7 +56,12 @@ func writeExperimentsFlagsFile(flags map[string]bool) error {
 		_ = json.Unmarshal(raw, &doc)
 	}
 	doc["flags"] = flags
-	return writeConfigJSONFile(p, doc)
+	if err := writeConfigJSONFile(p, doc); err != nil {
+		return err
+	}
+	usage.InvalidatePricingCache()
+	syncRouterPost("/api/experiments", map[string]any{"flags": flags})
+	return nil
 }
 
 func runGoNetworkBenchmark(proxyURL string) (string, error) {
@@ -148,6 +144,7 @@ func readUsageSummaryLocal() string {
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, accounts.RouterBaseURL()+"/api/usage/dashboard?range=7d&account=all", nil)
 	if err == nil {
+		setRouterAuthHeader(req)
 		resp, doErr := (&http.Client{Timeout: 3 * time.Second}).Do(req)
 		if doErr == nil {
 			defer resp.Body.Close()
@@ -188,6 +185,15 @@ func writeProxyConfigFile(mode, rawURL string) error {
 	return nil
 }
 
+func setRouterAuthHeader(req *http.Request) {
+	if req == nil {
+		return
+	}
+	if tok := accounts.ReadRouterSessionToken(); tok != "" {
+		req.Header.Set("X-Agy-Session-Token", tok)
+	}
+}
+
 func syncRouterPost(pathSuffix string, payload any) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -200,6 +206,7 @@ func syncRouterPost(pathSuffix string, payload any) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	setRouterAuthHeader(req)
 	cl := &http.Client{Timeout: 1800 * time.Millisecond}
 	resp, err := cl.Do(req)
 	if err == nil && resp != nil {
@@ -345,44 +352,6 @@ func QueryErrorRecords(filter string, limit int) []ErrorRecord {
 	return readErrorRecords(filter, limit)
 }
 
-func findManageScript() string {
-	cands := []string{
-		filepath.Join(os.Getenv("ANTIGRAVITY_SUITE_DIR"), "bin", "manage-antigravity.sh"),
-		filepath.Join(paths.HomeDir(), ".antigravity-suite-manager", "bin", "manage-antigravity.sh"),
-	}
-	for _, c := range cands {
-		if c != "" {
-			if _, err := os.Stat(c); err == nil {
-				return c
-			}
-		}
-	}
-	return ""
-}
-
-func runManageScript(args ...string) (string, error) {
-	if runtime.GOOS == "windows" {
-		return "", fmt.Errorf("this Linux-only suite shell command is disabled on Windows")
-	}
-	scr := findManageScript()
-	if scr == "" {
-		return "", fmt.Errorf("manage-antigravity.sh not found")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bash", append([]string{scr, "--no-auto-update"}, args...)...)
-	cmd.Env = append(os.Environ(), "REAL_HOME="+paths.HomeDir(), "TERM=dumb", "NO_COLOR=1")
-	out, err := cmd.CombinedOutput()
-	txt := strings.TrimSpace(string(out))
-	if err != nil {
-		if txt != "" {
-			return txt, fmt.Errorf("%s", txt)
-		}
-		return "", err
-	}
-	return txt, nil
-}
-
 func openExternalURL(rawURL string) error {
 	clean := strings.TrimSpace(rawURL)
 	u, err := url.Parse(clean)
@@ -397,10 +366,11 @@ func openExternalURL(rawURL string) error {
 	case "windows":
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", clean)
 	case "darwin":
-		cmd = exec.Command("open", clean)
+		cmd = exec.Command("open", "--", clean)
 	default:
-		cmd = exec.Command("xdg-open", clean)
+		cmd = exec.Command("xdg-open", "--", clean)
 	}
+	hideCommandWindow(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

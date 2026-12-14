@@ -33,7 +33,10 @@ func InstallPackage(ctx context.Context, target, archivePath, destDir string, cb
 }
 
 func installWindowsExe(ctx context.Context, target, archivePath, destDir string, cb ProgressCallback) error {
-	cmd := buildWindowsExeCommand(ctx, target, archivePath, destDir)
+	cmd, err := buildWindowsExeCommand(ctx, target, archivePath, destDir)
+	if err != nil {
+		return err
+	}
 	var outBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &outBuf
@@ -45,11 +48,11 @@ func installWindowsExe(ctx context.Context, target, archivePath, destDir string,
 	started := time.Now()
 	tick := time.NewTicker(800 * time.Millisecond)
 	pct := 8
-	var err error
+	var waitErr error
 waitLoop:
 	for {
 		select {
-		case err = <-waitCh:
+		case waitErr = <-waitCh:
 			break waitLoop
 		case <-tick.C:
 			if cb != nil {
@@ -62,8 +65,8 @@ waitLoop:
 		}
 	}
 	tick.Stop()
-	if err != nil {
-		return fmt.Errorf("installer failed: %w (%s)", err, strings.TrimSpace(outBuf.String()))
+	if waitErr != nil {
+		return fmt.Errorf("installer failed: %w (%s)", waitErr, strings.TrimSpace(outBuf.String()))
 	}
 	if target == "app" {
 		refreshAppAsarOrig(destDir)
@@ -99,6 +102,11 @@ func installTarball(target, archivePath, destDir string, cb ProgressCallback) er
 
 	tr := tar.NewReader(gz)
 	cleanDest := filepath.Clean(destDir)
+	er, err := safefs.OpenExtractRoot(cleanDest, 0o755)
+	if err != nil {
+		return err
+	}
+	defer er.Close()
 	budget := maxTarTotalBytes
 	for {
 		hdr, err := tr.Next()
@@ -113,29 +121,18 @@ func installTarball(target, archivePath, destDir string, cb ProgressCallback) er
 		if len(parts) < 2 || parts[1] == "" {
 			continue
 		}
-		rel := filepath.FromSlash(parts[1])
-		targetPath := filepath.Join(cleanDest, rel)
-		if !safefs.IsWithinDir(cleanDest, targetPath) {
-			continue
-		}
+		rel := parts[1]
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			dirMode := (os.FileMode(hdr.Mode) & os.ModePerm) | 0o755
-			if err := safefs.EnsureSafeDir(cleanDest, targetPath, dirMode); err != nil {
+			if err := er.MkdirAll(rel, dirMode); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
-			if err := safefs.ValidateSafeSymlinkTarget(cleanDest, targetPath, hdr.Linkname); err != nil {
-				continue
-			}
-			_ = os.Remove(targetPath)
-			if err := os.Symlink(hdr.Linkname, targetPath); err != nil {
+			if err := er.Symlink(rel, hdr.Linkname); err != nil {
 				return err
 			}
 		case tar.TypeReg:
-			if err := safefs.EnsureSafeDir(cleanDest, filepath.Dir(targetPath), 0o755); err != nil {
-				return err
-			}
 			if hdr.Size < 0 || hdr.Size > maxTarEntryBytes || hdr.Size > budget {
 				return fmt.Errorf("tar entry %s size %d exceeds extraction budget", hdr.Name, hdr.Size)
 			}
@@ -143,10 +140,7 @@ func installTarball(target, archivePath, destDir string, cb ProgressCallback) er
 			if mode == 0 {
 				mode = 0o644
 			}
-			if lfi, err := os.Lstat(targetPath); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
-				_ = os.Remove(targetPath)
-			}
-			if _, err := safefs.WriteStreamAtomic(targetPath, tr, mode, maxTarEntryBytes, &budget); err != nil {
+			if _, err := er.WriteStream(rel, tr, mode, maxTarEntryBytes, &budget); err != nil {
 				return err
 			}
 		}

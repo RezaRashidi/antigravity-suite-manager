@@ -33,8 +33,6 @@ if (!app || !webContents) {
 
 const ROUTER_PORT = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
 const ROUTER_BASE = `http://127.0.0.1:${ROUTER_PORT}`;
-const MODEL_PROXY_PORT = 50999;
-const IDE_MODEL_PROXY_PORT = 50998;
 
 function getRouterEndpoint() {
     return process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || `http://127.0.0.1:${Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999}`;
@@ -84,25 +82,6 @@ function probeLocalPort(port, timeoutMs = 150) {
     });
 }
 
-let _lastModelProxyProbeAt = 0;
-globalThis.__agyModelProxyAlive = false;
-globalThis.__agyIdeModelProxyAlive = false;
-function refreshModelProxyStatus() {
-    _lastModelProxyProbeAt = Date.now();
-    return Promise.all([
-        probeLocalPort(IDE_MODEL_PROXY_PORT, 150),
-        probeLocalPort(MODEL_PROXY_PORT, 150),
-    ]).then(([ideAlive, appAlive]) => {
-        globalThis.__agyIdeModelProxyAlive = ideAlive;
-        globalThis.__agyModelProxyAlive = ideAlive || appAlive;
-        return globalThis.__agyModelProxyAlive;
-    }).catch(() => {
-        globalThis.__agyIdeModelProxyAlive = false;
-        globalThis.__agyModelProxyAlive = false;
-        return false;
-    });
-}
-
 globalThis.__agyResolveCloudCodeUrl = (overrideUrl) => {
     ensureLoopbackNoProxy();
     const routerEndpoint = getRouterEndpoint();
@@ -113,28 +92,15 @@ globalThis.__agyResolveCloudCodeUrl = (overrideUrl) => {
         return routerEndpoint;
     }
     if (/^https?:\/\/(?:127\.0\.0\.1|localhost):5099[89](?:$|[/?#])/i.test(trimmed)) {
-        if (Date.now() - _lastModelProxyProbeAt > 5000) {
-            void refreshModelProxyStatus();
-        }
-        if (globalThis.__agyIdeModelProxyAlive) {
-            return `http://127.0.0.1:${IDE_MODEL_PROXY_PORT}`;
-        }
-        return globalThis.__agyModelProxyAlive ? `http://127.0.0.1:${MODEL_PROXY_PORT}` : routerEndpoint;
+        return routerEndpoint;
     }
     return trimmed;
 };
 
-globalThis.__agySelectCloudCodeUrl = (baseUrl, rpcPath) => {
+globalThis.__agySelectCloudCodeUrl = (baseUrl, _rpcPath) => {
     ensureLoopbackNoProxy();
     const routerEndpoint = getRouterEndpoint();
-    const rpc = String(rpcPath || '');
-    // Onboarding, eligibility, auth, admin, and quota RPCs must always hit 41999 directly
-    // so a stale or standalone 50999 model-proxy daemon can never bypass region normalization.
-    if (!rpc.includes('fetchAvailableModels')) {
-        return routerEndpoint;
-    }
-    const resolved = globalThis.__agyResolveCloudCodeUrl(baseUrl);
-    return resolved || baseUrl || routerEndpoint;
+    return globalThis.__agyResolveCloudCodeUrl(baseUrl) || routerEndpoint;
 };
 
 function relaxCsp(ses) {
@@ -150,6 +116,9 @@ function relaxCsp(ses) {
                     responseHeaders[key] = arr.map(csp => {
                         if (/connect-src/i.test(csp)) {
                             return csp.replace(/connect-src\s+/i, `connect-src http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT} `);
+                        }
+                        if (/\bdefault-src\b/i.test(csp) && !/\bconnect-src\s+'none'/i.test(csp)) {
+                            return csp.replace(/\bdefault-src\s+/i, `default-src http://127.0.0.1:${ROUTER_PORT} http://localhost:${ROUTER_PORT} `);
                         }
                         return csp;
                     });
@@ -168,151 +137,79 @@ if (app?.on) {
     app.on('session-created', (ses) => relaxCsp(ses));
 }
 
-function getRouter() {
-    try {
-        return require('./multi_account_router.cjs');
-    } catch (_) {
-        try {
-            return require('./multi_account_router.js');
-        } catch (e) {
-            console.error('[MultiAccount IDE] Failed to load router:', e?.message || e);
-            return null;
-        }
-    }
+function getTurboClient() {
+    try { return require('./agy_turbo_client.js'); } catch (_) { return null; }
 }
 
-let _ideRouterSrv = null;
 async function ensureIdeRouterAlive() {
     const rPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || ROUTER_PORT) || ROUTER_PORT;
-    if (_ideRouterSrv?.listening) {
-        syncRouterProcessEnv(rPort);
-        return true;
+    const cli = getTurboClient();
+    if (cli) {
+        const res = await cli.ensureGoDaemonRunning(rPort, 2500);
+        if (res && res.ok) {
+            syncRouterProcessEnv(rPort);
+            return true;
+        }
     }
-    const alive = await probeLocalPort(rPort, 150);
-    if (alive) {
-        syncRouterProcessEnv(rPort);
-        return true;
-    }
-    const router = getRouter();
-    if (!router?.startMultiAccountRouter) return false;
-    const srv = router.startMultiAccountRouter(rPort);
-    _ideRouterSrv = srv || null;
-    if (srv && !srv.listening && typeof srv.once === 'function') {
-        await new Promise((resolve) => {
-            srv.once('listening', resolve);
-            srv.once('error', resolve);
-            const t = setTimeout(resolve, 1500);
-            if (t && typeof t.unref === 'function') t.unref();
-        });
-    }
-    const ok = Boolean(srv?.listening) || await probeLocalPort(rPort, 150);
+    const ok = await probeLocalPort(rPort, 150);
     if (ok) syncRouterProcessEnv(rPort);
     return ok;
 }
 
+let _probeTimer = null;
+let _scanTimer = null;
 try {
-    const router = getRouter();
-    const bootTasks = [refreshModelProxyStatus()];
-    try { router?.ensureHealthyPrimaryTokenFile?.(); } catch (_) {}
-    if (router?.startMultiAccountRouter) {
-        const srv = router.startMultiAccountRouter(ROUTER_PORT);
-        _ideRouterSrv = srv || null;
-        if (srv && !srv.listening && typeof srv.once === 'function') {
-            bootTasks.push(new Promise((resolve) => {
-                srv.once('listening', resolve);
-                srv.once('error', resolve);
-                const t = setTimeout(resolve, 1500);
-                if (t && typeof t.unref === 'function') t.unref();
-            }));
-        }
-    }
-    await Promise.all(bootTasks);
-    if (_ideRouterSrv?.listening || await probeLocalPort(ROUTER_PORT, 150)) {
-        syncRouterProcessEnv(ROUTER_PORT);
-    }
-    const probeTimer = setInterval(() => {
-        void refreshModelProxyStatus();
-        void ensureIdeRouterAlive();
-    }, 5000);
-    if (probeTimer && typeof probeTimer.unref === 'function') probeTimer.unref();
+    await ensureIdeRouterAlive();
+    _probeTimer = setInterval(() => { void ensureIdeRouterAlive(); }, 5000);
+    if (_probeTimer && typeof _probeTimer.unref === 'function') _probeTimer.unref();
 } catch (e) {
-    console.error('[MultiAccount IDE] Error starting router:', e?.message || e);
+    console.error('[MultiAccount IDE] Error starting Go daemon:', e?.message || e);
 }
 
 function registerIpc() {
     try {
         if (ipcMain._multiAccountRegistered) return;
         ipcMain._multiAccountRegistered = true;
-        const router = getRouter();
-        if (!router) return;
-        ipcMain.handle('multi-account:get-state', async () => {
-            const raw = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
-            const accounts = router.sanitizeAccountForClient ? raw.map(router.sanitizeAccountForClient) : raw;
-            return { accounts, bindings: router.getBindings(), active_default: router.getActiveAccountEmail ? router.getActiveAccountEmail(raw) : undefined };
-        });
-        ipcMain.handle('multi-account:bind-cascade', async (_e, c, em, m) => {
-            router.setBinding(c, em, m || '');
-            if ((c === '__default__' || c === 'default' || c.startsWith('draft_') || c.startsWith('chat_')) && router.setActiveAccount) router.setActiveAccount(em);
-            return true;
-        });
-        ipcMain.handle('multi-account:set-active-account', async (_e, em) => {
-            if (router.setActiveAccount) router.setActiveAccount(em);
-            return true;
-        });
-        ipcMain.handle('multi-account:set-primary', async (_e, em) => {
-            if (router.setPrimaryAccount) return router.setPrimaryAccount(em);
-            return false;
-        });
-        ipcMain.handle('multi-account:reorder', async (_e, order) => {
-            if (router.setAccountOrder && Array.isArray(order)) return router.setAccountOrder(order);
-            return false;
-        });
-        ipcMain.handle('multi-account:remove-account', async (_e, em) => {
-            if (router.removeAccount) router.removeAccount(em);
-            return true;
-        });
-        ipcMain.handle('multi-account:start-login', async () => {
-            try {
-                const oauth = require('./router/oauth.js');
-                await oauth.startRemoteOAuthSession({ openBrowser: true, copyToClipboard: true });
-                return true;
-            } catch (_) {
-                return false;
-            }
-        });
+        const call = (p, body) => {
+            const cli = getTurboClient();
+            return cli ? cli.daemonFetch(p, body, ROUTER_PORT) : Promise.resolve({ ok: false });
+        };
+        ipcMain.handle('multi-account:get-state', () => call('/api/multi-account/state'));
+        ipcMain.handle('multi-account:bind-cascade', (_e, c, em, m) => call('/api/multi-account/bind', { cascadeId: c, email: em, model: m || '' }).then(() => true).catch(() => false));
+        ipcMain.handle('multi-account:set-active-account', (_e, em) => call('/api/multi-account/set-active', { email: em }).then(() => true).catch(() => false));
+        ipcMain.handle('multi-account:set-primary', (_e, em) => call('/api/multi-account/set-primary', { email: em }).then((r) => Boolean(r?.ok)).catch(() => false));
+        ipcMain.handle('multi-account:reorder', (_e, order) => call('/api/multi-account/reorder', { order }).then((r) => Boolean(r?.ok)).catch(() => false));
+        ipcMain.handle('multi-account:remove-account', (_e, em) => call('/api/multi-account/remove', { email: em }).then(() => true).catch(() => false));
+        ipcMain.handle('multi-account:start-login', () => call('/api/multi-account/login', { openBrowser: true }).then((r) => Boolean(r?.ok)).catch(() => false));
     } catch (_) {}
 }
 registerIpc();
 
 function getInjectionScripts() {
-    const router = getRouter();
-    let initialData = { accounts: [], bindings: {}, active_default: null };
-    try {
-        if (router) {
-            const raw = router.loadAllAccountsWithQuotasSync ? router.loadAllAccountsWithQuotasSync() : Object.values(router.loadAllAccounts());
-            const accounts = router.sanitizeAccountForClient ? raw.map(router.sanitizeAccountForClient) : raw;
-            initialData = { accounts, bindings: router.getBindings(), active_default: router.getActiveAccountEmail ? router.getActiveAccountEmail(raw) : undefined };
-        }
-    } catch (_) {}
-
     const cssPath = path.join(__dirname, 'ui', 'styles.css');
     let cssCode = '';
     if (fs.existsSync(cssPath)) {
         try { cssCode = fs.readFileSync(cssPath, 'utf8'); } catch (_) {}
     }
     let tokBoot = '';
-    try { tokBoot = require('./router/api_session.js').buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n'; } catch (_) {}
-    const initStateScript = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(ROUTER_BASE)}; window.__AGY_INITIAL_STATE__ = ${JSON.stringify(initialData)};`;
+    try { tokBoot = require('./agy_turbo_client.js').buildRendererSessionBootstrapJS(ROUTER_PORT) + '\n;\n'; } catch (_) {}
+    const initStateScript = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(ROUTER_BASE)};`;
     const bridge = `if (!window.antigravityMultiAccount) {
         const __rb = window.__AGY_ROUTER_HOST__ || ${JSON.stringify(ROUTER_BASE)};
+        const __agyHdr = (extra) => {
+            const h = Object.assign({}, extra || {});
+            const t = window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN || '';
+            if (t && !h['X-Agy-Session-Token']) h['X-Agy-Session-Token'] = String(t).trim();
+            return h;
+        };
         window.antigravityMultiAccount = {
-            getState: () => fetch(__rb + '/api/multi-account/state').then(r => r.json()),
-            bindCascade: (c, e, m) => fetch(__rb + '/api/multi-account/bind', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:c,email:e,model:m})}).then(r => r.json()),
-            setActiveAccount: (e) => fetch(__rb + '/api/multi-account/bind', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({cascadeId:'__default__',email:e,active:true})}).then(r => r.json()),
-            setPrimary: (e) => fetch(__rb + '/api/multi-account/set-primary', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
-            reorder: (o) => fetch(__rb + '/api/multi-account/reorder', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({order:o})}).then(r => r.json()),
-            removeAccount: (e) => fetch(__rb + '/api/multi-account/remove', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:e})}).then(r => r.json()),
-            startLogin: (opts) => fetch(__rb + '/api/multi-account/login', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({remote:Boolean(opts&&opts.remote),copyUrl:Boolean(opts&&opts.copyUrl)})}).then(r => r.json())
+            getState: () => fetch(__rb + '/api/multi-account/state', { headers: __agyHdr() }).then(r => r.json()),
+            bindCascade: (c, e, m) => fetch(__rb + '/api/multi-account/bind', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({cascadeId:c,email:e,model:m})}).then(r => r.json()),
+            setActiveAccount: (e) => fetch(__rb + '/api/multi-account/bind', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({cascadeId:'__default__',email:e,active:true})}).then(r => r.json()),
+            setPrimary: (e) => fetch(__rb + '/api/multi-account/set-primary', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({email:e})}).then(r => r.json()),
+            reorder: (o) => fetch(__rb + '/api/multi-account/reorder', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({order:o})}).then(r => r.json()),
+            removeAccount: (e) => fetch(__rb + '/api/multi-account/remove', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({email:e})}).then(r => r.json()),
+            startLogin: (opts) => fetch(__rb + '/api/multi-account/login', {method:'POST',headers:__agyHdr({'Content-Type':'application/json'}),body:JSON.stringify({remote:Boolean(opts&&opts.remote),copyUrl:Boolean(opts&&opts.copyUrl)})}).then(r => r.json())
         };
     };`;
     const scripts = [];
@@ -441,6 +338,13 @@ if (app) {
             if (sessionModule?.defaultSession) relaxCsp(sessionModule.defaultSession);
         } catch (_) {}
         scanAllTargets();
-        setInterval(scanAllTargets, 15000);
+        _scanTimer = setInterval(scanAllTargets, 15000);
+        if (_scanTimer && typeof _scanTimer.unref === 'function') _scanTimer.unref();
     });
+    if (typeof app.once === 'function') {
+        app.once('will-quit', () => {
+            if (_probeTimer) { clearInterval(_probeTimer); _probeTimer = null; }
+            if (_scanTimer) { clearInterval(_scanTimer); _scanTimer = null; }
+        });
+    }
 }

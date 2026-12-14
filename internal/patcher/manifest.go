@@ -10,11 +10,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Masterminds/semver/v3"
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/asarutil"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
@@ -124,15 +127,7 @@ func WriteManifestFile(mp string, m Manifest) error {
 		return err
 	}
 	raw = append(raw, '\n')
-	tmp := fmt.Sprintf("%s.%d.%d.tmp", mp, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, mp); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return safefs.WriteFileAtomic(mp, raw, 0o644)
 }
 
 // CompareVersions compares two dotted version strings numerically (>0 if a > b).
@@ -179,7 +174,8 @@ func InspectTargetWithRemote(targetKind, installDir string, remoteReg map[string
 
 	if installDir != "" {
 		if targetKind == "ide" {
-			mp := filepath.Join(installDir, "resources", "app", "out", "suite_patches.json")
+			appDir := paths.ResolveIDEAppDir(installDir)
+			mp := filepath.Join(appDir, "out", "suite_patches.json")
 			m = ReadManifestFile(mp, "ide")
 		} else {
 			asarPath := filepath.Join(installDir, "resources", "app.asar")
@@ -325,8 +321,8 @@ var uiBundleSpecs = map[string]uiBundleSpec{
 		wrapHeader: "(function initUI() {\nif (window.__antigravityRenderSelector) { window.__antigravityRenderSelector(); return; }\n",
 		wrapFooter: "\n})();\n",
 	},
-	"suite_features_ui": {
-		embedDir:   "bin/lib/patch/experiments/suite_features_parts",
+	"telemetry_ui": {
+		embedDir:   "bin/lib/patch/telemetry/parts",
 		wrapHeader: "(function (root) {\n    'use strict';\n",
 		wrapFooter: "\n})(typeof window !== 'undefined' ? window : globalThis);\n",
 	},
@@ -334,11 +330,6 @@ var uiBundleSpecs = map[string]uiBundleSpec{
 		embedDir:   "bin/lib/patch/ui/auto_updater_parts",
 		wrapHeader: "(function initTurboAndUpdaterUi() {\n",
 		wrapFooter: "\n})();\n",
-	},
-	"customPreload": {
-		embedDir:   "vendor/antigravity-model-proxy/dist/preload_parts",
-		wrapHeader: "\"use strict\";\nObject.defineProperty(exports, \"__esModule\", { value: true });\n/** Custom-model UI, appended to the vendor preload. Sandboxed preloads require Electron only. */\nconst electron_1 = require(\"electron\");\nconst storageAPI = {\n    getCustomModels: () => electron_1.ipcRenderer.invoke('storage:get-custom-models'),\n    saveCustomModel: (model) => electron_1.ipcRenderer.invoke('storage:save-custom-model', model),\n    deleteCustomModel: (name) => electron_1.ipcRenderer.invoke('storage:delete-custom-model', name),\n    testModelConnection: (model) => electron_1.ipcRenderer.invoke('storage:test-model-connection', model),\n    getPresets: () => electron_1.ipcRenderer.invoke('storage:get-provider-presets'),\n    discoverModels: (params) => electron_1.ipcRenderer.invoke('storage:discover-models', params),\n    syncModels: () => electron_1.ipcRenderer.invoke('storage:sync-models'),\n};\nwindow.addEventListener('DOMContentLoaded', () => {\n",
-		wrapFooter: "\n});\n",
 	},
 }
 
@@ -363,7 +354,7 @@ func readJoinedEmbeddedBundle(name string) ([]byte, error) {
 		return nil, fmt.Errorf("no JS parts found in %s", spec.embedDir)
 	}
 	var b strings.Builder
-	if name != "customPreload" {
+	if name != "" {
 		if coreRaw, cErr := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/runtime_core.bundle.js"); cErr == nil && len(coreRaw) > 0 {
 			b.Write(coreRaw)
 			b.WriteString("\n")
@@ -393,4 +384,53 @@ func writeJoinedEmbeddedBundle(name, dstPath string, perm fs.FileMode) error {
 		return err
 	}
 	return os.WriteFile(dstPath, joined, perm)
+}
+
+var (
+	multiAccBundleOnce sync.Once
+	multiAccBundleData []byte
+	multiAccBundleErr  error
+)
+
+// BuildMultiAccountBundleJS assembles the complete v4 multi-account selector UI script from embedded assets.
+func BuildMultiAccountBundleJS() ([]byte, error) {
+	multiAccBundleOnce.Do(func() {
+		css, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/styles.css")
+		if err != nil {
+			multiAccBundleErr = err
+			return
+		}
+		fly, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/flyout.js")
+		if err != nil {
+			multiAccBundleErr = err
+			return
+		}
+		mnt, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/mount.js")
+		if err != nil {
+			multiAccBundleErr = err
+			return
+		}
+		vpn, _ := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/vpn_banner.js")
+		ui, err := readJoinedEmbeddedBundle("multi_account_ui")
+		if err != nil {
+			multiAccBundleErr = err
+			return
+		}
+		cssJSON, _ := json.Marshal(string(css))
+		var b strings.Builder
+		b.WriteString("(()=>{const s=document.createElement('style');s.textContent=")
+		b.Write(cssJSON)
+		b.WriteString(";document.head.appendChild(s);})();\n")
+		b.Write(fly)
+		b.WriteByte('\n')
+		b.Write(mnt)
+		b.WriteByte('\n')
+		if len(vpn) > 0 {
+			b.Write(vpn)
+			b.WriteByte('\n')
+		}
+		b.Write(ui)
+		multiAccBundleData = []byte(b.String())
+	})
+	return multiAccBundleData, multiAccBundleErr
 }

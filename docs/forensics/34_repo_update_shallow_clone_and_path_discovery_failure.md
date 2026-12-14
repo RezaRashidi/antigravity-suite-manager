@@ -7,13 +7,13 @@ When executing `manage-antigravity.sh update-repo`, the operator observed:
 ```bash
 ❯ manage-antigravity.sh update-repo
 [INFO] Detecting Antigravity Suite Manager repository...
-[INFO] Updating repository at /home/reza/.antigravity-suite-manager via git pull...
+[INFO] Updating repository at /home/user/.antigravity-suite-manager via git pull...
 From https://github.com/RezaRashidi/antigravity-suite-manager
  * branch            main       -> FETCH_HEAD
 Already up to date.
 [SUCCESS] Repository successfully updated from origin/main.
 [INFO] Recompiling Catmull-Rom resampler...
-[INFO] Redeploying suite scripts and libraries to /home/reza/.local/bin...
+[INFO] Redeploying suite scripts and libraries to /home/user/.local/bin...
 [INFO] Restarting background services with updated codebase...
 [INFO] Restarting Antigravity Suite background services...
 [SUCCESS] Systemd history sync daemon restarted.
@@ -33,7 +33,7 @@ Furthermore, changes pushed to the repository for UI/binary patching (such as co
 Investigation into `bin/lib/sh/repo_update.sh` and the local `.git` metadata identified three distinct root causes:
 
 ### Cause A: Git Shallow Clone Boundary (`.git/shallow`)
-The repository at `/home/reza/.antigravity-suite-manager` was initially provisioned via a shallow clone (`git clone --depth 1 ...`).
+The repository at `/home/user/.antigravity-suite-manager` was initially provisioned via a shallow clone (`git clone --depth 1 ...`).
 - In Git, shallow repositories contain a `.git/shallow` file listing boundary commit hashes.
 - When `git pull` runs without `--unshallow`, git fetches commits relative to the shallow graft boundary. If the remote branch history bifurcates or the depth horizon cannot resolve non-contiguous ancestor objects, `git pull` can report `Already up to date.` despite remote `origin/main` having advanced, or it can fail to update the local tracking branch.
 - Running `git rev-parse --is-shallow-repository` returned `true`.
@@ -51,7 +51,7 @@ find_suite_repo_root() {
     )
     ...
 ```
-The primary operational installation on Linux workstations is located at `${REAL_HOME}/.antigravity-suite-manager` (a hidden dotfile directory). Because this path was omitted from the candidate list, if `manage-antigravity.sh update-repo` was invoked from an arbitrary working directory (e.g. from `/home/reza`), discovery depended entirely on `${SCRIPT_DIR}/../..` resolution through symlinks, failing to find the target if symlinks resolved to `~/.local/bin/`.
+The primary operational installation on Linux workstations is located at `${REAL_HOME}/.antigravity-suite-manager` (a hidden dotfile directory). Because this path was omitted from the candidate list, if `manage-antigravity.sh update-repo` was invoked from an arbitrary working directory (e.g. from `/home/user`), discovery depended entirely on `${SCRIPT_DIR}/../..` resolution through symlinks, failing to find the target if symlinks resolved to `~/.local/bin/`.
 
 ### Cause C: Decoupling of Repository Update and Binary Patch Deployment
 `manage-antigravity.sh update-repo` was designed to:
@@ -107,7 +107,7 @@ fi
 ```
 
 ### 3. Synchronization to Executable Path
-The updated script was deployed to `/home/reza/.local/bin/lib/sh/repo_update.sh` to ensure subsequent invocations of `manage-antigravity.sh update-repo` use the unshallowed discovery logic.
+The updated script was deployed to `/home/user/.local/bin/lib/sh/repo_update.sh` to ensure subsequent invocations of `manage-antigravity.sh update-repo` use the unshallowed discovery logic.
 
 ---
 

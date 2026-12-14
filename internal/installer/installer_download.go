@@ -31,6 +31,9 @@ func downloadWithClient(ctx context.Context, cl *http.Client, rel *Release, forc
 			return rel.CachePath, nil
 		}
 	}
+	if !strings.Contains(rel.URL, "://") {
+		return "", fmt.Errorf("release %s %s is a local-only cached entry with no upstream download URL", rel.Target, rel.Version)
+	}
 	cacheDir := paths.CacheDir()
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		return "", err

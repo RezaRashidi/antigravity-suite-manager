@@ -31,24 +31,34 @@ func TestInstallTarballRejectsSymlinkTraversal(t *testing.T) {
 	// Unsafe symlink escaping cleanDest
 	_ = tw.WriteHeader(&tar.Header{Name: "app/bin/escape-link", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "../../../etc/passwd"})
 
-	// Safe relative symlink inside dest
-	_ = tw.WriteHeader(&tar.Header{Name: "app/bin/safe-link", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "safe.txt"})
-
-	_ = tw.Close()
-	_ = gw.Close()
-	if err := os.WriteFile(archPath, buf.Bytes(), 0o644); err != nil {
+	// Safe regular file + safe relative symlink inside dest succeed.
+	safeArch := filepath.Join(tmp, "safe.tar.gz")
+	var safeBuf bytes.Buffer
+	sgw := gzip.NewWriter(&safeBuf)
+	stw := tar.NewWriter(sgw)
+	_ = stw.WriteHeader(&tar.Header{Name: "app/bin/safe.txt", Mode: 0o644, Size: int64(len(content)), Typeflag: tar.TypeReg})
+	_, _ = stw.Write(content)
+	_ = stw.WriteHeader(&tar.Header{Name: "app/bin/safe-link", Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: "safe.txt"})
+	_ = stw.Close()
+	_ = sgw.Close()
+	if err := os.WriteFile(safeArch, safeBuf.Bytes(), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
 	dest := filepath.Join(tmp, "dest")
-	if err := installTarball("ide", archPath, dest, nil); err != nil {
-		t.Fatalf("installTarball failed: %v", err)
-	}
-	if _, err := os.ReadFile(filepath.Join(dest, "bin", "safe.txt")); err != nil {
-		t.Fatalf("expected safe file extracted: %v", err)
+	if err := installTarball("ide", archPath, dest, nil); err == nil {
+		t.Fatalf("expected installTarball to reject escaping symlink")
 	}
 	if _, err := os.Lstat(filepath.Join(dest, "bin", "escape-link")); err == nil {
 		t.Fatalf("unsafe escaping symlink must NOT be created")
+	}
+
+	safeDest := filepath.Join(tmp, "safe-dest")
+	if err := installTarball("ide", safeArch, safeDest, nil); err != nil {
+		t.Fatalf("installTarball safe archive failed: %v", err)
+	}
+	if _, err := os.ReadFile(filepath.Join(safeDest, "bin", "safe.txt")); err != nil {
+		t.Fatalf("expected safe file extracted: %v", err)
 	}
 }
 
@@ -72,13 +82,16 @@ func TestDownloadSingleStreamRejectsTruncatedBody(t *testing.T) {
 }
 
 func TestBuildWindowsExeCommandFormat(t *testing.T) {
-	cmd := buildWindowsExeCommand(context.Background(), "app", `C:\tmp\App.exe`, `C:\Program Files\Antigravity`)
-	if cmd == nil {
-		t.Fatalf("expected non-nil command")
+	cmd, err := buildWindowsExeCommand(context.Background(), "app", `C:\tmp\App.exe`, `C:\Program Files\Antigravity`)
+	if err != nil || cmd == nil {
+		t.Fatalf("expected non-nil command, got err=%v", err)
 	}
-	ideCmd := buildWindowsExeCommand(context.Background(), "ide", `C:\tmp\IDE.exe`, `C:\Program Files\Antigravity IDE`)
-	if ideCmd == nil || !strings.Contains(strings.Join(ideCmd.Args, " "), "/DIR=") {
-		t.Fatalf("expected /DIR= argument on IDE installer, got %v", ideCmd.Args)
+	ideCmd, err := buildWindowsExeCommand(context.Background(), "ide", `C:\tmp\IDE.exe`, `C:\Program Files\Antigravity IDE`)
+	if err != nil || ideCmd == nil || !strings.Contains(strings.Join(ideCmd.Args, " "), "/DIR=") {
+		t.Fatalf("expected /DIR= argument on IDE installer, got %v (err=%v)", ideCmd, err)
+	}
+	if _, err := buildWindowsExeCommand(context.Background(), "app", `C:\tmp\App.exe`, "C:\\bad\"dir"); err == nil {
+		t.Fatalf("expected quote in destDir to be rejected")
 	}
 }
 
@@ -128,5 +141,16 @@ func TestTLSDownloadAndInstallPackageEndToEnd(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(dest, "Antigravity"))
 	if err != nil || string(got) != string(binBytes) {
 		t.Fatalf("unexpected extracted payload: %q (%v)", string(got), err)
+	}
+
+	localOnly := &Release{
+		Target:   "app",
+		Version:  "1.0.0",
+		URL:      filepath.Join(tmp, "local.tar.gz"),
+		Filename: "Antigravity-App-1.0.0.tar.gz",
+		Cached:   true,
+	}
+	if _, err := downloadWithClient(t.Context(), tlsSrv.Client(), localOnly, true, nil); err == nil || !strings.Contains(err.Error(), "local-only") {
+		t.Fatalf("expected clear error for local-only cached entry on force download, got %v", err)
 	}
 }

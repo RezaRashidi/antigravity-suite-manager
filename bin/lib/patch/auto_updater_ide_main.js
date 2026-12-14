@@ -34,7 +34,7 @@ app.on('browser-window-created', (_event, win) => {
             if (!uiCode) return;
             const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
             let tokBoot = '';
-            try { tokBoot = requireCjs('./router/api_session.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
+            try { tokBoot = requireCjs('./agy_turbo_client.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
             const payload = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\nwindow.__AGY_UPDATER_TARGET__ = 'ide';\n${uiCode}`;
             if (typeof target.executeJavaScript === 'function') {
                 await target.executeJavaScript(payload);

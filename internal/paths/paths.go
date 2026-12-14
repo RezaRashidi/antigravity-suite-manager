@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"golift.io/asar"
 )
 
@@ -167,6 +168,7 @@ func ReadInstalledVersion(target, dir string) string {
 		}
 		for _, cand := range []string{
 			filepath.Join(dir, "resources", "app", "package.json"),
+			filepath.Join(dir, "Contents", "Resources", "app", "package.json"),
 			filepath.Join(dir, "package.json"),
 		} {
 			if raw, err := os.ReadFile(cand); err == nil {
@@ -209,6 +211,23 @@ func DetectApp(overrideDir string) InstallInfo {
 	return InstallInfo{Target: "app", Installed: false, Dir: def}
 }
 
+// ResolveIDEAppDir returns the resources/app (or macOS Contents/Resources/app) directory inside ideDir.
+func ResolveIDEAppDir(ideDir string) string {
+	if ideDir == "" {
+		return ""
+	}
+	for _, rel := range []string{
+		filepath.Join("resources", "app"),
+		filepath.Join("Contents", "Resources", "app"),
+	} {
+		cand := filepath.Join(ideDir, rel)
+		if _, err := os.Stat(filepath.Join(cand, "out", "main.js")); err == nil {
+			return cand
+		}
+	}
+	return filepath.Join(ideDir, "resources", "app")
+}
+
 // DetectIDE finds an installed Antigravity IDE directory.
 func DetectIDE(overrideDir string) InstallInfo {
 	candidates := candidateIDEDirs(overrideDir)
@@ -216,15 +235,20 @@ func DetectIDE(overrideDir string) InstallInfo {
 		if dir == "" {
 			continue
 		}
-		outMain := filepath.Join(dir, "resources", "app", "out", "main.js")
-		if _, err := os.Stat(outMain); err == nil {
-			exe := findIDEExecutable(dir)
-			return InstallInfo{
-				Target:     "ide",
-				Installed:  true,
-				Dir:        dir,
-				Executable: exe,
-				Version:    ReadInstalledVersion("ide", dir),
+		for _, appRel := range []string{
+			filepath.Join("resources", "app"),
+			filepath.Join("Contents", "Resources", "app"),
+		} {
+			outMain := filepath.Join(dir, appRel, "out", "main.js")
+			if _, err := os.Stat(outMain); err == nil {
+				exe := findIDEExecutable(dir)
+				return InstallInfo{
+					Target:     "ide",
+					Installed:  true,
+					Dir:        dir,
+					Executable: exe,
+					Version:    ReadInstalledVersion("ide", dir),
+				}
 			}
 		}
 	}
@@ -294,11 +318,7 @@ func SaveInstallOverrides(appDir, ideDir string) error {
 		content += "\n"
 	}
 	p := filepath.Join(cfgDir, "paths.conf")
-	tmp := fmt.Sprintf("%s.tmp.%d", p, os.Getpid())
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return safefs.WriteFileAtomic(p, []byte(content), 0o600)
 }
 
 func uniqueNonEmpty(items []string) []string {

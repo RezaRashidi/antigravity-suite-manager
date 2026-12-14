@@ -696,3 +696,79 @@ func TestHeadlessRenderAllTabsLightDarkAndNarrowNoPanic(t *testing.T) {
 		}
 	}
 }
+
+func TestThemeSingletonRuneTruncateInstanceIDSelectablesPruneAndPostUI(t *testing.T) {
+	thLight1, _ := NewAppleTheme(false)
+	thLight2, _ := NewAppleTheme(false)
+	thDark1, _ := NewAppleTheme(true)
+	thDark2, _ := NewAppleTheme(true)
+	if thLight1 != thLight2 || thDark1 != thDark2 || thLight1 == thDark1 {
+		t.Fatalf("expected singleton cached Light and Dark material themes")
+	}
+
+	persian := strings.Repeat("آ", 130)
+	trunc := summarizeToastText(persian)
+	if len([]rune(trunc)) != 115 {
+		t.Fatalf("expected 115 runes after truncation, got %d (%q)", len([]rune(trunc)), trunc)
+	}
+
+	for _, okID := range []string{"app2", "clone-1.test_a"} {
+		if !isValidInstanceID(okID) {
+			t.Fatalf("expected valid instance ID %q", okID)
+		}
+	}
+	for _, badID := range []string{"", "--yes", "../evil", "bad space", "-lead"} {
+		if isValidInstanceID(badID) {
+			t.Fatalf("expected invalid instance ID %q to be rejected", badID)
+		}
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, ".config", "antigravity"))
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(tmp, ".config", "antigravity", "accounts"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "1")
+	appDir, ideDir := newMockTestDirs(t)
+	st := NewAppState(nil, appDir, ideDir)
+
+	_ = st.sel("acc:stale@example.com:hdr")
+	_ = st.sel("bk:row:/tmp/gone.tar.gz")
+	_ = st.sel("inst:hdr:gone-clone")
+	_ = st.sel("cc:hdr")
+	st.RefreshSync()
+	if _, ok := st.selectables["acc:stale@example.com:hdr"]; ok {
+		t.Fatalf("expected stale acc selectable pruned")
+	}
+	if _, ok := st.selectables["bk:row:/tmp/gone.tar.gz"]; ok {
+		t.Fatalf("expected stale backup selectable pruned")
+	}
+	if _, ok := st.selectables["inst:hdr:gone-clone"]; ok {
+		t.Fatalf("expected stale instance selectable pruned")
+	}
+	if _, ok := st.selectables["cc:hdr"]; !ok {
+		t.Fatalf("expected static selectable cc:hdr preserved")
+	}
+
+	// Verify widget reuse across refreshes
+	prevInstBtn := st.instBtns[0]
+	st.RefreshSync()
+	if len(st.instBtns) == 0 || st.instBtns[0] != prevInstBtn {
+		t.Fatalf("expected existing instanceRowBtn pointer reused across RefreshSync")
+	}
+
+	// Verify flushPendingUI invokes postUI callbacks outside s.mu (can call setToast without deadlock)
+	st.uiLoopActive.Store(true)
+	done := make(chan struct{})
+	st.postUI(func() {
+		st.setToast("info", "safe outside lock", "", false)
+		close(done)
+	})
+	st.flushPendingUI()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatalf("flushPendingUI deadlocked or did not invoke postUI callback")
+	}
+}

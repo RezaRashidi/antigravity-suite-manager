@@ -14,6 +14,15 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"golang.org/x/net/http/httpproxy"
+)
+
+const discoverCacheTTL = 5 * time.Second
+
+var (
+	discoverCacheMu     sync.Mutex
+	discoverCacheReport Report
+	discoverCacheTime   time.Time
 )
 
 // Candidate describes a discovered proxy endpoint or TUN interface.
@@ -49,6 +58,9 @@ var commonLocalPorts = []struct {
 	{2070, "http", "Mihomo HTTP (2070)"},
 	{8080, "http", "HTTP Proxy (8080)"},
 	{9050, "socks5", "Tor SOCKS5 (9050)"},
+	{3128, "http", "Squid / Polipo HTTP (3128)"},
+	{8118, "http", "Privoxy HTTP (8118)"},
+	{9090, "http", "Local Proxy (9090)"},
 	{41998, "http", "Antigravity Gateway Proxy (41998)"},
 }
 
@@ -109,8 +121,25 @@ func probeLocalPorts() []Candidate {
 	return out
 }
 
-// Discover probes OS proxy settings, local VPN ports, and active TUN interfaces.
+// ResetCache clears the cached Discover() report and resets pooled safe HTTP transports.
+func ResetCache() {
+	discoverCacheMu.Lock()
+	discoverCacheTime = time.Time{}
+	discoverCacheReport = Report{}
+	discoverCacheMu.Unlock()
+	resetSafeTransportPool()
+}
+
+// Discover probes OS proxy settings, local VPN ports, and active TUN interfaces (cached for 5s).
 func Discover() Report {
+	discoverCacheMu.Lock()
+	if !discoverCacheTime.IsZero() && time.Since(discoverCacheTime) < discoverCacheTTL {
+		rep := cloneReport(discoverCacheReport)
+		discoverCacheMu.Unlock()
+		return rep
+	}
+	discoverCacheMu.Unlock()
+
 	tunActive, tunNames := detectTunInterfaces()
 	candidates := osSystemProxies()
 	seen := map[string]bool{}
@@ -129,42 +158,113 @@ func Discover() Report {
 	if candidates == nil {
 		candidates = []Candidate{}
 	}
-	return Report{
+	rep := Report{
 		TunActive:  tunActive,
 		TunNames:   tunNames,
 		Candidates: candidates,
 	}
+
+	discoverCacheMu.Lock()
+	discoverCacheReport = cloneReport(rep)
+	discoverCacheTime = time.Now()
+	discoverCacheMu.Unlock()
+	return rep
 }
 
-// HTTPProxyFunc resolves an http.Transport Proxy function from proxy.json (legacy fallback proxy_config.json), env vars, or live port discovery.
-func HTTPProxyFunc() func(*http.Request) (*url.URL, error) {
+func cloneReport(rep Report) Report {
+	tunNames := make([]string, len(rep.TunNames))
+	copy(tunNames, rep.TunNames)
+	cands := make([]Candidate, len(rep.Candidates))
+	copy(cands, rep.Candidates)
+	return Report{
+		TunActive:  rep.TunActive,
+		TunNames:   tunNames,
+		Candidates: cands,
+	}
+}
+
+func readProxyConfig() (mode string, rawURL string) {
 	var cfg struct {
-		Mode string `json:"mode"`
-		URL  string `json:"url"`
+		Mode    string `json:"mode"`
+		Enabled *bool  `json:"enabled"`
+		URL     string `json:"url"`
 	}
 	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
 		_ = json.Unmarshal(raw, &cfg)
 	}
-	mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
-	rawURL := strings.TrimSpace(cfg.URL)
+	if cfg.Enabled != nil && !*cfg.Enabled {
+		return "direct", ""
+	}
+	return strings.ToLower(strings.TrimSpace(cfg.Mode)), strings.TrimSpace(cfg.URL)
+}
+
+func isManualOrAutoProxyMode(mode string) bool {
+	switch mode {
+	case "", "auto", "manual", "http", "https", "socks", "socks5", "socks5h":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasExplicitEnvProxy() bool {
+	return os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" || os.Getenv("HTTP_PROXY") != "" || os.Getenv("http_proxy") != ""
+}
+
+// hasExplicitConfiguredProxy reports whether an explicit user-configured proxy (config file or env var)
+// routes reqURL, ignoring speculative Discover() port probes.
+func hasExplicitConfiguredProxy(reqURL *url.URL) bool {
+	if reqURL == nil {
+		return false
+	}
+	mode, rawURL := readProxyConfig()
+	if mode == "direct" || mode == "tun" {
+		return false
+	}
+	if rawURL != "" && isManualOrAutoProxyMode(mode) {
+		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Host != "" {
+			return true
+		}
+	}
+	if (mode == "auto" || mode == "") && hasExplicitEnvProxy() {
+		if pReq, err := http.NewRequest(http.MethodGet, reqURL.String(), nil); err == nil {
+			if pURL, pErr := envProxyFunc(pReq); pErr == nil && pURL != nil && pURL.Host != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func envProxyFunc(req *http.Request) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+}
+
+// ResolveProxyFunc resolves an active proxy function from proxy.json, env vars, or live port discovery,
+// preserving socks5h:// schemes for callers that configure a SOCKS5 DialContext directly.
+func ResolveProxyFunc() func(*http.Request) (*url.URL, error) {
+	mode, rawURL := readProxyConfig()
 	if mode == "direct" || mode == "tun" {
 		return nil
 	}
-	if rawURL != "" && (mode == "manual" || mode == "http" || mode == "socks5" || mode == "auto" || mode == "") {
-		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" {
+	if rawURL != "" && isManualOrAutoProxyMode(mode) {
+		if u, err := url.Parse(rawURL); err == nil && u.Scheme != "" && u.Host != "" {
 			return http.ProxyURL(u)
 		}
 	}
 	if mode == "auto" || mode == "" {
-		if os.Getenv("HTTPS_PROXY") != "" || os.Getenv("https_proxy") != "" || os.Getenv("HTTP_PROXY") != "" || os.Getenv("http_proxy") != "" {
-			return http.ProxyFromEnvironment
+		if hasExplicitEnvProxy() {
+			return envProxyFunc
 		}
-		if os.Getenv("ANTIGRAVITY_TEST") != "1" {
+		if os.Getenv("ANTIGRAVITY_TEST") != "1" && !isGoTestBinary() {
 			rep := Discover()
 			if !rep.TunActive && len(rep.Candidates) > 0 {
 				for _, c := range rep.Candidates {
 					if c.Running && c.URL != "" {
-						if u, err := url.Parse(c.URL); err == nil && u.Scheme != "" {
+						if u, err := url.Parse(c.URL); err == nil && u.Scheme != "" && u.Host != "" {
 							return http.ProxyURL(u)
 						}
 					}
@@ -172,5 +272,28 @@ func HTTPProxyFunc() func(*http.Request) (*url.URL, error) {
 			}
 		}
 	}
-	return http.ProxyFromEnvironment
+	return envProxyFunc
+}
+
+// HTTPProxyFunc resolves an http.Transport Proxy function from proxy.json (legacy fallback proxy_config.json), env vars, or live port discovery.
+// Schemes rejected by net/http's Transport.Proxy (such as socks5h:// or socks://) are normalized to socks5://.
+func HTTPProxyFunc() func(*http.Request) (*url.URL, error) {
+	pFn := ResolveProxyFunc()
+	if pFn == nil {
+		return nil
+	}
+	return func(req *http.Request) (*url.URL, error) {
+		u, err := pFn(req)
+		if err != nil || u == nil {
+			return u, err
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "socks5h", "socks":
+			cp := *u
+			cp.Scheme = "socks5"
+			return &cp, nil
+		default:
+			return u, nil
+		}
+	}
 }

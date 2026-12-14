@@ -21,6 +21,7 @@ type ConversationInfo struct {
 	ID         string `json:"id"`
 	Title      string `json:"title,omitempty"`
 	HasDB      bool   `json:"hasDb"`
+	HasPB      bool   `json:"hasPb,omitempty"`
 	HasBrain   bool   `json:"hasBrain"`
 	Pinned     bool   `json:"pinned,omitempty"`
 	Archived   bool   `json:"archived,omitempty"`
@@ -57,15 +58,36 @@ func ListConversations(masterGemini string) ([]ConversationInfo, error) {
 
 	if ents, err := os.ReadDir(convDir); err == nil {
 		for _, ent := range ents {
-			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".db") {
+			if ent.IsDir() {
 				continue
 			}
-			id := strings.TrimSuffix(ent.Name(), ".db")
+			name := ent.Name()
+			var id string
+			isDB := strings.HasSuffix(name, ".db")
+			isPB := strings.HasSuffix(name, ".pb")
+			if isDB {
+				id = strings.TrimSuffix(name, ".db")
+			} else if isPB {
+				id = strings.TrimSuffix(name, ".pb")
+			} else {
+				continue
+			}
+			if id == "" {
+				continue
+			}
 			c := ensure(id)
-			c.HasDB = true
+			if isDB {
+				c.HasDB = true
+			}
+			if isPB {
+				c.HasPB = true
+			}
 			if info, iErr := ent.Info(); iErr == nil {
-				c.SizeBytes = info.Size()
-				c.ModifiedAt = info.ModTime().UTC().Format(time.RFC3339)
+				c.SizeBytes += info.Size()
+				mod := info.ModTime().UTC().Format(time.RFC3339)
+				if c.ModifiedAt == "" || mod > c.ModifiedAt {
+					c.ModifiedAt = mod
+				}
 			}
 		}
 	}
@@ -149,6 +171,7 @@ func MigrateSelected(ctx context.Context, sourceGemini, targetGemini string, ids
 	}
 
 	var stats MergeStats
+	migratedSummaries := map[string][]byte{}
 	for _, item := range srcList {
 		if len(wanted) > 0 && !wanted[item.ID] {
 			continue
@@ -156,6 +179,8 @@ func MigrateSelected(ctx context.Context, sourceGemini, targetGemini string, ids
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
+		migratedConv := false
+		skippedConv := false
 		if item.HasDB {
 			srcDB := filepath.Join(sourceGemini, "conversations", item.ID+".db")
 			dstDB := filepath.Join(targetGemini, "conversations", item.ID+".db")
@@ -163,10 +188,31 @@ func MigrateSelected(ctx context.Context, sourceGemini, targetGemini string, ids
 				if err := copySQLiteSafely(ctx, srcDB, dstDB); err != nil {
 					return stats, err
 				}
-				stats.MergedCount++
+				migratedConv = true
 			} else {
-				stats.SkippedCount++
+				skippedConv = true
 			}
+		}
+		if item.HasPB {
+			srcPB := filepath.Join(sourceGemini, "conversations", item.ID+".pb")
+			dstPB := filepath.Join(targetGemini, "conversations", item.ID+".pb")
+			if shouldCopyFile(srcPB, dstPB, overwrite) {
+				raw, rErr := os.ReadFile(srcPB)
+				if rErr != nil {
+					return stats, rErr
+				}
+				if wErr := safefs.WriteFileAtomic(dstPB, raw, 0o600); wErr != nil {
+					return stats, wErr
+				}
+				migratedConv = true
+			} else if !item.HasDB {
+				skippedConv = true
+			}
+		}
+		if migratedConv {
+			stats.MergedCount++
+		} else if skippedConv {
+			stats.SkippedCount++
 		}
 		srcBrain := filepath.Join(sourceGemini, "brain", item.ID)
 		dstBrain := filepath.Join(targetGemini, "brain", item.ID)
@@ -180,6 +226,23 @@ func MigrateSelected(ctx context.Context, sourceGemini, targetGemini string, ids
 				stats.AnnotationSet++
 			}
 		}
+		if migratedConv || item.HasBrain {
+			title := item.Title
+			if title == "" {
+				title = item.ID
+			}
+			migratedSummaries[item.ID] = BuildCascadeSummary(CascadeSummary{
+				UUID:         item.ID,
+				Title:        title,
+				Summary:      title,
+				LastModified: item.ModifiedAt,
+				Pinned:       item.Pinned,
+				Archived:     item.Archived,
+			})
+		}
+	}
+	if len(migratedSummaries) > 0 {
+		_ = syncStateVSCDBForGeminiDir(ctx, targetGemini, migratedSummaries)
 	}
 	stats.Message = fmt.Sprintf("Synchronized %d conversation(s), skipped %d up-to-date", stats.MergedCount, stats.SkippedCount)
 	return stats, nil
@@ -201,11 +264,19 @@ func shouldCopyFile(src, dst string, overwrite bool) bool {
 }
 
 func copySQLiteSafely(ctx context.Context, src, dst string) error {
-	// Quick SQLite readability check before copying to destination atomically.
+	// Quick SQLite integrity check before copying to destination atomically.
 	db, err := sql.Open("sqlite", src+"?mode=ro&_pragma=busy_timeout(1500)")
-	if err == nil {
-		_, _ = db.ExecContext(ctx, "PRAGMA quick_check;")
-		_ = db.Close()
+	if err != nil {
+		return fmt.Errorf("open sqlite %s: %w", filepath.Base(src), err)
+	}
+	var checkResult string
+	qErr := db.QueryRowContext(ctx, "PRAGMA quick_check;").Scan(&checkResult)
+	_ = db.Close()
+	if qErr != nil {
+		return fmt.Errorf("sqlite quick_check %s: %w", filepath.Base(src), qErr)
+	}
+	if !strings.EqualFold(strings.TrimSpace(checkResult), "ok") {
+		return fmt.Errorf("sqlite quick_check %s failed: %s", filepath.Base(src), checkResult)
 	}
 	raw, err := os.ReadFile(src)
 	if err != nil {

@@ -15,15 +15,10 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/net/proxy"
-
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 const (
@@ -92,50 +87,15 @@ func openBrowserURL(rawURL string) error {
 	case "windows":
 		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", clean)
 	case "darwin":
-		cmd = exec.Command("open", clean)
+		cmd = exec.Command("open", "--", clean)
 	default:
-		cmd = exec.Command("xdg-open", clean)
+		cmd = exec.Command("xdg-open", "--", clean)
 	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	go func() { _ = cmd.Wait() }()
 	return nil
-}
-
-func codexHTTPClientFromConfig(timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = 15 * time.Second
-	}
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-	}
-	if raw, err := paths.ReadProxyConfigBytes(); err == nil {
-		var cfg struct {
-			Mode string `json:"mode"`
-			URL  string `json:"url"`
-		}
-		if json.Unmarshal(raw, &cfg) == nil {
-			mode := strings.ToLower(strings.TrimSpace(cfg.Mode))
-			proxyStr := strings.TrimSpace(cfg.URL)
-			if mode != "direct" && proxyStr != "" {
-				if u, perr := url.Parse(proxyStr); perr == nil && u.Host != "" {
-					scheme := strings.ToLower(u.Scheme)
-					if strings.HasPrefix(scheme, "socks") {
-						if dialer, derr := proxy.FromURL(u, proxy.Direct); derr == nil {
-							if cd, ok := dialer.(proxy.ContextDialer); ok {
-								tr.DialContext = cd.DialContext
-								tr.Proxy = nil
-							}
-						}
-					} else {
-						tr.Proxy = http.ProxyURL(u)
-					}
-				}
-			}
-		}
-	}
-	return &http.Client{Timeout: timeout, Transport: tr}
 }
 
 func extractCodexPlanFromJWT(jwt string) string {
@@ -201,29 +161,42 @@ func persistCodexTokens(tokens codexTokenResponse, customLabel string, activate 
 		expiresIn = 3600
 	}
 	expiresAt := time.Now().Add(time.Duration(expiresIn) * time.Second).UnixMilli()
-	doc := map[string]any{
-		"email":              id,
-		"provider":           "codex_oauth",
-		"label":              label,
-		"name":               label,
-		"auth_method":        "codex_oauth",
-		"tier":               "ChatGPT Codex",
-		"tier_type":          "Codex",
-		"paid_metered":       false,
-		"chatgpt_account_id": acctID,
-		"available_models":   defaultCodexModelIDs,
-		"license_status":     "ok",
-		"token": map[string]any{
+	fp, fpErr := safeAccountFilePath(id)
+	if fpErr != nil {
+		return Account{}, fpErr
+	}
+	if err := mergeAccountDoc(fp, func(doc map[string]any) bool {
+		doc["email"] = id
+		doc["display_email"] = email
+		doc["provider"] = "codex_oauth"
+		doc["label"] = label
+		doc["name"] = label
+		doc["auth_method"] = "codex_oauth"
+		doc["tier"] = "ChatGPT Codex"
+		if tt, _ := doc["tier_type"].(string); strings.TrimSpace(tt) == "" {
+			doc["tier_type"] = "Codex"
+		}
+		if _, ok := doc["paid_metered"]; !ok {
+			doc["paid_metered"] = false
+		}
+		doc["chatgpt_account_id"] = acctID
+		if _, ok := doc["available_models"]; !ok {
+			doc["available_models"] = defaultCodexModelIDs
+		}
+		doc["license_status"] = "ok"
+		for _, k := range []string{"refresh_error", "license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "rate_limit_error"} {
+			delete(doc, k)
+		}
+		doc["token"] = map[string]any{
 			"access_token":  tokens.AccessToken,
 			"refresh_token": tokens.RefreshToken,
 			"id_token":      tokens.IDToken,
 			"expires_at":    expiresAt,
 			"token_type":    "Bearer",
-		},
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	}
-	fp := filepath.Join(AccountsDir(), sanitizeAccountFilename(id)+".json")
-	if err := writeJSONFileAtomic(fp, doc); err != nil {
+		}
+		doc["updated_at"] = time.Now().UTC().Format(time.RFC3339)
+		return true
+	}); err != nil {
 		return Account{}, err
 	}
 	if activate {
@@ -231,6 +204,7 @@ func persistCodexTokens(tokens codexTokenResponse, customLabel string, activate 
 	}
 	return Account{
 		Email:            id,
+		DisplayEmail:     email,
 		Provider:         "codex_oauth",
 		Label:            label,
 		Name:             label,
@@ -324,8 +298,19 @@ func pollRouterCodexLogin(ctx context.Context, sessionID string, timeout time.Du
 		if err != nil {
 			return Account{}, err
 		}
+		if tok := readRouterSessionToken(); tok != "" {
+			req.Header.Set("X-Agy-Session-Token", tok)
+		}
 		resp, err := client.Do(req)
 		if err != nil {
+			continue
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return Account{}, fmt.Errorf("router HTTP %d checking codex login status", resp.StatusCode)
+		}
+		if resp.StatusCode != http.StatusOK || rErr != nil {
 			continue
 		}
 		var st struct {
@@ -334,8 +319,9 @@ func pollRouterCodexLogin(ctx context.Context, sessionID string, timeout time.Du
 			Error   string  `json:"error"`
 			Account Account `json:"account"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&st)
-		resp.Body.Close()
+		if json.Unmarshal(raw, &st) != nil {
+			continue
+		}
 		switch st.Status {
 		case "success":
 			return st.Account, nil
@@ -414,7 +400,7 @@ func LoginCodexOAuth(ctx context.Context, opts CodexOAuthOptions) (Account, erro
 	mux.HandleFunc("/auth/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		rxState := q.Get("state")
-		if len(rxState) != len(state) || subtle.ConstantTimeCompare([]byte(rxState), []byte(state)) != 1 {
+		if rxState == "" || subtle.ConstantTimeCompare([]byte(rxState), []byte(state)) != 1 {
 			http.Error(w, "Invalid OAuth state", http.StatusBadRequest)
 			return
 		}

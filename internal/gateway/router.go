@@ -12,9 +12,13 @@ import (
 
 // UpstreamHTTPError wraps a classified HTTP error returned by a ProviderAdapter.
 type UpstreamHTTPError struct {
-	Decision ErrorDecision
+	Decision    ErrorDecision
+	ErrorID     string
+	Account     string
+	PrevAccount string
 }
 
+// Error formats the wrapped upstream error status and redacted message.
 func (e *UpstreamHTTPError) Error() string {
 	return fmt.Sprintf("upstream HTTP %d: %s", e.Decision.StatusCode, e.Decision.Message)
 }
@@ -22,6 +26,7 @@ func (e *UpstreamHTTPError) Error() string {
 // FailoverPolicy controls account pool failover behavior.
 type FailoverPolicy struct {
 	AllowPaidKeyFailover bool `json:"allowPaidKeyFailover"`
+	Manual               bool `json:"manual,omitempty"`
 }
 
 // RouterPool manages adapter registration, account cooldowns, and provider-safe failover.
@@ -119,22 +124,34 @@ func (p *RouterPool) IsFailoverCompatible(sourceAcc, candidateAcc AccountRef) bo
 		return false
 	}
 	srcProv := strings.ToLower(strings.TrimSpace(sourceAcc.Provider))
+	if srcProv == "" {
+		srcProv = "google_oauth"
+	}
 	candProv := strings.ToLower(strings.TrimSpace(candidateAcc.Provider))
-	if srcProv != "" && candProv == srcProv {
+	if candProv == "" {
+		candProv = "google_oauth"
+	}
+	if candProv == srcProv {
 		return true
 	}
 	p.mu.RLock()
 	allowPaid := p.policy.AllowPaidKeyFailover
 	p.mu.RUnlock()
-	if !allowPaid && candidateAcc.PaidMetered {
+	if !allowPaid && (candidateAcc.PaidMetered || candProv != srcProv) {
 		return false
 	}
-	return candProv == "google_oauth" || candProv == "gemini_api_key" || candProv == "codex" || srcProv == ""
+	return candProv == "google_oauth" || candProv == "gemini_api_key" || candProv == "codex"
 }
 
-// OrderedCandidates prioritizes source first, then healthy compatible failover candidates.
+// OrderedCandidates prioritizes source first (unless in active cooldown under smart policy),
+// then healthy compatible failover candidates. Under manual policy, only primary is returned.
 func (p *RouterPool) OrderedCandidates(primary AccountRef, pool []AccountRef) []AccountRef {
-	out := []AccountRef{primary}
+	p.mu.RLock()
+	manual := p.policy.Manual
+	p.mu.RUnlock()
+	if manual {
+		return []AccountRef{primary}
+	}
 	var rest []AccountRef
 	for _, c := range pool {
 		if c.ID == primary.ID {
@@ -150,7 +167,10 @@ func (p *RouterPool) OrderedCandidates(primary AccountRef, pool []AccountRef) []
 		sameJ := strings.EqualFold(rest[j].Provider, primary.Provider)
 		return sameI && !sameJ
 	})
-	return append(out, rest...)
+	if !p.IsHealthy(primary.ID) && len(rest) > 0 {
+		return append(rest, primary)
+	}
+	return append([]AccountRef{primary}, rest...)
 }
 
 // ExecuteStream streams a GenerateRequest across candidates, failing over cleanly ONLY before
@@ -181,8 +201,13 @@ func (p *RouterPool) ExecuteStream(ctx context.Context, primary AccountRef, pool
 		}
 		lastErr = err
 		var httpErr *UpstreamHTTPError
-		if errors.As(err, &httpErr) && httpErr.Decision.Cooldown > 0 {
-			p.MarkCooldown(cand.ID, httpErr.Decision.Cooldown)
+		if errors.As(err, &httpErr) {
+			if httpErr.Decision.Cooldown > 0 {
+				p.MarkCooldown(cand.ID, httpErr.Decision.Cooldown)
+			}
+			if !httpErr.Decision.Retryable {
+				return cand, usage, err
+			}
 		}
 		if committed || ctx.Err() != nil {
 			return cand, usage, err

@@ -19,13 +19,9 @@ func (s *AppState) layoutCustomModelsTab(gtx layout.Context, th *material.Theme,
 		return d
 	}))
 
-	ideStat := "Stopped"
-	if s.modelsOnline[50998] {
-		ideStat = "Running (:50998)"
-	}
 	appStat := "Stopped"
-	if s.modelsOnline[50999] {
-		appStat = "Running (:50999)"
+	if s.modelsOnline[41999] {
+		appStat = "Running (Go :41999)"
 	}
 	curPreset := "OpenAI Compatible"
 	if len(a.presets) > 0 {
@@ -43,7 +39,7 @@ func (s *AppState) layoutCustomModelsTab(gtx layout.Context, th *material.Theme,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(6),
 						m3Title(th, pal, step1Title).Layout,
-						m3TonalPillWidget(th, pal.Track, pal.Muted, fmt.Sprintf("App Proxy: %s • IDE Proxy: %s", appStat, ideStat)),
+						m3TonalPillWidget(th, pal.Track, pal.Muted, fmt.Sprintf("Go Router Daemon: %s", appStat)),
 						appleButton(th, pal, &a.cmNewBtn, resetLbl, false).Layout,
 					)
 				}),

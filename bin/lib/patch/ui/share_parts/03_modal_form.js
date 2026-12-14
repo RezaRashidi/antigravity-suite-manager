@@ -1,5 +1,5 @@
 function attachShareModalForm(m) {
-    const { formState, srvForm, activeCid, fg, muted, border, inputBg, statusMsg, formSlot, setStatus, flashBtnLabel, detectDomTitle } = m;
+    const { formState, srvForm, activeCid, fg, muted, border, inputBg, dark, statusMsg, formSlot, setStatus, flashBtnLabel, detectDomTitle } = m;
         m.renderFormSection = function renderFormSection(data) {
             if (!data) return;
             if (formState.tab === 'history') {
@@ -87,7 +87,7 @@ function attachShareModalForm(m) {
                     pInp.type = reveal ? 'text' : 'password';
                     pwToggleBtn.textContent = reveal ? 'Hide' : 'Show';
                 });
-                const kbWarn = el('div', 'display:none;margin-left:128px;font-size:10.5px;color:#fbbf24;', 'Non-ASCII characters detected (check keyboard layout with Show).');
+                const kbWarn = el('div', `display:none;margin-left:128px;font-size:10.5px;color:${dark ? '#fbbf24' : '#b45309'};`, 'Non-ASCII characters detected (check keyboard layout with Show).');
                 const syncPwWarn = () => { kbWarn.style.display = /[^\x00-\x7F]/.test(pInp.value || '') ? 'block' : 'none'; };
                 pInp.addEventListener('input', () => { srvForm.password = pInp.value; syncPwWarn(); });
                 syncPwWarn();
@@ -144,9 +144,11 @@ function attachShareModalForm(m) {
                 const actionButtons = [];
                 const setBusy = (busy) => { for (const b of actionButtons) b.disabled = busy; };
                 const submitServerConfig = async (nextEnabled) => {
+                    const clrOk = dark ? '#34d399' : '#047857';
+                    const clrErr = dark ? '#f87171' : '#b91c1c';
                     setBusy(true);
                     try {
-                        const r = await fetch(`${getRouterBase()}/api/share/server/update`, {
+                        const r = await agyShareFetch(`${getRouterBase()}/api/share/server/update`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
@@ -164,18 +166,18 @@ function attachShareModalForm(m) {
                         });
                         const j = await r.json();
                         if (!j.ok) {
-                            setStatus(j.error || 'Failed to update Server Mode.', '#f87171');
+                            setStatus(j.error || 'Failed to update Server Mode.', clrErr);
                             if (/password/i.test(String(j.error || ''))) pInp.focus();
                         } else {
                             srvForm.enabled = Boolean(j.server?.enabled);
                             srvForm.password = '';
                             srvForm.initialized = false;
                             if (j.ports) formState.ports = { ...formState.ports, ...j.ports };
-                            setStatus(j.server.enabled ? 'Server Mode ACTIVE.' : 'Server Mode stopped. Settings saved.', '#34d399', 3000);
+                            setStatus(j.server.enabled ? 'Server Mode ACTIVE.' : 'Server Mode stopped. Settings saved.', clrOk, 3000);
                             await m.fetchAndUpdateState({ preserveForm: false });
                         }
                     } catch (_) {
-                        setStatus('Router request failed.', '#f87171');
+                        setStatus('Router request failed.', clrErr);
                     } finally {
                         setBusy(false);
                     }
@@ -191,7 +193,7 @@ function attachShareModalForm(m) {
                 actionButtons.push(primarySrvBtn);
 
                 const secondarySrvBtn = isSrvActive
-                    ? el('button', 'padding:8px 12px;border-radius:7px;border:1px solid rgba(239,68,68,0.48);background:rgba(239,68,68,0.16);color:#f87171;font-weight:600;font-size:11.5px;cursor:pointer;', 'Stop Server Mode', { type: 'button', id: 'suite-server-stop-btn' })
+                    ? el('button', `padding:8px 12px;border-radius:7px;border:1px solid rgba(239,68,68,0.48);background:rgba(239,68,68,0.16);color:${dark ? '#f87171' : '#b91c1c'};font-weight:600;font-size:11.5px;cursor:pointer;`, 'Stop Server Mode', { type: 'button', id: 'suite-server-stop-btn' })
                     : el('button', `padding:8px 11px;border-radius:7px;border:1px solid ${border};background:transparent;color:${fg};font-size:11.5px;cursor:pointer;`, 'Save Draft Settings', { type: 'button', id: 'suite-server-draft-btn' });
                 secondarySrvBtn.addEventListener('click', () => { void submitServerConfig(false); });
                 actionButtons.push(secondarySrvBtn);
@@ -207,23 +209,25 @@ function attachShareModalForm(m) {
 
                 const srvActRow = el('div', 'display:flex;gap:6px;margin-top:4px;flex-wrap:wrap;', [primarySrvBtn, secondarySrvBtn, nginxBtn]);
                 if (srvCfg?.enabled && srvCfg.activeSessions > 0) {
-                    const killSrvBtn = el('button', 'padding:7px 10px;border-radius:7px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:#f87171;font-weight:600;font-size:11.5px;cursor:pointer;', 'Kill All Sessions', { type: 'button' });
+                    const clrWarn = dark ? '#fbbf24' : '#b45309';
+                    const clrErr = dark ? '#f87171' : '#b91c1c';
+                    const killSrvBtn = el('button', `padding:7px 10px;border-radius:7px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:${clrErr};font-weight:600;font-size:11.5px;cursor:pointer;`, 'Kill All Sessions', { type: 'button' });
                     killSrvBtn.addEventListener('click', async () => {
                         killSrvBtn.disabled = true;
                         try {
-                            const kr = await fetch(`${getRouterBase()}/api/share/server/revoke-sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+                            const kr = await agyShareFetch(`${getRouterBase()}/api/share/server/revoke-sessions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
                             const kj = await kr.json().catch(() => ({}));
                             if (!kr.ok || kj.ok === false) {
                                 killSrvBtn.disabled = false;
-                                setStatus(kj.error || `Failed to terminate sessions (HTTP ${kr.status})`, '#f87171', 5000);
+                                setStatus(kj.error || `Failed to terminate sessions (HTTP ${kr.status})`, clrErr, 5000);
                                 return;
                             }
                             killSrvBtn.remove();
-                            setStatus('All active server login sessions terminated.', '#fbbf24', 4000);
+                            setStatus('All active server login sessions terminated.', clrWarn, 4000);
                             await m.fetchAndUpdateState({ preserveForm: true });
                         } catch (_) {
                             killSrvBtn.disabled = false;
-                            setStatus('Router request failed while revoking sessions.', '#f87171', 5000);
+                            setStatus('Router request failed while revoking sessions.', clrErr, 5000);
                         }
                     });
                     srvActRow.appendChild(killSrvBtn);
@@ -271,7 +275,8 @@ function attachShareModalForm(m) {
             accSelect.appendChild(el('option', '', 'Inherit Chat / Active Account', { value: '' }));
             for (const a of (data.accounts || [])) {
                 if (!a || !a.email) continue;
-                const o = el('option', '', `${a.email} (${a.tier || 'PRO'})`, { value: a.email });
+                const disp = typeof formatShareAccountLabel === 'function' ? formatShareAccountLabel(a) : (a.display_email || a.label || a.email);
+                const o = el('option', '', `${disp} (${a.tier || 'PRO'})`, { value: a.email });
                 if (formState.accountEmail === a.email) o.selected = true;
                 accSelect.appendChild(o);
             }
@@ -319,23 +324,25 @@ function attachShareModalForm(m) {
             setPortBtn.addEventListener('click', async () => {
                 setPortBtn.disabled = true;
                 try {
-                    const pr = await fetch(`${getRouterBase()}/api/share/ports`, {
+                    const clrOk = dark ? '#34d399' : '#047857';
+                    const clrErr = dark ? '#f87171' : '#b91c1c';
+                    const pr = await agyShareFetch(`${getRouterBase()}/api/share/ports`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ [activeModeKey]: Number(modePortInp.value) }),
                     });
                     const pj = await pr.json();
                     if (!pj.ok) {
-                        statusMsg.style.color = '#f87171';
+                        statusMsg.style.color = clrErr;
                         statusMsg.textContent = pj.error || 'Failed to set mode port.';
                     } else {
                         if (pj.ports) formState.ports = { ...formState.ports, ...pj.ports };
-                        statusMsg.style.color = '#34d399';
+                        statusMsg.style.color = clrOk;
                         statusMsg.textContent = `${isFullScope ? 'Full Access' : 'Single Chat'} port set to ${pj.ports?.[activeModeKey] || modePortInp.value}.`;
                         await m.fetchAndUpdateState({ preserveForm: true });
                     }
                 } catch (_) {
-                    statusMsg.style.color = '#f87171';
+                    statusMsg.style.color = dark ? '#f87171' : '#b91c1c';
                     statusMsg.textContent = 'Router request failed.';
                 } finally {
                     setPortBtn.disabled = false;
@@ -403,8 +410,10 @@ function attachShareModalForm(m) {
 
             const createBtn = el('button', `margin-top:4px;padding:7px 12px;border-radius:7px;border:none;background:${isFullScope ? '#7c3aed' : '#2563eb'};color:#ffffff;font-weight:600;font-size:12px;cursor:pointer;`, isFullScope ? 'Create & Copy Full Access Browser Link' : 'Create & Copy LAN Share Link', { type: 'button' });
             createBtn.addEventListener('click', async () => {
+                const clrOk = dark ? '#34d399' : '#047857';
+                const clrErr = dark ? '#f87171' : '#b91c1c';
                 if (formState.tab !== 'full' && !formState.cascadeId) {
-                    statusMsg.style.color = '#f87171';
+                    statusMsg.style.color = clrErr;
                     statusMsg.textContent = 'Open a conversation first or enter a valid Chat UUID.';
                     return;
                 }
@@ -419,22 +428,21 @@ function attachShareModalForm(m) {
                         cascadeId: formState.tab === 'full' ? '' : formState.cascadeId,
                         title: formState.tab === 'full' ? 'Full Access (Personal Browser)' : domTitle,
                     };
-                    const r = await fetch(`${getRouterBase()}/api/share/create`, {
+                    const r = await agyShareFetch(`${getRouterBase()}/api/share/create`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify(payload),
                     });
-                    const j = await r.json();
-                    if (!j.ok) {
-                        statusMsg.style.color = '#f87171';
-                        statusMsg.textContent = j.error || 'Failed to create share link.';
+                    const j = await r.json().catch(() => ({ ok: false, error: `HTTP ${r.status}` }));
+                    if (!r.ok || !j.ok) {
+                        setStatus(j.error || `Failed to create share link (HTTP ${r.status}).`, clrErr);
                     } else {
                         try { await navigator.clipboard.writeText(j.share.url); } catch (_) {}
-                        setStatus('Share link created & copied.', '#34d399', 2600);
+                        setStatus('Share link created & copied.', clrOk, 2600);
                         await m.fetchAndUpdateState({ preserveForm: true });
                     }
                 } catch (_) {
-                    statusMsg.style.color = '#f87171';
+                    statusMsg.style.color = clrErr;
                     statusMsg.textContent = 'Router request failed.';
                 } finally {
                     createBtn.disabled = false;

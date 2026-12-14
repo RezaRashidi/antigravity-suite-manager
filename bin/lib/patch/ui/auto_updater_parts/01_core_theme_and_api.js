@@ -4,6 +4,37 @@ const isLoopback = !hostName || hostName === '127.0.0.1' || hostName === 'localh
 const isGuestOrRemote = Boolean(gwCfg?.isGuest || gwCfg?.isRemoteClient || ((location.protocol === 'http:' || location.protocol === 'https:') && !isLoopback));
 
 const getRouterBase = () => window.__AGY_ROUTER_HOST__ || 'http://127.0.0.1:41999';
+function agyFetch(url, opts) {
+    const hdr = Object.assign({}, (opts && opts.headers) || {});
+    const tok = (typeof window !== 'undefined' && (window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN)) || '';
+    if (tok && !hdr['X-Agy-Session-Token']) hdr['X-Agy-Session-Token'] = String(tok).trim();
+    return fetch(url, Object.assign({}, opts || {}, { headers: hdr }));
+}
+function getTurboAccountDisplayName(a) {
+    if (!a) return '';
+    if (a.display_email) return String(a.display_email);
+    const em = String(a.email || '');
+    const prov = String(a.provider || 'google_oauth');
+    if (prov === 'codex_oauth' || /^codex-/i.test(em)) {
+        if (a.label) return String(a.label);
+        if (/^codex-/i.test(em) && em.slice(6).includes('@')) return em.slice(6);
+        return em.replace(/^codex-/i, '');
+    }
+    return a.label ? String(a.label) : em;
+}
+function getTurboAccountNameByEmail(em) {
+    const raw = String(em || '').trim();
+    if (!raw) return '';
+    const low = raw.toLowerCase();
+    const acc = (lastAccState?.accounts || []).find((a) => String(a?.email || '').toLowerCase() === low);
+    if (acc) return getTurboAccountDisplayName(acc);
+    if (/^codex-/i.test(raw)) return raw.slice(6);
+    return raw;
+}
+function getTurboAccountShortName(em) {
+    const disp = getTurboAccountNameByEmail(em);
+    return disp.includes('@') ? disp.split('@')[0] : disp;
+}
 const GITHUB_REPO_URL = 'https://github.com/RezaRashidi/antigravity-suite-manager';
 const detectTarget = () => {
     if (window.__AGY_UPDATER_TARGET__ === 'ide' || window.__AGY_UPDATER_TARGET__ === 'app') return window.__AGY_UPDATER_TARGET__;
@@ -521,7 +552,7 @@ function updateButtonVisual() {
 
 async function fetchShareSummary() {
     try {
-        const res = await fetch(getRouterBase() + '/api/share/list');
+        const res = await agyFetch(getRouterBase() + '/api/share/list');
         if (!res.ok) return null;
         const j = await res.json();
         if (j && j.counts) {
@@ -575,9 +606,9 @@ async function fetchCheck(force) {
         const target = getViewTarget();
         const q = `?target=${encodeURIComponent(target)}${force ? '&force=1' : ''}`;
         const [updRes, turboRes, accRes] = await Promise.all([
-            fetch(getRouterBase() + '/api/updater/check' + q),
-            fetch(getRouterBase() + '/api/turbo/state' + q).catch(() => null),
-            fetch(getRouterBase() + '/api/multi-account/state').catch(() => null),
+            agyFetch(getRouterBase() + '/api/updater/check' + q),
+            agyFetch(getRouterBase() + '/api/turbo/state' + q).catch(() => null),
+            agyFetch(getRouterBase() + '/api/multi-account/state').catch(() => null),
         ]);
         if (turboRes && turboRes.ok) {
             try {
@@ -605,16 +636,16 @@ async function fetchCheck(force) {
     }
 }
 
-async function fetchErrors(refreshNotice = false) {
+async function fetchErrors(refreshNotice = false, fromPoll = false) {
     try {
         const q = String(errSearchQuery || '').trim();
         const isErrId = /^ERR-/i.test(q);
         const qs = isErrId ? `?id=${encodeURIComponent(q)}&limit=35` : `?search=${encodeURIComponent(q)}&limit=35`;
-        const res = await fetch(getRouterBase() + '/api/turbo/errors' + qs);
+        const res = await agyFetch(getRouterBase() + '/api/turbo/errors' + qs);
         const data = await res.json();
         errResults = Array.isArray(data.errors) ? data.errors : [];
         if (!errLogTail || q) {
-            const lr = await fetch(getRouterBase() + '/api/turbo/logs?q=' + encodeURIComponent(q));
+            const lr = await agyFetch(getRouterBase() + '/api/turbo/logs?q=' + encodeURIComponent(q));
             const ld = await lr.json().catch(() => null);
             errLogTail = data.logText || ld?.text || '';
         }
@@ -622,7 +653,7 @@ async function fetchErrors(refreshNotice = false) {
     } catch (err) {
         if (refreshNotice) showToast(`Error refresh failed: ${err?.message || 'network'}`, 'err');
     }
-    renderModalBody();
+    renderModalBody({ fromPoll });
 }
 
 async function fetchStatusOnly() {
@@ -636,7 +667,7 @@ async function fetchStatusOnly() {
         const prevAppUpd = Boolean(lastTargetStatuses.app?.updating);
         const prevIdeUpd = Boolean(lastTargetStatuses.ide?.updating);
         await Promise.all(targets.map(async (t) => {
-            const res = await fetch(getRouterBase() + `/api/updater/status?target=${encodeURIComponent(t)}`);
+            const res = await agyFetch(getRouterBase() + `/api/updater/status?target=${encodeURIComponent(t)}`);
             if (!res.ok) return;
             const st = await res.json();
             lastTargetStatuses[t] = st;
@@ -649,7 +680,7 @@ async function fetchStatusOnly() {
         const anyUpdating = Boolean(lastTargetStatuses.app?.updating || lastTargetStatuses.ide?.updating);
         const finishedNow = (prevAppUpd && !lastTargetStatuses.app?.updating) || (prevIdeUpd && !lastTargetStatuses.ide?.updating);
         updateButtonVisual();
-        renderModalBody();
+        renderModalBody({ fromPoll: !finishedNow });
         if (finishedNow) {
             const doneSt = !lastTargetStatuses.app?.updating && prevAppUpd ? lastTargetStatuses.app : lastTargetStatuses.ide;
             if (doneSt?.error) showToast(doneSt.error, 'err');
@@ -664,7 +695,7 @@ async function fetchStatusOnly() {
 
 function syncFastPoll() {
     if (lastInfo?.status?.updating || lastTargetStatuses.app?.updating || lastTargetStatuses.ide?.updating) {
-        if (!fastStatusTimer) fastStatusTimer = setInterval(() => { void fetchStatusOnly(); }, 1600);
+        if (!fastStatusTimer) fastStatusTimer = setInterval(() => { if (!document.hidden) void fetchStatusOnly(); }, 1600);
     } else {
         stopFastPoll();
     }
@@ -676,12 +707,16 @@ function stopFastPoll() {
 
 async function postTurbo(pathSuffix, body) {
     try {
-        const res = await fetch(getRouterBase() + '/api/turbo/' + pathSuffix, {
+        const res = await agyFetch(getRouterBase() + '/api/turbo/' + pathSuffix, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body || {}),
         });
-        return await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            return { ...data, ok: false, status: res.status, error: data?.error || `HTTP ${res.status}` };
+        }
+        return data;
     } catch (err) {
         return { ok: false, error: err && err.message ? err.message : 'Request failed' };
     }
@@ -689,7 +724,7 @@ async function postTurbo(pathSuffix, body) {
 
 async function getMultiAccount(pathSuffix) {
     try {
-        const res = await fetch(getRouterBase() + '/api/multi-account/' + pathSuffix, {
+        const res = await agyFetch(getRouterBase() + '/api/multi-account/' + pathSuffix, {
             method: 'GET',
             cache: 'no-store',
         });
@@ -705,7 +740,7 @@ async function getMultiAccount(pathSuffix) {
 
 async function postMultiAccount(pathSuffix, body) {
     try {
-        const res = await fetch(getRouterBase() + '/api/multi-account/' + pathSuffix, {
+        const res = await agyFetch(getRouterBase() + '/api/multi-account/' + pathSuffix, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body || {}),

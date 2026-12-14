@@ -2,14 +2,12 @@ package accounts
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -40,6 +38,8 @@ type CustomEndpointInput struct {
 	APIKey            string            `json:"apiKey,omitempty"`
 	AllowUnauthorized bool              `json:"allowUnauthorized,omitempty"`
 	Activate          bool              `json:"activate,omitempty"`
+	ContextWindow     int               `json:"contextWindow,omitempty"`
+	CustomHeaders     map[string]string `json:"customHeaders,omitempty"`
 	DiscoveredModels  []DiscoveredModel `json:"discoveredModels,omitempty"`
 }
 
@@ -101,18 +101,15 @@ func normalizeDiscoveryBaseURL(rawURL, apiFormat string) (baseRoot, fullModelsUR
 	return sdkBase, strings.TrimRight(sdkBase, "/") + "/models", nil
 }
 
-func endpointHTTPClient(timeout time.Duration, allowUnauthorized bool) *http.Client {
-	tr := &http.Transport{
-		Proxy: netprobe.HTTPProxyFunc(),
+func redactDisplayURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return netprobe.RedactProxyURL(rawURL)
 	}
-	if allowUnauthorized {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
-	return &http.Client{
-		Timeout:       timeout,
-		Transport:     tr,
-		CheckRedirect: netprobe.NewCustomEndpointRedirectChecker(),
-	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 func inferModelCapabilities(id string) (thinking, vision bool) {
@@ -129,6 +126,9 @@ func inferModelCapabilities(id string) (thinking, vision bool) {
 // DiscoverEndpointModels loads available models from a Custom Model URL using the official
 // Go SDKs (openai-go, anthropic-sdk-go, google.golang.org/genai) plus HTTP fallback for custom gateways.
 func DiscoverEndpointModels(ctx context.Context, in CustomEndpointInput) ([]DiscoveredModel, error) {
+	if err := netprobe.ValidateCustomEndpointURL(ctx, in.APIURL); err != nil {
+		return nil, err
+	}
 	format := strings.ToLower(strings.TrimSpace(in.APIFormat))
 	if format == "" {
 		format = "openai"
@@ -140,14 +140,20 @@ func DiscoverEndpointModels(ctx context.Context, in CustomEndpointInput) ([]Disc
 	apiKey := strings.TrimSpace(in.APIKey)
 	if apiKey == "" {
 		if in.ID != "" {
-			if stored := readRawAccountAPIKey(in.ID); stored != "" {
-				apiKey = stored
+			storedKey, storedURL := readAccountKeyAndURL(in.ID)
+			if storedKey != "" {
+				callerNorm := comparableEndpointURL(in.APIURL)
+				storedNorm := comparableEndpointURL(storedURL)
+				if callerNorm == "" || storedNorm == "" || callerNorm != storedNorm {
+					return nil, fmt.Errorf("stored API key cannot be reused for a different endpoint URL; provide apiKey explicitly")
+				}
+				apiKey = storedKey
 			}
 		}
 	} else if strings.EqualFold(apiKey, "none") {
 		apiKey = ""
 	}
-	httpCli := endpointHTTPClient(15*time.Second, in.AllowUnauthorized)
+	httpCli := endpointHTTPClient(in.APIURL, 15*time.Second, in.AllowUnauthorized)
 
 	var models []DiscoveredModel
 	var sdkErr error
@@ -335,7 +341,7 @@ func discoverModelsRawHTTP(ctx context.Context, client *http.Client, targetURL, 
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, targetURL)
+		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, redactDisplayURL(targetURL))
 	}
 	var root any
 	if err := json.Unmarshal(body, &root); err != nil {
@@ -376,29 +382,53 @@ func discoverModelsRawHTTP(ctx context.Context, client *http.Client, targetURL, 
 	return out, nil
 }
 
-func readRawAccountAPIKey(email string) string {
-	rawID := strings.TrimSpace(email)
-	if rawID == "" || strings.ContainsAny(rawID, "/\\") || strings.Contains(rawID, "..") {
-		return ""
-	}
-	accDir := filepath.Clean(AccountsDir())
-	clean := sanitizeAccountFilename(rawID)
-	if clean == "" || clean == "." || clean == ".." {
-		return ""
-	}
-	fp := filepath.Join(accDir, clean+".json")
-	if !strings.HasPrefix(fp, accDir+string(os.PathSeparator)) {
-		return ""
-	}
-	raw, err := os.ReadFile(fp)
+func comparableEndpointURL(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return ""
 	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
+	if scheme == "" || host == "" {
+		return ""
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	hostPort := host
+	if strings.Contains(host, ":") {
+		hostPort = "[" + host + "]"
+	}
+	if port != "" {
+		hostPort += ":" + port
+	}
+	p := strings.TrimRight(u.Path, "/")
+	return scheme + "://" + hostPort + p
+}
+
+func readAccountKeyAndURL(email string) (string, string) {
+	fp, err := safeAccountFilePath(email)
+	if err != nil {
+		return "", ""
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return "", ""
+	}
 	var m map[string]any
 	if json.Unmarshal(raw, &m) == nil {
-		if k, ok := m["api_key"].(string); ok {
-			return k
+		k, _ := m["api_key"].(string)
+		base, _ := m["base_url"].(string)
+		if strings.TrimSpace(base) == "" {
+			base, _ = m["api_url"].(string)
 		}
+		return k, strings.TrimSpace(base)
 	}
-	return ""
+	return "", ""
+}
+
+func readRawAccountAPIKey(email string) string {
+	k, _ := readAccountKeyAndURL(email)
+	return k
 }

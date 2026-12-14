@@ -5,6 +5,7 @@ package netprobe
 import (
 	"strings"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -42,9 +43,10 @@ func osSystemProxies() []Candidate {
 		if !strings.Contains(hostPort, "://") {
 			hostPort = scheme + "://" + hostPort
 		}
+		safeURL := redact.ProxyURL(hostPort)
 		out = append(out, Candidate{
-			Label:   "Windows System Proxy (" + hostPort + ")",
-			URL:     hostPort,
+			Label:   "Windows System Proxy (" + safeURL + ")",
+			URL:     safeURL,
 			Scheme:  scheme,
 			Source:  "wininet-registry",
 			Running: true,

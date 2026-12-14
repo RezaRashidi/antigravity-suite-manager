@@ -33,15 +33,16 @@ func TestPatchIdeModelsPreservesJSONCAndCleansOrphanModelPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	_ = os.MkdirAll(filepath.Join(outDir, "modelPatch"), 0o755)
 	if err := patchIdeModels(outDir, "1.0.0"); err != nil {
 		t.Fatalf("patchIdeModels JSONC failed: %v", err)
 	}
 	rawAfter, _ := os.ReadFile(sp)
-	if !strings.Contains(string(rawAfter), `"editor.fontSize"`) || !strings.Contains(string(rawAfter), `"jetski.cloudCodeUrl"`) {
-		t.Fatalf("expected existing settings + jetski.cloudCodeUrl preserved, got:\n%s", string(rawAfter))
+	if !strings.Contains(string(rawAfter), `"editor.fontSize"`) || !strings.Contains(string(rawAfter), `"jetski.cloudCodeUrl"`) || !strings.Contains(string(rawAfter), `41999`) {
+		t.Fatalf("expected existing settings + jetski.cloudCodeUrl (:41999) preserved, got:\n%s", string(rawAfter))
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "modelPatch")); err != nil {
-		t.Fatalf("expected outDir/modelPatch created")
+	if _, err := os.Stat(filepath.Join(outDir, "modelPatch")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy outDir/modelPatch cleaned up cleanly")
 	}
 
 	// Corrupt JSON must return error and refuse to overwrite user settings.json

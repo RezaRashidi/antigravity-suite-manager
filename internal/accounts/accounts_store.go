@@ -4,18 +4,34 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
 const defaultRouterURL = "http://127.0.0.1:41999"
+
+var (
+	localDaemonActive atomic.Bool
+	accountFileLocks  [64]sync.Mutex
+)
+
+// SetLocalDaemonActive prevents internal/accounts mutation helpers from issuing recursive loopback RPCs
+// when invoked from inside the Go daemon itself.
+func SetLocalDaemonActive(active bool) {
+	localDaemonActive.Store(active)
+}
 
 // AccountsDir returns the directory storing per-account JSON records and bindings.
 func AccountsDir() string {
@@ -34,10 +50,14 @@ func RouterBaseURL() string {
 }
 
 func isTestProcess() bool {
-	if os.Getenv("ANTIGRAVITY_TEST") == "1" || os.Getenv("ANTIGRAVITY_ACCOUNTS_DIR") != "" {
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" || flag.Lookup("test.v") != nil {
 		return true
 	}
-	return len(os.Args) > 0 && strings.HasSuffix(strings.ToLower(os.Args[0]), ".test")
+	if len(os.Args) == 0 {
+		return false
+	}
+	low := strings.ToLower(os.Args[0])
+	return strings.HasSuffix(low, ".test") || strings.HasSuffix(low, ".test.exe")
 }
 
 func sanitizeLiveEmail(email string) string {
@@ -97,8 +117,9 @@ func sanitizeSnapshotEmails(snap *Snapshot) {
 	}
 }
 
-func httpClient(timeout time.Duration) *http.Client {
-	return &http.Client{Timeout: timeout}
+// ReadRouterSessionToken reads the local capability token used to authenticate loopback router calls.
+func ReadRouterSessionToken() string {
+	return readRouterSessionToken()
 }
 
 func readRouterSessionToken() string {
@@ -120,6 +141,9 @@ func readRouterSessionToken() string {
 }
 
 func postRouterJSON(path string, body any, timeout time.Duration) ([]byte, bool, error) {
+	if localDaemonActive.Load() {
+		return nil, false, nil
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, false, err
@@ -146,6 +170,75 @@ func postRouterJSON(path string, body any, timeout time.Duration) ([]byte, bool,
 	return out, true, err
 }
 
+func lockAccountPath(fp string) func() {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(filepath.Clean(fp)))
+	mu := &accountFileLocks[h.Sum32()%uint32(len(accountFileLocks))]
+	mu.Lock()
+	return mu.Unlock
+}
+
+func safeAccountFilePath(id string) (string, error) {
+	rawID := strings.TrimSpace(id)
+	if rawID == "" || strings.ContainsAny(rawID, "/\\") || strings.Contains(rawID, "..") {
+		return "", fmt.Errorf("invalid account id %q", id)
+	}
+	accDir := filepath.Clean(AccountsDir())
+	clean := sanitizeAccountFilename(rawID)
+	if clean == "" || clean == "." || clean == ".." {
+		return "", fmt.Errorf("invalid account id %q", id)
+	}
+	fp := filepath.Join(accDir, clean+".json")
+	if !strings.HasPrefix(fp, accDir+string(os.PathSeparator)) {
+		return "", fmt.Errorf("invalid account path for %q", id)
+	}
+	return fp, nil
+}
+
+// UpdateAccountFieldOnDisk atomically mutates an existing account JSON file under per-file locking.
+func UpdateAccountFieldOnDisk(email string, mutator func(map[string]any) bool) error {
+	if mutator == nil {
+		return nil
+	}
+	fp, err := safeAccountFilePath(email)
+	if err != nil {
+		return err
+	}
+	unlock := lockAccountPath(fp)
+	defer unlock()
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return err
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	if !mutator(doc) {
+		return nil
+	}
+	return writeJSONFileAtomic(fp, doc)
+}
+
+func mergeAccountDoc(fp string, fn func(doc map[string]any) bool) error {
+	unlock := lockAccountPath(fp)
+	defer unlock()
+	doc := map[string]any{}
+	if raw, err := os.ReadFile(fp); err == nil {
+		_ = json.Unmarshal(raw, &doc)
+	}
+	if doc == nil {
+		doc = map[string]any{}
+	}
+	if !fn(doc) {
+		return nil
+	}
+	return writeJSONFileAtomic(fp, doc)
+}
+
 func writeJSONFileAtomic(dst string, v any) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
@@ -154,14 +247,10 @@ func writeJSONFileAtomic(dst string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("%s.%d.%d.tmp", dst, os.Getpid(), time.Now().UnixNano())
-	if err := os.WriteFile(tmp, append(raw, '\n'), 0o600); err != nil {
+	if err := safefs.WriteFileAtomic(dst, append(raw, '\n'), 0o600); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
+	InvalidateCache()
 	return nil
 }
 
@@ -191,6 +280,19 @@ func readBindingsFile() map[string]any {
 
 func writeBindingsFile(b map[string]any) error {
 	return writeJSONFileAtomic(filepath.Join(AccountsDir(), "bindings.json"), b)
+}
+
+func mutateBindings(fn func(b map[string]any) bool) error {
+	bindingsMu.Lock()
+	defer bindingsMu.Unlock()
+	b := readBindingsFile()
+	if b == nil {
+		b = map[string]any{}
+	}
+	if !fn(b) {
+		return nil
+	}
+	return writeBindingsFile(b)
 }
 
 func findAccountFiles() []string {

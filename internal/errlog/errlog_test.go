@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestConstantsAndSevenDay200MBRotation(t *testing.T) {
@@ -92,5 +93,61 @@ func TestConstantsAndSevenDay200MBRotation(t *testing.T) {
 	allOut := ReadTailAppLogs("", "ERROR", 10)
 	if len(allOut) != 2 || strings.Contains(strings.Join(allOut, "\n"), "AIzaSySecret1234567890123") {
 		t.Fatalf("unexpected ReadTailAppLogs(all): %+v", allOut)
+	}
+}
+
+func TestReadRecentFiltersAndSorting(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	cfg := filepath.Join(t.TempDir(), "cfg")
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfg)
+
+	rec1, err := Log(Record{Category: "http_error", Model: "gemini-2.5-pro", Account: "user1@example.com", Error: "429 quota hit"}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, err := Log(Record{Category: "security_block", Model: "gpt-5.1", Account: "user2@example.com", Error: "forbidden origin"}, Options{Now: time.Now().Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := ReadRecent("", "", "", "", 10)
+	if len(all) != 2 || all[0].ErrorID != rec2.ErrorID {
+		t.Fatalf("expected newest record first (%s), got %+v", rec2.ErrorID, all)
+	}
+	byID := ReadRecent(rec1.ErrorID, "", "", "", 10)
+	if len(byID) != 1 || byID[0].ErrorID != rec1.ErrorID {
+		t.Fatalf("expected errorId filter match %s, got %+v", rec1.ErrorID, byID)
+	}
+	byMod := ReadRecent("", "forbidden", "gpt-5.1", "security_block", 1)
+	if len(byMod) != 1 || byMod[0].ErrorID != rec2.ErrorID {
+		t.Fatalf("expected combined filter match, got %+v", byMod)
+	}
+
+	// Reason redaction + valid UTF-8 truncation of BodySnippet
+	utfBody := strings.Repeat("a", 1498) + "🔥extra"
+	rec3, err := Log(Record{
+		Category:    "reason_test",
+		Reason:      "x-api-key: sk-secret-reason-123456",
+		BodySnippet: utfBody,
+		Error:       "err",
+	}, Options{Now: time.Now().Add(2 * time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rec3.Reason, "sk-secret-reason-123456") {
+		t.Fatalf("expected Reason redacted, got %q", rec3.Reason)
+	}
+	if !utf8.ValidString(rec3.BodySnippet) || len(rec3.BodySnippet) > 1500 {
+		t.Fatalf("expected valid UTF-8 <=1500 bytes, got len=%d valid=%v", len(rec3.BodySnippet), utf8.ValidString(rec3.BodySnippet))
+	}
+
+	// Filter must apply before limit truncation even with many newer non-matching entries
+	for i := 0; i < 15; i++ {
+		if _, err := Log(Record{Category: "noise", Error: "noise"}, Options{Now: time.Now().Add(time.Duration(10+i) * time.Second)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	found := ReadRecent("", "", "", "reason_test", 1)
+	if len(found) != 1 || found[0].ErrorID != rec3.ErrorID {
+		t.Fatalf("expected filtered record found behind newer noise, got %+v", found)
 	}
 }

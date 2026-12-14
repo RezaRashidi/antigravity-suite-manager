@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,16 +14,30 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/spf13/cobra"
 )
 
+var reValidCLIInstallVersion = regexp.MustCompile(`^(latest|prev|previous|prior|downgrade|v?[0-9]+\.[0-9]+(?:\.[0-9]+)*(?:-[0-9A-Za-z.-]+)?)$`)
+
+func validateCLIInstallVersion(raw string) error {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return nil
+	}
+	if strings.HasPrefix(v, "-") || strings.Contains(v, "://") || !reValidCLIInstallVersion.MatchString(v) {
+		return fmt.Errorf("invalid version %q", raw)
+	}
+	return nil
+}
+
 func newInstallCmd(appDirOv, ideDirOv *string) *cobra.Command {
 	var instVer, instURL string
 	var instForce, instSkipPatch bool
 	cmd := &cobra.Command{
-		Use:   "install [all|app|ide]",
+		Use:   "install [all|app|ide|downgrade]",
 		Short: "Download, install/downgrade, shortcut, and patch Antigravity App/IDE",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -30,8 +45,20 @@ func newInstallCmd(appDirOv, ideDirOv *string) *cobra.Command {
 			if len(args) > 0 {
 				target = strings.ToLower(strings.TrimSpace(args[0]))
 			}
+			wasDowngrade := target == "downgrade"
+			if wasDowngrade {
+				target = "all"
+				if strings.TrimSpace(instVer) == "" || strings.EqualFold(strings.TrimSpace(instVer), "latest") {
+					instVer = "downgrade"
+				}
+			}
 			if target != "all" && target != "app" && target != "ide" {
-				return fmt.Errorf("unknown install target %q (expected all, app, or ide)", target)
+				return fmt.Errorf("unknown install target %q (expected all, app, ide, or downgrade)", target)
+			}
+			if strings.TrimSpace(instURL) == "" {
+				if err := validateCLIInstallVersion(instVer); err != nil {
+					return err
+				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 			defer cancel()
@@ -67,17 +94,37 @@ func newInstallCmd(appDirOv, ideDirOv *string) *cobra.Command {
 				}
 				return nil
 			}
-			if target == "app" || target == "all" {
-				if err := runOne("app", paths.DetectApp(*appDirOv).Dir); err != nil {
-					return err
+			if wasDowngrade {
+				appInfo := paths.DetectApp(*appDirOv)
+				ideInfo := paths.DetectIDE(*ideDirOv)
+				if !appInfo.Installed && !ideInfo.Installed {
+					return fmt.Errorf("no installed Antigravity App or IDE found to downgrade")
+				}
+				if appInfo.Installed {
+					if err := runOne("app", appInfo.Dir); err != nil {
+						return err
+					}
+				}
+				if ideInfo.Installed {
+					if err := runOne("ide", ideInfo.Dir); err != nil {
+						return err
+					}
+				}
+			} else {
+				if target == "app" || target == "all" {
+					if err := runOne("app", paths.DetectApp(*appDirOv).Dir); err != nil {
+						return err
+					}
+				}
+				if target == "ide" || target == "all" {
+					if err := runOne("ide", paths.DetectIDE(*ideDirOv).Dir); err != nil {
+						return err
+					}
 				}
 			}
-			if target == "ide" || target == "all" {
-				if err := runOne("ide", paths.DetectIDE(*ideDirOv).Dir); err != nil {
-					return err
-				}
+			if _, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: *appDirOv, IDEDir: *ideDirOv}); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: shortcut update failed: %v\n", err)
 			}
-			_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: *appDirOv, IDEDir: *ideDirOv})
 			return nil
 		},
 	}
@@ -102,7 +149,9 @@ func newReleasesCmd() *cobra.Command {
 			if t != "app" && t != "ide" {
 				return fmt.Errorf("unknown releases target %q (expected app or ide)", t)
 			}
-			rels, err := installer.FetchReleases(context.Background(), t)
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			rels, err := installer.FetchReleases(ctx, t)
 			if err != nil {
 				return err
 			}
@@ -130,8 +179,9 @@ func newSelfUpdateCmd() *cobra.Command {
 		Use:   "self-update",
 		Short: "Check or apply Antigravity Turbo binary updates via GitHub Releases",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := context.Background()
 			if suCheck {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
 				res := updater.CheckSelf(ctx)
 				if suJSON {
 					printJSON(res)
@@ -140,6 +190,8 @@ func newSelfUpdateCmd() *cobra.Command {
 				fmt.Printf("Current: v%s | Latest: v%s | Update: %v\n", res.CurrentVersion, res.LatestVersion, res.UpdateAvailable)
 				return nil
 			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
 			res, err := updater.ApplySelf(ctx)
 			if err != nil {
 				return err
@@ -226,8 +278,11 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 			}
 			statusFile := filepath.Join(paths.CacheDir(), fmt.Sprintf("updater_status_%s.json", t))
 			writeStatus := func(updating bool, stage, msg, errMsg string, pct int) {
-				_ = os.MkdirAll(filepath.Dir(statusFile), 0o755)
-				raw, _ := json.MarshalIndent(map[string]any{
+				if mkErr := os.MkdirAll(filepath.Dir(statusFile), 0o700); mkErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: create status dir: %v\n", mkErr)
+					return
+				}
+				raw, mErr := json.MarshalIndent(map[string]any{
 					"updating":  updating,
 					"stage":     stage,
 					"message":   msg,
@@ -235,14 +290,21 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 					"error":     errMsg,
 					"updatedAt": time.Now().UTC().Format(time.RFC3339),
 				}, "", "  ")
-				_ = os.WriteFile(statusFile, raw, 0o644)
+				if mErr != nil {
+					return
+				}
+				if wErr := safefs.WriteFileAtomic(statusFile, append(raw, '\n'), 0o600); wErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: write status file: %v\n", wErr)
+				}
 			}
 			waitedPid := false
 			waitHostIfNeeded := func() {
 				if duPid > 0 && !waitedPid {
 					waitedPid = true
 					writeStatus(true, "waiting", "Waiting for running "+strings.ToUpper(t)+" process to close...", "", 70)
-					proc.WaitExit(int32(duPid), 20*time.Second)
+					if !proc.WaitExit(int32(duPid), 20*time.Second) {
+						fmt.Fprintf(os.Stderr, "warning: process %d still running after 20s wait\n", duPid)
+					}
 				}
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
@@ -252,6 +314,10 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 				writeStatus(true, "downloading", "Resolving "+strings.ToUpper(t)+" release...", "", 15)
 				targetArg := duURL
 				if targetArg == "" {
+					if err := validateCLIInstallVersion(duVer); err != nil {
+						writeStatus(false, "error", "", err.Error(), 0)
+						return err
+					}
 					targetArg = duVer
 				}
 				rel, err := installer.ResolveTarget(ctx, t, targetArg, paths.ReadInstalledVersion(t, duDir))
@@ -280,12 +346,18 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 
 			if duMode == "patches" && !duForce {
 				writeStatus(true, "checking", "Checking installed "+strings.ToUpper(t)+" patches...", "", 25)
-				remReg, _ := updater.FetchRemotePatchRegistry(ctx)
+				remReg, regErr := updater.FetchRemotePatchRegistry(ctx)
+				if regErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: fetch remote patch registry: %v\n", regErr)
+				}
 				_, patched, out, miss, _, _ := patcher.SummarizeTargetPatches(patcher.InspectTargetWithRemote(t, duDir, remReg))
 				if patched > 0 && out == 0 && miss == 0 {
 					writeStatus(false, "done", fmt.Sprintf("All %s patches are already applied & up to date", strings.ToUpper(t)), "", 100)
 					if duExec != "" {
-						_ = proc.Relaunch(0, duExec, nil)
+						if rErr := proc.Relaunch(0, duExec, nil); rErr != nil {
+							writeStatus(false, "error", "", fmt.Sprintf("relaunch failed: %v", rErr), 100)
+							return rErr
+						}
 					}
 					return nil
 				}
@@ -305,7 +377,10 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 			}
 			writeStatus(false, "done", "Update and patches complete", "", 100)
 			if duExec != "" {
-				_ = proc.Relaunch(0, duExec, nil)
+				if rErr := proc.Relaunch(0, duExec, nil); rErr != nil {
+					writeStatus(false, "error", "", fmt.Sprintf("relaunch failed: %v", rErr), 100)
+					return rErr
+				}
 			}
 			return nil
 		},

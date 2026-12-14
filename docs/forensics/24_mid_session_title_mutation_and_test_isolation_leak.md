@@ -30,13 +30,13 @@ Because of this leak:
 
 ## 3. Implementation Fixes
 
-1. **Restricted Brain Extraction ([extractor_brain.py](file:///home/reza/PhpstormProjects/antigravity-suite-manager/src/antigravity_suite/history/extractor_brain.py))**:
+1. **Restricted Brain Extraction ([extractor_brain.py](file:///home/user/Workspace/antigravity-suite-manager/src/antigravity_suite/history/extractor_brain.py))**:
    Removed `glob.glob("*.md")`. Artifact title resolution is strictly restricted to designated planning files: `task.md`, `implementation_plan.md`, and `architecture.md`.
 
-2. **Strict Test Isolation ([discovery_roots.py](file:///home/reza/PhpstormProjects/antigravity-suite-manager/src/antigravity_suite/history/discovery_roots.py), [discovery_pools.py](file:///home/reza/PhpstormProjects/antigravity-suite-manager/src/antigravity_suite/history/discovery_pools.py))**:
+2. **Strict Test Isolation ([discovery_roots.py](file:///home/user/Workspace/antigravity-suite-manager/src/antigravity_suite/history/discovery_roots.py), [discovery_pools.py](file:///home/user/Workspace/antigravity-suite-manager/src/antigravity_suite/history/discovery_pools.py))**:
    When `user_home` is explicitly provided, `get_candidate_homes()` returns only that directory and never falls back to `~` or `REAL_HOME`. `scan_desktop_launchers()` is disabled in isolated mode.
 
-3. **Scoped Logging ([resolver.py](file:///home/reza/PhpstormProjects/antigravity-suite-manager/src/antigravity_suite/history/resolver.py))**:
+3. **Scoped Logging ([resolver.py](file:///home/user/Workspace/antigravity-suite-manager/src/antigravity_suite/history/resolver.py))**:
    Debug journals and audit logs are scoped directly to `effective_master`, preventing unit tests from appending diagnostic logs to host log files.
 
 4. **Multi-Store State Restoration**:

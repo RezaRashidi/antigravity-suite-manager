@@ -38,21 +38,23 @@ func TestAddonIsolationMatrixPreservesNeighbors(t *testing.T) {
 	if err := UnpatchIDEOnly(ideDir, []string{"gemini_key"}); err != nil {
 		t.Fatalf("UnpatchIDEOnly(gemini_key) failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "router", "gemini_byok.js")); !os.IsNotExist(err) {
-		t.Fatalf("expected gemini_byok.js removed after gemini_key unpatch")
+	if _, err := os.Stat(filepath.Join(outDir, "antigravity_gemini_key_patch.marker")); !os.IsNotExist(err) {
+		t.Fatalf("expected gemini_key marker removed after gemini_key unpatch")
 	}
-	for _, mustStay := range []string{"router/codex_router.js", "router/custom_endpoint_router.js", "router/share_gateway.js", "router/updater.js", "router/proxy_agent.js"} {
+	for _, mustStay := range []string{"antigravity_codex_patch.marker", "antigravity_models_patch.marker", "agy_turbo_client.js", "share_ui.js", "auto_updater_ui.js"} {
 		if _, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(mustStay))); err != nil {
 			t.Fatalf("expected neighbor/shared file %s preserved: %v", mustStay, err)
 		}
 	}
 
-	// Removing auto_updater must preserve share UI & router because share + selector still remain.
-	if err := UnpatchIDEOnly(ideDir, []string{"auto_updater"}); err != nil {
-		t.Fatalf("UnpatchIDEOnly(auto_updater) failed: %v", err)
+	// Removing auto_updater and telemetry must preserve neighbor modules and shared common assets.
+	if err := UnpatchIDEOnly(ideDir, []string{"auto_updater", "telemetry"}); err != nil {
+		t.Fatalf("UnpatchIDEOnly(auto_updater, telemetry) failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(outDir, "ui", "share_ui.js")); err != nil {
-		t.Fatalf("expected ui/share_ui.js preserved after auto_updater unpatch: %v", err)
+	for _, mustStay := range []string{"share_ui.js", "response_cost_ui.js", "response_export_ui.js", "stall_guard_ui.js", "chat_tools_ui.js", "ui/suite_ui_common.js", "ui/suite_hook_shared.cjs"} {
+		if _, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(mustStay))); err != nil {
+			t.Fatalf("expected %s preserved after unpatching auto_updater+telemetry: %v", mustStay, err)
+		}
 	}
 
 	// Verify standalone non-selector patches work on clean App fixture without selector installed.
@@ -71,7 +73,7 @@ func TestAddonIsolationMatrixPreservesNeighbors(t *testing.T) {
 	}
 
 	reg, _ := version.LoadPatchRegistry()
-	for _, standaloneID := range []string{"rtl", "experiments", "auto_updater"} {
+	for _, standaloneID := range []string{"rtl", "experiments", "response_export", "chat_tools", "auto_updater"} {
 		if _, ok := reg[standaloneID]; !ok {
 			continue
 		}

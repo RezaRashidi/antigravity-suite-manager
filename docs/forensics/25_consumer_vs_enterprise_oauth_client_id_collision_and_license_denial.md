@@ -6,7 +6,7 @@ When adding a secondary Google account via the Account Selector UI button (`+ Ad
 
 ```text
 Usage limits
-username@gmail.com
+user1@example.com
 NO LICENSE
 Subscription Required
 This account does not have an active Gemini license.

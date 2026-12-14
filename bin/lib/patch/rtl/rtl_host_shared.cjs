@@ -211,18 +211,24 @@ function parseFcListOutput(stdout) {
 }
 
 function findTurboBinaryForFonts() {
-    try {
-        const tbPath = path.join(__dirname, '..', 'router', 'turbo_bin.js');
-        if (fs.existsSync(tbPath)) return require(tbPath).findTurboBinary();
-    } catch (_) {}
     const rh = getEffectiveHome();
     const la = process.env.LOCALAPPDATA || path.join(rh, 'AppData', 'Local');
+    const binName = process.platform === 'win32' ? 'antigravity-turbo.exe' : 'antigravity-turbo';
     const cands = [
         process.env.ANTIGRAVITY_TURBO_BIN,
-        path.join(rh, '.config', 'antigravity', 'bin', process.platform === 'win32' ? 'antigravity-turbo.exe' : 'antigravity-turbo'),
+        path.join(rh, '.local', 'bin', binName),
+        path.join(rh, '.config', 'antigravity', 'bin', binName),
         path.join(la, 'antigravity-turbo', 'antigravity-turbo.exe'),
+        '/usr/local/bin/' + binName,
     ];
-    return cands.find((c) => c && fs.existsSync(c)) || null;
+    const direct = cands.find((c) => c && fs.existsSync(c));
+    if (direct) return direct;
+    const pathDirs = String(process.env.PATH || '').split(path.delimiter).filter(Boolean);
+    for (const dir of pathDirs) {
+        const cand = path.join(dir, binName);
+        if (fs.existsSync(cand)) return cand;
+    }
+    return null;
 }
 
 function getSystemFontsAsync(forceRefresh = false) {

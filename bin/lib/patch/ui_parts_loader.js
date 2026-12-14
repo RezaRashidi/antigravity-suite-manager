@@ -18,8 +18,8 @@ const BUNDLE_SPECS = {
         wrapHeader: '(function initUI() {\nif (window.__antigravityRenderSelector) { window.__antigravityRenderSelector(); return; }\n',
         wrapFooter: '\n})();\n',
     },
-    suite_features_ui: {
-        partsRel: 'experiments/suite_features_parts',
+    telemetry_ui: {
+        partsRel: 'telemetry/parts',
         wrapHeader: '(function (root) {\n    \'use strict\';\n',
         wrapFooter: '\n})(typeof window !== \'undefined\' ? window : globalThis);\n',
     },

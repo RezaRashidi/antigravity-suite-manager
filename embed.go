@@ -17,15 +17,12 @@ var MasterIconPNG []byte
 //
 //go:embed bin/lib/patch/patch_versions.json
 //go:embed bin/lib/patch/*.js
-//go:embed bin/lib/patch/router/*.js
-//go:embed bin/lib/patch/router/package.json
 //go:embed bin/lib/patch/ui/*
 //go:embed bin/lib/patch/rtl/*
 //go:embed bin/lib/patch/experiments/*
-//go:embed vendor/antigravity-model-proxy/package.json
-//go:embed vendor/antigravity-model-proxy/dist/*.js
-//go:embed vendor/antigravity-model-proxy/dist/preload_parts/*.js
-//go:embed vendor/antigravity-model-proxy/dist/proxy/*.js
-//go:embed vendor/antigravity-model-proxy/dist/proxy/translators/*.js
-//go:embed vendor/antigravity-model-proxy/dist/services/*.js
+//go:embed bin/lib/patch/telemetry/*
+//go:embed bin/lib/patch/response_export/*
+//go:embed bin/lib/patch/stall_guard/*
+//go:embed bin/lib/patch/chat_tools/*
+//go:embed bin/lib/patch/context_cost/*
 var PatchFS embed.FS

@@ -4,7 +4,7 @@
 
 During the execution of the Smart Update routine via `manage-antigravity.sh update` (or selecting option `u` -> `[1] Everything` in the Antigravity Suite Manager Control Center), the update process aborted abruptly immediately following pre-update inspection:
 ```
-/home/reza/.antigravity-suite-manager/bin/lib/sh/suite_update_detect.sh: line 16: ensure_app_install_dir: command not found
+/home/user/.antigravity-suite-manager/bin/lib/sh/suite_update_detect.sh: line 16: ensure_app_install_dir: command not found
 ```
 
 Investigation traced the issue to an orphaned function reference resulting from the elimination of the legacy F5 reload patch in commit `1108376`.

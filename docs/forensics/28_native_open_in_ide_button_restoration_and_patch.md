@@ -94,13 +94,13 @@ actionsCluster.appendChild(widgetWrapper);
 
 پچ مستقل شامل فایل‌های زیر به صورت کاملاً ماژولار (همه زیر ۱۰۰ خط) پیاده‌سازی شد:
 
-1. **ماژول پچ هسته ([patch_open_ide.js](file:///home/reza/.antigravity-suite-manager/bin/lib/patch/patch_open_ide.js)):**
+1. **ماژول پچ هسته ([patch_open_ide.js](file:///home/user/.antigravity-suite-manager/bin/lib/patch/patch_open_ide.js)):**
    - هوک هوشمند `Map.prototype.get` و `Map.prototype.set` در `preload.js` (و World 0) جهت فعال‌سازی `titlebarComponent.showOpenIde = true`.
    - اصلاح مسیر بررسی نصب در `dist/ideInstall/constants.js` جهت پشتیبانی از `/opt/antigravity-ide`.
    - فال‌بک امن `window.ide.isInstalled`.
    - قابلیت Unpatch کامل و بدون اثر باقی‌مانده.
 
-2. **اسکریپت‌های شل ([patch_open_ide.sh](file:///home/reza/.antigravity-suite-manager/bin/lib/sh/patch_open_ide.sh) و [unpatch_open_ide.sh](file:///home/reza/.antigravity-suite-manager/bin/lib/sh/unpatch_open_ide.sh)):**
+2. **اسکریپت‌های شل ([patch_open_ide.sh](file:///home/user/.antigravity-suite-manager/bin/lib/sh/patch_open_ide.sh) و [unpatch_open_ide.sh](file:///home/user/.antigravity-suite-manager/bin/lib/sh/unpatch_open_ide.sh)):**
    - استخراج، اعمال پچ جاوااسکریپت، ایجاد سیم‌لینک و پکینگ مجدد `app.asar`.
    - بازگردانی کامل به حالت اولیه در زمان Unpatch.
 
@@ -111,6 +111,6 @@ actionsCluster.appendChild(widgetWrapper);
    - تابع `HAD_APP_OPEN_IDE` در سیستم آپدیت جهت اعمال مجدد خودکار پچ در زمان آپدیت نسخه اپلیکیشن.
 
 4. **اعتبارسنجی:**
-   - تست واحد [tests/test_open_ide_patch.py](file:///home/reza/.antigravity-suite-manager/tests/test_open_ide_patch.py) با موفقیت اجرا شد.
+   - تست واحد [tests/test_open_ide_patch.py](file:///home/user/.antigravity-suite-manager/tests/test_open_ide_patch.py) با موفقیت اجرا شد.
    - تمامی ۱۶۹ تست پروژه پاس شدند.
    - کل فایل‌های کدی مخزن زیر ۱۰۰ خط تایید شدند.

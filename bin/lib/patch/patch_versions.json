@@ -5,7 +5,7 @@
       "label": "RTL Typography",
       "description": "Adds Persian/Arabic right-to-left (RTL) direction, clean Vazirmatn/Tahoma typography, and readable code block alignment in chats and artifacts.",
       "dataLabel": "RTL settings (rtl_config.json)",
-      "version": "2.1.7",
+      "version": "2.1.8",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -18,6 +18,7 @@
         "Vazirmatn-Variable.woff2",
         "rtl_host_shared.cjs",
         "antigravity-rtl-main.js",
+        "antigravity-rtl-client.js",
         "antigravity_rtl_patch.marker"
       ],
       "sharedFiles": [],
@@ -29,11 +30,11 @@
     },
     "selector": {
       "label": "Multi-Account & Router",
-      "description": "Core multi-account Google OAuth switcher, live quota monitor, Smart Failover router (:41999), bypass proxy discovery, and Error ID logging.",
+      "description": "Core multi-account Google OAuth switcher, live quota monitor, Go failover daemon (:41999), bypass proxy discovery, and Error ID logging.",
       "dataLabel": "Google accounts, chat bindings, router & proxy configs",
       "role": "base",
       "requires": [],
-      "version": "3.8.15",
+      "version": "4.0.4",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -41,45 +42,21 @@
       "ideMarkerFile": "antigravity_ide_selector_patch.marker",
       "legacyIdeFile": "antigravity-multi-account-ide.js",
       "ownedFiles": [
-        "multi_account_router.js",
-        "multi_account_router.cjs",
         "multi_account_ui.js",
         "antigravity-multi-account-ide.js",
         "antigravity_selector_patch.marker",
-        "antigravity_ide_selector_patch.marker",
-        "router/server.js",
-        "router/accounts.js",
-        "router/accounts_store.js",
-        "router/accounts_health.js",
-        "router/accounts_native.js",
-        "router/api.js",
-        "router/api_accounts.js",
-        "router/api_providers.js",
-        "router/api_usage.js",
-        "router/oauth.js",
-        "router/router_routing.js",
-        "router/router_failover.js",
-        "router/router_stream.js",
-        "router/ls_rpc.js",
-        "router/go_egress.js",
-        "router/proxy_discovery.js",
-        "router/error_logger.js",
-        "router/upstream_http.js",
-        "router/usage_live.js",
-        "router/usage_live_store.js",
-        "router/usage_live_search.js",
-        "router/telemetry.js",
-        "router/updater.js",
-        "router/turbo_api.js",
-        "router/sidecar_supervisor.js"
+        "antigravity_ide_selector_patch.marker"
       ],
       "sharedFiles": [
-        "router/api_session.js",
-        "router/proxy_agent.js",
-        "router/package.json",
-        "router/pricing.js",
+        "agy_turbo_client.js",
+        "experiments_catalog.js",
         "experiments_catalog.cjs",
-        "ui/runtime_core.bundle.js"
+        "relaunch_helper.js",
+        "relaunch_helper.cjs",
+        "ui/styles.css",
+        "ui/flyout.js",
+        "ui/mount.js",
+        "ui/vpn_banner.js"
       ],
       "dataPaths": [
         "accounts/bindings.json",
@@ -100,25 +77,20 @@
       "dataLabel": "Codex & OpenAI API key accounts",
       "role": "addon",
       "requires": ["selector"],
-      "version": "1.0.13",
+      "version": "2.0.1",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
-      "appMarker": "ANTIGRAVITY_SUITE_CODEX_PATCH_V1",
+      "appMarker": "ANTIGRAVITY_SUITE_CODEX_PATCH_V2",
       "ideMarkerFile": "antigravity_codex_patch.marker",
       "ownedFiles": [
-        "router/codex_router.js",
         "antigravity_codex_patch.marker"
       ],
-      "sharedFiles": [
-        "modelPatch",
-        "router/proxy_agent.js",
-        "router/package.json"
-      ],
+      "sharedFiles": [],
       "dataPaths": ["accounts/codex-*", "accounts/openai-key-*"],
       "anchors": {
-        "app": ["router/server.js"],
-        "ide": ["router/server.js"]
+        "app": ["main.js"],
+        "ide": ["main.js"]
       }
     },
     "gemini_key": {
@@ -127,48 +99,176 @@
       "dataLabel": "Gemini API key accounts",
       "role": "addon",
       "requires": ["selector"],
-      "version": "1.0.7",
+      "version": "2.0.1",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
-      "appMarker": "ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V1",
+      "appMarker": "ANTIGRAVITY_SUITE_GEMINI_KEY_PATCH_V2",
       "ideMarkerFile": "antigravity_gemini_key_patch.marker",
       "ownedFiles": [
-        "router/gemini_byok.js",
-        "router/gemini_byok_catalog.js",
-        "router/gemini_byok_native.js",
         "antigravity_gemini_key_patch.marker"
       ],
-      "sharedFiles": [
-        "router/proxy_agent.js",
-        "router/package.json"
-      ],
+      "sharedFiles": [],
       "dataPaths": ["accounts/gemini-key-*"],
       "anchors": {
-        "app": ["router/server.js"],
-        "ide": ["router/server.js"]
+        "app": ["main.js"],
+        "ide": ["main.js"]
       }
     },
     "experiments": {
-      "label": "Experiment Flags & UI",
-      "description": "Unlocks configurable artifact width, full-text transcript search, live response speed telemetry, auto-recover on thinking stalls, clean Markdown/PDF export, and custom UI flags.",
+      "label": "Internal Experiment Flags",
+      "description": "Applies internal Antigravity feature flags (draft persistence, artifact width, enhanced file viewer, groups, resource manager, orchestrator models) and experiments.json sync.",
       "dataLabel": "Experiment flags & cached pricing",
-      "version": "3.1.13",
+      "role": "standalone",
+      "requires": [],
+      "version": "4.0.0",
       "platforms": ["linux", "windows"],
-      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
+      "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
       "appMarker": "ANTIGRAVITY_SUITE_EXPERIMENTS_PATCH_V1",
       "ideMarkerFile": "antigravity_ide_experiments_patch.marker",
       "legacyIdeFile": "antigravity-experiments-main.js",
       "ownedFiles": [
         "experiments",
-        "experiments_catalog.js",
+        "experiments_ui_ide.js",
         "antigravity-experiments-main.js",
         "antigravity_experiments_patch.marker",
         "antigravity_ide_experiments_patch.marker"
       ],
-      "sharedFiles": ["experiments_catalog.cjs", "router/api_session.js"],
+      "sharedFiles": [
+        "experiments_catalog.js",
+        "experiments_catalog.cjs",
+        "agy_turbo_client.js",
+        "relaunch_helper.js",
+        "relaunch_helper.cjs",
+        "ui/suite_ui_common.js",
+        "ui/suite_hook_shared.cjs"
+      ],
       "dataPaths": ["experiments.json", "model_prices.json"],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
+    },
+    "telemetry": {
+      "label": "Speed Telemetry & Usage",
+      "description": "Adds live tok/s, TTFT, cache-hit badge, per-turn telemetry strip, and full Multi-Account Usage & Audit dashboard.",
+      "role": "addon",
+      "requires": ["selector"],
+      "version": "1.0.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_TELEMETRY_PATCH_V1",
+      "ideMarkerFile": "antigravity_ide_telemetry_patch.marker",
+      "ownedFiles": [
+        "telemetry",
+        "telemetry_ui.js",
+        "antigravity-telemetry-main.js",
+        "antigravity_telemetry_patch.marker",
+        "antigravity_ide_telemetry_patch.marker"
+      ],
+      "sharedFiles": [
+        "ui/suite_ui_common.js",
+        "ui/suite_hook_shared.cjs",
+        "agy_turbo_client.js",
+        "experiments_catalog.js",
+        "experiments_catalog.cjs"
+      ],
+      "dataPaths": [],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
+    },
+    "response_export": {
+      "label": "Clean Copy & Save (MD/PDF)",
+      "description": "Strips tool execution logs when copying responses and adds a Save button exporting clean Markdown and printable RTL/LTR PDF bundles in /tmp.",
+      "role": "standalone",
+      "requires": [],
+      "version": "1.0.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_RESPONSE_EXPORT_PATCH_V1",
+      "ideMarkerFile": "antigravity_ide_response_export_patch.marker",
+      "ownedFiles": [
+        "response_export",
+        "response_export_ui.js",
+        "response_exporter.cjs",
+        "antigravity-response-export-main.js",
+        "antigravity_response_export_patch.marker",
+        "antigravity_ide_response_export_patch.marker"
+      ],
+      "sharedFiles": [
+        "ui/suite_ui_common.js",
+        "ui/suite_hook_shared.cjs",
+        "experiments_catalog.js",
+        "experiments_catalog.cjs"
+      ],
+      "dataPaths": [],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
+    },
+    "stall_guard": {
+      "label": "Stall Watchdog & Auto-Recover",
+      "description": "Detects frozen 0-token Thinking or zombie Agent Working turns and safely auto-stops and resumes with a 5s cancelable toast.",
+      "role": "addon",
+      "requires": ["selector"],
+      "version": "1.0.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_STALL_GUARD_PATCH_V1",
+      "ideMarkerFile": "antigravity_ide_stall_guard_patch.marker",
+      "ownedFiles": [
+        "stall_guard",
+        "stall_guard_ui.js",
+        "antigravity-stall-guard-main.js",
+        "antigravity_stall_guard_patch.marker",
+        "antigravity_ide_stall_guard_patch.marker"
+      ],
+      "sharedFiles": [
+        "ui/suite_ui_common.js",
+        "ui/suite_hook_shared.cjs",
+        "agy_turbo_client.js",
+        "experiments_catalog.js",
+        "experiments_catalog.cjs"
+      ],
+      "dataPaths": [],
+      "anchors": {
+        "app": ["utils.js:win.loadURL("],
+        "ide": ["main.js"]
+      }
+    },
+    "chat_tools": {
+      "label": "Chat Search, File Menu & Compact",
+      "description": "Adds full-text message search inside the chat switcher, right-click #L:C file context menu, and optional compact chat layout.",
+      "role": "standalone",
+      "requires": [],
+      "version": "1.0.0",
+      "platforms": ["linux", "windows"],
+      "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
+      "targets": ["app", "ide"],
+      "appMarker": "ANTIGRAVITY_SUITE_CHAT_TOOLS_PATCH_V1",
+      "ideMarkerFile": "antigravity_ide_chat_tools_patch.marker",
+      "ownedFiles": [
+        "chat_tools",
+        "chat_tools_ui.js",
+        "antigravity-chat-tools-main.js",
+        "antigravity_chat_tools_patch.marker",
+        "antigravity_ide_chat_tools_patch.marker"
+      ],
+      "sharedFiles": [
+        "ui/suite_ui_common.js",
+        "ui/suite_hook_shared.cjs",
+        "agy_turbo_client.js",
+        "experiments_catalog.js",
+        "experiments_catalog.cjs"
+      ],
+      "dataPaths": [],
       "anchors": {
         "app": ["utils.js:win.loadURL("],
         "ide": ["main.js"]
@@ -177,7 +277,7 @@
     "fork": {
       "label": "Conversation Forking",
       "description": "Enables conversation timeline branching, git worktree fork creation, and fork-from-message actions on previous turns.",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -207,19 +307,32 @@
       }
     },
     "context_cost": {
-      "label": "Context, Cost & Defaults",
-      "description": "Displays live context-window fill ring, real USD token cost tracker, sidebar caps, No-Project new-chat default, and onboarding sign-in bypass.",
-      "version": "1.0.4",
+      "label": "Context, Cost & Prompt Breakdown",
+      "description": "Displays live context-window fill ring, real USD & configurable fallback pricing, per-prompt cost popover with Orchestrator breakdown, sidebar caps, and No-Project default.",
+      "role": "addon",
+      "requires": ["selector"],
+      "version": "2.0.0",
       "platforms": ["linux", "windows"],
-      "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
+      "testedVersions": { "app": "2.40.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
-      "appMarker": "ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH_V1",
+      "appMarker": "ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH_V2",
       "ideMarkerFile": "antigravity_context_cost_patch.marker",
-      "ownedFiles": ["antigravity_context_cost_patch.marker"],
-      "sharedFiles": [],
+      "ownedFiles": [
+        "context_cost",
+        "response_cost_ui.js",
+        "antigravity-context-cost-main.js",
+        "antigravity_context_cost_patch.marker"
+      ],
+      "sharedFiles": [
+        "ui/suite_ui_common.js",
+        "ui/suite_hook_shared.cjs",
+        "agy_turbo_client.js",
+        "experiments_catalog.js",
+        "experiments_catalog.cjs"
+      ],
       "dataPaths": [],
       "anchors": {
-        "app": ["main.js"],
+        "app": ["utils.js:win.loadURL(", "languageServer.js"],
         "ide": ["main.js"]
       }
     },
@@ -227,7 +340,7 @@
       "label": "LAN Chat Share & Server",
       "description": "Lets you share read-only or interactive chats over LAN/Nginx links with a built-in guest WebSocket security firewall.",
       "dataLabel": "LAN share links & server config (shares.json)",
-      "version": "1.0.7",
+      "version": "2.0.2",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -236,24 +349,13 @@
       "ownedFiles": [
         "share_app_hook.js",
         "antigravity-share-main.js",
+        "share_ui.js",
         "ui/share_ui.js",
-        "ui/share_parts",
-        "router/ws_proxy.js",
-        "router/share_gateway.js",
-        "router/share_gateway_store.js",
-        "router/share_gateway_persist.js",
-        "router/share_gateway_firewall.js",
-        "router/share_gateway_security.js",
-        "router/share_gateway_html.js",
-        "router/share_gateway_ops.js",
-        "router/share_gateway_http.js",
         "antigravity_share_patch.marker"
       ],
       "sharedFiles": [
-        "router/api_session.js",
-        "router/proxy_agent.js",
-        "router/package.json",
-        "router/pricing.js",
+        "agy_turbo_client.js",
+        "experiments_catalog.js",
         "experiments_catalog.cjs"
       ],
       "dataPaths": ["shares.json"],
@@ -268,21 +370,16 @@
       "dataLabel": "Custom endpoint accounts & model lists",
       "role": "addon",
       "requires": ["selector"],
-      "version": "2.0.15",
+      "version": "3.0.1",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
-      "appMarker": "antigravity-model-patch",
+      "appMarker": "ANTIGRAVITY_SUITE_MODELS_PATCH_V3",
       "ideMarkerFile": "antigravity_models_patch.marker",
       "ownedFiles": [
-        "router/custom_endpoint_router.js",
         "antigravity_models_patch.marker"
       ],
-      "sharedFiles": [
-        "modelPatch",
-        "router/proxy_agent.js",
-        "router/package.json"
-      ],
+      "sharedFiles": [],
       "dataPaths": ["accounts/custom-*", "~/.gemini/antigravity/custom_models.json"],
       "anchors": {
         "app": ["languageServer.js:startLanguageServer"],
@@ -308,7 +405,7 @@
       "label": "Antigravity Turbo UI",
       "description": "Integrates the in-app Turbo Control Center panel, live usage analytics modal, and automatic App/IDE/patch update checker.",
       "dataLabel": "Updater cache & check state",
-      "version": "1.4.18",
+      "version": "2.0.2",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],
@@ -317,16 +414,12 @@
       "ownedFiles": [
         "auto_updater_app_hook.js",
         "antigravity-auto-updater-main.js",
+        "auto_updater_ui.js",
         "ui/auto_updater_ui.js",
-        "ui/auto_updater_parts",
-        "router/updater.js",
         "antigravity_auto_updater_patch.marker"
       ],
       "sharedFiles": [
-        "router/api_session.js",
-        "router/proxy_agent.js",
-        "router/package.json",
-        "router/pricing.js"
+        "agy_turbo_client.js"
       ],
       "dataPaths": ["cache/updater_state*"],
       "anchors": {

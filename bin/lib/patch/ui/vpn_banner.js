@@ -6,11 +6,22 @@
 
     const apiH = () => window.__AGY_ROUTER_HOST__ || (typeof localStorage !== 'undefined' ? localStorage.getItem('agy_router_host') : '') || 'http://127.0.0.1:41999';
 
+    function agyVpnFetch(url, opts) {
+        const hdr = Object.assign({}, (opts && opts.headers) || {});
+        const tok = (typeof window !== 'undefined' && (window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN)) || '';
+        if (tok && !hdr['X-Agy-Session-Token']) hdr['X-Agy-Session-Token'] = String(tok).trim();
+        return fetch(url, Object.assign({}, opts || {}, { headers: hdr }));
+    }
+
     let lastStatus = null;
     let dismissedAtDisconnect = false;
     let pollTimer = null;
     let modalOpen = false;
     let scanningNow = false;
+    let lastBannerSig = '';
+    const vpnScope = (typeof window !== 'undefined' && window.__AntigravityRuntimeTS?.DisposableScope)
+        ? new window.__AntigravityRuntimeTS.DisposableScope()
+        : null;
 
     function detectProxyDarkTheme() {
         try {
@@ -85,7 +96,7 @@
         try {
             const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
             const tid = ac ? setTimeout(() => ac.abort(), 4000) : null;
-            const res = await fetch(apiH() + '/api/multi-account/proxy-status', ac ? { signal: ac.signal } : undefined);
+            const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-status', ac ? { signal: ac.signal } : undefined);
             if (tid) clearTimeout(tid);
             if (!res.ok) return null;
             return await res.json();
@@ -99,7 +110,7 @@
         scanningNow = true;
         renderBanner(lastStatus);
         try {
-            const res = await fetch(apiH() + '/api/multi-account/proxy-scan', {
+            const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-scan', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ allowDirect: true, switchToAuto: true }),
@@ -142,8 +153,8 @@
         const proxyBtn = document.getElementById('agy-acc-proxy');
         if (dot && dot.style) {
             dot.style.background = st?.vpnStatus === 'vpn_disconnected'
-                ? '#ef4444'
-                : (st?.vpnStatus === 'ok' ? '#10b981' : '#f59e0b');
+                ? 'var(--agy-red, #b91c1c)'
+                : (st?.vpnStatus === 'ok' ? 'var(--agy-green, #047857)' : 'var(--agy-amber, #b45309)');
         }
         if (proxyBtn && typeof proxyBtn.setAttribute === 'function') {
             const hasProxy = st?.activeProxy && st.activeProxy !== 'direct';
@@ -168,13 +179,22 @@
         const isDisconnected = Boolean(st && st.vpnStatus === 'vpn_disconnected');
         if (!isDisconnected) {
             dismissedAtDisconnect = false;
+            lastBannerSig = '';
             removeBanner();
             return;
         }
         if (dismissedAtDisconnect) {
+            lastBannerSig = '';
             removeBanner();
             return;
         }
+        const sig = `${st.vpnStatus || ''}|${st.activeProxy || ''}|${st.viaTun ? 1 : 0}|${st.tun?.active ? 1 : 0}|${st.tun?.primaryInterface || ''}|${st.lastStatusCode || ''}|${st.lastError || ''}|${st.scanning ? 1 : 0}|${scanningNow ? 1 : 0}|${dismissedAtDisconnect ? 1 : 0}`;
+        const existingBar = document.getElementById('agy-vpn-banner');
+        if (existingBar && sig === lastBannerSig) {
+            applyProxyThemeClass(existingBar);
+            return;
+        }
+        lastBannerSig = sig;
 
         let bar = document.getElementById('agy-vpn-banner');
         if (!bar) {
@@ -224,7 +244,11 @@
     }
 
     function openProxySettingsModal() {
-        document.getElementById('agy-proxy-modal-backdrop')?.remove();
+        const prevModal = document.getElementById('agy-proxy-modal-backdrop');
+        if (prevModal) {
+            if (typeof prevModal.__agyClose === 'function') prevModal.__agyClose();
+            else prevModal.remove();
+        }
         modalOpen = true;
 
         const cfg = lastStatus?.config || { mode: 'auto', protocol: 'socks5', host: '127.0.0.1', port: 1080, username: '', hasPassword: false };
@@ -237,10 +261,21 @@
         applyProxyThemeClass(backdrop);
         const card = domEl('div', { className: 'agy-proxy-card', attrs: { role: 'dialog', 'aria-label': 'Proxy & SOCKS5 Settings' } });
 
+        const modalScope = (typeof window !== 'undefined' && window.__AntigravityRuntimeTS?.DisposableScope)
+            ? new window.__AntigravityRuntimeTS.DisposableScope()
+            : null;
         const close = () => {
             modalOpen = false;
+            if (modalScope) modalScope.dispose();
+            else if (typeof window.removeEventListener === 'function') window.removeEventListener('keydown', onEsc);
             backdrop.remove();
         };
+        const onEsc = (ev) => {
+            if (ev.key === 'Escape') close();
+        };
+        if (modalScope) modalScope.on(window, 'keydown', onEsc);
+        else if (typeof window.addEventListener === 'function') window.addEventListener('keydown', onEsc);
+        backdrop.__agyClose = close;
 
         const hdrTitle = domEl('div', { className: 'agy-proxy-title-wrap' }, [
             domEl('div', { className: 'agy-proxy-title', text: 'Proxy & Connection Settings' }),
@@ -355,7 +390,7 @@
             setBusy(true);
             logBox.textContent = 'Testing connection to upstream...';
             try {
-                const res = await fetch(apiH() + '/api/multi-account/proxy-test', {
+                const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-test', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(buildPayload()),
@@ -401,7 +436,7 @@
             setBusy(true);
             logBox.textContent = 'Saving and verifying connection...';
             try {
-                const res = await fetch(apiH() + '/api/multi-account/proxy-config', {
+                const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-config', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(buildPayload()),
@@ -470,10 +505,22 @@
     window.__antigravityScanProxy = triggerProxyScan;
     window.__antigravityPollProxyStatus = pollOnce;
 
-    setTimeout(() => { void pollOnce(); }, 600);
+    const bootTid = setTimeout(() => { void pollOnce(); }, 600);
     pollTimer = setInterval(() => {
         if (modalOpen) return;
         void pollOnce();
     }, 10000);
     if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
+    if (vpnScope) {
+        vpnScope.add(() => clearTimeout(bootTid));
+        vpnScope.add(() => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } });
+        if (typeof document.addEventListener === 'function') {
+            vpnScope.on(document, 'visibilitychange', () => {
+                if (!document.hidden && !modalOpen) void pollOnce();
+            });
+        }
+        if (typeof window.addEventListener === 'function') {
+            window.addEventListener('pagehide', () => vpnScope.dispose(), { once: true });
+        }
+    }
 })();

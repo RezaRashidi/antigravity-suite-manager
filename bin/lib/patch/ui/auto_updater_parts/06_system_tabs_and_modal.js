@@ -25,7 +25,7 @@ function renderRtlTab(turboState, nodes) {
         rtlFontsRefreshBusy = true;
         try { ctrl?.refreshFonts?.(); } catch (_) {}
         try {
-            const res = await fetch(getRouterBase() + '/api/turbo/rtl-fonts?refresh=1');
+            const res = await agyFetch(getRouterBase() + '/api/turbo/rtl-fonts?refresh=1');
             const data = await res.json().catch(() => null);
             if (data?.ok && data.fonts) {
                 rtlRemoteFontsCache = data.fonts;
@@ -47,6 +47,7 @@ function renderRtlTab(turboState, nodes) {
         }
         const r = await postTurbo('rtl', patch).catch(() => null);
         if (r?.ok && lastTurboState) lastTurboState.rtlConfig = r.config;
+        else if (r && r.ok === false) showToast(r.error || 'Could not save RTL settings', 'err');
         renderModalBody();
     };
 
@@ -142,7 +143,7 @@ function renderFlagsAndUsageTab(turboState, nodes) {
     const shareTrigger = resolveShareOpener();
     const shareQuickBtn = shareTrigger ? domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Share Active Chat' }) : null;
     if (shareQuickBtn) shareQuickBtn.addEventListener('click', () => { shareTrigger(); });
-    const openHeatBtn = (fCtrl?.openUsage || window.__antigravitySuiteFeatures?.openUsageDashboardModal)
+    const openHeatBtn = (typeof window.__antigravitySuiteFeatures?.openUsageDashboardModal === 'function')
         ? domEl('button', { className: 'tb-btn', type: 'button', text: 'Open Full Usage' })
         : null;
     if (openHeatBtn) openHeatBtn.addEventListener('click', () => { closeTurboAndOpenUsage('all'); });
@@ -253,7 +254,7 @@ function renderBackupsTab(turboState, nodes) {
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { text: 'Create Safety Backup Archive', style: 'font-weight:700;' }),
         radioGrid,
-        chosen.paths?.length ? domEl('div', { text: 'Includes: ' + chosen.paths.join('  •  '), style: 'font-size:12.5px;color:var(--tb-muted);word-break:break-all;padding:7px 9px;border-radius:8px;background:var(--tb-sub);' }) : null,
+        chosen.paths?.length ? domEl('div', { text: 'Includes: ' + chosen.paths.join('  •  '), style: 'font-size:12.5px;color:var(--tb-muted);overflow-wrap:anywhere;padding:7px 9px;border-radius:8px;background:var(--tb-sub);' }) : null,
         domEl('div', { style: 'display:flex;gap:8px;align-items:center;' }, [lblIn, createBtn, listBtn]),
     ]));
 
@@ -283,7 +284,7 @@ function renderBackupsTab(turboState, nodes) {
     const cleanDlBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Clean Download Cache (Safe)' });
     cleanDlBtn.addEventListener('click', async () => {
         const r = await postTurbo('cli-action', { action: 'clean-cache' });
-        showToast(r.output || 'Cleaned cached archives', r.ok ? 'ok' : 'err');
+        showToast(r.ok ? (r.output || 'Cleaned cached archives') : (r.error || r.output || 'Failed to clean cache'), r.ok ? 'ok' : 'err');
     });
     const dangerApp = confirmTwiceBtn('clean:app', 'Clean App Cache', 'Confirm Clean App?', 'tb-btn danger', async () => {
         const r = await postTurbo('cli-action', { action: 'clean-data', args: { scope: 'app', confirm: true } });
@@ -404,7 +405,11 @@ function renderErrorsTab(nodes) {
     autoBtn.addEventListener('click', () => {
         errAutoEnabled = !errAutoEnabled;
         if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; }
-        if (errAutoEnabled) errAutoTimer = setInterval(() => { if (!document.hidden && activeTab === 'errors') void fetchErrors(false); }, 5000);
+        if (errAutoEnabled) errAutoTimer = setInterval(() => {
+            if (!document.hidden && activeTab === 'errors' && document.getElementById('suite-turbo-modal-backdrop')) {
+                void fetchErrors(false, true);
+            }
+        }, 5000);
         renderModalBody();
     });
     searchIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { errSearchQuery = searchIn.value.trim(); void fetchErrors(false); } });
@@ -447,12 +452,47 @@ function renderErrorsTab(nodes) {
     }
 }
 
-function renderModalBody() {
-    destroyRtlFontAutocompletes();
+let lastModalPollSig = '';
+function computeModalPollSig(isDark) {
+    const curTgt = getViewTarget();
+    const st = getTargetStatus(curTgt);
+    const accSig = (lastAccState?.accounts || []).map((a) => `${a.email || ''}:${a.license_status || ''}:${a.is_primary ? 1 : 0}:${(a.quotas || []).length}`).join(',');
+    return [
+        activeTab,
+        curTgt,
+        isDark ? '1' : '0',
+        lastInfo?.currentVersion || '',
+        lastInfo?.latestVersion || '',
+        st?.stage || '',
+        st?.progress || '',
+        st?.updating ? '1' : '0',
+        st?.message || '',
+        st?.error || '',
+        lastAccState?.active_default || '',
+        lastAccState?.active_app || '',
+        lastAccState?.active_ide || '',
+        accSig,
+        errResults?.length || 0,
+        errResults?.[0]?.errorId || '',
+        errLogTail?.length || 0,
+        lastShareSummary?.total || 0,
+        lastShareSummary?.serverEnabled ? '1' : '0',
+        (lastTurboState?.patches?.app || []).map((p) => `${p.id}:${p.installed}:${p.outdated}`).join(','),
+        (lastTurboState?.patches?.ide || []).map((p) => `${p.id}:${p.installed}:${p.outdated}`).join(','),
+    ].join('|');
+}
+
+function renderModalBody(opts = {}) {
     const sheet = document.getElementById('suite-turbo-modal-sheet');
     const body = document.getElementById('suite-turbo-modal-body');
     if (!body || !sheet) return;
     const isDark = detectIsDarkTheme();
+    const pollSig = computeModalPollSig(isDark);
+    if (opts && opts.fromPoll && pollSig === lastModalPollSig && body.childElementCount > 0) {
+        return;
+    }
+    lastModalPollSig = pollSig;
+    destroyRtlFontAutocompletes();
     sheet.classList.toggle('tb-dark', isDark);
     sheet.classList.toggle('tb-light', !isDark);
 
@@ -520,17 +560,23 @@ function openUpdaterModal() {
         seg.appendChild(sb);
     }
 
+    const modalScope = (typeof window !== 'undefined' && window.__AntigravityRuntimeTS?.DisposableScope)
+        ? new window.__AntigravityRuntimeTS.DisposableScope()
+        : null;
     const closeBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Done' });
     const closeModal = () => {
         destroyRtlFontAutocompletes();
         stopCodexOAuthPoll();
         if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
-        if (modalEscapeHandler) { window.removeEventListener('keydown', modalEscapeHandler); modalEscapeHandler = null; }
+        lastModalPollSig = '';
+        if (modalScope) modalScope.dispose();
+        else if (modalEscapeHandler) { window.removeEventListener('keydown', modalEscapeHandler); modalEscapeHandler = null; }
         document.getElementById('suite-turbo-modal-backdrop')?.remove();
     };
     closeBtn.addEventListener('click', closeModal);
     modalEscapeHandler = (ev) => { if (ev.key === 'Escape') closeModal(); };
-    window.addEventListener('keydown', modalEscapeHandler);
+    if (modalScope) modalScope.on(window, 'keydown', modalEscapeHandler);
+    else window.addEventListener('keydown', modalEscapeHandler);
 
     const tabs = [
         ['control', 'Control Center'],
@@ -595,22 +641,41 @@ function openUpdaterModal() {
     void fetchShareSummary().then((s) => { if (s && activeTab === 'control') renderModalBody(); });
 }
 
+const _updaterLifecycleScope = (typeof window !== 'undefined' && window.__AntigravityRuntimeTS?.DisposableScope)
+    ? new window.__AntigravityRuntimeTS.DisposableScope()
+    : null;
+
 function startLifecycle() {
     getOrMountButton();
     void fetchCheck(false);
     if (!pollTimer) {
         pollTimer = setInterval(() => { if (!document.hidden) void fetchCheck(false); }, 6 * 3600 * 1000);
+        if (_updaterLifecycleScope) _updaterLifecycleScope.add(() => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } });
     }
-    window.addEventListener('suite:flags-updated', () => updateButtonVisual());
-    window.addEventListener('suite:rtl-updated', () => { if (activeTab === 'rtl') renderModalBody(); });
-    window.addEventListener('antigravity:open-turbo-tab', (ev) => {
+    const onFlagsUpd = () => updateButtonVisual();
+    const onRtlUpd = () => { if (activeTab === 'rtl') renderModalBody(); };
+    const onOpenTab = (ev) => {
         const reqTab = ev?.detail?.tab;
         if (reqTab) activeTab = String(reqTab);
         if (ev?.detail?.endpointId) cmManagingEndpointId = String(ev.detail.endpointId);
         openUpdaterModal();
         renderModalBody();
         if (activeTab === 'models') void loadCustomModelsData();
-    });
+    };
+    if (_updaterLifecycleScope) {
+        _updaterLifecycleScope.on(window, 'suite:flags-updated', onFlagsUpd);
+        _updaterLifecycleScope.on(window, 'suite:rtl-updated', onRtlUpd);
+        _updaterLifecycleScope.on(window, 'antigravity:open-turbo-tab', onOpenTab);
+        window.addEventListener('pagehide', () => {
+            stopFastPoll();
+            stopCodexOAuthPoll();
+            _updaterLifecycleScope.dispose();
+        }, { once: true });
+    } else {
+        window.addEventListener('suite:flags-updated', onFlagsUpd);
+        window.addEventListener('suite:rtl-updated', onRtlUpd);
+        window.addEventListener('antigravity:open-turbo-tab', onOpenTab);
+    }
     if (typeof MutationObserver === 'function' && (document.body || document.documentElement) && !mountObs) {
         mountObs = new MutationObserver(() => {
             if (document.hidden || mountDebounce) return;
@@ -618,6 +683,7 @@ function startLifecycle() {
             mountDebounce = setTimeout(() => { mountDebounce = null; getOrMountButton(); }, 300);
         });
         mountObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+        if (_updaterLifecycleScope) _updaterLifecycleScope.add(() => { if (mountObs) { mountObs.disconnect(); mountObs = null; } });
     }
 }
 

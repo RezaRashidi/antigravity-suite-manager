@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -118,6 +119,9 @@ func patchDataAccountsDir(cfgDir string) string {
 // PurgePatchData permanently deletes persisted user accounts, keys, or config files owned by each patch ID.
 // Call this ONLY when the user explicitly chooses to delete data during unpatch.
 func PurgePatchData(patchIDs []string) (int, error) {
+	if len(patchIDs) > 0 {
+		_, _ = backups.Create("suite", "pre-purge")
+	}
 	cfgDir := paths.ConfigDir()
 	accDir := patchDataAccountsDir(cfgDir)
 	cacheDir := paths.CacheDir()

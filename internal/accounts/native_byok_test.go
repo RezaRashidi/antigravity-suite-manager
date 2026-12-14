@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 )
 
 func TestRouterPolicyAndProviderAccounts(t *testing.T) {
@@ -136,6 +138,7 @@ func TestNativeGeminiApiKeyRpc(t *testing.T) {
 }
 
 func TestLoginCodexOAuthPKCE(t *testing.T) {
+	defer netprobe.EnableTestLoopback()()
 	tmp := t.TempDir()
 	t.Setenv("REAL_HOME", tmp)
 	t.Setenv("HOME", tmp)

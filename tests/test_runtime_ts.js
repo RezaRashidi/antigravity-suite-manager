@@ -91,13 +91,3 @@ test('Pure-DOM el() builds elements without innerHTML and sanitizes hrefs', () =
     assert.equal(anchor.attrs.href, '#', 'javascript: scheme must sanitize to #');
     assert.equal(anchor.children[0].nodeType, 3, 'Text must be appended via createTextNode, never HTML');
 });
-
-test('sidecar_supervisor.js generates 256-bit session tokens and resolves Turbo binary', () => {
-    const supPath = path.join(ROOT, 'bin', 'lib', 'patch', 'router', 'sidecar_supervisor.js');
-    assert.ok(fs.existsSync(supPath), 'sidecar_supervisor.js must be compiled into router/');
-    const sup = require(supPath);
-    const tok = sup.generateSessionToken();
-    assert.match(tok, /^[0-9a-f]{64}$/, 'Session capability token must be 256-bit hex');
-    const tmpBin = path.join(ROOT, 'bin', 'manage-antigravity.sh');
-    assert.equal(sup.resolveTurboBinary(tmpBin), tmpBin);
-});

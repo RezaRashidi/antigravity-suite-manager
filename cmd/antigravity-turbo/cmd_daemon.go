@@ -24,10 +24,16 @@ func newDaemonCmd() *cobra.Command {
 			if tok == "" {
 				tok = strings.TrimSpace(os.Getenv("AGY_SESSION_TOKEN"))
 			}
+			srv := sharegw.NewServer(sharegw.DefaultConfig())
+			if err := srv.LoadFromDisk(); err != nil {
+				fmt.Fprintf(os.Stderr, "warning: share state load failed: %v\n", err)
+			}
+			defer srv.ShutdownListeners()
 			d := gateway.NewDaemonServer(gateway.DaemonOptions{
 				Port:         port,
 				SessionToken: tok,
-				ShareHandler: sharegw.NewServer(sharegw.DefaultConfig()),
+				ShareServer:  srv,
+				ShareHandler: srv,
 			})
 			ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer cancel()

@@ -89,15 +89,31 @@ function setup(baseWin, hubWcv, curtainView, win, url) {
 	if _, err := asarutil.ReadFile(asarPath, "dist/antigravity_context_cost_patch.marker"); err != nil {
 		t.Fatalf("missing packed antigravity_context_cost_patch.marker: %v", err)
 	}
-	if _, err := asarutil.ReadFile(asarPath, "dist/router/turbo_api.js"); err != nil {
-		t.Fatalf("missing packed turbo_api.js: %v", err)
+	lsJS, err := asarutil.ReadFile(asarPath, "dist/languageServer.js")
+	if err != nil {
+		t.Fatalf("missing packed languageServer.js: %v", err)
+	}
+	if !strings.Contains(string(lsJS), "__suiteDevUiUrl") || strings.Contains(string(lsJS), "+ '/devui'") {
+		t.Fatalf("expected AGY_DEV_UI_URL in languageServer.js to have scheme+host+port only without /devui path, got: %s", string(lsJS))
+	}
+	if _, err := asarutil.ReadFile(asarPath, "dist/agy_turbo_client.js"); err != nil {
+		t.Fatalf("missing packed agy_turbo_client.js: %v", err)
+	}
+	if _, err := asarutil.ReadFile(asarPath, "dist/multi_account_ui.js"); err != nil {
+		t.Fatalf("missing packed multi_account_ui.js: %v", err)
+	}
+	if _, err := asarutil.ReadFile(asarPath, "dist/modelPatch/proxy.js"); err == nil {
+		t.Fatalf("legacy modelPatch proxy MUST NOT be packed")
+	}
+	if _, err := asarutil.ReadFile(asarPath, "dist/router/api.js"); err == nil {
+		t.Fatalf("legacy Node router MUST NOT be packed")
 	}
 
 	if err := UnpatchApp(appDir); err != nil {
 		t.Fatalf("UnpatchApp failed: %v", err)
 	}
-	if _, err := asarutil.ReadFile(asarPath, "dist/router/turbo_api.js"); err == nil {
-		t.Fatalf("expected turbo_api.js removed after unpatch")
+	if _, err := asarutil.ReadFile(asarPath, "dist/agy_turbo_client.js"); err == nil {
+		t.Fatalf("expected agy_turbo_client.js removed after unpatch")
 	}
 }
 
@@ -125,8 +141,8 @@ func TestPatchIDEAndUnpatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PatchIDE failed: %v", err)
 	}
-	if len(applied) != 10 {
-		t.Fatalf("expected 10 IDE patches (models, rtl, selector, codex, gemini_key, experiments, fork, context_cost, share, auto_updater), got %v", applied)
+	if len(applied) != 14 {
+		t.Fatalf("expected 14 IDE patches (models, rtl, selector, codex, gemini_key, experiments, telemetry, response_export, stall_guard, chat_tools, fork, context_cost, share, auto_updater), got %v", applied)
 	}
 	mainRaw, _ := os.ReadFile(filepath.Join(outDir, "main.js"))
 	if !strings.Contains(string(mainRaw), "antigravity-rtl-main.js") || !strings.Contains(string(mainRaw), "antigravity-auto-updater-main.js") || !strings.Contains(string(mainRaw), "antigravity-share-main.js") {
@@ -349,7 +365,62 @@ func TestForceSinglePatchPreservesSiblingsAndIDEUnpatchSelective(t *testing.T) {
 	if err := UnpatchIDEOnly(ideDir, []string{"selector"}); err != nil {
 		t.Fatalf("UnpatchIDEOnly([selector]) failed: %v", err)
 	}
-	if _, statErr := os.Stat(filepath.Join(outDir, "router", "updater.js")); statErr != nil {
-		t.Fatalf("expected router/updater.js preserved when auto_updater stays active: %v", statErr)
+	for _, keep := range []string{"auto_updater_ui.js", "agy_turbo_client.js"} {
+		if _, statErr := os.Stat(filepath.Join(outDir, keep)); statErr != nil {
+			t.Fatalf("expected %s preserved when auto_updater stays active: %v", keep, statErr)
+		}
+	}
+}
+
+func TestPatchIDESelectorCopiesOnlyRequiredUIFilesAndRollsBackOnError(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", filepath.Join(tmp, "home"))
+
+	ideDir := filepath.Join(tmp, "ide-mac")
+	outDir := filepath.Join(ideDir, "Contents", "Resources", "app", "out")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origMain := `"out-build/vs/base/common/cloudCode.js"; const a="https://daily-cloudcode-pa.googleapis.com";` + "\n"
+	if err := os.WriteFile(filepath.Join(outDir, "main.js"), []byte(origMain), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ideDir, "Contents", "Resources", "app", "product.json"), []byte(`{"ideVersion":"2.10.0","checksums":{"main.js":"stale"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := PatchIDE(ideDir, []string{"selector"}, false); err != nil {
+		t.Fatalf("PatchIDE macOS layout failed: %v", err)
+	}
+	for _, reqUI := range []string{"styles.css", "flyout.js", "mount.js", "vpn_banner.js"} {
+		if _, err := os.Stat(filepath.Join(outDir, "ui", reqUI)); err != nil {
+			t.Fatalf("expected selector UI file %s: %v", reqUI, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "ui", "share_parts")); !os.IsNotExist(err) {
+		t.Fatalf("patchIdeSelector must not copy unrelated ui/share_parts directory")
+	}
+
+	// Verify rollback when checksums.Sync fails after patches mutate outDir.
+	ideFail := filepath.Join(tmp, "ide-rollback")
+	outFail := filepath.Join(ideFail, "resources", "app", "out")
+	if err := os.MkdirAll(outFail, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outFail, "main.js"), []byte(origMain), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ideFail, "resources", "app", "product.json"), []byte(`{"ideVersion":"2.10.0","checksums":{"../escape.js":"bad"}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PatchIDE(ideFail, []string{"selector"}, false); err == nil {
+		t.Fatalf("expected PatchIDE to fail on escaping checksum path")
+	}
+	gotMain, _ := os.ReadFile(filepath.Join(outFail, "main.js"))
+	if string(gotMain) != origMain {
+		t.Fatalf("expected PatchIDE rollback to restore main.js, got %q", string(gotMain))
+	}
+	if _, err := os.Stat(filepath.Join(outFail, "antigravity-multi-account-ide.js")); !os.IsNotExist(err) {
+		t.Fatalf("expected PatchIDE rollback to remove newly created patch files")
 	}
 }

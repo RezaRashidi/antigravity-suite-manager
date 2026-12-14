@@ -78,23 +78,20 @@ else
 fi
 
 mkdir -p "$TARGET_BIN" "$TARGET_ICONS" "$TARGET_CONF"
-if [ -d "${INSTALL_REPO_DIR}/bin" ]; then
-    for f in "${INSTALL_REPO_DIR}/bin"/*; do
-        [ -f "$f" ] || continue
-        ln -sfn "$f" "${TARGET_BIN}/$(basename "$f")" 2>/dev/null || cp -f "$f" "${TARGET_BIN}/" 2>/dev/null || true
-        chmod +x "${TARGET_BIN}/$(basename "$f")" 2>/dev/null || true
-    done
-    if [ -d "${INSTALL_REPO_DIR}/bin/lib" ]; then
-        [ ! -L "${TARGET_BIN}/lib" ] && rm -rf "${TARGET_BIN}/lib" 2>/dev/null || true
-        ln -sfn "${INSTALL_REPO_DIR}/bin/lib" "${TARGET_BIN}/lib" 2>/dev/null || true
-    fi
+if [ -f "${INSTALL_REPO_DIR}/bin/manage-antigravity.sh" ]; then
+    ln -sfn "${INSTALL_REPO_DIR}/bin/manage-antigravity.sh" "${TARGET_BIN}/manage-antigravity.sh" 2>/dev/null || cp -f "${INSTALL_REPO_DIR}/bin/manage-antigravity.sh" "${TARGET_BIN}/manage-antigravity.sh" 2>/dev/null || true
+    chmod +x "${TARGET_BIN}/manage-antigravity.sh" 2>/dev/null || true
+fi
+rm -f "${TARGET_BIN}/run_detached_update.sh" "${TARGET_BIN}/scale_icon" 2>/dev/null || true
+if [ -d "${INSTALL_REPO_DIR}/bin/lib" ]; then
+    [ ! -L "${TARGET_BIN}/lib" ] && rm -rf "${TARGET_BIN}/lib" 2>/dev/null || true
+    ln -sfn "${INSTALL_REPO_DIR}/bin/lib" "${TARGET_BIN}/lib" 2>/dev/null || true
 fi
 [ -f "${INSTALL_REPO_DIR}/install.sh" ] && cp -f "${INSTALL_REPO_DIR}/install.sh" "${TARGET_BIN}/" 2>/dev/null && chmod +x "${TARGET_BIN}/install.sh" 2>/dev/null || true
 [ -d "${INSTALL_REPO_DIR}/assets" ] && cp -f "${INSTALL_REPO_DIR}/assets"/antigravity-master-*.png "${TARGET_ICONS}/" 2>/dev/null || true
 
 setup_suite_env_and_links "$TARGET_BIN" "$INSTALL_REPO_DIR"
 export ANTIGRAVITY_SUITE_DIR="$INSTALL_REPO_DIR"
-export PYTHONPATH="${INSTALL_REPO_DIR}/src:${PYTHONPATH:-}"
 
 TURBO_BIN_PATH=""
 if [ -f "${INSTALL_REPO_DIR}/bin/lib/sh/turbo_install.sh" ]; then

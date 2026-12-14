@@ -254,25 +254,44 @@ func (c *Client) Pull(ctx context.Context, remote string) (SyncStats, error) {
 	}
 	master := filepath.Join(paths.HomeDir(), ".gemini", "antigravity")
 	for _, sub := range []string{"conversations", "brain", "annotations"} {
-		_ = os.MkdirAll(filepath.Join(master, sub), 0o755)
-		srcFiles, _ := filepath.Glob(filepath.Join(stage, sub, "*"))
-		for _, sf := range srcFiles {
-			info, err := os.Stat(sf)
-			if err != nil || info.IsDir() {
-				continue
+		srcSub := filepath.Join(stage, sub)
+		dstSub := filepath.Join(master, sub)
+		_ = os.MkdirAll(dstSub, 0o755)
+		_ = filepath.WalkDir(srcSub, func(p string, d os.DirEntry, wErr error) error {
+			if wErr != nil {
+				return wErr
 			}
-			dst := filepath.Join(master, sub, filepath.Base(sf))
-			dstInfo, dErr := os.Stat(dst)
-			if dErr != nil || info.ModTime().After(dstInfo.ModTime()) {
-				raw, rErr := os.ReadFile(sf)
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
+			rel, rErr := filepath.Rel(srcSub, p)
+			if rErr != nil || rel == "." {
+				return rErr
+			}
+			if strings.HasPrefix(rel, "..") {
+				return nil
+			}
+			dst := filepath.Join(dstSub, rel)
+			if d.IsDir() {
+				return os.MkdirAll(dst, 0o755)
+			}
+			info, iErr := d.Info()
+			if iErr != nil {
+				return nil
+			}
+			dstInfo, dErr := os.Lstat(dst)
+			isSymlink := dErr == nil && dstInfo.Mode()&os.ModeSymlink != 0
+			if dErr != nil || isSymlink || info.ModTime().After(dstInfo.ModTime()) {
+				raw, rErr := os.ReadFile(p)
 				if rErr == nil && safefs.WriteFileAtomic(dst, raw, 0o600) == nil {
-					if sub == "conversations" && strings.HasSuffix(dst, ".db") {
+					if sub == "conversations" && (strings.HasSuffix(dst, ".db") || strings.HasSuffix(dst, ".pb")) {
 						stats.ImportedDBs++
 					}
 				}
 			}
-		}
+			return nil
+		})
 	}
-	stats.Message = fmt.Sprintf("Pulled %d updated conversation DB(s) from %s", stats.ImportedDBs, rem)
+	stats.Message = fmt.Sprintf("Pulled %d updated conversation file(s) from %s", stats.ImportedDBs, rem)
 	return stats, nil
 }

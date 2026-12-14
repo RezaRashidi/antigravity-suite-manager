@@ -146,7 +146,7 @@
         const embeddedSrc = fontBase64
             ? `local('Vazirmatn'), local('Vazirmatn Variable'), local('Vazirmatn-Regular'), local('Vazir'), url('data:font/woff2;base64,${fontBase64}') format('woff2')`
             : `local('Vazirmatn'), local('Vazirmatn Variable'), local('Vazirmatn-Regular'), local('Vazir')`;
-        const importRule = `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
+        const importRule = fontBase64 ? '' : `@import url('${VAZIRMATN_GOOGLE_FONTS_URL}');\n`;
         return `${importRule}
             @font-face {
                 font-family: 'PersianOnlyFont';

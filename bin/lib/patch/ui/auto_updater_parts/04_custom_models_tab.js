@@ -36,10 +36,11 @@ function renderCustomModelsTab(turboState, nodes) {
         ? customModelsData.presets.filter((p) => p && p.id !== 'codex' && p.id !== 'google-cloudcode')
         : [];
     const presets = rawPresets.length ? rawPresets : fallbackPresets;
-    const isEditing = false;
 
     const refCmBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh' });
     refCmBtn.addEventListener('click', () => void loadCustomModelsData());
+    const codexJumpBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'ChatGPT Codex →', title: 'Open OpenAI Codex (ChatGPT OAuth) tab' });
+    codexJumpBtn.addEventListener('click', () => { activeTab = 'codex'; scrollResetPending = true; renderModalBody(); });
 
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
@@ -47,7 +48,7 @@ function renderCustomModelsTab(turboState, nodes) {
                 domEl('div', { text: 'Custom Models (URL Loader & Account Manager)', style: 'font-weight:700;font-size:15px;' }),
                 domEl('div', { text: 'Connect an endpoint URL to auto-fetch models, pick enabled models, and use or edit it as a dedicated chat account.', style: 'font-size:13px;color:var(--tb-muted);margin-top:2px;' }),
             ]),
-            refCmBtn,
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [codexJumpBtn, refCmBtn]),
         ]),
     ]));
 
@@ -188,8 +189,8 @@ function renderCustomModelsTab(turboState, nodes) {
     }
     nodes.push(domEl('div', { className: 'tb-card', style: 'border-color:var(--tb-accent);', attrs: { id: 'tb-cm-editor-card' } }, step1Children));
 
-    // Step 2: Model Management Checklist (active for BOTH new discovery, manual add, and editing)
-    if (cmDiscoveredModels.length > 0 || isEditing || cmDraft.manualOpen) {
+    // Step 2: Model Management Checklist (active for new discovery and manual add)
+    if (cmDiscoveredModels.length > 0 || cmDraft.manualOpen) {
         const getCounts = () => {
             const total = cmDiscoveredModels.length;
             const enabled = cmDiscoveredModels.filter((m) => m.enabled !== false).length;
@@ -230,7 +231,7 @@ function renderCustomModelsTab(turboState, nodes) {
             clrVisBtn.textContent = isSubset ? `Clear Matching (${filtLen})` : 'Clear All';
             selVisBtn.disabled = filtLen === 0;
             clrVisBtn.disabled = filtLen === 0;
-            saveEpBtn.textContent = isEditing ? `Save Changes (${enabled})` : `Save Custom Account (${enabled})`;
+            saveEpBtn.textContent = `Save Custom Account (${enabled})`;
         };
 
         const rebuildStep2List = () => {
@@ -353,7 +354,7 @@ function renderCustomModelsTab(turboState, nodes) {
                 resetDraft();
                 await loadCustomModelsData();
                 await fetchCheck(true);
-                showToast(`${isEditing ? 'Updated' : 'Saved'} custom account "${epLabel}" (${enabled} models)`, 'ok');
+                showToast(`Saved custom account "${epLabel}" (${enabled} models)`, 'ok');
             } else {
                 showToast(r?.error || 'Could not save endpoint account', 'err');
             }
@@ -825,6 +826,8 @@ function renderCustomModelsTab(turboState, nodes) {
                             compact: true,
                             title: `Context window for ${m.id}`,
                             onSave: async (v) => {
+                                const hadPrev = Object.prototype.hasOwnProperty.call(m, 'contextWindow');
+                                const prevCtx = m.contextWindow;
                                 if (v > 0) m.contextWindow = v;
                                 else delete m.contextWindow;
                                 const res = await postTurbo('custom-models/endpoint/models', { id: ep.email, modelContextId: m.id, contextWindow: v });
@@ -836,6 +839,8 @@ function renderCustomModelsTab(turboState, nodes) {
                                     }
                                     showToast(`Updated ${m.id} context to ${v ? formatContextTokensLabel(v) : 'Endpoint Default'}`, 'ok');
                                 } else {
+                                    if (hadPrev) m.contextWindow = prevCtx;
+                                    else delete m.contextWindow;
                                     showToast(res?.error || 'Could not update model context', 'err');
                                 }
                             },

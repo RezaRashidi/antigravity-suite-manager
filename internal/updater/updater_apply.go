@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 	selfupdate "github.com/creativeprojects/go-selfupdate"
 )
@@ -71,7 +70,7 @@ func fetchReleaseSHA256(ctx context.Context, cl *http.Client, assetURL, assetNam
 	// Release workflow publishes SHA256SUMS.txt; keep checksums.txt fallback only if 404.
 	for _, manifestName := range []string{"SHA256SUMS.txt", "checksums.txt"} {
 		chkURL := baseURL + manifestName
-		if validateUpdateFetchURL(chkURL) != nil {
+		if validateUpdateFetchURL(ctx, chkURL) != nil {
 			return ""
 		}
 		cCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -147,12 +146,12 @@ func checkDownloadRedirect(r *http.Request, via []*http.Request) error {
 	if len(via) > 0 && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(r.URL.Scheme, "https") {
 		return fmt.Errorf("refusing HTTPS to %s redirect downgrade", r.URL.Scheme)
 	}
-	if err := validateUpdateFetchURL(r.URL.String()); err != nil {
+	if err := validateUpdateFetchURL(r.Context(), r.URL.String()); err != nil {
 		return err
 	}
 	host := strings.ToLower(r.URL.Hostname())
 	if (host != "github.com" && host != "api.github.com") || (len(via) > 0 && !strings.EqualFold(r.URL.Host, via[0].URL.Host)) {
-		for _, hdr := range []string{"Authorization", "Cookie", "x-api-key", "x-goog-api-key"} {
+		for _, hdr := range []string{"Authorization", "Proxy-Authorization", "X-Agy-Session-Token", "Cookie", "x-api-key", "x-goog-api-key"} {
 			r.Header.Del(hdr)
 		}
 	}
@@ -160,11 +159,7 @@ func checkDownloadRedirect(r *http.Request, via []*http.Request) error {
 }
 
 func downloadRawBinaryWithProgress(ctx context.Context, assetURL, assetName string, knownSize int64, ver, dstTmp string, report ProgressFn) error {
-	client := &http.Client{
-		Timeout:       3 * time.Minute,
-		Transport:     &http.Transport{Proxy: netprobe.HTTPProxyFunc()},
-		CheckRedirect: checkDownloadRedirect,
-	}
+	client := newSafeUpdateHTTPClient(3 * time.Minute)
 	return downloadRawBinaryWithClient(ctx, client, assetURL, assetName, knownSize, ver, dstTmp, report)
 }
 
@@ -172,7 +167,7 @@ func downloadRawBinaryWithClient(ctx context.Context, client *http.Client, asset
 	if report == nil {
 		report = func(int, string) {}
 	}
-	if err := validateUpdateFetchURL(assetURL); err != nil {
+	if err := validateUpdateFetchURL(ctx, assetURL); err != nil {
 		return err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
@@ -203,27 +198,44 @@ func downloadRawBinaryWithClient(ctx context.Context, client *http.Client, asset
 		return fmt.Errorf("HTTP %d downloading release asset", resp.StatusCode)
 	}
 	total := resp.ContentLength
+	if total > maxUpdateBinaryBytes {
+		return fmt.Errorf("release asset size %d exceeds %d byte limit", total, maxUpdateBinaryBytes)
+	}
 	if total <= 0 && knownSize > 0 {
 		total = knownSize
 	}
-	f, err := os.OpenFile(dstTmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err := os.MkdirAll(filepath.Dir(dstTmp), 0o755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(dstTmp), ".update-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	limitedBody := io.LimitReader(resp.Body, maxUpdateBinaryBytes+1)
 	buf := make([]byte, 64*1024)
 	var written int64
 	lastPct := 12
 	lastTick := time.Now()
 	report(12, fmt.Sprintf("Downloading v%s...", ver))
 	for {
-		n, rErr := resp.Body.Read(buf)
+		n, rErr := limitedBody.Read(buf)
 		if n > 0 {
-			if _, wErr := f.Write(buf[:n]); wErr != nil {
-				_ = f.Close()
-				_ = os.Remove(dstTmp)
+			written += int64(n)
+			if written > maxUpdateBinaryBytes {
+				_ = tmpFile.Close()
+				return fmt.Errorf("downloaded release exceeds %d byte limit", maxUpdateBinaryBytes)
+			}
+			if _, wErr := tmpFile.Write(buf[:n]); wErr != nil {
+				_ = tmpFile.Close()
 				return wErr
 			}
-			written += int64(n)
 			pct := 50
 			if total > 0 {
 				pct = 12 + int((written*80)/total)
@@ -245,35 +257,32 @@ func downloadRawBinaryWithClient(ctx context.Context, client *http.Client, asset
 			break
 		}
 		if rErr != nil {
-			_ = f.Close()
-			_ = os.Remove(dstTmp)
+			_ = tmpFile.Close()
 			return rErr
 		}
 	}
-	if closeErr := f.Close(); closeErr != nil {
-		_ = os.Remove(dstTmp)
+	if closeErr := tmpFile.Close(); closeErr != nil {
 		return closeErr
 	}
 	if total > 0 && written != total {
-		_ = os.Remove(dstTmp)
 		return fmt.Errorf("incomplete release download (%d / %d bytes)", written, total)
 	}
 	if written < 256*1024 {
-		_ = os.Remove(dstTmp)
 		return fmt.Errorf("downloaded binary unexpectedly small (%d bytes)", written)
 	}
-	if err := verifyExecutableMagic(dstTmp); err != nil {
-		_ = os.Remove(dstTmp)
+	if err := verifyExecutableMagic(tmpPath); err != nil {
 		return err
 	}
-	if err := verifyFileSHA256(dstTmp, expectedSum); err != nil {
-		_ = os.Remove(dstTmp)
+	if err := verifyFileSHA256(tmpPath, expectedSum); err != nil {
 		return err
 	}
-	if err := os.Chmod(dstTmp, 0o755); err != nil {
-		_ = os.Remove(dstTmp)
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
 		return err
 	}
+	if err := os.Rename(tmpPath, dstTmp); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
@@ -318,22 +327,34 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 	var srcErr error
 	var src selfupdate.Source
 	if os.Getenv("ANTIGRAVITY_TEST") != "1" {
-		src, srcErr = selfupdate.NewGitHubSource(selfupdate.GitHubConfig{})
+		src = newSafeGitHubSource()
 	} else {
 		srcErr = fmt.Errorf("skipped under ANTIGRAVITY_TEST=1")
 	}
+	detectChecked := false
+	releaseUpToDate := false
 	if srcErr == nil {
 		validator := &selfupdate.ChecksumValidator{UniqueFilename: "SHA256SUMS.txt"}
 		if up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src, Validator: validator}); err == nil {
-			if rel, found, detErr := up.DetectLatest(ctx, selfupdate.ParseSlug(RepoSlug)); detErr == nil && found && rel != nil {
-				if isVersionGreater(rel.Version(), cur) && (repoVer == "" || !isVersionGreater(repoVer, rel.Version())) {
+			rel, found, detErr := up.DetectLatest(ctx, selfupdate.ParseSlug(RepoSlug))
+			if detErr == nil {
+				detectChecked = true
+				if !found || rel == nil || !isVersionGreater(rel.Version(), cur) {
+					releaseUpToDate = true
+				} else if repoVer == "" || !isVersionGreater(repoVer, rel.Version()) {
 					lowerAsset := strings.ToLower(rel.AssetName)
 					isRawBinary := rel.AssetURL != "" && !strings.HasSuffix(lowerAsset, ".tar.gz") && !strings.HasSuffix(lowerAsset, ".tgz") && !strings.HasSuffix(lowerAsset, ".zip")
 					if isRawBinary && exePath != "" {
-						tmpDl := fmt.Sprintf("%s.dl.%d", exePath, os.Getpid())
+						dlPattern := filepath.Base(exePath) + ".dl-*"
 						if runtime.GOOS == "windows" {
-							tmpDl += ".exe"
+							dlPattern += ".exe"
 						}
+						tmpDlFile, tErr := os.CreateTemp(filepath.Dir(exePath), dlPattern)
+						if tErr != nil {
+							return nil, fmt.Errorf("create temp binary: %w", tErr)
+						}
+						tmpDl := tmpDlFile.Name()
+						_ = tmpDlFile.Close()
 						dErr := downloadRawBinaryWithProgress(ctx, rel.AssetURL, rel.AssetName, int64(rel.AssetByteSize), rel.Version(), tmpDl, report)
 						if dErr != nil {
 							_ = os.Remove(tmpDl)
@@ -357,21 +378,20 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 						}, nil
 					}
 					report(35, fmt.Sprintf("Downloading v%s release archive...", rel.Version()))
-					latest, uErr := up.UpdateSelf(ctx, cur, selfupdate.ParseSlug(RepoSlug))
-					if uErr != nil {
+					if uErr := up.UpdateTo(ctx, rel, exePath); uErr != nil {
 						return nil, fmt.Errorf("release archive update/checksum failed: %w", uErr)
 					}
 					report(96, "Finalizing binary update...")
 					SyncSiblingBinaries(exePath)
-					report(100, fmt.Sprintf("Updated to v%s — restarting...", latest.Version()))
+					report(100, fmt.Sprintf("Updated to v%s — restarting...", rel.Version()))
 					return &SelfCheckResult{
 						CurrentVersion:   cur,
-						LatestVersion:    latest.Version(),
+						LatestVersion:    rel.Version(),
 						RepoVersion:      repoVer,
 						UpdateAvailable:  false,
 						ReleaseAvailable: true,
-						ReleaseURL:       latest.URL,
-						AssetName:        latest.AssetName,
+						ReleaseURL:       rel.URL,
+						AssetName:        rel.AssetName,
 					}, nil
 				}
 			}
@@ -382,10 +402,16 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 	if repoDir != "" && exePath != "" {
 		if _, err := exec.LookPath("go"); err == nil {
 			report(35, "Building updated Antigravity Turbo from source...")
-			tmpOut := fmt.Sprintf("%s.new.%d", exePath, os.Getpid())
+			outPattern := filepath.Base(exePath) + ".new-*"
 			if runtime.GOOS == "windows" {
-				tmpOut += ".exe"
+				outPattern += ".exe"
 			}
+			tmpOutFile, tErr := os.CreateTemp(filepath.Dir(exePath), outPattern)
+			if tErr != nil {
+				return nil, fmt.Errorf("create temp build output: %w", tErr)
+			}
+			tmpOut := tmpOutFile.Name()
+			_ = tmpOutFile.Close()
 			ldflags := "-s -w -X 'gioui.org/app.ID=antigravity-turbo'"
 			if runtime.GOOS == "windows" {
 				ldflags = "-s -w -H windowsgui -X 'gioui.org/app.ID=antigravity-turbo'"
@@ -394,6 +420,7 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 			cmd.Dir = repoDir
 			out, bErr := cmd.CombinedOutput()
 			if bErr == nil {
+				_ = os.Chmod(tmpOut, 0o755)
 				report(92, "Replacing executable binary...")
 				if rErr := replaceExeFile(tmpOut, exePath); rErr == nil {
 					SyncSiblingBinaries(exePath)
@@ -420,9 +447,18 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 		}
 	}
 
-	// Last resort: standard go-selfupdate (e.g. if release matches or error diagnostic is useful).
 	if srcErr != nil {
 		return nil, srcErr
+	}
+	if detectChecked && releaseUpToDate {
+		report(100, fmt.Sprintf("Already up to date (v%s)", cur))
+		return &SelfCheckResult{
+			CurrentVersion:  cur,
+			LatestVersion:   cur,
+			RepoVersion:     repoVer,
+			UpdateAvailable: false,
+			Reason:          "Already up to date",
+		}, nil
 	}
 	up, err := selfupdate.NewUpdater(selfupdate.Config{
 		Source:    src,

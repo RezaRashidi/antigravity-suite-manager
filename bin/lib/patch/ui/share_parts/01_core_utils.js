@@ -2,6 +2,24 @@ const gwCfg = window.__AGY_SHARE_GATEWAY_CONFIG__;
 let __shareBootBlocked = Boolean(!root || typeof window === "undefined" || typeof document === "undefined" || root.__antigravityShareUiLoaded || (gwCfg && gwCfg.allowShare === false));
 
 const getRouterBase = () => (typeof window !== "undefined" && window.__AGY_ROUTER_HOST__) || "http://127.0.0.1:41999";
+function agyShareFetch(url, opts) {
+    const hdr = Object.assign({}, (opts && opts.headers) || {});
+    const tok = (typeof window !== "undefined" && (window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN)) || "";
+    if (tok && !hdr["X-Agy-Session-Token"]) hdr["X-Agy-Session-Token"] = String(tok).trim();
+    return fetch(url, Object.assign({}, opts || {}, { headers: hdr }));
+}
+function formatShareAccountLabel(a) {
+    if (!a) return "";
+    if (a.display_email) return String(a.display_email);
+    const em = String(a.email || "");
+    const prov = String(a.provider || "google_oauth");
+    if (prov === "codex_oauth" || /^codex-/i.test(em)) {
+        if (a.label) return String(a.label);
+        if (/^codex-/i.test(em) && em.slice(6).includes("@")) return em.slice(6);
+        return em.replace(/^codex-/i, "");
+    }
+    return a.label ? String(a.label) : em;
+}
 
 function el(tag, css, children, attrs) {
     const node = document.createElement(tag);
@@ -187,7 +205,7 @@ async function refreshShareBadge(force) {
     if (!force && now - lastBadgeFetchAt < 4000) return;
     lastBadgeFetchAt = now;
     try {
-        const r = await fetch(`${getRouterBase()}/api/share/list`);
+        const r = await agyShareFetch(`${getRouterBase()}/api/share/list`);
         if (!r.ok) return;
         const j = await r.json();
         if (j && j.counts) {
@@ -222,6 +240,14 @@ function startShareLifecycle() {
         if (shareBadgeTid && typeof shareBadgeTid.unref === "function") shareBadgeTid.unref();
     };
     schedulePoll();
+    if (typeof document.addEventListener === "function") {
+        document.addEventListener("visibilitychange", () => {
+            if (!document.hidden && isShareUiVisible()) {
+                mountShareButtons();
+                void refreshShareBadge(false);
+            }
+        });
+    }
     if (typeof MutationObserver === "function" && (document.body || document.documentElement)) {
         let moTid = null;
         const obs = new MutationObserver(() => {
@@ -231,5 +257,4 @@ function startShareLifecycle() {
         });
         obs.observe(document.body || document.documentElement, { childList: true, subtree: true });
     }
-    setInterval(() => { if (!document.hidden && isShareUiVisible()) mountShareButtons(); }, 15000);
 }

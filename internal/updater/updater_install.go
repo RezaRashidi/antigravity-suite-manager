@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 )
 
@@ -45,26 +46,39 @@ func SyncSiblingBinaries(srcExe string) {
 				continue
 			}
 		}
-		_ = os.MkdirAll(filepath.Dir(dst), 0o755)
-		tmp := fmt.Sprintf("%s.tmp.%d.%d", dst, os.Getpid(), time.Now().UnixNano())
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: mkdir %s: %v\n", filepath.Dir(dst), err)
+			continue
+		}
 		in, err := os.Open(srcExe)
 		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: open %s: %v\n", srcExe, err)
 			continue
 		}
-		out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+		out, err := os.CreateTemp(filepath.Dir(dst), ".sibling-*.tmp")
 		if err != nil {
 			_ = in.Close()
+			fmt.Fprintf(os.Stderr, "warning: create temp for %s: %v\n", dst, err)
 			continue
 		}
+		tmp := out.Name()
 		_, copyErr := io.Copy(out, in)
 		_ = in.Close()
-		_ = out.Close()
-		if copyErr == nil {
-			_ = os.Chmod(tmp, 0o755)
-			_ = os.Rename(tmp, dst)
+		closeErr := out.Close()
+		if copyErr == nil && closeErr == nil {
+			if err := os.Chmod(tmp, 0o755); err == nil {
+				if err := os.Rename(tmp, dst); err == nil {
+					continue
+				} else {
+					fmt.Fprintf(os.Stderr, "warning: rename sibling %s: %v\n", dst, err)
+				}
+			} else {
+				fmt.Fprintf(os.Stderr, "warning: chmod sibling %s: %v\n", tmp, err)
+			}
 		} else {
-			_ = os.Remove(tmp)
+			fmt.Fprintf(os.Stderr, "warning: copy sibling %s: copy=%v close=%v\n", dst, copyErr, closeErr)
 		}
+		_ = os.Remove(tmp)
 	}
 	if repoDir := FindSuiteRepoDir(); repoDir != "" {
 		gitCtx, gitCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -73,14 +87,19 @@ func SyncSiblingBinaries(srcExe string) {
 		if err == nil {
 			head := strings.TrimSpace(string(rawHead))
 			if head != "" {
-				_ = os.MkdirAll(paths.ConfigDir(), 0o700)
-				_ = os.WriteFile(filepath.Join(paths.ConfigDir(), ".turbo_installed_commit"), []byte(head+"\n"), 0o644)
+				if mkErr := os.MkdirAll(paths.ConfigDir(), 0o700); mkErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: mkdir config dir: %v\n", mkErr)
+				} else if wErr := safefs.WriteFileAtomic(filepath.Join(paths.ConfigDir(), ".turbo_installed_commit"), []byte(head+"\n"), 0o644); wErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: write .turbo_installed_commit: %v\n", wErr)
+				}
 			}
 		}
 		if rawVer, err := os.ReadFile(filepath.Join(repoDir, "VERSION")); err == nil {
 			v := strings.TrimPrefix(strings.TrimSpace(string(rawVer)), "v")
 			if v != "" {
-				_ = os.WriteFile(filepath.Join(paths.ConfigDir(), ".turbo_migrated_version"), []byte(v+"\n"), 0o644)
+				if wErr := safefs.WriteFileAtomic(filepath.Join(paths.ConfigDir(), ".turbo_migrated_version"), []byte(v+"\n"), 0o644); wErr != nil {
+					fmt.Fprintf(os.Stderr, "warning: write .turbo_migrated_version: %v\n", wErr)
+				}
 			}
 		}
 	}
@@ -186,17 +205,21 @@ func copyFileAtomic(srcPath, dstPath string) error {
 		return err
 	}
 	defer in.Close()
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", dstPath, os.Getpid(), time.Now().UnixNano())
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	out, err := os.CreateTemp(filepath.Dir(dstPath), ".turbo-install-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
 	if _, err := io.Copy(out, in); err != nil {
 		_ = out.Close()
 		_ = os.Remove(tmp)
 		return err
 	}
 	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}

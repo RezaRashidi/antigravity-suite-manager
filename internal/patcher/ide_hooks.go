@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 var (
@@ -17,54 +19,46 @@ var (
 )
 
 func patchIdeSelector(ideDir, outDir, ver string) error {
-	if err := copyEmbeddedFile("bin/lib/patch/multi_account_router.js", filepath.Join(outDir, "multi_account_router.cjs"), 0o644); err != nil {
+	_ = os.RemoveAll(filepath.Join(outDir, "router"))
+	_ = os.Remove(filepath.Join(outDir, "multi_account_router.cjs"))
+	_ = os.Remove(filepath.Join(outDir, "multi_account_router.js"))
+	if err := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(outDir, "agy_turbo_client.js"), 0o644); err != nil {
 		return err
 	}
-	_ = copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", filepath.Join(outDir, "experiments_catalog.cjs"), 0o644)
-	esmFacade := `import { createRequire } from 'module';
-const require = createRequire(import.meta.url);
-const router = require('./multi_account_router.cjs');
-export default router;
-export const {
-    startMultiAccountRouter, loadAllAccounts, loadAllAccountsWithQuotas, loadAllAccountsWithQuotasSync,
-    refreshQuotasAsync, removeAccount, markAccountBypassed, isAccountHealthy, markAccountUnhealthy,
-    clearAccountUnhealthy, clearAccountRateLimit, ensureHealthyPrimaryTokenFile, hasOtherActiveGenStream,
-    isEligibilityRpc, normalizeEligibilityResponse, getBindings, setBinding,
-    setActiveAccount, setPrimaryAccount, getAccountOrder, setAccountOrder, sortAccountsList,
-    isValidEmailIdentifier, sanitizeAccountForClient, setLastCascadeId, getActiveAccountEmail,
-    getAuthenticUserAgent, resetProxyAgent
-} = router;
-`
-	_ = os.WriteFile(filepath.Join(outDir, "multi_account_router.js"), []byte(esmFacade), 0o644)
-	_ = writeJoinedEmbeddedBundle("multi_account_ui", filepath.Join(outDir, "multi_account_ui.js"), 0o644)
-	_ = copyEmbeddedDir("bin/lib/patch/router", filepath.Join(outDir, "router"))
-	addonRouters := []struct {
-		files      []string
-		markerFile string
-	}{
-		{[]string{"codex_router.js"}, "antigravity_codex_patch.marker"},
-		{[]string{"gemini_byok.js", "gemini_byok_catalog.js", "gemini_byok_native.js"}, "antigravity_gemini_key_patch.marker"},
-		{[]string{"custom_endpoint_router.js"}, "antigravity_models_patch.marker"},
+	if err := copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", filepath.Join(outDir, "experiments_catalog.cjs"), 0o644); err != nil {
+		return err
 	}
-	for _, addon := range addonRouters {
-		if _, err := os.Stat(filepath.Join(outDir, addon.markerFile)); err == nil {
-			continue
-		}
-		for _, rf := range addon.files {
-			_ = os.Remove(filepath.Join(outDir, "router", rf))
+	if err := copyEmbeddedFile("bin/lib/patch/relaunch_helper.js", filepath.Join(outDir, "relaunch_helper.cjs"), 0o644); err != nil {
+		return err
+	}
+	if err := writeJoinedEmbeddedBundle("multi_account_ui", filepath.Join(outDir, "multi_account_ui.js"), 0o644); err != nil {
+		return err
+	}
+	for _, uiFile := range []string{"styles.css", "flyout.js", "mount.js", "vpn_banner.js"} {
+		if err := copyEmbeddedFile("bin/lib/patch/ui/"+uiFile, filepath.Join(outDir, "ui", uiFile), 0o644); err != nil {
+			return err
 		}
 	}
-	_ = copyEmbeddedDir("bin/lib/patch/ui", filepath.Join(outDir, "ui"))
-	_ = copyEmbeddedFile("bin/lib/patch/antigravity-multi-account-ide.js", filepath.Join(outDir, "antigravity-multi-account-ide.js"), 0o644)
+	if err := copyEmbeddedFile("bin/lib/patch/antigravity-multi-account-ide.js", filepath.Join(outDir, "antigravity-multi-account-ide.js"), 0o644); err != nil {
+		return err
+	}
 
 	if err := prependImportIfMissing(filepath.Join(outDir, "main.js"), "import './antigravity-multi-account-ide.js';\n"); err != nil {
 		return err
 	}
-	patchIdeCloudCodeEndpoints(outDir)
-	patchIdeLanguageServerWrapper(ideDir)
-	patchIdeAgyExtension(ideDir)
+	if err := patchIdeCloudCodeEndpoints(outDir); err != nil {
+		return err
+	}
+	if err := patchIdeLanguageServerWrapper(ideDir); err != nil {
+		return err
+	}
+	if err := patchIdeAgyExtension(ideDir); err != nil {
+		return err
+	}
 
-	_ = os.WriteFile(filepath.Join(outDir, "antigravity_ide_selector_patch.marker"), []byte("ANTIGRAVITY_SUITE_IDE_SELECTOR_PATCH_V1|VER="+ver+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(outDir, "antigravity_ide_selector_patch.marker"), []byte("ANTIGRAVITY_SUITE_IDE_SELECTOR_PATCH_V1|VER="+ver+"\n"), 0o644); err != nil {
+		return err
+	}
 	return RecordManifestApplied("ide", outDir, "selector", ver)
 }
 
@@ -76,7 +70,7 @@ func unpatchIdeSelector(ideDir, outDir string) {
 	_ = CleanupIdeManifest(outDir, "selector")
 }
 
-func patchIdeCloudCodeEndpoints(outDir string) {
+func patchIdeCloudCodeEndpoints(outDir string) error {
 	const (
 		modMarker       = `"out-build/vs/base/common/cloudCode.js"`
 		dailyTag        = `/* AGY_CLOUDCODE_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`
@@ -118,9 +112,12 @@ func patchIdeCloudCodeEndpoints(outDir string) {
 			code = strings.ReplaceAll(code, getOrig, getPatched)
 		}
 		if code != orig {
-			_ = os.WriteFile(fp, []byte(code), 0o644)
+			if err := os.WriteFile(fp, []byte(code), 0o644); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 func unpatchIdeCloudCodeEndpoints(outDir string) {
@@ -150,10 +147,11 @@ func unpatchIdeCloudCodeEndpoints(outDir string) {
 	}
 }
 
-func patchIdeLanguageServerWrapper(ideDir string) {
+func patchIdeLanguageServerWrapper(ideDir string) error {
+	appDir := paths.ResolveIDEAppDir(ideDir)
 	if runtime.GOOS == "windows" {
 		// On Windows, patch Antigravity extension JS if endpoint literal exists so LS connects through router.
-		extJs := filepath.Join(ideDir, "resources", "app", "extensions", "antigravity", "dist", "extension.js")
+		extJs := filepath.Join(appDir, "extensions", "antigravity", "dist", "extension.js")
 		if raw, err := os.ReadFile(extJs); err == nil {
 			code := string(raw)
 			orig := code
@@ -162,15 +160,17 @@ func patchIdeLanguageServerWrapper(ideDir string) {
 			code = strings.ReplaceAll(code, `"https://cloudcode-pa.googleapis.com"`, `/* AGY_EXT_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`)
 			code = strings.ReplaceAll(code, `'https://cloudcode-pa.googleapis.com'`, `/* AGY_EXT_PROD */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||'http://127.0.0.1:41999')`)
 			if code != orig {
-				_ = os.WriteFile(extJs, []byte(code), 0o644)
+				if err := os.WriteFile(extJs, []byte(code), 0o644); err != nil {
+					return err
+				}
 			}
 		}
-		return
+		return nil
 	}
 
-	binDir := filepath.Join(ideDir, "resources", "app", "extensions", "antigravity", "bin")
+	binDir := filepath.Join(appDir, "extensions", "antigravity", "bin")
 	if _, err := os.Stat(binDir); err != nil {
-		return
+		return nil
 	}
 	for _, binName := range []string{"language_server_linux_x64", "language_server_linux_arm64", "language_server_linux_arm"} {
 		lsScript := filepath.Join(binDir, binName)
@@ -186,22 +186,38 @@ func patchIdeLanguageServerWrapper(ideDir string) {
 
 		if isElfBinaryFile(lsScript) {
 			if _, err := os.Stat(lsOrig); err != nil {
-				if data, err := os.ReadFile(lsScript); err == nil {
-					_ = os.WriteFile(lsOrig, data, 0o755)
+				data, err := os.ReadFile(lsScript)
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(lsOrig, data, 0o755); err != nil {
+					return err
 				}
 			}
 			_ = os.Remove(lsBin)
-			_ = os.Rename(lsScript, lsBin)
-			_ = os.Chmod(lsBin, 0o755)
+			if err := os.Rename(lsScript, lsBin); err != nil {
+				return err
+			}
+			if err := os.Chmod(lsBin, 0o755); err != nil {
+				return err
+			}
 		} else if isElfBinaryFile(lsBin) {
 			if _, err := os.Stat(lsOrig); err != nil {
-				if data, err := os.ReadFile(lsBin); err == nil {
-					_ = os.WriteFile(lsOrig, data, 0o755)
+				data, err := os.ReadFile(lsBin)
+				if err != nil {
+					return err
+				}
+				if err := os.WriteFile(lsOrig, data, 0o755); err != nil {
+					return err
 				}
 			}
 		} else if isElfBinaryFile(lsOrig) {
-			if data, err := os.ReadFile(lsOrig); err == nil {
-				_ = os.WriteFile(lsBin, data, 0o755)
+			data, err := os.ReadFile(lsOrig)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(lsBin, data, 0o755); err != nil {
+				return err
 			}
 		}
 
@@ -233,15 +249,22 @@ if [[ $HAS_ENDPOINT -eq 0 && $PROXY_ALIVE -eq 1 ]]; then ARGS+=("--cloud_code_en
 if [[ $PROXY_ALIVE -eq 1 && -z "${AICODE_ENDPOINT_URL:-}" ]]; then export AICODE_ENDPOINT_URL="${PROXY_ENDPOINT}"; fi
 exec "$BIN" "${ARGS[@]}"
 `, binName)
-			_ = os.WriteFile(lsScript, []byte(wrapper), 0o755)
-			_ = os.Chmod(lsScript, 0o755)
+			if err := os.WriteFile(lsScript, []byte(wrapper), 0o755); err != nil {
+				_ = os.Rename(lsBin, lsScript)
+				return err
+			}
+			if err := os.Chmod(lsScript, 0o755); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 func unpatchIdeLanguageServerWrapper(ideDir string) {
+	appDir := paths.ResolveIDEAppDir(ideDir)
 	if runtime.GOOS == "windows" {
-		extJs := filepath.Join(ideDir, "resources", "app", "extensions", "antigravity", "dist", "extension.js")
+		extJs := filepath.Join(appDir, "extensions", "antigravity", "dist", "extension.js")
 		if raw, err := os.ReadFile(extJs); err == nil {
 			code := string(raw)
 			code = strings.ReplaceAll(code, `/* AGY_EXT_DAILY */(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT||"http://127.0.0.1:41999")`, `"https://daily-cloudcode-pa.googleapis.com"`)
@@ -254,7 +277,7 @@ func unpatchIdeLanguageServerWrapper(ideDir string) {
 		}
 		return
 	}
-	binDir := filepath.Join(ideDir, "resources", "app", "extensions", "antigravity", "bin")
+	binDir := filepath.Join(appDir, "extensions", "antigravity", "bin")
 	for _, binName := range []string{"language_server_linux_x64", "language_server_linux_arm64", "language_server_linux_arm"} {
 		lsScript := filepath.Join(binDir, binName)
 		lsBin := filepath.Join(binDir, binName+".bin")
@@ -273,16 +296,19 @@ func unpatchIdeLanguageServerWrapper(ideDir string) {
 	}
 }
 
-func patchIdeAgyExtension(ideDir string) {
-	vscodeDir := filepath.Join(ideDir, "resources", "app", "extensions", "agy", "vscode")
+func patchIdeAgyExtension(ideDir string) error {
+	appDir := paths.ResolveIDEAppDir(ideDir)
+	vscodeDir := filepath.Join(appDir, "extensions", "agy", "vscode")
 	extJs := filepath.Join(vscodeDir, "extension.js")
 	if _, err := os.Stat(extJs); err != nil {
-		return
+		return nil
 	}
-	_ = copyEmbeddedFile("bin/lib/patch/agy_router_env.js", filepath.Join(vscodeDir, "agy_router_env.cjs"), 0o644)
+	if err := copyEmbeddedFile("bin/lib/patch/agy_router_env.js", filepath.Join(vscodeDir, "agy_router_env.cjs"), 0o644); err != nil {
+		return err
+	}
 	raw, err := os.ReadFile(extJs)
 	if err != nil {
-		return
+		return err
 	}
 	code := reAgyBuildStrip.ReplaceAllString(string(raw), "")
 	code = reAgySpawnStrip.ReplaceAllString(code, "")
@@ -292,11 +318,12 @@ func patchIdeAgyExtension(ideDir string) {
 	if reAgySpawnPort.MatchString(code) {
 		code = replaceFirstSubmatch(reAgySpawnPort, code, `$1/* AGY_IDE_ROUTER_SPAWN_ENV_START */try{if($2&&$2.serverEnv)$2.serverEnv=await require("./agy_router_env.cjs").prepareServerEnv($2.serverEnv,{extensionDir:__dirname})}catch(_){}/* AGY_IDE_ROUTER_SPAWN_ENV_END */`)
 	}
-	_ = os.WriteFile(extJs, []byte(code), 0o644)
+	return os.WriteFile(extJs, []byte(code), 0o644)
 }
 
 func unpatchIdeAgyExtension(ideDir string) {
-	vscodeDir := filepath.Join(ideDir, "resources", "app", "extensions", "agy", "vscode")
+	appDir := paths.ResolveIDEAppDir(ideDir)
+	vscodeDir := filepath.Join(appDir, "extensions", "agy", "vscode")
 	extJs := filepath.Join(vscodeDir, "extension.js")
 	if raw, err := os.ReadFile(extJs); err == nil {
 		code := reAgyBuildStrip.ReplaceAllString(string(raw), "")

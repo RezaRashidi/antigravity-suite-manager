@@ -12,10 +12,10 @@ Forensic inspection of router traffic and `language_server` logs proved two inte
 
 ## Root Cause Findings from Production Logs
 
-- `traffic.log` & `language_server.log` confirmed `reza93ai20224@gmail.com` received upstream `HTTP 403 PERMISSION_DENIED: Verify your account to continue.` (`verify_required`).
-- `aisummerreza@gmail.com` received upstream `HTTP 403` (`You do not have a valid license`, `no_license`).
-- Meanwhile, 4 other accounts (`rezalast4m@gmail.com`, `aiyearreza@gmail.com`, `rezaseptem93@gmail.com`, `rezastuai@gmail.com`) responded `HTTP 200` with full quota buckets.
-- Because the previous router build (`2026-11-11`) had no health quarantine or HTTP 403 automatic failover in `server.js`, active sessions bound to `reza93ai20224@gmail.com` propagated raw `403` verification banners straight to the desktop client.
+- `traffic.log` & `language_server.log` confirmed `user1@example.com` received upstream `HTTP 403 PERMISSION_DENIED: Verify your account to continue.` (`verify_required`).
+- `user2@example.com` received upstream `HTTP 403` (`You do not have a valid license`, `no_license`).
+- Meanwhile, 4 other accounts (`user3@example.com`, `user4@example.com`, `user5@example.com`, `user6@example.com`) responded `HTTP 200` with full quota buckets.
+- Because the previous router build (`2026-11-11`) had no health quarantine or HTTP 403 automatic failover in `server.js`, active sessions bound to `user1@example.com` propagated raw `403` verification banners straight to the desktop client.
 
 ---
 

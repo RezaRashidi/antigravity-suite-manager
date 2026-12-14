@@ -67,20 +67,6 @@ async function buildBundles() {
         path.join(DIST_DIR, 'runtime_core.bundle.js'),
         path.join(PATCH_DIR, 'ui', 'runtime_core.bundle.js')
     );
-
-    await esbuild.build({
-        entryPoints: [path.join(HERE, 'src', 'electron', 'sidecar_supervisor.ts')],
-        bundle: true,
-        format: 'cjs',
-        target: ['node22'],
-        platform: 'node',
-        external: ['electron'],
-        outfile: path.join(DIST_DIR, 'sidecar_supervisor.js'),
-    });
-    fs.copyFileSync(
-        path.join(DIST_DIR, 'sidecar_supervisor.js'),
-        path.join(PATCH_DIR, 'router', 'sidecar_supervisor.js')
-    );
 }
 
 runStaticGates();

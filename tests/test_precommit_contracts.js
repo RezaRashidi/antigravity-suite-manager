@@ -1,233 +1,340 @@
-const test = require('node:test');
+'use strict';
+
+const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const http = require('http');
-const os = require('os');
-const path = require('path');
-const vm = require('vm');
-const { execFileSync } = require('child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 
-const REPO_ROOT = path.resolve(__dirname, '..');
+const ROOT = path.resolve(__dirname, '..');
 
-function makeHttpRequester(port) {
-    return (urlPath, method = 'GET', body = '', headers = {}) => new Promise((resolve, reject) => {
-        const req = http.request({ host: '127.0.0.1', port, path: urlPath, method, headers }, (res) => {
-            let data = '';
-            res.on('data', (c) => { data += c; });
-            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
-        });
-        req.on('error', reject);
-        if (body) req.write(body);
-        req.end();
-    });
+function makeVpnDomNode(tag, opts = {}) {
+    const attrs = new Map(Object.entries(opts.attrs || {}));
+    const cls = new Set(String(opts.className || '').split(/\s+/).filter(Boolean));
+    const listeners = new Map();
+    let textVal = opts.text !== undefined ? String(opts.text) : '';
+    const node = {
+        nodeType: 1,
+        tagName: String(tag || 'div').toUpperCase(),
+        id: opts.id || '',
+        type: opts.type || '',
+        value: opts.value !== undefined ? String(opts.value) : '',
+        placeholder: opts.placeholder || '',
+        disabled: false,
+        style: { cssText: '', background: '', display: '', colorScheme: '' },
+        children: [],
+        childNodes: [],
+        parentElement: null,
+        get className() { return Array.from(cls).join(' '); },
+        set className(v) {
+            cls.clear();
+            for (const c of String(v || '').split(/\s+/).filter(Boolean)) cls.add(c);
+        },
+        classList: {
+            add: (...a) => a.forEach((c) => cls.add(c)),
+            remove: (...a) => a.forEach((c) => cls.delete(c)),
+            toggle: (c, force) => (force === undefined ? (cls.has(c) ? cls.delete(c) : cls.add(c)) : (force ? cls.add(c) : cls.delete(c))),
+            contains: (c) => cls.has(c),
+        },
+        get textContent() {
+            if (node.childNodes.length) {
+                return node.childNodes.map((c) => (c.nodeType === 3 ? c.textContent : c.textContent)).join('');
+            }
+            return textVal;
+        },
+        set textContent(v) {
+            textVal = String(v || '');
+            node.children = [];
+            node.childNodes = textVal ? [{ nodeType: 3, textContent: textVal, parentElement: node }] : [];
+        },
+        setAttribute: (k, v) => {
+            attrs.set(k, String(v));
+            if (k === 'id') node.id = String(v);
+        },
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        addEventListener: (ev, fn) => {
+            if (!listeners.has(ev)) listeners.set(ev, []);
+            listeners.get(ev).push(fn);
+        },
+        removeEventListener: (ev, fn) => {
+            const list = listeners.get(ev) || [];
+            listeners.set(ev, list.filter((f) => f !== fn));
+        },
+        dispatchEvent: async (evObj) => {
+            const list = listeners.get(evObj?.type) || [];
+            for (const fn of list) await fn(evObj);
+        },
+        click: async () => { await node.dispatchEvent({ type: 'click', target: node }); },
+        appendChild: (ch) => {
+            if (!ch) return ch;
+            ch.parentElement = node;
+            node.childNodes.push(ch);
+            if (ch.nodeType === 1) node.children.push(ch);
+            return ch;
+        },
+        replaceChildren: (...items) => {
+            textVal = '';
+            node.children = [];
+            node.childNodes = [];
+            for (const it of items) {
+                if (typeof it === 'string') node.childNodes.push({ nodeType: 3, textContent: it, parentElement: node });
+                else if (it) node.appendChild(it);
+            }
+        },
+        remove: () => {
+            if (!node.parentElement) return;
+            node.parentElement.children = node.parentElement.children.filter((c) => c !== node);
+            node.parentElement.childNodes = node.parentElement.childNodes.filter((c) => c !== node);
+            node.parentElement = null;
+        },
+    };
+    return node;
 }
 
-test('Precommit contracts: /api/turbo/state & /api/turbo/proxy redaction + /gemini-native/ 403 gate', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_precommit_api_'));
-    const cfgDir = path.join(tmpDir, '.config', 'antigravity');
-    const accDir = path.join(cfgDir, 'accounts');
-    fs.mkdirSync(accDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(cfgDir, 'proxy.json'), JSON.stringify({
-        mode: 'http',
-        url: 'http://alice:super-secret-pw@127.0.0.1:8888',
-    }), { mode: 0o600 });
-    fs.writeFileSync(path.join(accDir, 'user1@example.com.json'), JSON.stringify({
-        email: 'user1@example.com',
-        provider: 'custom_endpoint',
-        api_key: 'sk-topsecret-custom-key',
-        token: { access_token: 'tok-topsecret-access', refresh_token: 'ref-topsecret-refresh' },
-    }), { mode: 0o600 });
+function walkDom(root, pred, out = []) {
+    if (!root) return out;
+    if (pred(root)) out.push(root);
+    for (const c of root.children || []) walkDom(c, pred, out);
+    return out;
+}
 
-    const prevRealHome = process.env.REAL_HOME;
-    const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
-    const prevCfgDir = process.env.ANTIGRAVITY_CONFIG_DIR;
-    const prevProxyCfg = process.env.ANTIGRAVITY_PROXY_CONFIG;
-    const prevTest = process.env.ANTIGRAVITY_TEST;
-    process.env.REAL_HOME = tmpDir;
-    process.env.ANTIGRAVITY_CONFIG_DIR = cfgDir;
-    process.env.ANTIGRAVITY_ACCOUNTS_DIR = accDir;
-    process.env.ANTIGRAVITY_PROXY_CONFIG = path.join(cfgDir, 'proxy.json');
-    process.env.ANTIGRAVITY_TEST = '1';
+function walkFiles(dir, filterFn, out = []) {
+    if (!fs.existsSync(dir)) return out;
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) walkFiles(full, filterFn, out);
+        else if (!filterFn || filterFn(full)) out.push(full);
+    }
+    return out;
+}
 
-    let srv = null;
-    try {
-        const { startMultiAccountRouter } = require('../bin/lib/patch/router/server.js');
-        srv = startMultiAccountRouter(0, { allowNewInstance: true });
-        await new Promise((r) => srv.once('listening', r));
-        const port = srv.address().port;
-        const req = makeHttpRequester(port);
-        const hdr = { 'X-Agy-Session-Token': srv.sessionToken };
+describe('Pre-Commit Contracts & Behavioral Checks', () => {
+    test('vpn_banner.js renders proxy-status, proxy-test, proxy-scan, and proxy-config JSON contracts', async () => {
+        const vpnCode = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'ui', 'vpn_banner.js'), 'utf8');
+        const body = makeVpnDomNode('body');
+        const pillDot = makeVpnDomNode('span', { id: 'agy-proxy-pill-dot' });
+        const proxyPillBtn = makeVpnDomNode('button', { id: 'agy-acc-proxy' });
+        proxyPillBtn.appendChild(pillDot);
+        proxyPillBtn.appendChild({ nodeType: 3, textContent: 'Proxy', parentElement: proxyPillBtn });
+        body.appendChild(proxyPillBtn);
 
-        const stateRes = await req('/api/turbo/state?target=app', 'GET', '', hdr);
-        assert.equal(stateRes.status, 200);
-        assert.ok(!stateRes.body.includes('super-secret-pw'), '/api/turbo/state leaked proxy password');
-        assert.ok(!stateRes.body.includes('sk-topsecret-custom-key'), '/api/turbo/state leaked api_key');
-        assert.ok(!stateRes.body.includes('tok-topsecret-access'), '/api/turbo/state leaked access_token');
-        assert.ok(!stateRes.body.includes('ref-topsecret-refresh'), '/api/turbo/state leaked refresh_token');
+        const doc = {
+            body,
+            hidden: false,
+            documentElement: makeVpnDomNode('html'),
+            createElement: (tag) => makeVpnDomNode(tag),
+            createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+            getElementById: (id) => walkDom(body, (n) => n.id === id)[0] || null,
+            querySelector: () => null,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        };
 
-        const proxyRes = await req('/api/turbo/proxy', 'POST', JSON.stringify({
-            mode: 'http',
-            url: 'http://bob:another-secret-pass@127.0.0.1:8899',
-        }), { 'Content-Type': 'application/json', ...hdr });
-        assert.equal(proxyRes.status, 200);
-        assert.ok(!proxyRes.body.includes('another-secret-pass'), '/api/turbo/proxy leaked proxy password');
+        const fetchLog = [];
+        const win = {
+            __AGY_ROUTER_HOST__: 'http://127.0.0.1:41999',
+            __AGY_SESSION_TOKEN__: 'test-tok',
+            __antigravityRefreshModels: () => {},
+            matchMedia: () => ({ matches: true }),
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        };
 
-        // Disabled gemini_key addon patch must return HTTP 403 on /gemini-native/
-        const prevDisabledAddons = process.env.ANTIGRAVITY_DISABLED_ADDONS;
-        process.env.ANTIGRAVITY_DISABLED_ADDONS = 'gemini_key';
-        try {
-            const gemRes = await req('/gemini-native/v1beta/models/gemini-2.5-flash:generateContent', 'POST', '{}', {
-                'Content-Type': 'application/json',
-            });
-            assert.equal(gemRes.status, 403);
-            const gemJson = JSON.parse(gemRes.body);
-            assert.equal(gemJson.error.code, 403);
-        } finally {
-            if (prevDisabledAddons === undefined) delete process.env.ANTIGRAVITY_DISABLED_ADDONS;
-            else process.env.ANTIGRAVITY_DISABLED_ADDONS = prevDisabledAddons;
+        const sandbox = {
+            window: win,
+            document: doc,
+            localStorage: { getItem: () => null },
+            AbortController: undefined,
+            getComputedStyle: () => ({ backgroundColor: '' }),
+            fetch: async (url, opts) => {
+                fetchLog.push({ url, body: opts?.body ? JSON.parse(opts.body) : null });
+                if (url.endsWith('/api/multi-account/proxy-status')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            ok: true,
+                            vpnStatus: 'vpn_disconnected',
+                            activeProxy: 'direct',
+                            viaTun: false,
+                            tun: { active: false },
+                            lastStatusCode: 403,
+                            lastError: 'HTTP 403',
+                            config: { mode: 'auto', protocol: 'socks5', host: '127.0.0.1', port: 1080, username: '', hasPassword: false },
+                        }),
+                    };
+                }
+                if (url.endsWith('/api/multi-account/proxy-test')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            ok: true,
+                            redactedProxy: 'socks5://user:***@127.0.0.1:1080',
+                            statusCode: 200,
+                            latencyMs: 42,
+                        }),
+                    };
+                }
+                if (url.endsWith('/api/multi-account/proxy-scan')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            ok: true,
+                            viaTun: true,
+                            results: [
+                                { url: 'direct', source: 'tun:tun0', ok: true, statusCode: 200, latencyMs: 18 },
+                            ],
+                            status: {
+                                vpnStatus: 'ok',
+                                activeProxy: 'direct',
+                                viaTun: true,
+                                tun: { active: true, primaryInterface: 'tun0', interfaces: ['tun0'], defaultRoute: true },
+                                lastStatusCode: 200,
+                                config: { mode: 'tun', protocol: 'socks5', host: '127.0.0.1', port: 1080 },
+                            },
+                        }),
+                    };
+                }
+                if (url.endsWith('/api/multi-account/proxy-config')) {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            ok: true,
+                            probeResult: {
+                                ok: true,
+                                redactedProxy: 'http://127.0.0.1:2070',
+                                statusCode: 200,
+                                latencyMs: 25,
+                            },
+                            status: {
+                                vpnStatus: 'ok',
+                                activeProxy: 'http://127.0.0.1:2070',
+                                lastStatusCode: 200,
+                                config: { mode: 'http', protocol: 'http', host: '127.0.0.1', port: 2070 },
+                            },
+                        }),
+                    };
+                }
+                throw new Error(`Unexpected fetch URL: ${url}`);
+            },
+            setTimeout,
+            clearTimeout,
+            setInterval: () => ({ unref: () => {} }),
+            clearInterval: () => {},
+            Object,
+            Array,
+            String,
+            Number,
+            Boolean,
+            JSON,
+        };
+
+        vm.runInNewContext(vpnCode, sandbox);
+        await win.__antigravityPollProxyStatus();
+
+        const banner = doc.getElementById('agy-vpn-banner');
+        assert.ok(banner, 'Disconnected vpnStatus must render #agy-vpn-banner');
+        assert.match(banner.textContent, /Proxy disconnected \(HTTP 403\)/);
+        assert.match(pillDot.style.background, /--agy-red/);
+
+        win.__antigravityOpenProxySettings();
+        const modal = doc.getElementById('agy-proxy-modal-backdrop');
+        assert.ok(modal, 'Proxy settings modal must open');
+
+        const buttons = walkDom(modal, (n) => n.tagName === 'BUTTON');
+        const btnByText = (lbl) => buttons.find((b) => b.textContent.trim() === lbl);
+
+        // Exercise proxy-test (redactedProxy + latencyMs)
+        await btnByText('Test').click();
+        const resultsBox = walkDom(modal, (n) => n.classList.contains('agy-proxy-results'))[0];
+        assert.match(resultsBox.textContent, /socks5:\/\/user:\*\*\*@127\.0\.0\.1:1080 \(test\) -> HTTP 200 \(42ms\)/);
+
+        // Exercise proxy-scan (results + viaTun + status)
+        await btnByText('Scan Ports').click();
+        assert.match(resultsBox.textContent, /TUN \(tun0\) -> HTTP 200 \(18ms\)/);
+        assert.equal(doc.getElementById('agy-vpn-banner'), null, 'Healthy scan status must dismiss disconnected banner');
+        const modeSel = walkDom(modal, (n) => n.tagName === 'SELECT')[0];
+        assert.equal(modeSel.value, 'direct', 'viaTun=true / mode=tun must normalize mode select to direct');
+
+        // Exercise proxy-config (probeResult)
+        await btnByText('Save & Apply').click();
+        const statusBadge = walkDom(modal, (n) => n.classList.contains('agy-proxy-status-box'))[0];
+        assert.match(statusBadge.textContent, /Connected \(http:\/\/127\.0\.0\.1:2070, HTTP 200\)/);
+        assert.match(resultsBox.textContent, /http:\/\/127\.0\.0\.1:2070 \(saved\) -> HTTP 200 \(25ms\)/);
+    });
+
+    test('auto_updater_parts actions and payload shapes match Go internal/gateway handlers', () => {
+        const partsDir = path.join(ROOT, 'bin', 'lib', 'patch', 'ui', 'auto_updater_parts');
+        const partFiles = fs.readdirSync(partsDir).filter((f) => f.endsWith('.js')).sort();
+        const uiSrc = partFiles.map((f) => fs.readFileSync(path.join(partsDir, f), 'utf8')).join('\n');
+
+        const gwDir = path.join(ROOT, 'internal', 'gateway');
+        const gwFiles = fs.readdirSync(gwDir).filter((f) => f.endsWith('.go') && !f.endsWith('_test.go'));
+        const gwSrc = gwFiles.map((f) => fs.readFileSync(path.join(gwDir, f), 'utf8')).join('\n');
+        const opsSrc = fs.readFileSync(path.join(gwDir, 'api_turbo_ops.go'), 'utf8');
+        const turboSrc = fs.readFileSync(path.join(gwDir, 'api_turbo.go'), 'utf8');
+        const modelsSrc = fs.readFileSync(path.join(gwDir, 'api_turbo_models.go'), 'utf8');
+
+        // 1. Every cli-action invoked by UI must be handled in handleTurboCLIAction
+        const cliActions = new Set();
+        for (const m of uiSrc.matchAll(/postTurbo\(\s*['"]cli-action['"]\s*,\s*\{\s*action:\s*['"]([^'"]+)['"]/g)) {
+            cliActions.add(m[1]);
         }
-    } finally {
-        if (srv) await new Promise((r) => srv.close(r));
-        process.env.REAL_HOME = prevRealHome;
-        process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
-        process.env.ANTIGRAVITY_CONFIG_DIR = prevCfgDir;
-        process.env.ANTIGRAVITY_PROXY_CONFIG = prevProxyCfg;
-        process.env.ANTIGRAVITY_TEST = prevTest;
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-});
-
-test('Precommit contracts: usage_live incremental tailing, allTotals.sessions, and searchAllTranscriptsAsync', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy_precommit_usage_'));
-    const accDir = path.join(tmpDir, '.config', 'antigravity', 'accounts');
-    const cid = 'cid-precommit-usage-1';
-    const transcriptDir = path.join(tmpDir, '.gemini', 'antigravity', 'brain', cid, '.system_generated', 'logs');
-    fs.mkdirSync(accDir, { recursive: true });
-    fs.mkdirSync(transcriptDir, { recursive: true });
-
-    const baseMs = Date.now();
-    const nowIso = new Date(baseMs).toISOString();
-    const timingsPath = path.join(transcriptDir, 'router_timings.jsonl');
-    const transcriptPath = path.join(transcriptDir, 'transcript.jsonl');
-    fs.writeFileSync(transcriptPath, [
-        JSON.stringify({ timestamp: nowIso, role: 'user', text: 'Investigate antigravity_unique_needle_42 latency' }),
-        JSON.stringify({ timestamp: nowIso, role: 'model', model: 'gemini-2.5-pro', step_index: 1, input_tokens: 1200, cache_read_tokens: 600, output_tokens: 250, thoughts_tokens: 80 }),
-    ].join('\n') + '\n');
-
-    fs.writeFileSync(timingsPath, JSON.stringify({
-        ts: baseMs, endedAt: baseMs, startedAt: baseMs - 2710, model: 'gemini-2.5-pro', provider: 'google_oauth', account: 'user1@example.com',
-        ttftMs: 210, genMs: 2500, totalMs: 2710, outputTokens: 250, inputTokens: 1200,
-    }) + '\n');
-
-    const prevRealHome = process.env.REAL_HOME;
-    const prevAccDir = process.env.ANTIGRAVITY_ACCOUNTS_DIR;
-    process.env.REAL_HOME = tmpDir;
-    process.env.ANTIGRAVITY_ACCOUNTS_DIR = accDir;
-
-    try {
-        delete require.cache[require.resolve('../bin/lib/patch/router/usage_live.js')];
-        const usageLive = require('../bin/lib/patch/router/usage_live.js');
-
-        const dash = usageLive.getMultiAccountDashboard({ range: 'today', account: 'all' });
-        assert.ok(dash.allAccountsTotals && dash.allAccountsTotals.sessions >= 1, `expected allAccountsTotals.sessions >= 1, got ${JSON.stringify(dash.allAccountsTotals)}`);
-
-        const audit1 = usageLive.getSessionAudit(cid);
-        assert.equal(audit1.turns.length, 1);
-
-        // Append second user+model turn + timing line incrementally and verify incremental tailing picks up both
-        const laterMs = baseMs + 2000;
-        const laterIso = new Date(laterMs).toISOString();
-        fs.appendFileSync(transcriptPath, [
-            JSON.stringify({ timestamp: laterIso, role: 'user', step_index: 2, text: 'Follow up timing check' }),
-            JSON.stringify({ timestamp: laterIso, role: 'model', model: 'gemini-2.5-pro', step_index: 3, input_tokens: 600, cache_read_tokens: 400, output_tokens: 140, thoughts_tokens: 20 }),
-        ].join('\n') + '\n');
-        fs.appendFileSync(timingsPath, JSON.stringify({
-            ts: laterMs, endedAt: laterMs, startedAt: laterMs - 2180, model: 'gemini-2.5-pro', provider: 'google_oauth', account: 'user1@example.com',
-            ttftMs: 180, genMs: 2000, totalMs: 2180, outputTokens: 140, inputTokens: 600,
-        }) + '\n');
-        const audit2 = usageLive.getSessionAudit(cid);
-        assert.equal(audit2.turns.length, 2, 'expected incremental router_timings.jsonl + transcript.jsonl tailing to include appended turn');
-        assert.equal(audit2.turns[1].ttftMs, 180);
-
-        const searchOut = await usageLive.searchAllTranscriptsAsync('antigravity_unique_needle_42', 10);
-        assert.ok(searchOut.results.some((r) => r.cascadeId === cid), 'expected async transcript search to match cid');
-    } finally {
-        process.env.REAL_HOME = prevRealHome;
-        process.env.ANTIGRAVITY_ACCOUNTS_DIR = prevAccDir;
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-});
-
-test('Precommit contracts: flyout.js clamps box within viewport edges', () => {
-    class MockEl {
-        constructor(tag) {
-            this.tagName = tag;
-            this.className = '';
-            this.textContent = '';
-            this.style = {};
-            this.attrs = {};
-            this.children = [];
-            this.offsetWidth = 320;
-            this.classList = { _s: new Set(), add: (c) => this.classList._s.add(c), remove: (c) => this.classList._s.delete(c), contains: (c) => this.classList._s.has(c) };
+        for (const expected of ['create-instance', 'list-instances', 'clean-data', 'benchmark']) {
+            assert.ok(cliActions.has(expected), `UI must reference cli-action ${expected}`);
         }
-        setAttribute(k, v) { this.attrs[k] = String(v); }
-        appendChild(c) { this.children.push(c); return c; }
-        replaceChildren(...nodes) { this.children = nodes; }
-    }
-    const sandbox = {
-        window: { innerWidth: 800, innerHeight: 600, __antigravityFlyoutInit: false },
-        document: {
-            createElement: (t) => new MockEl(t),
-            createElementNS: (_n, t) => new MockEl(t),
-            createTextNode: (txt) => ({ textContent: String(txt) }),
-        },
-        URL,
-        Date,
-        Math,
-        Number,
-        Set,
-        Object,
-        Array,
-    };
-    vm.createContext(sandbox);
-    vm.runInContext(fs.readFileSync(path.join(REPO_ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8'), sandbox);
+        for (const act of cliActions) {
+            const caseRe = new RegExp(`case\\s+[^\\n]*["']${act.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["']`);
+            assert.match(opsSrc, caseRe, `Go handleTurboCLIAction must handle cli-action "${act}"`);
+        }
 
-    const flyout = new MockEl('div');
-    const dropdown = { getBoundingClientRect: () => ({ left: 680, right: 790, top: 520, bottom: 590 }) };
-    sandbox.window.__antigravityShowFlyout(flyout, {
-        email: 'user1@example.com',
-        provider: 'google_oauth',
-        tier: 'Free Pro',
-        buckets: [{ label: 'Gemini 2.5 Pro', remaining_fraction: 0.75 }],
-    }, dropdown);
+        // 2. RTL routes & fields
+        assert.ok(uiSrc.includes("postTurbo('rtl'"), 'UI must post to rtl endpoint');
+        assert.ok(uiSrc.includes('/api/turbo/rtl-fonts'), 'UI must fetch rtl-fonts endpoint');
+        assert.ok(turboSrc.includes('"/api/turbo/rtl"') && turboSrc.includes('"/api/turbo/rtl-fonts"'), 'Go daemon must register RTL routes');
+        assert.ok(uiSrc.includes('faFont') && uiSrc.includes('enFont') && uiSrc.includes('codeFont') && uiSrc.includes('forceRTL'));
 
-    const leftVal = parseFloat(flyout.style.left);
-    assert.ok(leftVal >= 8 && leftVal + 320 <= 792, `flyout leaked outside 800px viewport: left=${flyout.style.left}`);
-    assert.equal(flyout.style.maxWidth, 'calc(100vw - 16px)');
-    assert.equal(flyout.style.maxHeight, 'calc(100vh - 20px)');
-});
+        // 3. Custom Models routes & payload fields
+        for (const ep of [
+            'custom-models',
+            'custom-models/discover',
+            'custom-models/endpoint',
+            'custom-models/endpoint/models',
+            'custom-models/endpoint/delete',
+            'custom-models/delete',
+        ]) {
+            assert.ok(uiSrc.includes(ep), `UI must call ${ep}`);
+            assert.ok(modelsSrc.includes(`"/api/turbo/${ep}"`), `Go gateway must register /api/turbo/${ep}`);
+        }
+        const accountsCustomModelsSrc = fs.readFileSync(path.join(ROOT, 'internal', 'accounts', 'custom_models.go'), 'utf8');
+        const combinedModelsBackend = gwSrc + '\n' + accountsCustomModelsSrc;
+        for (const key of ['discoveredModels', 'toggleModelId', 'enabled', 'contextWindow', 'apiUrl', 'apiFormat']) {
+            assert.ok(uiSrc.includes(key), `UI custom-models payload must include ${key}`);
+            assert.ok(combinedModelsBackend.includes(key), `Go backend must accept custom-models field ${key}`);
+        }
+    });
 
-test('Precommit contracts: Bash CLI parses patch-codex, checksums, and trailing downgrade -y', () => {
-    const parseSh = path.join(REPO_ROOT, 'bin/lib/sh/cli_parse.sh');
-    const flagsSh = path.join(REPO_ROOT, 'bin/lib/sh/cli_flags.sh');
-
-    const runParse = (argsStr) => {
-        const script = `source "${flagsSh}"; source "${parseSh}"; show_help() { :; }; log_err() { echo "$*" >&2; }; parse_cli_args ${argsStr}; printf 'CMD=%s|SUB=%s|VER=%s|YES=%s|FORCE=%s|ARGS=%s\\n' "$COMMAND" "$SUB_COMMAND" "\${TARGET_DOWNGRADE_VER:-}" "\${NON_INTERACTIVE:-false}" "\${FORCE_INSTALL:-false}" "\${CMD_ARGS[*]}"`;
-        return execFileSync('bash', ['-c', script], { encoding: 'utf8' }).trim();
-    };
-
-    const r1 = runParse('patch-codex ide --force');
-    assert.match(r1, /^CMD=patch-codex\|SUB=ide\|VER=\|YES=false\|FORCE=true\|ARGS=--force$/);
-
-    const r2 = runParse('unpatch-codex app');
-    assert.match(r2, /^CMD=unpatch-codex\|SUB=app\|/);
-
-    const r3 = runParse('checksums app --verify');
-    assert.match(r3, /^CMD=checksums\|SUB=\|VER=\|YES=false\|FORCE=false\|ARGS=app --verify$/);
-
-    const r4 = runParse('downgrade app 2.30.0 -y');
-    assert.match(r4, /^CMD=downgrade\|SUB=app\|VER=2\.30\.0\|YES=true\|FORCE=false\|ARGS=$/);
-
-    const r5 = runParse('downgrade-ide 2.31.1 --yes --force');
-    assert.match(r5, /^CMD=downgrade\|SUB=ide\|VER=2\.31\.1\|YES=true\|FORCE=true\|ARGS=$/);
+    test('zero personal email or user-home path leaks across bin/, tests/*.js, cmd/, internal/, and docs/', () => {
+        const targets = [
+            ...walkFiles(path.join(ROOT, 'bin')),
+            ...fs.readdirSync(path.join(ROOT, 'tests')).filter((f) => f.endsWith('.js')).map((f) => path.join(ROOT, 'tests', f)),
+            ...walkFiles(path.join(ROOT, 'cmd')),
+            ...walkFiles(path.join(ROOT, 'internal')),
+            ...walkFiles(path.join(ROOT, 'docs')),
+        ];
+        const emailRe = new RegExp('@' + 'gmail\\.com', 'i');
+        const homeRe = new RegExp('/home/' + 'reza', 'i');
+        const violations = [];
+        for (const fp of targets) {
+            const raw = fs.readFileSync(fp, 'utf8');
+            if (emailRe.test(raw) || homeRe.test(raw)) {
+                const lines = raw.split('\n');
+                lines.forEach((ln, idx) => {
+                    if (emailRe.test(ln) || homeRe.test(ln)) {
+                        violations.push(`${path.relative(ROOT, fp)}:${idx + 1}: ${ln.trim()}`);
+                    }
+                });
+            }
+        }
+        assert.deepEqual(violations, [], `Found PII violations:\n${violations.join('\n')}`);
+    });
 });

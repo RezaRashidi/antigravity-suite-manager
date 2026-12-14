@@ -35,18 +35,20 @@ type ModelSpec struct {
 
 // AccountRef represents an active upstream credential and endpoint binding.
 type AccountRef struct {
-	ID              string            `json:"id"`
-	Email           string            `json:"email"`
-	Provider        string            `json:"provider"`
-	BaseURL         string            `json:"baseUrl,omitempty"`
-	APIKey          string            `json:"-"`
-	AccessToken     string            `json:"-"`
-	RefreshToken    string            `json:"-"`
-	CustomHeaders   map[string]string `json:"-"`
-	PaidMetered     bool              `json:"paidMetered,omitempty"`
-	APIType         string            `json:"apiType,omitempty"`
-	ReasoningEffort string            `json:"reasoningEffort,omitempty"`
-	ContextWindow   int               `json:"contextWindow,omitempty"`
+	ID               string            `json:"id"`
+	Email            string            `json:"email"`
+	Provider         string            `json:"provider"`
+	BaseURL          string            `json:"baseUrl,omitempty"`
+	APIKey           string            `json:"-"`
+	AccessToken      string            `json:"-"`
+	RefreshToken     string            `json:"-"`
+	CustomHeaders    map[string]string `json:"-"`
+	PaidMetered      bool              `json:"paidMetered,omitempty"`
+	AllowUnauth      bool              `json:"allowUnauth,omitempty"`
+	APIType          string            `json:"apiType,omitempty"`
+	ReasoningEffort  string            `json:"reasoningEffort,omitempty"`
+	ReasoningSummary string            `json:"reasoningSummary,omitempty"`
+	ContextWindow    int               `json:"contextWindow,omitempty"`
 }
 
 // ContentPart represents text, reasoning, image, or tool call/result items in canonical form.

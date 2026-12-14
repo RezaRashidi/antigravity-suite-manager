@@ -4,8 +4,8 @@
 کاربر گزارش داد که با ویرایش دستی عنوان چت‌ها در محیط Antigravity، پس از چند ثانیه سیستم مرجر عنوان را به حالت قبلی بازمی‌گرداند.
 نمونه مورد بررسی:
 - **شناسه گفتگو:** `1a1eb662-3ec5-408a-a7a3-a8260911711e`
-- **ورک‌اسپیس:** `file:///home/reza/PhpstormProjects/Odirect`
-- **عنوان تنظیم‌شده توسط کاربر:** `odirect`
+- **ورک‌اسپیس:** `file:///home/user/Workspace/project`
+- **عنوان تنظیم‌شده توسط کاربر:** `project-alpha`
 - **عنوان بازگردانده‌شده توسط مرجر:** `Project Refactoring And Feature Organization`
 
 ---
@@ -19,7 +19,7 @@
   "run_id": "20261030_094847_319041",
   "type": "TITLE_CHANGED",
   "conv_id": "1a1eb662-3ec5-408a-a7a3-a8260911711e",
-  "old_title": "Odirect",
+  "old_title": "ProjectAlpha",
   "new_title": "Project Refactoring And Feature Organization",
   "reason": "sync_sanitization",
   "is_suspicious": false,
@@ -29,10 +29,10 @@
 
 و در `history_sync_journal.log`:
 ```text
-[2026-10-30 09:48:47] [1a1eb662] TITLE_UPDATED | Title: 'Odirect' -> 'Project Refactoring And Feature Organization' (via brain_artifact) | Partition: antigravity (unified_history) | Steps: 3033 | Stores: [sqlite,proto,vscdb,anno]
+[2026-10-30 09:48:47] [1a1eb662] TITLE_UPDATED | Title: 'ProjectAlpha' -> 'Project Refactoring And Feature Organization' (via brain_artifact) | Partition: antigravity (unified_history) | Steps: 3033 | Stores: [sqlite,proto,vscdb,anno]
 ```
 
-شواهد نشان داد که مرجر عنوان تنظیم‌شده کاربر (`Odirect`) را خوانده اما آن را به عنوان یک عنوان نامعتبر رد صلاحیت کرده و به `brain_artifact` (سرفصل استخراج‌شده از گام‌های چک‌پوینت) بازگردانده است.
+شواهد نشان داد که مرجر عنوان تنظیم‌شده کاربر (`ProjectAlpha`) را خوانده اما آن را به عنوان یک عنوان نامعتبر رد صلاحیت کرده و به `brain_artifact` (سرفصل استخراج‌شده از گام‌های چک‌پوینت) بازگردانده است.
 
 ---
 
@@ -51,8 +51,8 @@ for ws in ws_list:
             fallbacks.add(f"{variant.lower()} chat")
             fallbacks.add(variant.lower())  # <-- باگ اساسی
 ```
-- خط `fallbacks.add(variant.lower())` نام خام پوشه ورک‌اسپیس (`odirect`) را وارد لیست سیاه عناوین خودکار (Fallback) می‌کرد!
-- هنگامی که کاربر عنوان چت را به `odirect` تغییر داد، تابع `is_workspace_fallback_title("odirect", ws)` مقدار `True` برگرداند.
+- خط `fallbacks.add(variant.lower())` نام خام پوشه ورک‌اسپیس (`project-alpha`) را وارد لیست سیاه عناوین خودکار (Fallback) می‌کرد!
+- هنگامی که کاربر عنوان چت را به `project-alpha` تغییر داد، تابع `is_workspace_fallback_title("project-alpha", ws)` مقدار `True` برگرداند.
 - مرجر فرض کرد که این عنوان صرفاً یک عنوان موقت سیستم است؛ بنابراین آن را دور انداخت و به سراغ آرتیفکت‌های قبلی در `brain/` رفت و عنوان طولانی چک‌پوینت را بازنویسی کرد.
 - در واقع سیستم فقط باید عناوینی با الگوی `<Project> Chat` را به عنوان فال‌بک بشناسد، نه نام مستقیم پروژه را.
 
@@ -73,15 +73,15 @@ existing_candidates = [curr_title, meta["anno_title"], parsed_raw.get("title", "
 
 ## ۴. معماری اصلاحات انجام‌شده
 
-1. **حذف نام خام پروژه از فال‌بک‌ها در [title_fallback.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/title_fallback.py):**
+1. **حذف نام خام پروژه از فال‌بک‌ها در [title_fallback.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/title_fallback.py):**
    خط `fallbacks.add(variant.lower())` حذف شد تا فقط عناوینی که پسوند ` Chat` دارند و الگوهای جنریک موقت (مانند `Conversation` یا `Untitled Conversation`) به عنوان فال‌بک تلقی شوند.
-2. **اصلاح اولویت کاندیداها در [resolver.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/resolver.py):**
+2. **اصلاح اولویت کاندیداها در [resolver.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/resolver.py):**
    ترتیب کاندیداها به `[meta["anno_title"], curr_title, parsed_raw.get("title", "")]` تغییر یافت تا عنوان دستی کاربر در `annotations` همیشه بر کش قدیمی SQLite اولویت داشته باشد.
-3. **تشخیص بلادرنگ ویرایش عنوان در [resolver_clean.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/resolver_clean.py):**
+3. **تشخیص بلادرنگ ویرایش عنوان در [resolver_clean.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/resolver_clean.py):**
    بررسی شد که اگر عنوان موجود در فایل annotation با عنوان ثبت‌شده دیتابیس مغایرت داشته باشد (`clean_anno != title`)، بلافاصله گفتگو به عنوان dirty شناخته شده و رزولوشن اعمال شود.
-4. **پایش `annotations/*.pbtxt` در [watcher_targets.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/watcher_targets.py):**
+4. **پایش `annotations/*.pbtxt` در [watcher_targets.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/watcher_targets.py):**
    فایل‌های annotation به اسنپ‌شات مانیتورینگ mtime دیمن واچر افزوده شدند.
-5. **همگام‌سازی دوطرفه ویرایش در IDE در [vscdb_ingest.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/vscdb_ingest.py) و [vscdb_ingest_update.py](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/history/vscdb_ingest_update.py):**
+5. **همگام‌سازی دوطرفه ویرایش در IDE در [vscdb_ingest.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/vscdb_ingest.py) و [vscdb_ingest_update.py](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/history/vscdb_ingest_update.py):**
    اگر عنوان در `state.vscdb` محیط IDE ویرایش شده باشد، با شرایط معتبر به عنوان تغییر جدید پذیرفته می‌شود.
 
 ---
@@ -89,12 +89,12 @@ existing_candidates = [curr_title, meta["anno_title"], parsed_raw.get("title", "
 ## ۵. تست و اعتبارسنجی عملیاتی
 
 1. **تست روی گفتگوی کاربر (`1a1eb662`):**
-   عنوان به صورت دستی به `odirect` تغییر داده شد و عملیات سینک کامل انجام گرفت:
+   عنوان به صورت دستی به `project-alpha` تغییر داده شد و عملیات سینک کامل انجام گرفت:
    ```text
-   [2026-10-30 10:39:41] [1a1eb662] TITLE_UPDATED | Title: 'Project Refactoring And Feature Organization' -> 'odirect' (via existing_clean)
-   [2026-10-30 10:39:53] [1a1eb662] SYNCHRONIZED  | Title: 'odirect' (via existing_clean)
+   [2026-10-30 10:39:41] [1a1eb662] TITLE_UPDATED | Title: 'Project Refactoring And Feature Organization' -> 'project-alpha' (via existing_clean)
+   [2026-10-30 10:39:53] [1a1eb662] SYNCHRONIZED  | Title: 'project-alpha' (via existing_clean)
    ```
-   عنوان `odirect` در تمام استورها (`annotations`، `SQLite` و `state.vscdb`) تثبیت شد و در چرخه‌های متوالی واچر دست‌نخورده باقی ماند.
+   عنوان `project-alpha` در تمام استورها (`annotations`، `SQLite` و `state.vscdb`) تثبیت شد و در چرخه‌های متوالی واچر دست‌نخورده باقی ماند.
 2. **اجرای تست‌های یونیت:**
    تست‌های اختصاصی `tests/test_title_fallback_constructible.py` اضافه شدند و تمامی ۲۳۱ تست با موفقیت پاس شدند.
 3. **محدودیت خطوط:**

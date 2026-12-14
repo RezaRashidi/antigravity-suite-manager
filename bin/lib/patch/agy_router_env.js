@@ -223,8 +223,8 @@ function resolveRouterScriptPath(extensionDir, candidates, fsModule = fs) {
     const baseDir = extensionDir || __dirname;
     const searchList = [
         ...(Array.isArray(candidates) ? candidates : []),
-        path.resolve(baseDir, '../../../out/multi_account_router.cjs'),
-        path.resolve(baseDir, '../../out/multi_account_router.cjs'),
+        path.resolve(baseDir, '../../../out/agy_turbo_client.js'),
+        path.resolve(baseDir, '../../out/agy_turbo_client.js'),
     ];
     for (const cand of searchList) {
         if (cand && fsModule.existsSync(cand)) return cand;
@@ -233,13 +233,12 @@ function resolveRouterScriptPath(extensionDir, candidates, fsModule = fs) {
 }
 
 /**
- * Ensures the multi-account router is listening on target.host:target.port, spawning fallback if needed.
+ * Ensures the Go multi-account daemon is listening on target.host:target.port.
  */
 async function ensureRouterListening(target, options = {}) {
     const netModule = options.netModule || net;
     const fsModule = options.fsModule || fs;
     const probeFn = options.probeFn || ((h, p, t) => probeTcpPort(h, p, t, netModule));
-    const spawnFn = options.spawnFn || spawn;
 
     if (await probeFn(target.host, target.port, 150)) {
         return true;
@@ -248,29 +247,13 @@ async function ensureRouterListening(target, options = {}) {
         return false;
     }
 
-    const routerScript = resolveRouterScriptPath(options.extensionDir, options.routerCandidates, fsModule);
-    if (!routerScript) {
-        return false;
-    }
-
-    try {
-        const execPath = options.nodePath || process.execPath;
-        const childEnv = {
-            ...process.env,
-            ...(options.env || {}),
-            ELECTRON_RUN_AS_NODE: '1',
-            ANTIGRAVITY_ROUTER_PORT: String(target.port),
-        };
-        const child = spawnFn(
-            execPath,
-            ['-e', 'require(process.argv[1]).startMultiAccountRouter(Number(process.argv[2]) || 41999)', '--', routerScript, String(target.port)],
-            { detached: true, stdio: 'ignore', env: childEnv }
-        );
-        if (child && typeof child.unref === 'function') {
-            child.unref();
-        }
-    } catch (_) {
-        return false;
+    const clientPath = resolveRouterScriptPath(options.extensionDir, options.routerCandidates, fsModule);
+    const isTestEnv = process.env.ANTIGRAVITY_TEST === '1' || Boolean(process.env.NODE_TEST_CONTEXT);
+    if (!options.spawnFn && !isTestEnv && clientPath) {
+        try {
+            const res = await require(clientPath).ensureGoDaemonRunning(target.port, options.waitMs || 2500);
+            if (res && res.ok) return true;
+        } catch (_) {}
     }
 
     const maxWaitMs = typeof options.waitMs === 'number' ? options.waitMs : 1500;

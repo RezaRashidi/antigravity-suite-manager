@@ -1,15 +1,15 @@
 package patcher
 
 import (
-	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
-	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
 // StageTurboBinary copies the running antigravity-turbo binary into ~/.config/antigravity/bin/ so Electron ASAR can execute it cleanly.
@@ -31,13 +31,31 @@ func StageTurboBinary() (string, error) {
 	if cleanExe == cleanDst || (runtime.GOOS == "windows" && strings.EqualFold(cleanExe, cleanDst)) {
 		return dst, nil
 	}
-	data, err := os.ReadFile(exe)
+	in, err := os.Open(exe)
 	if err != nil {
 		return "", err
 	}
-	tmp := fmt.Sprintf("%s.tmp.%d.%d", dst, os.Getpid(), time.Now().UnixNano())
-	mode := os.FileMode(0o755)
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	defer in.Close()
+
+	tmpFile, err := os.CreateTemp(binDir, ".antigravity-turbo-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	tmp := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := io.Copy(tmpFile, in); err != nil {
+		_ = tmpFile.Close()
+		return "", err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tmp, 0o755); err != nil {
 		return "", err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
@@ -46,14 +64,15 @@ func StageTurboBinary() (string, error) {
 			_ = os.Remove(old)
 			if rErr := os.Rename(dst, old); rErr == nil {
 				if rErr2 := os.Rename(tmp, dst); rErr2 == nil {
+					cleanup = false
 					return dst, nil
 				}
 				_ = os.Rename(old, dst)
 			}
 		}
-		_ = os.Remove(tmp)
 		return "", err
 	}
+	cleanup = false
 	return dst, nil
 }
 
@@ -67,32 +86,58 @@ func replaceFirstSubmatch(re *regexp.Regexp, src, repl string) string {
 }
 
 func copyHostDir(src, dst string) error {
+	cleanDst := filepath.Clean(dst)
+	if err := os.MkdirAll(cleanDst, 0o755); err != nil {
+		return err
+	}
 	return filepath.WalkDir(src, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(src, p)
-		target := filepath.Join(dst, rel)
+		rel, rErr := filepath.Rel(src, p)
+		if rErr != nil {
+			return rErr
+		}
+		target := filepath.Join(cleanDst, rel)
+		if !safefs.IsWithinDir(cleanDst, target) {
+			return os.ErrPermission
+		}
 		if d.Type()&os.ModeSymlink != 0 {
 			link, rErr := os.Readlink(p)
 			if rErr != nil {
 				return rErr
 			}
+			if vErr := safefs.ValidateSafeSymlinkTarget(cleanDst, target, link); vErr != nil {
+				return vErr
+			}
 			_ = os.Remove(target)
-			return os.Symlink(link, target)
+			return os.Symlink(strings.TrimSpace(link), target)
 		}
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			return safefs.EnsureSafeDir(cleanDst, target, 0o755)
 		}
-		data, err := os.ReadFile(p)
+		if err := safefs.EnsureSafeDir(cleanDst, filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		in, err := os.Open(p)
 		if err != nil {
 			return err
 		}
+		defer in.Close()
 		perm := os.FileMode(0o644)
 		if info, iErr := d.Info(); iErr == nil && info.Mode().Perm() != 0 {
 			perm = info.Mode().Perm()
 		}
-		return os.WriteFile(target, data, perm)
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		if err != nil {
+			return err
+		}
+		_, cErr := io.Copy(out, in)
+		clErr := out.Close()
+		if cErr != nil {
+			return cErr
+		}
+		return clErr
 	})
 }
 

@@ -150,6 +150,7 @@ type AppState struct {
 	// Flags & Usage widgets
 	expToggles          []*expFlagSet
 	saveExpBtn          widget.Clickable
+	pricing             pricingUIState
 	usageRangeBtns      [7]widget.Clickable // today, yesterday, 48h, 7d, 30d, all, custom
 	usageDashRefreshBtn widget.Clickable
 	usageCustomApplyBtn widget.Clickable
@@ -174,8 +175,8 @@ type AppState struct {
 	exportBtns        [3]widget.Clickable // history, suite, all
 	importArchiveBtn  widget.Clickable
 	cleanCacheBtn     widget.Clickable
-	cleanDataBtns     [4]widget.Clickable // app, ide, history, all
-	uninstallBtns     [4]widget.Clickable // app-keep, app-purge, ide-keep, ide-purge
+	cleanDataBtns     [3]widget.Clickable // app, ide, history
+	uninstallBtns     [1]widget.Clickable // app-keep
 	migrateChatsBtn   widget.Clickable
 	iconApplyBtn      widget.Clickable
 	iconAcc1CycleBtn  widget.Clickable
@@ -235,7 +236,10 @@ func (s *AppState) isDirectHeadlessUI() bool {
 }
 
 func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
-	isDark := DetectSystemDarkTheme()
+	isDark, hasPref := readGuiThemePref()
+	if !hasPref {
+		isDark = DetectSystemDarkTheme()
+	}
 	st := &AppState{
 		win:              w,
 		appOv:            appDirOv,
@@ -273,10 +277,11 @@ func newShellAppState(w *app.Window, appDirOv, ideDirOv string) *AppState {
 	st.lastUsageFrom = fromStr
 	st.lastUsageTo = todayStr
 	for _, item := range expDefaultsCatalog {
-		st.expToggles = append(st.expToggles, &expFlagSet{id: item.id, label: item.label})
+		st.expToggles = append(st.expToggles, &expFlagSet{id: item.id, label: item.label, toggle: widget.Bool{Value: item.defaultVal}})
 	}
 	st.prov.init()
 	st.addons.init()
+	st.pricing.init()
 	return st
 }
 

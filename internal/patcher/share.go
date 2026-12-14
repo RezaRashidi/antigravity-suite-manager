@@ -17,28 +17,9 @@ func patchAppShare(distDir, ver string) error {
 	if err := copyEmbeddedFile("bin/lib/patch/share_app_hook.js", filepath.Join(distDir, "share_app_hook.js"), 0o644); err != nil {
 		return err
 	}
-	shareRouterFiles := []string{
-		"share_gateway.js",
-		"share_gateway_store.js",
-		"share_gateway_persist.js",
-		"share_gateway_firewall.js",
-		"share_gateway_security.js",
-		"share_gateway_html.js",
-		"share_gateway_ops.js",
-		"share_gateway_http.js",
-		"ws_proxy.js",
-	}
-	for _, rf := range shareRouterFiles {
-		if err := copyEmbeddedFile("bin/lib/patch/router/"+rf, filepath.Join(distDir, "router", rf), 0o644); err != nil {
-			return err
-		}
-	}
-	for _, sf := range []string{"proxy_agent.js", "package.json", "pricing.js", "api_session.js"} {
-		dst := filepath.Join(distDir, "router", sf)
-		if _, err := os.Stat(dst); err != nil {
-			if cErr := copyEmbeddedFile("bin/lib/patch/router/"+sf, dst, 0o644); cErr != nil {
-				return cErr
-			}
+	if _, err := os.Stat(filepath.Join(distDir, "agy_turbo_client.js")); err != nil {
+		if cErr := copyEmbeddedFile("bin/lib/patch/agy_turbo_client.js", filepath.Join(distDir, "agy_turbo_client.js"), 0o644); cErr != nil {
+			return cErr
 		}
 	}
 	catPath := filepath.Join(distDir, "experiments_catalog.js")
@@ -75,12 +56,16 @@ func patchIdeShare(outDir, ver string) error {
 	}
 	catDst := filepath.Join(outDir, "experiments_catalog.cjs")
 	if _, err := os.Stat(catDst); err != nil {
-		_ = copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", catDst, 0o644)
+		if cErr := copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", catDst, 0o644); cErr != nil {
+			return cErr
+		}
 	}
 	if err := prependImportIfMissing(filepath.Join(outDir, "main.js"), "import './antigravity-share-main.js';\n"); err != nil {
 		return err
 	}
-	_ = os.WriteFile(filepath.Join(outDir, "antigravity_share_patch.marker"), []byte("ANTIGRAVITY_SUITE_SHARE_PATCH_V1|VER="+ver+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(outDir, "antigravity_share_patch.marker"), []byte("ANTIGRAVITY_SUITE_SHARE_PATCH_V1|VER="+ver+"\n"), 0o644); err != nil {
+		return err
+	}
 	return RecordManifestApplied("ide", outDir, "share", ver)
 }
 

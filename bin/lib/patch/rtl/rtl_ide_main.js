@@ -73,6 +73,9 @@ function relaxIdeSessionCspForRtlFonts(webContents) {
                                 s = s.replace(/\bfont-src\b([^;]*)/i, 'font-src$1 data:');
                                 changed = true;
                             }
+                        } else if (/\bdefault-src\b/i.test(s) && !/\bfont-src\b/i.test(s) && !/\bstyle-src\s+'none'/i.test(s)) {
+                            s += "; font-src 'self' data: https://fonts.gstatic.com";
+                            changed = true;
                         }
                         return s;
                     });

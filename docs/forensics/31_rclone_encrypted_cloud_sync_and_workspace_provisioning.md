@@ -29,7 +29,7 @@ Users working on multiple machines that are **not powered on simultaneously** (e
 
 ### 2.3 Automatic Workspace Provisioning (`workspace_guard.py`)
 - Extracts `workspace_uri` from `trajectory_metadata_blob` in `<uuid>.db`.
-- Normalizes file URIs and translates cross-user paths (e.g. `/home/userA/...` mapped to current `$HOME/...`).
+- Normalizes file URIs and translates cross-user paths (e.g. `/home/user1/...` mapped to current `$HOME/...`).
 - Executes `ensure_workspace_exists` (`os.makedirs(path, exist_ok=True)`), writing `.antigravity_synced_workspace` marker.
 
 ### 2.4 Staging & IDE State Injection (`pull_ingest.py`)

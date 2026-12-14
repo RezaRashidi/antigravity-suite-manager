@@ -24,7 +24,7 @@ function render() {
                 }
                 if (mod) lastSavedModels[newCid] = mod;
                 if (hasConcreteEmail || mod) {
-                    void fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: hasConcreteEmail ? em : '', model: mod }) });
+                    void agyFetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: hasConcreteEmail ? em : '', model: mod }) });
                 }
                 void handleChatModelRestoration(newCid);
             } else {
@@ -56,7 +56,7 @@ function render() {
                     const isNonGoogleTarget = Boolean(targetAccObj && targetAccObj.provider && targetAccObj.provider !== 'google_oauth');
                     if (isBootHydration) {
                         if (isNonGoogleTarget) {
-                            fetch(apiH() + "/api/multi-account/sync-catalog", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: em }) })
+                            agyFetch(apiH() + "/api/multi-account/sync-catalog", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: em }) })
                                 .then(() => { notifyAccountSwitch(em, newCid, 'boot-provider-sync'); })
                                 .catch(() => {});
                         } else {
@@ -68,7 +68,7 @@ function render() {
                         void handleChatModelRestoration(newCid);
                     } else {
                         const tgtScope = state.shared_app_ide === false ? detectHostTarget() : 'both';
-                        fetch(apiH() + "/api/multi-account/set-active", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: em, model: mod, target: tgtScope }) })
+                        agyFetch(apiH() + "/api/multi-account/set-active", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId: newCid, email: em, model: mod, target: tgtScope }) })
                             .then((res) => (res && typeof res.json === 'function' ? res.json().catch(() => ({})) : {}))
                             .then((sr) => {
                                 if (accountChanged) notifyAccountSwitch(em, newCid, 'chat-switch', { lsRefreshInFlight: Boolean(sr?.lsRefreshInFlight) });
@@ -94,17 +94,11 @@ function render() {
             window.__antigravityActiveAccount = active;
             window.__antigravitySyncQuotaToStore?.(active);
         }
-        const isWinFocused = typeof document.hasFocus !== "function" || document.hasFocus();
-        if (!switchedChatAccount && isWinFocused && active?.email && active.email !== "Account") {
+        if (!switchedChatAccount && active?.email && active.email !== "Account") {
             if (!lastActiveEmail) {
                 lastActiveEmail = active.email;
             } else if (active.email.toLowerCase() !== lastActiveEmail.toLowerCase()) {
-                const em = active.email;
-                lastActiveEmail = em;
-                const tgtScope = state.shared_app_ide === false ? detectHostTarget() : 'both';
-                fetch(apiH() + "/api/multi-account/set-active", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cascadeId, email: em, target: tgtScope }) })
-                    .then(() => window.dispatchEvent(new CustomEvent('antigravity:account-switched', { detail: { email: em, cascadeId, account: active, reason: 'binding-sync', force: true } })))
-                    .catch(() => {});
+                lastActiveEmail = active.email;
             }
         }
         let pill = document.getElementById("antigravity-account-pill");
@@ -147,11 +141,18 @@ function render() {
                     }, [buildRefreshSvgEl(Boolean(inFlightRefresh), true)]),
                 ]),
                 uiEl('div', { className: 'agy-acc-list' }, buildAccItemNodes(state.accounts, active.email)),
+                uiEl('div', { id: 'agy-provider-menu', style: 'display:none;flex-direction:column;gap:4px;padding:6px;margin:4px 8px 0;border-radius:8px;background:rgba(128,128,128,0.10);border:1px solid rgba(128,128,128,0.18);' }, [
+                    state?.patches_enabled?.codex !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'OpenAI Codex (ChatGPT)', attrs: { type: 'button', 'data-provider-tab': 'codex' } }) : null,
+                    state?.patches_enabled?.gemini_key !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'Gemini API Key', attrs: { type: 'button', 'data-provider-tab': 'gemini_key' } }) : null,
+                    state?.patches_enabled?.models !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'Custom Endpoint / Models', attrs: { type: 'button', 'data-provider-tab': 'models' } }) : null,
+                ]),
                 uiEl('div', { className: 'agy-acc-footer' }, [
                     uiEl('button', { id: 'agy-acc-add', className: 'agy-acc-btn-action', text: '+ Google', attrs: { type: 'button', title: 'Add another Google OAuth account' } }),
                     uiEl('span', { className: 'agy-acc-footer-sep' }),
+                    uiEl('button', { id: 'agy-acc-providers', className: 'agy-acc-btn-action', text: 'Providers', attrs: { type: 'button', title: 'OpenAI Codex, Gemini API Key & Custom Models' } }),
+                    uiEl('span', { className: 'agy-acc-footer-sep' }),
                     uiEl('button', { id: 'agy-acc-proxy', className: 'agy-acc-btn-action', attrs: { type: 'button', title: 'Proxy / SOCKS5 Settings' } }, [
-                        uiEl('span', { id: 'agy-proxy-pill-dot', style: 'display:inline-block;width:6px;height:6px;border-radius:50%;background:#10b981;vertical-align:middle;flex-shrink:0;' }),
+                        uiEl('span', { id: 'agy-proxy-pill-dot', style: 'display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--agy-green, #047857);vertical-align:middle;flex-shrink:0;' }),
                         'Proxy',
                     ]),
                 ]),
@@ -180,7 +181,21 @@ function render() {
         }
         const btn = document.getElementById("agy-acc-btn"), dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout");
         if (btn && dd) btn.onclick = (e) => { e.stopPropagation(); if (!dd.classList.toggle("open")) return fly?.classList.remove("visible"); updateDdPos(); };
-        let hTimer = null, dragEmail = null;
+        let dragEmail = null;
+        const clearFlyTimer = () => {
+            if (fly && fly._agyHoverTimer) {
+                clearTimeout(fly._agyHoverTimer);
+                fly._agyHoverTimer = null;
+            }
+        };
+        const scheduleFlyHide = () => {
+            clearFlyTimer();
+            if (!fly) return;
+            fly._agyHoverTimer = setTimeout(() => {
+                fly._agyHoverTimer = null;
+                fly.classList?.remove?.("visible");
+            }, 350);
+        };
         if (fly) fly.onclick = async (e) => {
             const rf = e.target.closest(".agy-flyout-refresh-btn");
             if (rf) {
@@ -189,7 +204,7 @@ function render() {
                 const rem = rf.getAttribute("data-email");
                 if (rem) {
                     delete lastAccRefresh[rem.toLowerCase()];
-                    if (hTimer) clearTimeout(hTimer);
+                    clearFlyTimer();
                     const curAcc = state.accounts?.find(x => x.email?.toLowerCase() === rem.toLowerCase());
                     if (curAcc) window.__antigravityShowFlyout?.(fly, { ...curAcc, _isUpdating: true }, dd, null);
                     await fetchState(true, true, rem, true);
@@ -197,7 +212,7 @@ function render() {
                     if (fly.classList.contains("visible") && updatedAcc) {
                         window.__antigravityShowFlyout?.(fly, updatedAcc, dd, null);
                     }
-                    toast(`✓ Refreshed ${rem.split("@")[0]}`);
+                    toast(`✓ Refreshed ${getAccountLabelByEmail(rem)}`);
                 }
                 return;
             }
@@ -237,7 +252,7 @@ function render() {
                 return;
             }
             const lb = e.target.closest(".agy-flyout-logout-btn");
-            if (lb) { e.stopPropagation(); doLogout(lb.getAttribute("data-email")); return; }
+            if (lb) { e.stopPropagation(); doLogout(lb.getAttribute("data-email"), lb); return; }
             const pb = e.target.closest(".agy-flyout-primary-btn");
             if (pb) {
                 e.stopPropagation();
@@ -245,20 +260,20 @@ function render() {
                 if (pem) {
                     try {
                         if (window.antigravityMultiAccount?.setPrimary) await window.antigravityMultiAccount.setPrimary(pem);
-                        else await fetch(apiH() + "/api/multi-account/set-primary", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: pem }) });
+                        else await agyFetch(apiH() + "/api/multi-account/set-primary", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: pem }) });
                     } catch (_) {}
                     window.dispatchEvent(new CustomEvent('antigravity:account-switched', {
                         detail: { email: pem, account: (state.accounts || []).find(a => a.email?.toLowerCase() === pem.toLowerCase()) || null }
                     }));
                     try { if (window.__antigravityRefreshModels && !window.__antigravityMountInit) void window.__antigravityRefreshModels(); } catch (_) {}
-                    toast(`✓ Set ${pem.split("@")[0]} as Primary!`);
+                    toast(`✓ Set ${getAccountLabelByEmail(pem)} as Primary!`);
                     await fetchState(true, true, null, true);
                 }
             }
         };
         const applyOrderUpdate = (nextAccounts) => {
             state.accounts = nextAccounts;
-            const nextSig = (state.accounts || []).map(a => `${a.email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.tier_type || a.tier || ''}:${a.rate_limit_error?.at || ''}`).join('|');
+            const nextSig = (state.accounts || []).map(a => `${a.email || ''}:${a.display_email || ''}:${a.is_primary ? 1 : 0}:${a.license_status || ''}:${a.error_badge || ''}:${a.tier_type || a.tier || ''}:${a.rate_limit_error?.at || ''}:${rowQuotaSig(a)}`).join('|');
             pill.dataset.renderSig = `${active.email || ''}|${cascadeId}|${floating ? 1 : 0}|${nextSig}`;
             const listEl = dd?.querySelector(".agy-acc-list");
             if (listEl && typeof listEl.replaceChildren === 'function') {
@@ -271,7 +286,7 @@ function render() {
             (dd || pill).querySelectorAll(".agy-acc-item").forEach(item => {
                 const em = item.getAttribute("data-email");
                 const showFly = (forceClick = false) => {
-                    if (hTimer) clearTimeout(hTimer);
+                    clearFlyTimer();
                     if (fly) fly.dataset.email = em || '';
                     const emKey = (em || '').toLowerCase();
                     const a = state.accounts?.find(x => x.email?.toLowerCase() === emKey);
@@ -283,7 +298,7 @@ function render() {
                     }
                 };
                 item.onmouseenter = () => { if (!dragEmail) showFly(false); };
-                item.onmouseleave = () => { hTimer = setTimeout(() => fly?.classList.remove("visible"), 350); };
+                item.onmouseleave = () => { scheduleFlyHide(); };
                 item.addEventListener("dragstart", (e) => { e.preventDefault(); e.stopPropagation(); });
                 item.addEventListener("pointerdown", (e) => {
                     if (e.button !== 0 || e.target.closest(".agy-usage-flyout")) return;
@@ -294,9 +309,10 @@ function render() {
                     let activeDrag = false;
                     let targetEm = null;
                     let insertAbove = true;
+                    let cachedRows = [];
                     const listEl = dd?.querySelector(".agy-acc-list");
                     const clearDropMarks = () => {
-                        (dd || pill).querySelectorAll(".agy-acc-item").forEach(el => el.classList.remove("agy-dragging", "agy-drop-above", "agy-drop-below"));
+                        (cachedRows.length ? cachedRows.map(c => c.el) : Array.from((dd || pill).querySelectorAll(".agy-acc-item"))).forEach(el => el.classList.remove("agy-dragging", "agy-drop-above", "agy-drop-below"));
                         listEl?.classList.remove("agy-list-dragging");
                     };
                     const onMove = (mv) => {
@@ -308,21 +324,24 @@ function render() {
                             fly?.classList.remove("visible");
                             item.classList.add("agy-dragging");
                             listEl?.classList.add("agy-list-dragging");
+                            cachedRows = Array.from((dd || pill).querySelectorAll(".agy-acc-item")).map(row => {
+                                const r = row.getBoundingClientRect();
+                                return { el: row, rowEm: row.getAttribute("data-email"), top: r.top, bottom: r.bottom, midY: r.top + (r.height / 2) };
+                            });
                         }
                         mv.preventDefault();
                         mv.stopPropagation();
-                        const rows = Array.from((dd || pill).querySelectorAll(".agy-acc-item"));
                         targetEm = null;
-                        rows.forEach(el => el.classList.remove("agy-drop-above", "agy-drop-below"));
-                        for (const row of rows) {
-                            const r = row.getBoundingClientRect();
-                            if (mv.clientY >= r.top && mv.clientY <= r.bottom) {
-                                const rowEm = row.getAttribute("data-email");
-                                if (rowEm && rowEm.toLowerCase() !== em?.toLowerCase()) {
-                                    targetEm = rowEm;
-                                    insertAbove = (mv.clientY - r.top) < (r.height / 2);
-                                    row.classList.toggle("agy-drop-above", insertAbove);
-                                    row.classList.toggle("agy-drop-below", !insertAbove);
+                        for (const cr of cachedRows) {
+                            cr.el.classList.remove("agy-drop-above", "agy-drop-below");
+                        }
+                        for (const cr of cachedRows) {
+                            if (mv.clientY >= cr.top && mv.clientY <= cr.bottom) {
+                                if (cr.rowEm && cr.rowEm.toLowerCase() !== em?.toLowerCase()) {
+                                    targetEm = cr.rowEm;
+                                    insertAbove = mv.clientY < cr.midY;
+                                    cr.el.classList.toggle("agy-drop-above", insertAbove);
+                                    cr.el.classList.toggle("agy-drop-below", !insertAbove);
                                 }
                                 break;
                             }
@@ -399,7 +418,7 @@ function render() {
                             const payload = { cascadeId, email: em, model: curMod, rememberDefault: true, target: tgtScope };
                             if (isDraftTarget) payload.active = true;
                             const [bindHttpRes] = await Promise.all([
-                                fetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+                                agyFetch(apiH() + "/api/multi-account/bind", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
                                 (window.antigravityMultiAccount?.bindCascade
                                     ? Promise.race([window.antigravityMultiAccount.bindCascade(cascadeId, em), new Promise(r => setTimeout(r, 150))]).catch(() => null)
                                     : Promise.resolve(null)),
@@ -408,7 +427,7 @@ function render() {
                         } catch (_) {}
                         if (clickSeq !== switchItemSeq) return;
                         if (bindRes && bindRes.skipped && bindRes.unhealthy) {
-                            toast(`⚠ ${em.split("@")[0]}: ${bindRes.reason || 'unhealthy'} (auto-routing kept)`);
+                            toast(`⚠ ${getAccountLabelByEmail(em)}: ${bindRes.reason || 'unhealthy'} (auto-routing kept)`);
                             await fetchState();
                         } else {
                             if (clickSeq !== switchItemSeq) return;
@@ -448,7 +467,7 @@ function render() {
             });
         };
         bindAccountItems();
-        if (fly) { fly.onmouseenter = () => { if (hTimer) clearTimeout(hTimer); }; fly.onmouseleave = () => { hTimer = setTimeout(() => fly?.classList.remove("visible"), 350); }; }
+        if (fly) { fly.onmouseenter = () => { clearFlyTimer(); }; fly.onmouseleave = () => { scheduleFlyHide(); }; }
         function openRemoteOAuthRelayModal(initRes, prevCount, kind = 'google') {
             const isCodex = kind === 'codex';
             const statusPath = isCodex ? '/api/multi-account/codex-login-status' : '/api/multi-account/login-status';
@@ -514,7 +533,7 @@ function render() {
             card.appendChild(inp);
 
             const msg = document.createElement('div');
-            msg.style.cssText = 'font-size:11.5px;min-height:16px;color:#fbbf24;';
+            msg.style.cssText = 'font-size:11.5px;min-height:16px;color:var(--agy-amber, #b45309);';
             card.appendChild(msg);
 
             const subBtn = document.createElement('button');
@@ -541,7 +560,7 @@ function render() {
             subBtn.addEventListener('click', async () => {
                 const val = inp.value.trim();
                 if (!val || (!isCodex && !/^https?:\/\//i.test(val) && !val.startsWith('?'))) {
-                    msg.style.color = '#f87171';
+                    msg.style.color = 'var(--agy-red, #b91c1c)';
                     msg.textContent = `Paste the redirected ${cbSample} callback URL first.`;
                     return;
                 }
@@ -549,7 +568,7 @@ function render() {
                 msg.style.color = '#94a3b8';
                 msg.textContent = 'Exchanging OAuth code...';
                 try {
-                    const r = await fetch(apiH() + completePath, {
+                    const r = await agyFetch(apiH() + completePath, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ sessionId: initRes.sessionId, callbackInput: val }),
@@ -558,13 +577,14 @@ function render() {
                     if (j && j.ok) {
                         closeModal();
                         await fetchState(true, true);
-                        toast(`✓ Account added: ${j.email || j.account?.email || ''}`);
+                        const addedDisp = j.account ? (getAccountDisplayEmail(j.account) || getAccountShortName(j.account)) : getAccountLabelByEmail(j.email || '');
+                        toast(`✓ Account added: ${addedDisp}`.trim());
                     } else {
-                        msg.style.color = '#f87171';
+                        msg.style.color = 'var(--agy-red, #b91c1c)';
                         msg.textContent = j?.error || 'OAuth verification failed.';
                     }
                 } catch (_) {
-                    msg.style.color = '#f87171';
+                    msg.style.color = 'var(--agy-red, #b91c1c)';
                     msg.textContent = 'Failed to reach server.';
                 } finally {
                     subBtn.disabled = false;
@@ -573,18 +593,20 @@ function render() {
 
             let ticks = 0;
             statusTimer = setInterval(async () => {
+                if (document.hidden) return;
                 ticks += 1;
                 if (ticks > 90) { closeModal(); return; }
                 try {
-                    const sr = await fetch(apiH() + `${statusPath}?sessionId=${encodeURIComponent(initRes.sessionId)}`);
+                    const sr = await agyFetch(apiH() + `${statusPath}?sessionId=${encodeURIComponent(initRes.sessionId)}`);
                     if (!sr.ok) return;
                     const sj = await sr.json();
                     if (sj.status === 'success') {
                         closeModal();
                         await fetchState(true, true);
-                        toast(`✓ Account added: ${sj.email || ''}`);
+                        const addedDisp = sj.account ? (getAccountDisplayEmail(sj.account) || getAccountShortName(sj.account)) : getAccountLabelByEmail(sj.email || '');
+                        toast(`✓ Account added: ${addedDisp}`.trim());
                     } else if (sj.status === 'expired' || sj.status === 'error') {
-                        msg.style.color = '#f87171';
+                        msg.style.color = 'var(--agy-red, #b91c1c)';
                         msg.textContent = sj.error || `Login session ${sj.status}. Reopen sign-in.`;
                         if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
                     }
@@ -632,7 +654,7 @@ function render() {
             const isLoopbackHost = !hostName || hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '::1' || hostName === '[::1]';
             const isRemote = Boolean(gwCfg) && (Boolean(gwCfg.isRemoteClient) || (isHttpProto && !isLoopbackHost));
             try {
-                const res = await fetch(apiH() + loginPath, {
+                const res = await agyFetch(apiH() + loginPath, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ remote: isRemote, copyUrl: true, activate: true }),
@@ -650,7 +672,7 @@ function render() {
                 } catch (_) {}
             }
             if (!launched || loginRes?.ok === false) {
-                alert(loginRes?.error || `Could not start ${isCodex ? 'Codex' : 'Google'} login automatically.`);
+                toast(loginRes?.error || `Could not start ${isCodex ? 'Codex' : 'Google'} login automatically.`, 4500);
                 return;
             }
             const authUrl = loginRes && loginRes.authUrl ? String(loginRes.authUrl) : '';
@@ -668,16 +690,18 @@ function render() {
             toast(copied ? '✓ Login link copied to clipboard (opening browser...)' : 'Opening browser sign-in...');
             let attempts = 0;
             const pollId = setInterval(async () => {
+                if (document.hidden) return;
                 attempts++;
                 if (loginRes && loginRes.sessionId && !isRemote) {
                     try {
-                        const sr = await fetch(apiH() + `${statusPath}?sessionId=${encodeURIComponent(loginRes.sessionId)}`);
+                        const sr = await agyFetch(apiH() + `${statusPath}?sessionId=${encodeURIComponent(loginRes.sessionId)}`);
                         if (sr.ok) {
                             const sj = await sr.json();
                             if (sj && sj.status === 'success') {
                                 clearInterval(pollId);
                                 await fetchState(true, true, null, true);
-                                toast(`✓ Account added: ${sj.email || ''}`.trim());
+                                const addedDisp = sj.account ? (getAccountDisplayEmail(sj.account) || getAccountShortName(sj.account)) : getAccountLabelByEmail(sj.email || '');
+                                toast(`✓ Account added: ${addedDisp}`.trim());
                                 return;
                             }
                             if (sj && (sj.status === 'error' || sj.status === 'expired')) {
@@ -696,6 +720,25 @@ function render() {
             }, 2000);
         }
         document.getElementById('agy-acc-add')?.addEventListener('click', (e) => handleOAuthSignInClick(e, 'google'));
+        document.getElementById('agy-acc-providers')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const menu = document.getElementById('agy-provider-menu');
+            if (!menu) return;
+            const visible = menu.style.display === 'flex';
+            menu.style.display = visible ? 'none' : 'flex';
+            updateDdPos();
+        });
+        document.getElementById('agy-provider-menu')?.addEventListener('click', (e) => {
+            const btnTab = e.target.closest('[data-provider-tab]');
+            if (!btnTab) return;
+            e.stopPropagation();
+            const targetTab = btnTab.getAttribute('data-provider-tab');
+            dd?.classList.remove("open");
+            fly?.classList.remove("visible");
+            const menu = document.getElementById('agy-provider-menu');
+            if (menu) menu.style.display = 'none';
+            if (targetTab) window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: targetTab } }));
+        });
         document.getElementById("agy-acc-proxy")?.addEventListener("click", (e) => {
             e.stopPropagation();
             dd?.classList.remove("open");

@@ -3,7 +3,8 @@
  */
 'use strict';
 
-const assert = require('assert');
+const { describe, test } = require('node:test');
+const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -11,7 +12,6 @@ const vm = require('vm');
 
 const engine = require('../bin/lib/patch/rtl/rtl_engine.js');
 const styles = require('../bin/lib/patch/rtl/rtl_styles.js');
-const patcher = require('../bin/lib/patch/rtl/patch_rtl.js');
 
 // Lightweight DOM stub sufficient to exercise querySelectorAll, closest, tree walking, and attributes
 function makeEl(tag, opts) {
@@ -140,9 +140,8 @@ function matchesSimple(el, sel) {
     return true;
 }
 
-function runTests() {
-    console.log('Running Antigravity Internal RTL Tests...');
-
+describe('Antigravity Internal RTL Engine, Styles & Host Runtime', () => {
+test('direction detection, table/alert/bubble RTL, font CSS, streaming, and runtime mount', async () => {
     // 1. Code-stripped weighted text direction detection
     assert.strictEqual(engine.classifyText('سلام دنیا'), 'rtl');
     assert.strictEqual(engine.classifyText('Hello world'), 'ltr');
@@ -151,7 +150,7 @@ function runTests() {
     assert.strictEqual(engine.classifyText('Fix bug in parser when streaming tokens'), 'ltr');
     assert.strictEqual(engine.classifyText('Check the word سلام in documentation only'), 'ltr', 'Single incidental Persian word in English sentence stays LTR');
     assert.strictEqual(engine.classifyText('فایل https://example.com/some/very/long/english/path/here باز شد'), 'rtl', 'URLs stripped before ratio');
-    assert.strictEqual(engine.classifyText('مسیر /home/reza/.antigravity-suite-manager/bin/lib/sh/patch_rtl.sh بررسی شد'), 'rtl', 'Paths stripped before ratio');
+    assert.strictEqual(engine.classifyText('مسیر ' + path.join(path.resolve(__dirname, '..'), 'bin/lib/patch/rtl/rtl_engine.js') + ' بررسی شد'), 'rtl', 'Paths stripped before ratio');
 
     const mixedPara = makeEl('p', {
         children: [
@@ -418,47 +417,17 @@ function runTests() {
     assert.strictEqual(artifactViewPara.getAttribute('dir'), 'rtl', 'Clicked artifact markdown viewer paragraph must get dir="rtl"');
     assert.strictEqual(artifactRawDiv.getAttribute('dir'), 'rtl', 'Leaf prose div inside commentable-content must get dir="rtl"');
 
-    // 4. Migration & Multi-Account UI coexistence in dist/utils.js
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag_rtl_test_'));
-    try {
-        const distDir = path.join(tmpDir, 'dist');
-        fs.mkdirSync(distDir, { recursive: true });
-        const utilsPath = path.join(distDir, 'utils.js');
-
-        // Simulate legacy antigravity-rtl with nested MULTI_ACCOUNT_UI block
-        const legacyUtils = `
-async function invokeWindowLoadUrl(win, url) {
-    try {
-        /* ANTIGRAVITY RTL PATCH */
-        win.webContents.on('console-message', () => {});
-        /* MULTI_ACCOUNT_UI_START */
-        const maMarker = 'KEEP_ME_ALIVE';
-        /* MULTI_ACCOUNT_UI_END */
-        win.webContents.on('dom-ready', () => {});
-        await win.loadURL(url);
-/* END ANTIGRAVITY RTL PATCH */
-    } catch (e) {}
-}
-`;
-        fs.writeFileSync(utilsPath, legacyUtils, 'utf8');
-
-        patcher.patchApp(tmpDir);
-        const patchedUtils = fs.readFileSync(utilsPath, 'utf8');
-        assert.ok(patchedUtils.includes('/* MULTI_ACCOUNT_UI_START */') && patchedUtils.includes('KEEP_ME_ALIVE'), 'Migration must preserve nested MULTI_ACCOUNT_UI block');
-        assert.ok(!patchedUtils.includes('/* ANTIGRAVITY RTL PATCH */'), 'Legacy RTL markers must be removed');
-        assert.ok(patchedUtils.includes('/* ANTIGRAVITY_SUITE_RTL_START */'), 'Internal RTL hook must be installed');
-        assert.ok(fs.existsSync(path.join(distDir, 'rtl', 'rtl_engine.js')), 'Internal RTL runtime assets must be copied');
-
-        // Verify unpatch removes RTL completely while leaving MULTI_ACCOUNT_UI untouched
-        patcher.unpatchApp(tmpDir);
-        const unpatchedUtils = fs.readFileSync(utilsPath, 'utf8');
-        assert.ok(!unpatchedUtils.includes('ANTIGRAVITY_SUITE_RTL'), 'Unpatch must strip internal RTL hook');
-        assert.ok(unpatchedUtils.includes('KEEP_ME_ALIVE'), 'Unpatch must preserve Multi-Account UI hook');
-        assert.ok(!fs.existsSync(path.join(distDir, 'rtl')), 'Unpatch must remove dist/rtl directory');
-        assert.ok(unpatchedUtils.includes('await win.loadURL(url);'), 'Unpatch must preserve await win.loadURL(url)');
-    } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+    // 4. Runtime RTL module exports & Multi-Account UI coexistence check
+    assert.strictEqual(typeof engine.classifyText, 'function');
+    assert.strictEqual(typeof engine.detectDirection, 'function');
+    assert.strictEqual(typeof engine.updateScope, 'function');
+    assert.strictEqual(typeof engine.createWatcher, 'function');
+    const rtlUiCheckSrc = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/rtl/rtl_ui_app.js'), 'utf8');
+    assert.ok(rtlUiCheckSrc.includes('__antigravityMountAppRtl') && rtlUiCheckSrc.includes('__antigravityRtlController'), 'rtl_ui_app.js must expose mount & controller hooks');
+    const rtlHostSharedCheck = require('../bin/lib/patch/rtl/rtl_host_shared.cjs');
+    assert.strictEqual(typeof rtlHostSharedCheck.parseFcListOutput, 'function', 'rtl_host_shared.cjs must export parseFcListOutput');
+    const multiAccUiCheck = require(path.join(__dirname, '../bin/lib/patch/ui_parts_loader.js')).loadUiSource(path.join(__dirname, '../bin/lib/patch/multi_account_ui.js'));
+    assert.ok(multiAccUiCheck.includes('__antigravityRenderSelector'), 'Multi-Account UI must coexist cleanly without patch_rtl.js');
 
     // 4b. Streaming chat update still runs while input has focus
     const streamDoc = makeEl('body');
@@ -488,8 +457,9 @@ async function invokeWindowLoadUrl(win, url) {
     streamP.append('مشکل برطرف شد و سیستم درست کار می‌کند');
     observedCb([{ type: 'characterData', target: streamP.childNodes[1], addedNodes: [] }]);
 
-    setTimeout(async () => {
-        try {
+    await new Promise((r) => setTimeout(r, 220));
+    {
+        {
             assert.strictEqual(streamP.getAttribute('dir'), 'rtl', 'Streaming chunk must flip block to RTL even while chat input is focused');
             watcher.disconnect();
 
@@ -638,7 +608,7 @@ async function invokeWindowLoadUrl(win, url) {
             assert.strictEqual(simPromptFaP.getAttribute('dir'), 'rtl', 'Persian prompt paragraph must get dir="rtl"');
             assert.strictEqual(simPromptEnP.getAttribute('dir'), 'ltr', 'URL prompt paragraph must get dir="ltr"');
 
-            // 6. Immediate (0ms) 1-char Persian direction switch & Lexical dir="auto" overwrite self-healing
+            // 6. Debounced 1-char Persian direction switch (rAF/timer) & Lexical dir="auto" overwrite self-healing
             let lastDirObsCb = null;
             class DirAttrMockObserver {
                 constructor(cb) { lastDirObsCb = cb; }
@@ -649,21 +619,35 @@ async function invokeWindowLoadUrl(win, url) {
             rtDoc.body = rtDoc;
             const rtListeners = {};
             rtDoc.addEventListener = (ev, cb) => { rtListeners[ev] = cb; };
-            rtDoc.defaultView = { MutationObserver: DirAttrMockObserver };
+            let rafCalls = 0;
+            const rafQueue = [];
+            rtDoc.defaultView = {
+                MutationObserver: DirAttrMockObserver,
+                requestAnimationFrame: (cb) => { rafCalls++; rafQueue.push(cb); return rafQueue.length; },
+                cancelAnimationFrame: () => {},
+            };
             const rtCe = makeUiNode('div'); rtCe.setAttribute('contenteditable', 'true');
             const rtP = makeUiNode('p');
             rtCe.appendChild(rtP);
             rtDoc.appendChild(rtCe);
             rtDoc.activeElement = rtCe;
             const rtWatcher = engine.createWatcher(rtDoc, () => ({ isRTL: true, forceRTL: false }));
-            // User types just ONE single Persian character -> input event flips direction synchronously (0ms)
+            // Multiple keystrokes coalesce into 1 rAF instead of synchronous keystroke DOM work
             rtP.textContent = 'س';
             rtListeners.input({ target: rtP });
-            assert.strictEqual(rtP.getAttribute('dir'), 'rtl', 'Single 1st Persian char must become dir="rtl" immediately at 0ms');
+            rtListeners.input({ target: rtP });
+            assert.strictEqual(rafCalls, 1, 'Rapid input events must coalesce into a single rAF');
+            while (rafQueue.length) rafQueue.shift()();
+            assert.strictEqual(rtP.getAttribute('dir'), 'rtl', 'Single 1st Persian char must become dir="rtl" on rAF flush');
             // Simulate Lexical resetting dir="auto" right after commit -> MutationObserver heals back to rtl
             rtP.setAttribute('dir', 'auto');
             lastDirObsCb([{ type: 'attributes', attributeName: 'dir', target: rtP, addedNodes: [] }]);
+            while (rafQueue.length) rafQueue.shift()();
             assert.strictEqual(rtP.getAttribute('dir'), 'rtl', 'Observer must heal Lexical dir="auto" overwrite back to rtl on first char');
+
+            // Offline font CSS omits Google Fonts @import when embedded fontBase64 is provided
+            const withB64BaseCss = styles.buildBaseFontCSS('AAAA');
+            assert.ok(!withB64BaseCss.includes('fonts.googleapis.com'), 'Embedded fontBase64 CSS must not emit remote Google Fonts @import');
 
             // Hidden tab optimization: chat block mutations when hidden are deferred until visibilitychange -> !hidden
             rtDoc.hidden = true;
@@ -690,9 +674,9 @@ async function invokeWindowLoadUrl(win, url) {
             const dynFallbackCss = styles.buildDynamicCSS({ faFont: 'Vazirmatn', lh: '1.6', fs: '16' }, '');
             assert.ok(dynFallbackCss.includes('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap'), 'faFont=Vazirmatn without local font must include Google Fonts @import fallback');
             assert.ok(dynFallbackCss.includes("'UserPersianFont', 'PersianOnlyFont', 'Vazirmatn'"), 'Font stack must preserve PersianOnlyFont + Vazirmatn fallback');
-            const gwHttpSrc = fs.readFileSync(path.join(__dirname, '../bin/lib/patch/router/share_gateway_http.js'), 'utf8');
+            const gwHttpSrc = fs.readFileSync(path.join(__dirname, '../internal/sharegw/security.go'), 'utf8');
             assert.ok(gwHttpSrc.includes("font-src 'self' data: https://fonts.gstatic.com") && gwHttpSrc.includes('https://fonts.googleapis.com'), 'Share Gateway CSP must permit data:, fonts.gstatic.com, and fonts.googleapis.com');
-            const exporter = require('../bin/lib/patch/experiments/response_exporter.js');
+            const exporter = require('../bin/lib/patch/response_export/response_exporter.js');
             const expHtml = exporter.markdownToPrintableHtml('سلام دنیا', { fontBase64: '' });
             assert.ok(expHtml.includes('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@100..900&display=swap'), 'Printable HTML export must include Google Fonts Vazirmatn link fallback');
 
@@ -769,22 +753,7 @@ async function invokeWindowLoadUrl(win, url) {
             assert.strictEqual(bigTbl.querySelectorAll('td')[10].getAttribute('dir'), null, 'Large >80-cell table must inherit direction via CSS instead of setting dir on 1000s of cells');
             assert.ok(qCss.includes('table[dir="rtl"] th:not([dir="ltr"])'), 'RTL CSS must propagate table[dir="rtl"] to cells via CSS');
             assert.ok(dtMs < 500, `Large artifact updateScope took too long: ${dtMs}ms`);
-
-            console.log('✓ Weighted code-stripped direction detection verified');
-            console.log('✓ Streaming chat update while input focused verified');
-            console.log('✓ Persian/LTR table column reversal & .md-table-host protection verified');
-            console.log('✓ CSS zero-:has() & Tailwind safety verified');
-            console.log('✓ Legacy migration + Multi-Account UI preservation verified');
-            console.log('✓ Runtime UI mount, Vazirmatn font injection & prompt input bidi verified');
-            console.log('✓ Zero-latency 1st-char Persian RTL & Lexical dir self-healing verified');
-            console.log('✓ Queued chat RTL/font styling & live user font reload verified');
-            console.log('✓ Large artifact table fast-path verified');
-            console.log('All Antigravity Internal RTL tests passed successfully!');
-        } catch (err) {
-            console.error(err);
-            process.exit(1);
         }
-    }, 220);
-}
-
-runTests();
+    }
+});
+});

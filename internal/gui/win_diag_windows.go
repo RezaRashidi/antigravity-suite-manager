@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
 var procMsgBoxW = modUser32.NewProc("MessageBoxW")
@@ -43,11 +45,12 @@ func platformLogStartupMirror(msg string) {
 	if p == "" {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
 	if st, err := os.Stat(p); err == nil && st.Size() > 256*1024 {
-		_ = os.WriteFile(p, nil, 0o644)
+		_ = safefs.WriteFileAtomic(p, nil, 0o600)
 	}
-	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+	if f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		_ = os.Chmod(p, 0o600)
 		_, _ = fmt.Fprintf(f, "[%s] %s\n", time.Now().Format(time.RFC3339), msg)
 		_ = f.Close()
 	}

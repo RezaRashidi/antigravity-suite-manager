@@ -1,8 +1,13 @@
 package sharegw
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -161,5 +166,121 @@ func TestLiveWebSocketUpgradeAndFirewallBlocking(t *testing.T) {
 			_ = evilConn.Close()
 		}
 		t.Fatalf("expected 403 Forbidden for cross-origin WebSocket upgrade, got err=%v resp=%v", evilErr, evilResp)
+	}
+}
+
+func TestShareProxyHTMLRewriteTrajectoryFilterAndWSBridge(t *testing.T) {
+	convID := "11111111-2222-3333-4444-555555555555"
+	otherID := "99999999-8888-7777-6666-555555555555"
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+
+	mockLS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-codeium-csrf-token") != "real-ls-csrf" {
+			http.Error(w, "bad csrf", http.StatusForbidden)
+			return
+		}
+		if websocket.IsWebSocketUpgrade(r) {
+			c, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer func() { _ = c.Close() }()
+			for {
+				mt, msg, rErr := c.ReadMessage()
+				if rErr != nil {
+					return
+				}
+				_ = c.WriteMessage(mt, append([]byte("ls-echo:"), msg...))
+			}
+		}
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"trajectorySummaries": map[string]any{
+					convID:  map[string]any{"summary": "shared"},
+					otherID: map[string]any{"summary": "secret"},
+				},
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, `<!doctype html><html><head><title>Antigravity Hub</title></head><body><div id="root">hub-spa</div></body></html>`)
+	}))
+	defer mockLS.Close()
+
+	u, _ := url.Parse(mockLS.URL)
+	lsPort, _ := strconv.Atoi(u.Port())
+
+	srv := NewServer(Config{AllowShare: true, TrustProxy: false, AllowFiles: true})
+	srv.RegisterLS(LSAuthInfo{Port: lsPort, CSRFToken: "real-ls-csrf"})
+	srv.PutShare(ShareEntry{
+		Token:       "live-tok",
+		CascadeID:   convID,
+		Scope:       "chat",
+		Title:       "Shared Debug Chat",
+		Interactive: true,
+	})
+
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.serveGatewayHTTP(w, r, "chat")
+	}))
+	defer gw.Close()
+
+	jar, _ := cookiejar.New(nil)
+	cli := &http.Client{Jar: jar}
+
+	// 1. Opening /s/<tok> sets cookie & redirects -> Hub SPA HTML rewritten with title + guest config
+	resp, err := cli.Get(gw.URL + "/s/live-tok")
+	if err != nil {
+		t.Fatalf("GET /s/live-tok failed: %v", err)
+	}
+	htmlBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(htmlBody), "hub-spa") || !strings.Contains(string(htmlBody), "__AGY_SHARE_GUEST__") || !strings.Contains(string(htmlBody), "Shared Debug Chat") {
+		t.Fatalf("unexpected rewritten share HTML: status=%d finalURL=%s body=%s", resp.StatusCode, resp.Request.URL, htmlBody)
+	}
+
+	// 2. Trajectory summary RPC filters out foreign conversations cleanly
+	rpcResp, err := cli.Post(gw.URL+"/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("trajectory RPC failed: %v", err)
+	}
+	rpcRaw, _ := io.ReadAll(rpcResp.Body)
+	_ = rpcResp.Body.Close()
+	if strings.Contains(string(rpcRaw), otherID) || !strings.Contains(string(rpcRaw), convID) {
+		t.Fatalf("expected only shared convID in filtered trajectories, got: %s", rpcRaw)
+	}
+
+	// 3. Blocked routes on single-chat share MUST stay 403
+	for _, blocked := range []string{"/c/" + otherID, "/settings", "/api/multi-account/state"} {
+		bRes, bErr := cli.Get(gw.URL + blocked)
+		if bErr != nil {
+			t.Fatalf("request to %s errored: %v", blocked, bErr)
+		}
+		_ = bRes.Body.Close()
+		if bRes.StatusCode != http.StatusForbidden {
+			t.Fatalf("expected 403 on %s, got %d", blocked, bRes.StatusCode)
+		}
+	}
+
+	// 4. Live filtered WebSocket bridge forwards valid frames to mockLS and returns upstream echo
+	gwURLObj, _ := url.Parse(gw.URL)
+	hdr := http.Header{}
+	for _, ck := range jar.Cookies(gwURLObj) {
+		hdr.Add("Cookie", ck.Name+"="+ck.Value)
+	}
+	wsURL := "ws" + strings.TrimPrefix(gw.URL, "http") + "/connect-websocket"
+	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("live WS bridge dial failed: %v", err)
+	}
+	defer func() { _ = wsConn.Close() }()
+	validFrame := `{"conv":"` + convID + `","ping":1}`
+	if err := wsConn.WriteMessage(websocket.TextMessage, []byte(validFrame)); err != nil {
+		t.Fatalf("write to bridged WS failed: %v", err)
+	}
+	_, echoed, err := wsConn.ReadMessage()
+	if err != nil || string(echoed) != "ls-echo:"+validFrame {
+		t.Fatalf("expected ls-echo frame, got %q err=%v", echoed, err)
 	}
 }

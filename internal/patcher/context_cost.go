@@ -4,25 +4,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
 
 func patchAppContextCost(distDir, ver string) error {
-	for _, f := range []string{"dev_ui_server.js", "ls_zip_bundle.js", "main_js_patcher.js"} {
-		if err := copyEmbeddedFile("bin/lib/patch/experiments/"+f, filepath.Join(distDir, "experiments", f), 0o644); err != nil {
-			return err
-		}
-	}
 	if _, err := os.Stat(filepath.Join(distDir, "experiments_catalog.js")); err != nil {
 		if cErr := copyEmbeddedFile("bin/lib/patch/experiments_catalog.js", filepath.Join(distDir, "experiments_catalog.js"), 0o644); cErr != nil {
-			return cErr
-		}
-	}
-	if err := copyEmbeddedFile("bin/lib/patch/router/pricing.js", filepath.Join(distDir, "router", "pricing.js"), 0o644); err != nil {
-		return err
-	}
-	pkgPath := filepath.Join(distDir, "router", "package.json")
-	if _, err := os.Stat(pkgPath); err != nil {
-		if cErr := copyEmbeddedFile("bin/lib/patch/router/package.json", pkgPath, 0o644); cErr != nil {
 			return cErr
 		}
 	}
@@ -38,17 +26,22 @@ func patchAppContextCost(distDir, ver string) error {
 			anchorRe = reLsFnAnchor
 		}
 		if anchorRe.MatchString(lsCode) {
-			lsCode = replaceFirstSubmatch(anchorRe, lsCode, "$1\n    /* SUITE_DEV_UI_START */\n    const __suiteDevUiUrl = (!options?.wsl && !process.env.AGY_DEV_UI_URL) ? await require('./experiments/dev_ui_server.js').ensureDevUiServer(exports.LS_BINARY) : null;\n    /* SUITE_DEV_UI_END */")
+			lsCode = replaceFirstSubmatch(anchorRe, lsCode, "$1\n    /* SUITE_DEV_UI_START */\n    const __suiteDevUiUrl = (!options?.wsl && !process.env.AGY_DEV_UI_URL) ? ('http://127.0.0.1:' + (Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999)) : null;\n    /* SUITE_DEV_UI_END */")
 		}
 		if reLsEnvAnchor.MatchString(lsCode) {
-			lsCode = replaceFirstSubmatch(reLsEnvAnchor, lsCode, "$1\n        /* SUITE_DEV_UI_ENV_START */\n        if (typeof __suiteDevUiUrl === 'string' && __suiteDevUiUrl) env['AGY_DEV_UI_URL'] = __suiteDevUiUrl;\n        /* SUITE_DEV_UI_ENV_END */")
+			lsCode = replaceFirstSubmatch(reLsEnvAnchor, lsCode, "$1\n        /* SUITE_DEV_UI_ENV_START */\n        if (typeof __suiteDevUiUrl === 'string' && __suiteDevUiUrl) env['AGY_DEV_UI_URL'] = __suiteDevUiUrl;\n        if (exports.LS_BINARY && !env['ANTIGRAVITY_LS_BINARY']) env['ANTIGRAVITY_LS_BINARY'] = exports.LS_BINARY;\n        /* SUITE_DEV_UI_ENV_END */")
 		}
 		if err := os.WriteFile(lsPath, []byte(lsCode), 0o644); err != nil {
 			return err
 		}
 	}
+	if err := patchAppSuiteModuleHook(distDir, "context_cost"); err != nil {
+		return err
+	}
 
-	_ = os.WriteFile(filepath.Join(distDir, "antigravity_context_cost_patch.marker"), []byte("ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH_V1|VER="+ver+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(distDir, "antigravity_context_cost_patch.marker"), []byte("ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH_V2|VER="+ver+"\n"), 0o644); err != nil {
+		return err
+	}
 	return RecordManifestApplied("app", distDir, "context_cost", ver)
 }
 
@@ -67,9 +60,27 @@ func patchIdeContextCost(outDir, ver string) error {
 		}
 		if len(baseBytes) > 0 {
 			if _, err := os.Stat(jetskiBak); err != nil {
-				_ = os.WriteFile(jetskiBak, baseBytes, 0o644)
+				if wErr := os.WriteFile(jetskiBak, baseBytes, 0o644); wErr != nil {
+					return wErr
+				}
 			}
 			src := string(baseBytes)
+			models, _ := usage.ExportRates()
+			priceTable := make(map[string][3]float64, len(models))
+			for k, r := range models {
+				priceTable[k] = [3]float64{r.Input, r.Output, r.CacheRead}
+			}
+			fbCfg := usage.LoadPricingFallbackConfig()
+			famRules := make([]CostRepricerFamilyRule, 0, len(fbCfg.FamilyRules))
+			for _, ru := range fbCfg.FamilyRules {
+				famRules = append(famRules, CostRepricerFamilyRule{Match: ru.Match, Rate: ru.Rate})
+			}
+			src, _ = PatchCostRepricerWithConfig(src, CostRepricerConfig{
+				Models:          priceTable,
+				FallbackEnabled: fbCfg.Enabled,
+				DefaultRate:     fbCfg.DefaultRate,
+				FamilyRules:     famRules,
+			})
 			src, _ = ReplaceCostDollarIcon(src)
 			src, _ = PatchSidebarChatLimit(src)
 			src, _ = PatchContextTarget(src)
@@ -81,7 +92,9 @@ func patchIdeContextCost(outDir, ver string) error {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "antigravity_ide_selector_patch.marker")); err == nil {
-		patchIdeCloudCodeEndpoints(outDir)
+		if err := patchIdeCloudCodeEndpoints(outDir); err != nil {
+			return err
+		}
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "antigravity_fork_patch.marker")); err == nil {
 		PatchIdeConversationForking(filepath.Dir(filepath.Dir(filepath.Dir(outDir))))
@@ -90,11 +103,18 @@ func patchIdeContextCost(outDir, ver string) error {
 	wbMain := filepath.Join(outDir, "vs", "workbench", "workbench.desktop.main.js")
 	if raw, err := os.ReadFile(wbMain); err == nil {
 		if nextSrc, cnt := ReplaceCostDollarIcon(string(raw)); cnt > 0 {
-			_ = os.WriteFile(wbMain, []byte(nextSrc), 0o644)
+			if wErr := os.WriteFile(wbMain, []byte(nextSrc), 0o644); wErr != nil {
+				return wErr
+			}
 		}
 	}
+	if err := patchIdeSuiteModuleHook(outDir, "context_cost"); err != nil {
+		return err
+	}
 
-	_ = os.WriteFile(filepath.Join(outDir, "antigravity_context_cost_patch.marker"), []byte("ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH_V1|VER="+ver+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(outDir, "antigravity_context_cost_patch.marker"), []byte("ANTIGRAVITY_SUITE_CONTEXT_COST_PATCH_V2|VER="+ver+"\n"), 0o644); err != nil {
+		return err
+	}
 	return RecordManifestApplied("ide", outDir, "context_cost", ver)
 }
 
@@ -108,7 +128,7 @@ func unpatchIdeContextCost(outDir string) {
 		}
 	}
 	if _, err := os.Stat(filepath.Join(outDir, "antigravity_ide_selector_patch.marker")); err == nil {
-		patchIdeCloudCodeEndpoints(outDir)
+		_ = patchIdeCloudCodeEndpoints(outDir)
 	}
 	wbMain := filepath.Join(outDir, "vs", "workbench", "workbench.desktop.main.js")
 	if raw, err := os.ReadFile(wbMain); err == nil {
@@ -119,6 +139,7 @@ func unpatchIdeContextCost(outDir string) {
 	if _, err := os.Stat(filepath.Join(outDir, "antigravity_fork_patch.marker")); err == nil {
 		PatchIdeConversationForking(filepath.Dir(filepath.Dir(filepath.Dir(outDir))))
 	}
+	unpatchIdeSuiteModuleHook(outDir, "context_cost")
 	_ = os.Remove(filepath.Join(outDir, "antigravity_context_cost_patch.marker"))
-	_ = RemoveManifestRecorded("ide", outDir, "context_cost")
+	_ = CleanupIdeManifest(outDir, "context_cost")
 }

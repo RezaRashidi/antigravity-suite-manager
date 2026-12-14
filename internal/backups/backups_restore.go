@@ -37,9 +37,11 @@ func Restore(archivePath string) (int, error) {
 	defer gr.Close()
 	tr := tar.NewReader(gr)
 	home := filepath.Clean(paths.HomeDir())
-	if err := os.MkdirAll(home, 0o700); err != nil {
+	er, err := safefs.OpenExtractRoot(home, 0o700)
+	if err != nil {
 		return 0, err
 	}
+	defer er.Close()
 	restored := 0
 	budget := maxBackupTotalBytes
 
@@ -58,16 +60,6 @@ func Restore(archivePath string) (int, error) {
 		if cleanRel == "" || cleanRel == "." || filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
 			continue
 		}
-		dst := filepath.Join(home, cleanRel)
-		if !safefs.IsWithinDir(home, dst) {
-			continue
-		}
-		if err := safefs.EnsureSafeDir(home, filepath.Dir(dst), 0o700); err != nil {
-			return restored, err
-		}
-		if lfi, err := os.Lstat(dst); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
-			_ = os.Remove(dst)
-		}
 		if hdr.Size < 0 || hdr.Size > maxBackupEntryBytes || hdr.Size > budget {
 			return restored, fmt.Errorf("backup entry %s size %d exceeds restore limit", hdr.Name, hdr.Size)
 		}
@@ -75,7 +67,7 @@ func Restore(archivePath string) (int, error) {
 		if hdr.Mode&0o100 != 0 {
 			mode = 0o700
 		}
-		if _, err := safefs.WriteStreamAtomic(dst, tr, mode, maxBackupEntryBytes, &budget); err != nil {
+		if _, err := er.WriteStream(cleanRel, tr, mode, maxBackupEntryBytes, &budget); err != nil {
 			return restored, err
 		}
 		restored++
@@ -90,9 +82,11 @@ func restoreZip(archivePath string) (int, error) {
 	}
 	defer zr.Close()
 	home := filepath.Clean(paths.HomeDir())
-	if err := os.MkdirAll(home, 0o700); err != nil {
+	er, err := safefs.OpenExtractRoot(home, 0o700)
+	if err != nil {
 		return 0, err
 	}
+	defer er.Close()
 	restored := 0
 	budget := maxBackupTotalBytes
 	for _, zf := range zr.File {
@@ -102,16 +96,6 @@ func restoreZip(archivePath string) (int, error) {
 		cleanRel := filepath.Clean(filepath.FromSlash(zf.Name))
 		if cleanRel == "" || cleanRel == "." || filepath.IsAbs(cleanRel) || strings.HasPrefix(cleanRel, "..") {
 			continue
-		}
-		dst := filepath.Join(home, cleanRel)
-		if !safefs.IsWithinDir(home, dst) {
-			continue
-		}
-		if err := safefs.EnsureSafeDir(home, filepath.Dir(dst), 0o700); err != nil {
-			return restored, err
-		}
-		if lfi, err := os.Lstat(dst); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
-			_ = os.Remove(dst)
 		}
 		if zf.UncompressedSize64 > uint64(maxBackupEntryBytes) || zf.UncompressedSize64 > uint64(budget) {
 			return restored, fmt.Errorf("backup zip entry %s size %d exceeds restore limit", zf.Name, zf.UncompressedSize64)
@@ -124,7 +108,7 @@ func restoreZip(archivePath string) (int, error) {
 		if zf.Mode()&0o100 != 0 {
 			mode = 0o700
 		}
-		_, copyErr := safefs.WriteStreamAtomic(dst, rc, mode, maxBackupEntryBytes, &budget)
+		_, copyErr := er.WriteStream(cleanRel, rc, mode, maxBackupEntryBytes, &budget)
 		_ = rc.Close()
 		if copyErr != nil {
 			return restored, copyErr

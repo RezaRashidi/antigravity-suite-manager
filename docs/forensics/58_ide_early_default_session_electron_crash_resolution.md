@@ -38,4 +38,4 @@ Updated `bin/lib/patch/antigravity-multi-account-ide.js`:
 
 - Re-applied selector patch via `bash bin/manage-antigravity.sh patch-selector` (`exit 0`, 11/11 `product.json` checksums valid).
 - Validated ESM syntax with `node --check /opt/antigravity/resources/app/out/antigravity-multi-account-ide.js`.
-- Launched `/opt/antigravity/antigravity-ide` with `ELECTRON_ENABLE_LOGGING=1`: confirmed clean initialization in `/home/reza/.config/Antigravity IDE/logs/20261112T174755/main.log` (`window#load: window reported ready`, `lifecycle (main): phase changed (value: 4)`, `[SharedProcess] Overall ready`).
+- Launched `/opt/antigravity/antigravity-ide` with `ELECTRON_ENABLE_LOGGING=1`: confirmed clean initialization in `/home/user/.config/Antigravity IDE/logs/20261112T174755/main.log` (`window#load: window reported ready`, `lifecycle (main): phase changed (value: 4)`, `[SharedProcess] Overall ready`).

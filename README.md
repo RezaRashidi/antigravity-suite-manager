@@ -23,7 +23,7 @@ What this does automatically:
 - Installs / upgrades the suite and downloads the native Go **`antigravity-turbo`** binary to `~/.local/bin/antigravity-turbo`
 - Migrates legacy setups safely without touching your saved accounts, chats, or configs
 - Creates the **`Antigravity Turbo`** Desktop shortcut (`~/Desktop/antigravity-turbo.desktop`) & Application Menu entry
-- Launches the **Antigravity Turbo GUI** automatically (falls back cleanly to terminal Control Center over headless SSH)
+- Launches the **Antigravity Turbo GUI** automatically (with full Go CLI support over headless SSH)
 
 ### 🪟 Windows — One-Line Install or Upgrade (PowerShell)
 Run in PowerShell (Windows 10/11 — no Python or Node.js installation required):
@@ -57,9 +57,9 @@ What this does automatically:
 - **Full Parity With App & IDE Control Center**: Manage Control Center, Accounts & Quotas, Patch & Release Updates, RTL & Reading Typography, Experiment Flags, Backups, Network Proxy & Latency Benchmarks, and Structured Error Logs (`ERR-YYYYMMDD-XXXXXX`).
 - **One-Click Self-Update & Patch Sync**: Check/update `antigravity-turbo`, official Antigravity App/IDE binaries, and suite patches (`patch-versions` aware) directly from the UI or CLI.
 
-### 2. 🖥️ App Cloning & 3-Axis Multi-Instance Isolation (Linux)
+### 2. 🖥️ App Cloning & Multi-Instance Isolation (Linux)
 - **Run Multiple Apps Side-by-Side**: Launch multiple independent Antigravity instances at the same time without process conflicts.
-- **3-Axis Isolation (`Chats` / `Skills` / `Accounts`)**: Independently keep **Chats** shared or isolated (`--history`), **Skills/MCP configs** shared or isolated (`--skills`), and **Google Accounts & OAuth tokens** shared or isolated (`--accounts`, setting `ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS=1` and dedicated per-clone `ANTIGRAVITY_ROUTER_PORT`), with live toggles (`set-history`, `set-skills`, `set-accounts`).
+- **3-Axis Isolation (`Chats` / `Skills` / `Accounts`)**: Independently keep **Chats**, **Skills/MCP configs**, and **Google Accounts & OAuth tokens** (via `ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS=1` and dedicated per-clone `ANTIGRAVITY_ROUTER_PORT`) shared or isolated across cloned instances.
 - **Taskbar De-Grouping & Visual Themes**: Dedicated launcher shortcuts, distinct icon colors (Black / White), and clean window separation in your desktop dock.
 
 ### 3. 🔄 One-Shot Chat Migrator
@@ -87,7 +87,7 @@ What this does automatically:
 - **Productivity, Clean Export & Layout Controls**: Clean Copy & Save (Markdown + print-ready RTL PDF via `response_exporter.cjs`), Compact Layout, Full-Text Chat Search, Artifact Width, and `Chats / Project` limits.
 
 ### 8. 📊 Multi-Account Usage, Speed & Audit Analytics
-- **Terminal & In-App Usage Analytics (`usage`)**: Read-only incremental scanner across `transcript.jsonl` trajectories and CLI sessions with account attribution, Cache Hit Rate, USD spend, E2E/Decode `tok/s`, 53-week SVG heatmap, and Session Audit tabs.
+- **In-App Usage Analytics**: Read-only incremental scanner across `transcript.jsonl` trajectories and CLI sessions with account attribution, Cache Hit Rate, USD spend, E2E/Decode `tok/s`, 53-week SVG heatmap, and Session Audit tabs.
 
 ### 9. 🪟 X11 Window Bounds Fix & Display Auto-Detection
 - **Automatic Wayland / X11 Detection**: Dynamically selects Chromium Ozone flags based on active session (`WAYLAND_DISPLAY` / `DISPLAY`).
@@ -110,7 +110,7 @@ What this does automatically:
 ```bash
 antigravity-turbo                     # Open native Go GUI Control Center
 antigravity-turbo status              # Show App/IDE & patch version status
-antigravity-turbo patch --target all  # Apply all compatible patches
+antigravity-turbo patch all            # Apply all compatible patches
 antigravity-turbo shortcut            # Create / repair Desktop & App Menu shortcuts
 antigravity-turbo self-update         # Update antigravity-turbo binary from GitHub Releases
 ```
@@ -118,14 +118,12 @@ antigravity-turbo self-update         # Update antigravity-turbo binary from Git
 ### Linux Suite Manager CLI
 | Command | What it does |
 | :--- | :--- |
-| `~/manage-antigravity.sh` / `gui` | Launch **Antigravity Turbo** native Go GUI (auto-falls back to TUI on headless SSH) |
-| `~/manage-antigravity.sh --tui` | Open the terminal Control Center dashboard |
-| `~/manage-antigravity.sh update` | Upgrade Antigravity App + IDE + `antigravity-turbo`, re-applying active patches |
-| `~/manage-antigravity.sh update-repo` | Pull latest suite code, update `antigravity-turbo` & Desktop shortcuts |
+| `~/manage-antigravity.sh` / `gui` | Launch **Antigravity Turbo** native Go GUI |
+| `~/manage-antigravity.sh install [all\|app\|ide]` | Download/install Antigravity App/IDE and re-apply active patches |
+| `~/manage-antigravity.sh update-repo` | Update `antigravity-turbo` from GitHub Releases |
 | `~/manage-antigravity.sh patch-all [app\|ide\|all]` | Apply all active patches in verified dependency order |
 | `~/manage-antigravity.sh status` | Show installed versions, cache status, and active patches |
 | `~/manage-antigravity.sh accounts` | Manage connected Google accounts, quotas & chat bindings |
-| `~/manage-antigravity.sh usage` | Show multi-account token usage, Cache Hit Rate & USD spend |
 | `~/manage-antigravity.sh unpatch` | Safely revert all patches back to original pristine state |
 
 ---

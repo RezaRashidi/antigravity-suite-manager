@@ -3,7 +3,7 @@
 ## ۱. مشخصات رخداد و خلاصه شواهد عینی
 کاربر پس از آخرین ری‌استارت نرم‌افزار Antigravity با دو رخداد بحرانی مواجه شد:
 ۱. **درخواست لاگین مداوم (Login Loop):** برنامه پس از باز شدن مرتباً نشست کاربر را نامعتبر دانسته و پنجره ورود را مجدداً باز می‌کرد.
-۲. **خطای مسدودیت مکانی روی تمام اکانت‌ها (Unsupported Location):** با ورود با هر اکانت مجاز دیگری (از جمله `reza202501`، `ali.morgan1243` و `shakhinsta97`)، با خطای زیر متوقف می‌شد:
+۲. **خطای مسدودیت مکانی روی تمام اکانت‌ها (Unsupported Location):** با ورود با هر اکانت مجاز دیگری (از جمله `user1`، `user2` و `user3`)، با خطای زیر متوقف می‌شد:
 > `Sorry, this account is ineligible to use Antigravity. Your current account is not eligible for Antigravity, because it is not currently available in your location. Learn more by visiting our FAQ.`
 
 با وجود اینکه ریجن و مشخصات سایر اکانت‌ها معتبر و مجاز بود، ارور لوکیشن بر روی همه آن‌ها بازتولید می‌شد.
@@ -28,9 +28,9 @@ const isAccountRpc = req.url && (
 #### نحوه عملکرد باگ:
 1. متد `loadCodeAssist` یک درخواست احراز هویت اولیه در سطح سیستم (Bootstrap/Handshake) است که Language Server بلافاصله پس از لاگین کاربر یا بالا آمدن نرم‌افزار به سمت سرور گوگل ارسال می‌کند تا مجاز بودن نشست فعلی و Tier کاربر را بررسی کند.
 2. چون درخواست `loadCodeAssist` مربوط به هیچ چت یا Cascade خاصی نیست (`cascadeId == null`)، روتر به تابع `getActiveAccountEmail()` رجوع می‌کرد.
-3. در فایل `bindings.json`، اکانت فعال سیستم روی `aiyearreza@gmail.com` قرار داشت. این اکانت از سمت سرورهای گوگل دارای فلگ `UNSUPPORTED_LOCATION` در آرایه `ineligibleTiers` بود.
+3. در فایل `bindings.json`، اکانت فعال سیستم روی `user4@example.com` قرار داشت. این اکانت از سمت سرورهای گوگل دارای فلگ `UNSUPPORTED_LOCATION` در آرایه `ineligibleTiers` بود.
 4. هر زمان کاربر در مرورگر با اکانت جدید و معتبری لاگین می‌کرد، Language Server توکن تازه آن اکانت را برای `loadCodeAssist` ارسال می‌کرد.
-5. روتر لوپ‌بک (`server.js`) توکن جدید را دور می‌انداخت و هدر `Authorization` را با توکن اکانت معیوب (`aiyearreza`) بازنویسی می‌کرد!
+5. روتر لوپ‌بک (`server.js`) توکن جدید را دور می‌انداخت و هدر `Authorization` را با توکن اکانت معیوب (`user4`) بازنویسی می‌کرد!
 6. در نتیجه گوگل خطای عدم پشتیبانی مکانی اکانت را بازمی‌گرداند، انتی‌گرویتی نشست کاربر را ابطال می‌کرد و کاربر را دوباره به صفحه لاگین بازمی‌گرداند. بدین ترتیب **هیچ اکانت دیگری هم امکان ورود پیدا نمی‌کرد**.
 
 #### راه‌حل اعمال‌شده:
@@ -66,7 +66,7 @@ if (typeof window !== 'undefined') {
 ### ج) شناسایی نشدن توکن اصلی سیستم در `accounts.js` و `vault.py`
 فایل توکن اختصاصی انتی‌گرویتی در نسخه ۲.۲۴ در مسیر `~/.gemini/jetski-standalone-oauth-token` فیلد ایمیل را با کلید `id_token_email` ذخیره می‌کند و فاقد کلید `email` یا JWT خام `id_token` است.
 
-1. کدهای قبلی فقط `d.email` را جستجو می‌کردند؛ بنابراین اکانت اصلی سیستم (`reza202501@gmail.com`) در لیست اکانت‌ها نادیده گرفته می‌شد و صفت `is_primary: true` دریافت نمی‌کرد.
+1. کدهای قبلی فقط `d.email` را جستجو می‌کردند؛ بنابراین اکانت اصلی سیستم (`user1@example.com`) در لیست اکانت‌ها نادیده گرفته می‌شد و صفت `is_primary: true` دریافت نمی‌کرد.
 2. با اضافه شدن پشتیبانی از `d.id_token_email` در `accounts.js` و `vault.py`، و اصلاح تابع `getActiveAccountEmail` در `bindings.js` برای ترجیح دادن اکانت `is_primary`، اکانت پیش‌فرض سیستم پایدار و معتبر شد.
 
 ---

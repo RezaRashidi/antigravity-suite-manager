@@ -85,11 +85,11 @@
         }
 
         function applyStyles() {
-            if (state.isRTL && typeof styles.ensureGoogleFontLink === 'function') {
+            if (!fontBase64 && state.isRTL && typeof styles.ensureGoogleFontLink === 'function') {
                 styles.ensureGoogleFontLink(document);
             }
             rtlStyle.textContent = state.isRTL
-                ? styles.buildDynamicCSS(state, '', liveUserFontAssets)
+                ? styles.buildDynamicCSS(state, fontBase64 || '', liveUserFontAssets)
                 : styles.buildDisabledCSS();
         }
 
@@ -297,7 +297,10 @@
             refreshAll();
         }
 
-        document.addEventListener('click', (e) => {
+        const ideRtlScope = (typeof window !== 'undefined' && window.__AntigravityRuntimeTS?.DisposableScope)
+            ? new window.__AntigravityRuntimeTS.DisposableScope()
+            : null;
+        const onDocClick = (e) => {
             if (!isPanelOpen) return;
             const panel = document.getElementById('antigravity-rtl-settings-panel');
             const item = document.getElementById('antigravity-rtl-statusbar-btn');
@@ -306,10 +309,22 @@
             if (panel && panel.contains(e.target)) return;
             if (item && (item === e.target || item.contains(e.target))) return;
             closePanel();
-        });
-        document.addEventListener('keydown', (e) => {
+        };
+        const onDocKeydown = (e) => {
             if (isPanelOpen && e.key === 'Escape') closePanel();
-        });
+        };
+        if (ideRtlScope) {
+            ideRtlScope.on(document, 'click', onDocClick);
+            ideRtlScope.on(document, 'keydown', onDocKeydown);
+            ideRtlScope.add(() => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; } });
+            ideRtlScope.add(() => watcher?.disconnect?.());
+            if (typeof window.addEventListener === 'function') {
+                window.addEventListener('pagehide', () => ideRtlScope.dispose(), { once: true });
+            }
+        } else {
+            document.addEventListener('click', onDocClick);
+            document.addEventListener('keydown', onDocKeydown);
+        }
 
         engine.onToggleShortcut(document, () => setRTLActive(!state.isRTL));
         root.__antigravityRtlController = {

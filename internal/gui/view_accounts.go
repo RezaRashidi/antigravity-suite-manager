@@ -317,7 +317,11 @@ func (s *AppState) layoutAccountsAndQuotas(gtx layout.Context, th *material.Them
 							}
 							btns = append(btns, appleButton(th, pal, &row.copyVerify, urlLbl, false).Layout)
 						}
-						btns = append(btns, appleDangerButton(th, pal, &row.remove, "Remove").Layout)
+						rmLbl := "Remove"
+						if s.isConfirmArmed("remove-acc:" + a.Email) {
+							rmLbl = "Confirm Remove?"
+						}
+						btns = append(btns, appleDangerButton(th, pal, &row.remove, rmLbl).Layout)
 						return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6), btns...)
 					})
 				}))

@@ -5,6 +5,8 @@ package netprobe
 import (
 	"os"
 	"strings"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 )
 
 func osSystemProxies() []Candidate {
@@ -22,7 +24,7 @@ func osSystemProxies() []Candidate {
 		}
 		out = append(out, Candidate{
 			Label:   "Env Proxy (" + k + ")",
-			URL:     val,
+			URL:     redact.ProxyURL(val),
 			Scheme:  scheme,
 			Source:  "env",
 			Running: true,

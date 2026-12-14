@@ -5,7 +5,6 @@
  */
 
 const fs = require('fs');
-const http = require('http');
 const path = require('path');
 
 let _lastPushedLsKey = '';
@@ -22,13 +21,6 @@ function readActiveAuthBootLs() {
     }
 }
 
-try {
-    const shareGw = require('./router/share_gateway.js');
-    if (shareGw && typeof shareGw.setLanguageServerAuthProvider === 'function') {
-        shareGw.setLanguageServerAuthProvider(readActiveAuthBootLs);
-    }
-} catch (_) {}
-
 function pushLsAuthToRouter() {
     if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return false;
     const info = readActiveAuthBootLs();
@@ -37,28 +29,11 @@ function pushLsAuthToRouter() {
     if (key === _lastPushedLsKey) return true;
     const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
     try {
-        const payload = JSON.stringify({ port: info.port, csrfToken: info.csrfToken, pid: process.pid });
-        let tok = '';
-        try { tok = require('./router/api_session.js').getRouterSessionToken(); } catch (_) {}
-        const req = http.request({
-            hostname: '127.0.0.1',
-            port: routerPort,
-            path: '/api/share/register-ls',
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(payload),
-                ...(tok ? { 'X-Agy-Session-Token': tok } : {}),
-            },
-            timeout: 2000,
-        }, (res) => {
-            if (res.statusCode === 200) _lastPushedLsKey = key;
-            res.resume();
-        });
-        req.on('error', () => {});
-        req.on('timeout', () => { try { req.destroy(); } catch (_) {} });
-        req.write(payload);
-        req.end();
+        const cli = require('./agy_turbo_client.js');
+        cli.recordLsRuntimeInfo({ port: info.port, csrf: info.csrfToken, pid: process.pid });
+        void cli.daemonFetch('/api/share/register-ls', { port: info.port, csrfToken: info.csrfToken, pid: process.pid }, routerPort)
+            .then((res) => { if (res && res.ok) _lastPushedLsKey = key; })
+            .catch(() => {});
     } catch (_) {}
     return true;
 }
@@ -93,7 +68,7 @@ module.exports = function attachAppShareHook(win) {
             if (!code) return;
             const routerPort = Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999;
             let tokBoot = '';
-            try { tokBoot = require('./router/api_session.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
+            try { tokBoot = require('./agy_turbo_client.js').buildRendererSessionBootstrapJS(routerPort) + '\n;\n'; } catch (_) {}
             const payload = `${tokBoot}window.__AGY_ROUTER_HOST__ = ${JSON.stringify(`http://127.0.0.1:${routerPort}`)};\n${code}`;
             if (typeof target.executeJavaScript === 'function') {
                 void target.executeJavaScript(payload).catch(() => {});

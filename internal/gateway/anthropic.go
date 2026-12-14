@@ -17,19 +17,58 @@ type AnthropicAdapter struct {
 	Client HTTPDoer
 }
 
+// ID returns the canonical Anthropic adapter identifier.
 func (a *AnthropicAdapter) ID() string { return "anthropic" }
 
+// ClassifyError maps an Anthropic HTTP failure into a failover ErrorDecision.
 func (a *AnthropicAdapter) ClassifyError(status int, body []byte) ErrorDecision {
 	return classifyHTTPStatus(status, body)
 }
 
-func (a *AnthropicAdapter) FetchCatalog(_ context.Context, acct AccountRef) ([]ModelSpec, error) {
+// FetchCatalog queries Anthropic /models when configured or falls back to default Claude models.
+func (a *AnthropicAdapter) FetchCatalog(ctx context.Context, acct AccountRef) ([]ModelSpec, error) {
+	base := strings.TrimRight(strings.TrimSpace(acct.BaseURL), "/")
+	if base == "" {
+		base = "https://api.anthropic.com/v1"
+	}
+	if acct.APIKey != "" {
+		if req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil); err == nil {
+			req.Header.Set("x-api-key", acct.APIKey)
+			req.Header.Set("anthropic-version", "2023-06-01")
+			applyCustomHeaders(req, acct.CustomHeaders)
+			if resp, rErr := resolveAdapterClient(a.Client, acct.AllowUnauth).Do(req); rErr == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+					var doc struct {
+						Data []struct {
+							ID          string `json:"id"`
+							DisplayName string `json:"display_name"`
+						} `json:"data"`
+					}
+					if json.Unmarshal(raw, &doc) == nil && len(doc.Data) > 0 {
+						out := make([]ModelSpec, 0, len(doc.Data))
+						for _, m := range doc.Data {
+							if m.ID != "" {
+								out = append(out, ModelSpec{ID: m.ID, DisplayName: m.DisplayName, Provider: a.ID(), SupportsTools: true, Reasoning: true})
+							}
+						}
+						if len(out) > 0 {
+							return out, nil
+						}
+					}
+				}
+			}
+		}
+	}
 	return []ModelSpec{
-		{ID: "claude-opus-4-1", Provider: a.ID(), SupportsTools: true, Reasoning: true},
-		{ID: "claude-sonnet-4-5", Provider: a.ID(), SupportsTools: true, Reasoning: true},
+		{ID: "claude-opus-4-6", Provider: a.ID(), SupportsTools: true, Reasoning: true},
+		{ID: "claude-sonnet-4-6", Provider: a.ID(), SupportsTools: true, Reasoning: true},
+		{ID: "claude-haiku-4-5", Provider: a.ID(), SupportsTools: true, Reasoning: true},
 	}, nil
 }
 
+// StreamGenerate translates a GenerateRequest into Anthropic /v1/messages SSE and emits StreamChunks.
 func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, req GenerateRequest, emit EventSink) (UsageStats, error) {
 	base := strings.TrimRight(strings.TrimSpace(acct.BaseURL), "/")
 	if base == "" {
@@ -43,11 +82,52 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 		}
 		blocks := make([]map[string]any, 0, len(m.Parts))
 		for _, p := range m.Parts {
-			if p.Text != "" {
-				blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
+			switch p.Type {
+			case "thinking":
+				continue
+			case "image_url":
+				if mime, b64, ok := decodeDataURL(p.URL); ok {
+					blocks = append(blocks, map[string]any{
+						"type":   "image",
+						"source": map[string]any{"type": "base64", "media_type": mime, "data": b64},
+					})
+				}
+			case "tool_use":
+				var inputObj any = map[string]any{}
+				if p.ArgsJSON != "" {
+					_ = json.Unmarshal([]byte(p.ArgsJSON), &inputObj)
+				}
+				cid := p.ID
+				if cid == "" {
+					cid = "call_" + p.Name
+				}
+				blocks = append(blocks, map[string]any{"type": "tool_use", "id": cid, "name": p.Name, "input": inputObj})
+			case "tool_result":
+				cid := p.ID
+				if cid == "" {
+					cid = "call_" + p.Name
+				}
+				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": cid, "content": p.Text})
+			default:
+				if p.Text != "" {
+					blocks = append(blocks, map[string]any{"type": "text", "text": p.Text})
+				}
 			}
 		}
-		msgs = append(msgs, map[string]any{"role": role, "content": blocks})
+		if len(blocks) > 0 {
+			if n := len(msgs); n > 0 && msgs[n-1]["role"] == role {
+				if prev, ok := msgs[n-1]["content"].([]map[string]any); ok {
+					msgs[n-1]["content"] = append(prev, blocks...)
+					continue
+				}
+			}
+			msgs = append(msgs, map[string]any{"role": role, "content": blocks})
+		}
+	}
+	if len(msgs) > 0 {
+		if lastBlocks, ok := msgs[len(msgs)-1]["content"].([]map[string]any); ok && len(lastBlocks) > 0 {
+			lastBlocks[len(lastBlocks)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
 	}
 	maxTok := req.MaxOutputTokens
 	if maxTok <= 0 {
@@ -59,8 +139,39 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 		"max_tokens": maxTok,
 		"stream":     true,
 	}
+	if req.ReasoningEffort != "" && req.ReasoningEffort != "none" {
+		budget := 4096
+		switch strings.ToLower(req.ReasoningEffort) {
+		case "low", "minimal":
+			budget = 1024
+		case "high", "xhigh", "max":
+			budget = 16384
+		}
+		if maxTok <= budget {
+			payload["max_tokens"] = budget + 4096
+		}
+		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+	}
 	if req.SystemPrompt != "" {
-		payload["system"] = req.SystemPrompt
+		payload["system"] = []map[string]any{
+			{
+				"type":          "text",
+				"text":          req.SystemPrompt,
+				"cache_control": map[string]any{"type": "ephemeral"},
+			},
+		}
+	}
+	if len(req.Tools) > 0 {
+		tools := make([]map[string]any, 0, len(req.Tools))
+		for _, t := range req.Tools {
+			schema, _ := CoerceProtobufSchemaTypes(t.Parameters).(map[string]any)
+			if schema == nil {
+				schema = map[string]any{"type": "object", "properties": map[string]any{}}
+			}
+			tools = append(tools, map[string]any{"name": t.Name, "description": t.Description, "input_schema": schema})
+		}
+		tools[len(tools)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
+		payload["tools"] = tools
 	}
 	rawBody, _ := json.Marshal(payload)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/messages", bytes.NewReader(rawBody))
@@ -72,8 +183,9 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 	if acct.APIKey != "" {
 		httpReq.Header.Set("x-api-key", acct.APIKey)
 	}
+	applyCustomHeaders(httpReq, acct.CustomHeaders)
 
-	resp, err := a.Client.Do(httpReq)
+	resp, err := resolveAdapterClient(a.Client, acct.AllowUnauth).Do(httpReq)
 	if err != nil {
 		return UsageStats{}, err
 	}
@@ -89,6 +201,11 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 
 	var usage UsageStats
 	var emittedReason bool
+	type pendingAnthropicBlock struct {
+		part ContentPart
+		args strings.Builder
+	}
+	pendingBlocks := map[int]*pendingAnthropicBlock{}
 	err = StreamSSEEvents(ctx, decBody, func(evName, data string) error {
 		var obj map[string]any
 		if json.Unmarshal([]byte(data), &obj) != nil {
@@ -104,22 +221,52 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 			if msgObj, ok := obj["message"].(map[string]any); ok {
 				if u, ok := msgObj["usage"].(map[string]any); ok {
 					usage.InputTokens = intFromMap(u, "input_tokens")
+					usage.CachedInputTokens = intFromMap(u, "cache_read_input_tokens")
+					if cr := intFromMap(u, "cache_creation_input_tokens"); cr > 0 {
+						usage.InputTokens += cr
+					}
 				}
 			}
 			return nil
+		case "content_block_start":
+			idx := intFromMap(obj, "index")
+			if cb, ok := obj["content_block"].(map[string]any); ok {
+				if bt, _ := cb["type"].(string); bt == "tool_use" {
+					id, _ := cb["id"].(string)
+					name, _ := cb["name"].(string)
+					pendingBlocks[idx] = &pendingAnthropicBlock{part: ContentPart{Type: "tool_use", ID: id, Name: name}}
+				}
+			}
 		case "content_block_delta":
+			idx := intFromMap(obj, "index")
 			if d, ok := obj["delta"].(map[string]any); ok {
 				dt, _ := d["type"].(string)
-				if dt == "thinking_delta" {
+				switch dt {
+				case "thinking_delta":
 					chunk.Thinking, _ = d["thinking"].(string)
-				} else if dt == "text_delta" {
+				case "text_delta":
 					chunk.Text, _ = d["text"].(string)
+				case "input_json_delta":
+					if pb := pendingBlocks[idx]; pb != nil {
+						partJSON, _ := d["partial_json"].(string)
+						pb.args.WriteString(partJSON)
+					}
 				}
+			}
+		case "content_block_stop":
+			idx := intFromMap(obj, "index")
+			if pb := pendingBlocks[idx]; pb != nil {
+				pb.part.ArgsJSON = pb.args.String()
+				chunk.ToolCalls = append(chunk.ToolCalls, pb.part)
+				delete(pendingBlocks, idx)
 			}
 		case "message_delta":
 			if u, ok := obj["usage"].(map[string]any); ok {
 				usage.OutputTokens = intFromMap(u, "output_tokens")
-				chunk.Usage = &UsageStats{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens}
+				if cr := intFromMap(u, "cache_read_input_tokens"); cr > 0 {
+					usage.CachedInputTokens = cr
+				}
+				chunk.Usage = &UsageStats{InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, CachedInputTokens: usage.CachedInputTokens}
 			}
 			if d, ok := obj["delta"].(map[string]any); ok {
 				if sr, ok := d["stop_reason"].(string); ok && sr != "" {
@@ -136,7 +283,7 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 			msg := redact.Text(fmt.Sprintf("%v", obj["error"]))
 			return &UpstreamHTTPError{Decision: ErrorDecision{StatusCode: 502, Retryable: true, Message: msg}}
 		}
-		if chunk.Text != "" || chunk.Thinking != "" || chunk.FinishReason != "" || chunk.Usage != nil {
+		if chunk.Text != "" || chunk.Thinking != "" || len(chunk.ToolCalls) > 0 || chunk.FinishReason != "" || chunk.Usage != nil {
 			return emit(chunk)
 		}
 		return nil

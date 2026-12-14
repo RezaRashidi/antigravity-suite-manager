@@ -50,7 +50,11 @@ function openShareChatModal(explicitCascadeId) {
     const formSlot = el('div', 'display:flex;flex-direction:column;gap:9px;');
     const listSlot = el('div', 'display:flex;flex-direction:column;gap:8px;');
     const statusMsg = el('div', 'font-size:11.5px;opacity:0.9;margin-top:0;');
-    const setStatus = (text, color = '#34d399', autoClearMs = 0) => {
+    const clrOk = dark ? '#34d399' : '#047857';
+    const clrWarn = dark ? '#fbbf24' : '#b45309';
+    const clrErr = dark ? '#f87171' : '#b91c1c';
+    const clrErrSoft = dark ? '#fca5a5' : '#991b1b';
+    const setStatus = (text, color = clrOk, autoClearMs = 0) => {
         if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
         statusMsg.textContent = text || '';
         statusMsg.style.color = color;
@@ -75,9 +79,9 @@ function openShareChatModal(explicitCascadeId) {
     body.appendChild(bannerSlot);
     body.appendChild(tabBarSlot);
     body.appendChild(formSlot);
+    body.appendChild(statusMsg);
     body.appendChild(listSlot);
     modal.appendChild(body);
-    modal.appendChild(statusMsg);
     backdrop.appendChild(modal);
     document.body.appendChild(backdrop);
 
@@ -182,7 +186,7 @@ function openShareChatModal(explicitCascadeId) {
         if (!document.body.contains(backdrop)) return;
         try {
             const q = activeCid ? `?activeCascadeId=${encodeURIComponent(activeCid)}` : '';
-            const r = await fetch(`${getRouterBase()}/api/share/list${q}`);
+            const r = await agyShareFetch(`${getRouterBase()}/api/share/list${q}`);
             if (!r.ok) return;
             const d = await r.json();
             if (!d || d.ok === false || !document.body.contains(backdrop)) return;
@@ -220,19 +224,19 @@ function openShareChatModal(explicitCascadeId) {
         let res, data;
         try {
             const q = activeCid ? `?activeCascadeId=${encodeURIComponent(activeCid)}` : '';
-            res = await fetch(`${getRouterBase()}/api/share/list${q}`);
+            res = await agyShareFetch(`${getRouterBase()}/api/share/list${q}`);
             data = await res.json();
         } catch (_) {
             bannerSlot.replaceChildren();
             tabBarSlot.replaceChildren();
-            formSlot.replaceChildren(el('div', 'color:#f87171;padding:10px 0;', 'Could not reach local router. Make sure Antigravity multi-account router is running.'));
+            formSlot.replaceChildren(el('div', `color:${clrErr};padding:10px 0;`, 'Could not reach local router. Make sure Antigravity multi-account router is running.'));
             listSlot.replaceChildren();
             return;
         }
         if (!res.ok || !data || data.ok === false) {
             bannerSlot.replaceChildren();
             tabBarSlot.replaceChildren();
-            formSlot.replaceChildren(el('div', 'padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.4);color:#fca5a5;font-size:11.5px;', data?.error || `Share API returned HTTP ${res?.status || 403}.`));
+            formSlot.replaceChildren(el('div', `padding:8px 10px;border-radius:8px;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.4);color:${clrErrSoft};font-size:11.5px;`, data?.error || `Share API returned HTTP ${res?.status || 403}.`));
             listSlot.replaceChildren();
             return;
         }
@@ -278,7 +282,7 @@ function openShareChatModal(explicitCascadeId) {
 
         bannerSlot.replaceChildren();
         if (!data.lsConnected) {
-            bannerSlot.appendChild(el('div', 'padding:7px 10px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.4);color:#fbbf24;font-size:11.5px;', 'Language Server bridge not detected yet — open a chat or restart App after patching if share link returns 503.'));
+            bannerSlot.appendChild(el('div', `padding:7px 10px;border-radius:8px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.4);color:${clrWarn};font-size:11.5px;`, 'Language Server bridge not detected yet — open a chat or restart App after patching if share link returns 503.'));
         }
 
         m.renderTabBar(data);

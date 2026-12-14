@@ -724,8 +724,19 @@
             }
         }
 
+        let inputRafId = null;
+        function cancelPendingInputRaf() {
+            if (inputRafId === null) return;
+            const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+            const caf = (win && typeof win.cancelAnimationFrame === 'function')
+                ? win.cancelAnimationFrame.bind(win)
+                : (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : null);
+            if (caf) caf(inputRafId);
+            inputRafId = null;
+        }
         function flushInputs() {
             if (inputTimer) { clearTimeout(inputTimer); inputTimer = null; }
+            cancelPendingInputRaf();
             const state = getState();
             const active = doc.activeElement;
             if (active && active.closest) {
@@ -745,11 +756,23 @@
         }
 
         function scheduleInputs() {
-            // Apply immediately on first character so rapid typing never stays LTR until pause/word 2,
-            // then run a short trailing pass after Lexical reconciliation settles.
-            flushInputs();
-            if (inputTimer) clearTimeout(inputTimer);
-            inputTimer = setTimeout(flushInputs, 25);
+            const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+            const raf = (win && typeof win.requestAnimationFrame === 'function')
+                ? win.requestAnimationFrame.bind(win)
+                : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : null);
+            if (raf) {
+                if (inputRafId !== null) return;
+                inputRafId = raf(() => {
+                    inputRafId = null;
+                    flushInputs();
+                });
+            } else {
+                if (inputTimer) return;
+                inputTimer = setTimeout(() => {
+                    inputTimer = null;
+                    flushInputs();
+                }, 16);
+            }
         }
 
         const targetBody = doc.body || doc.documentElement;
@@ -820,6 +843,7 @@
                         const node = added[j];
                         if (node.nodeType === 1 && SKIP_PROSE_TAGS.has(node.tagName)) continue;
                         if (isOwnUiNode(node)) continue;
+                        if (node.nodeType === 1 && ((node.matches && node.matches('.monaco-editor, .monaco-diff-editor, [contenteditable]')) || (node.closest && node.closest('.monaco-editor, .monaco-diff-editor, [contenteditable]')) || isExcluded(node))) continue;
                         if (node.nodeType === 1 && ((node.matches && node.matches(BROAD_CONTAINER_SEL)) || (node.querySelector && node.querySelector(BROAD_CONTAINER_SEL)))) {
                             scheduleBlocks(node);
                             continue;
@@ -862,6 +886,7 @@
                 if (blockTimer) clearTimeout(blockTimer);
                 if (blockMaxTimer) clearTimeout(blockMaxTimer);
                 if (inputTimer) clearTimeout(inputTimer);
+                cancelPendingInputRaf();
             }
         };
     }

@@ -1,11 +1,11 @@
 package gui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -29,17 +29,34 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 	}
 	if s.unpatchAllBtn.Clicked(gtx) {
 		tgt := s.activeTarget
-		s.runAsync("Restoring unpatched "+strings.ToUpper(tgt), func() (string, error) {
-			appDir, ideDir, _, _ := s.getInstallDirs()
-			if tgt == "ide" {
-				return "IDE restored to original", patcher.UnpatchIDE(ideDir)
-			}
-			return "App restored to original", patcher.UnpatchApp(appDir)
-		})
+		if s.armOrConsumeConfirm("unpatch-all:"+tgt, "Click Unpatch All again within 4s to confirm restoring "+strings.ToUpper(tgt)) {
+			s.runAsync("Restoring unpatched "+strings.ToUpper(tgt), func() (string, error) {
+				appDir, ideDir, _, _ := s.getInstallDirs()
+				if tgt == "ide" {
+					if strings.TrimSpace(ideDir) == "" {
+						return "", fmt.Errorf("Antigravity IDE is not installed — set its path in Control Center")
+					}
+					if err := patcher.UnpatchIDE(ideDir); err != nil {
+						return "", err
+					}
+					return "IDE restored to original", nil
+				}
+				if strings.TrimSpace(appDir) == "" {
+					return "", fmt.Errorf("Antigravity App is not installed — set its path in Control Center")
+				}
+				if err := patcher.UnpatchApp(appDir); err != nil {
+					return "", err
+				}
+				return "App restored to original", nil
+			})
+		}
 	}
 	if s.syncChecksumsBtn.Clicked(gtx) {
 		s.runAsync("Verifying IDE product.json checksums", func() (string, error) {
 			_, ideDir, _, _ := s.getInstallDirs()
+			if strings.TrimSpace(ideDir) == "" {
+				return "", fmt.Errorf("Antigravity IDE is not installed — set its path in Control Center")
+			}
 			u, tot, err := checksums.Sync(ideDir, false)
 			if err != nil {
 				return "", err
@@ -50,6 +67,7 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 	for _, ef := range s.expToggles {
 		ef.toggle.Update(gtx)
 	}
+	s.handlePricingEvents(gtx)
 	if s.saveExpBtn.Clicked(gtx) {
 		nextFlags := map[string]bool{}
 		for k, v := range s.expFlags {
@@ -80,12 +98,16 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 	}
 	if s.updateRepoBtn.Clicked(gtx) {
 		s.runAsync("Updating Suite repository", func() (string, error) {
-			return runManageScript("update-repo")
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return pullSuiteRepo(ctx)
 		})
 	}
 	if s.installUrlBtn.Clicked(gtx) {
 		if u := strings.TrimSpace(s.customURLIn.Text()); u != "" {
 			s.InstallTargetVersion(s.activeTarget, u, true)
+		} else {
+			s.setToast("warning", "Enter a .tar.gz / .zip / .exe URL first", "", false)
 		}
 	}
 }
@@ -208,16 +230,16 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	}
 	if s.importArchiveBtn.Clicked(gtx) {
 		p := strings.TrimSpace(s.importPathIn.Text())
-		if p != "" {
-			if s.armOrConsumeConfirm("import:"+p, "Click Import Archive again within 4s to overwrite current files") {
-				s.runAsync("Importing archive "+filepath.Base(p), func() (string, error) {
-					n, err := backups.Restore(p)
-					if err != nil {
-						return "", err
-					}
-					return fmt.Sprintf("Imported %d file(s) from %s", n, p), nil
-				})
-			}
+		if p == "" {
+			s.setToast("warning", "Enter an archive path (.tar.gz) first", "", false)
+		} else if s.armOrConsumeConfirm("import:"+p, "Click Import Archive again within 4s to overwrite current files") {
+			s.runAsync("Importing archive "+filepath.Base(p), func() (string, error) {
+				n, err := backups.Restore(p)
+				if err != nil {
+					return "", err
+				}
+				return fmt.Sprintf("Imported %d file(s) from %s", n, p), nil
+			})
 		}
 	}
 	if s.cleanCacheBtn.Clicked(gtx) {
@@ -226,7 +248,7 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 			return fmt.Sprintf("Removed %d cached archive(s)", n), err
 		})
 	}
-	cleanScopes := [4]string{"app", "ide", "history", "all"}
+	cleanScopes := [3]string{"app", "ide", "history"}
 	for i := range s.cleanDataBtns {
 		if s.cleanDataBtns[i].Clicked(gtx) {
 			sc := cleanScopes[i]
@@ -243,32 +265,23 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 		if s.armOrConsumeConfirm("unpatch:app", "Click again within 4s to confirm unpatching App & removing shortcuts") {
 			s.runAsync("Unpatching & removing App shortcuts (keeping data)", func() (string, error) {
 				appDir, _, appOv, ideOv := s.getInstallDirs()
-				_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, Remove: true, AppDir: appOv, IDEDir: ideOv})
-				_ = patcher.UnpatchApp(appDir)
+				if _, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, Remove: true, AppDir: appOv, IDEDir: ideOv}); err != nil {
+					return "", err
+				}
+				if strings.TrimSpace(appDir) != "" {
+					if err := patcher.UnpatchApp(appDir); err != nil {
+						return "", err
+					}
+				}
 				return "Restored unpatched App & removed shortcuts (user data kept)", nil
 			})
 		}
 	}
-	if s.uninstallBtns[1].Clicked(gtx) {
-		s.runAsync("Uninstalling App via Suite CLI (--keep-data)", func() (string, error) {
-			return runManageScript("uninstall", "app", "--keep-data", "--yes")
-		})
-	}
-	if s.uninstallBtns[2].Clicked(gtx) {
-		s.runAsync("Restoring IDE & removing shortcuts (keeping data)", func() (string, error) {
-			_, ideDir, _, _ := s.getInstallDirs()
-			_ = patcher.UnpatchIDE(ideDir)
-			return "Restored unpatched IDE (user data kept)", nil
-		})
-	}
-	if s.uninstallBtns[3].Clicked(gtx) {
-		s.runAsync("Uninstalling IDE via Suite CLI (--keep-data)", func() (string, error) {
-			return runManageScript("uninstall", "ide", "--keep-data", "--yes")
-		})
-	}
 	if s.migrateChatsBtn.Clicked(gtx) {
 		s.runAsync("Migrating legacy chats (v2.5.5 -> v2.6.0)", func() (string, error) {
-			return runManageScript("migrate-chats", "--yes")
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			return migrateLegacyChats(ctx)
 		})
 	}
 	if s.iconAcc1CycleBtn.Clicked(gtx) {
@@ -295,7 +308,15 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	if s.iconApplyBtn.Clicked(gtx) {
 		a1, a2, id := s.iconAcc1Theme, s.iconAcc2Theme, s.iconIdeTheme
 		s.runAsync("Applying Desktop Icon Themes", func() (string, error) {
-			return runManageScript("set-icons", "--acc1-icon", a1, "--acc2-icon", a2, "--ide-icon", id, "--acc2-recolor", "true", "--yes")
+			if err := saveIconThemesFile(a1, a2, id); err != nil {
+				return "", err
+			}
+			_, _, appOv, ideOv := s.getInstallDirs()
+			created, err := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv})
+			if err != nil {
+				return "", err
+			}
+			return fmt.Sprintf("Saved & applied icons (%s/%s/%s) across %d shortcut(s)", a1, a2, id, len(created)), nil
 		})
 	}
 
@@ -340,21 +361,19 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 	}
 	if s.benchFullBtn.Clicked(gtx) {
 		s.runAsync("Running Full Suite AI Benchmark", func() (string, error) {
-			return runManageScript("benchmark")
+			return runFullBenchmarkGo(s.getProxyURL())
 		})
 	}
 	if s.usageBtn.Clicked(gtx) {
 		s.runAsync("Loading Token Usage & Cost Report", func() (string, error) {
-			if runtime.GOOS != "windows" {
-				if out, err := runManageScript("usage"); err == nil && out != "" {
-					return out, nil
-				}
-			}
-			return readUsageSummaryLocal(), nil
+			return readUsageReportGo(), nil
 		})
 	}
 	if s.restartSvcBtn.Clicked(gtx) {
-		s.runAsync("Restarting Systemd & X11 Daemons", func() (string, error) { return runManageScript("restart-services") })
+		s.runAsync("Restarting Systemd & X11 Daemons", func() (string, error) {
+			_, _, appOv, ideOv := s.getInstallDirs()
+			return restartServicesGo(appOv, ideOv)
+		})
 	}
 
 	// Errors & Traffic

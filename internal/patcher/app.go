@@ -3,9 +3,9 @@ package patcher
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/asarutil"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -24,8 +24,8 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 	}
 	origPath := asarPath + ".orig"
 	if _, err := os.Stat(origPath); err != nil {
-		if raw, err := os.ReadFile(asarPath); err == nil {
-			_ = os.WriteFile(origPath, raw, 0o644)
+		if err := copyFileAtomicStage(asarPath, origPath, 0o644); err != nil {
+			return nil, fmt.Errorf("backup %s: %w", origPath, err)
 		}
 	}
 
@@ -79,7 +79,9 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 	// Preserve .unpacked siblings from live app.asar.unpacked when extracting from .orig
 	if extractSrc == origPath {
 		if st, err := os.Stat(asarPath + ".unpacked"); err == nil && st.IsDir() {
-			_ = copyHostDir(asarPath+".unpacked", origPath+".unpacked")
+			if cErr := copyHostDir(asarPath+".unpacked", origPath+".unpacked"); cErr != nil {
+				return nil, fmt.Errorf("stage unpacked backup: %w", cErr)
+			}
 			defer os.RemoveAll(origPath + ".unpacked")
 		}
 	}
@@ -97,7 +99,9 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 		return nil, err
 	}
 
-	_, _ = StageTurboBinary()
+	if _, err := StageTurboBinary(); err != nil {
+		return nil, fmt.Errorf("stage turbo binary: %w", err)
+	}
 	var applied []string
 
 	if selected["rtl"] {
@@ -135,6 +139,14 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 			return applied, fmt.Errorf("experiments: %w", err)
 		}
 		applied = append(applied, "experiments")
+	}
+	for _, modID := range []string{"telemetry", "response_export", "stall_guard", "chat_tools"} {
+		if selected[modID] {
+			if err := patchAppSuiteModule(distDir, modID, reg[modID].Version); err != nil {
+				return applied, fmt.Errorf("%s: %w", modID, err)
+			}
+			applied = append(applied, modID)
+		}
 	}
 	if selected["fork"] {
 		if err := patchAppFork(distDir, reg["fork"].Version); err != nil {
@@ -177,41 +189,95 @@ func patchAppInternal(appDir string, only []string, force, strictOnly bool) ([]s
 	if err := asarutil.Pack(outAsar, unpackedDir, unpackedSet); err != nil {
 		return applied, fmt.Errorf("pack asar: %w", err)
 	}
+	var stageUnpacked, oldUnpacked string
+	unpackedDst := asarPath + ".unpacked"
 	if st, sErr := os.Stat(outAsar + ".unpacked"); sErr == nil && st.IsDir() {
-		if cErr := copyHostDir(outAsar+".unpacked", asarPath+".unpacked"); cErr != nil {
+		su, mkErr := os.MkdirTemp(resDir, ".app.asar.unpacked.stage-*")
+		if mkErr != nil {
+			return applied, fmt.Errorf("create unpacked stage dir: %w", mkErr)
+		}
+		stageUnpacked = su
+		if cErr := copyHostDir(outAsar+".unpacked", stageUnpacked); cErr != nil {
+			_ = os.RemoveAll(stageUnpacked)
 			return applied, fmt.Errorf("copy unpacked: %w", cErr)
 		}
+		if _, uErr := os.Stat(unpackedDst); uErr == nil {
+			ou, oErr := os.MkdirTemp(resDir, ".app.asar.unpacked.old-*")
+			if oErr != nil {
+				_ = os.RemoveAll(stageUnpacked)
+				return applied, fmt.Errorf("create unpacked backup dir: %w", oErr)
+			}
+			_ = os.Remove(ou)
+			if rErr := os.Rename(unpackedDst, ou); rErr != nil {
+				_ = os.RemoveAll(stageUnpacked)
+				return applied, fmt.Errorf("backup unpacked: %w", rErr)
+			}
+			oldUnpacked = ou
+		}
+		if rErr := os.Rename(stageUnpacked, unpackedDst); rErr != nil {
+			if oldUnpacked != "" {
+				_ = os.Rename(oldUnpacked, unpackedDst)
+			}
+			_ = os.RemoveAll(stageUnpacked)
+			return applied, fmt.Errorf("swap unpacked: %w", rErr)
+		}
 	}
-	stageAsar := fmt.Sprintf("%s.tmp.%d.%d", asarPath, os.Getpid(), time.Now().UnixNano())
-	if err := copyFileAtomicStage(outAsar, stageAsar, 0o644); err != nil {
-		_ = os.Remove(stageAsar)
-		return applied, fmt.Errorf("stage %s: %w", asarPath, err)
-	}
-	if err := os.Rename(stageAsar, asarPath); err != nil {
-		_ = os.Remove(stageAsar)
+	if err := copyFileAtomicStage(outAsar, asarPath, 0o644); err != nil {
+		if stageUnpacked != "" {
+			_ = os.RemoveAll(unpackedDst)
+			if oldUnpacked != "" {
+				_ = os.Rename(oldUnpacked, unpackedDst)
+			}
+		}
 		return applied, fmt.Errorf("write %s: %w", asarPath, err)
+	}
+	if oldUnpacked != "" {
+		_ = os.RemoveAll(oldUnpacked)
 	}
 	return applied, nil
 }
 
-func copyFileAtomicStage(src, dst string, mode os.FileMode) error {
-	raw, err := os.ReadFile(src)
+func copyFileAtomicStage(src, dstPath string, mode os.FileMode) error {
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	defer in.Close()
+
+	dir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".stage-*.tmp")
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmpFile, in); err != nil {
+		_ = tmpFile.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
 		return err
 	}
-	return f.Close()
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }
 
 // UnpatchApp restores appDir/resources/app.asar from app.asar.orig if present.
@@ -221,13 +287,7 @@ func UnpatchApp(appDir string) error {
 	if _, err := os.Stat(origPath); err != nil {
 		return fmt.Errorf("backup %s not found: %w", origPath, err)
 	}
-	stageAsar := fmt.Sprintf("%s.tmp.%d.%d", asarPath, os.Getpid(), time.Now().UnixNano())
-	if err := copyFileAtomicStage(origPath, stageAsar, 0o644); err != nil {
-		_ = os.Remove(stageAsar)
-		return fmt.Errorf("stage %s: %w", asarPath, err)
-	}
-	if err := os.Rename(stageAsar, asarPath); err != nil {
-		_ = os.Remove(stageAsar)
+	if err := copyFileAtomicStage(origPath, asarPath, 0o644); err != nil {
 		return fmt.Errorf("restore %s: %w", asarPath, err)
 	}
 	_ = os.Remove(filepath.Join(appDir, "resources", "suite_patches.json"))

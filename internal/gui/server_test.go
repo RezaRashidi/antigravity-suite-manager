@@ -28,6 +28,12 @@ func TestLocalOriginGuardPreventsDNSRebindingAndCSRF(t *testing.T) {
 		if rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("expected Cache-Control: no-store header")
 		}
+		if rec.Header().Get("X-Frame-Options") != "DENY" {
+			t.Fatalf("expected X-Frame-Options: DENY header")
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("expected X-Content-Type-Options: nosniff header")
+		}
 	}
 
 	// DNS rebinding Host rejected (403)
@@ -114,10 +120,20 @@ func TestServerAuthAndDecodeAndSanitizedAccounts(t *testing.T) {
 		t.Fatalf("loadSanitizedAccounts leaked OAuth token fields: %s", string(outBytes))
 	}
 
-	// Proxy URL credentials and log secrets must be redacted.
-	safeCfg := sanitizeProxyCfgForClient(map[string]any{"mode": "http", "url": "http://admin:s3cr3t@proxy.example.com:8080"})
+	// Proxy URL credentials, top-level password, and log secrets must be redacted.
+	safeCfg := sanitizeProxyCfgForClient(map[string]any{"mode": "http", "url": "http://admin:s3cr3t@proxy.example.com:8080", "password": "topsecret"})
 	if u, _ := safeCfg["url"].(string); strings.Contains(u, "s3cr3t") {
 		t.Fatalf("proxy password leaked in sanitized config: %s", u)
+	}
+	if pw, _ := safeCfg["password"].(string); pw != "***" {
+		t.Fatalf("expected top-level proxy password to be masked as ***, got %q", pw)
+	}
+	// Host change must NEVER inherit masked password from previous proxy host.
+	if got := preserveMaskedProxyPassword("http://admin:s3cr3t@proxy.example.com:8080", "http://admin:***@attacker.example.org:8080"); strings.Contains(got, "s3cr3t") {
+		t.Fatalf("preserveMaskedProxyPassword leaked password across host change: %s", got)
+	}
+	if got := preserveMaskedProxyPassword("http://admin:s3cr3t@proxy.example.com:8080", "http://admin:***@proxy.example.com:8080"); !strings.Contains(got, "s3cr3t") {
+		t.Fatalf("preserveMaskedProxyPassword failed to preserve same-host password: %s", got)
 	}
 	redactedLog := sanitizeSensitiveText("GET /gemini?key=AIzaSySecret1234567890123 Authorization: Bearer tok_secret_abc http://u:p123@proxy.example.com:3128 sk-proj-supersecret123")
 	for _, leak := range []string{"AIzaSySecret", "tok_secret_abc", "p123", "sk-proj-supersecret123"} {
@@ -136,6 +152,12 @@ func TestServerAuthAndDecodeAndSanitizedAccounts(t *testing.T) {
 	// Run ResolveTarget check directly too via HTTP handler logic parity
 	if _, err := ResolveInstallHTTPSCheck("http://example.com/app.tar.gz"); err == nil {
 		t.Fatal("expected non-https install URL to fail")
+	}
+	if err := validateOfficialInstallURL(t.Context(), "https://evil.example.org/app.tar.gz"); err == nil {
+		t.Fatal("expected untrusted HTTPS host to fail allowlist")
+	}
+	if reValidInstallVersion.MatchString("--help") || reValidInstallVersion.MatchString("https://evil.example.org") || !reValidInstallVersion.MatchString("1.2.3-beta.1") || !reValidInstallVersion.MatchString("latest") {
+		t.Fatal("unexpected install version regex behavior")
 	}
 }
 

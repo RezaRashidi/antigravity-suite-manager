@@ -144,7 +144,14 @@ func ValidateTargetAnchors(targetKind, rootDir string, reg map[string]version.Pa
 				// router/ is deployed by selector in the same apply pass.
 				continue
 			}
-			full := filepath.Join(cleanRoot, filepath.FromSlash(fileRel))
+			nativeRel := filepath.FromSlash(fileRel)
+			if filepath.IsAbs(nativeRel) || filepath.VolumeName(nativeRel) != "" {
+				return fmt.Errorf("patch %s anchor preflight failed: absolute path %q disallowed", id, fileRel)
+			}
+			full := filepath.Join(cleanRoot, nativeRel)
+			if !safefs.IsWithinDir(cleanRoot, full) {
+				return fmt.Errorf("patch %s anchor preflight failed: %q escapes %s", id, fileRel, cleanRoot)
+			}
 			raw, err := os.ReadFile(full)
 			if err != nil {
 				return fmt.Errorf("patch %s anchor preflight failed: missing %s (%w)", id, fileRel, err)

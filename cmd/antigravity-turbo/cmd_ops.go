@@ -251,17 +251,41 @@ func newAccountsCmd() *cobra.Command {
 				if len(args) < 2 {
 					return fmt.Errorf("email or account ID required")
 				}
-				return accounts.SetPrimary(args[1])
+				if err := accounts.SetPrimary(args[1]); err != nil {
+					return err
+				}
+				if accJSON {
+					printJSON(map[string]any{"ok": true, "primary": args[1]})
+					return nil
+				}
+				fmt.Printf("[OK] Primary account set to %s\n", args[1])
+				return nil
 			case "set-active":
 				if len(args) < 2 {
 					return fmt.Errorf("email or account ID required")
 				}
-				return accounts.SetActive(args[1])
+				if err := accounts.SetActive(args[1]); err != nil {
+					return err
+				}
+				if accJSON {
+					printJSON(map[string]any{"ok": true, "active": args[1]})
+					return nil
+				}
+				fmt.Printf("[OK] Active account set to %s\n", args[1])
+				return nil
 			case "remove":
 				if len(args) < 2 {
 					return fmt.Errorf("email or account ID required")
 				}
-				return accounts.Remove(args[1])
+				if err := accounts.Remove(args[1]); err != nil {
+					return err
+				}
+				if accJSON {
+					printJSON(map[string]any{"ok": true, "removed": args[1]})
+					return nil
+				}
+				fmt.Printf("[OK] Removed account %s\n", args[1])
+				return nil
 			case "add-gemini-key", "add-openai-key":
 				if len(args) < 2 {
 					return fmt.Errorf("API key required")

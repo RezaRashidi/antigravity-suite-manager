@@ -123,7 +123,10 @@ func SyncNativeAccounts() (int, error) {
 				doc["id_token"] = c.IDToken
 			}
 			dst := filepath.Join(dir, sanitizeAccountFilename(em)+".json")
-			if writeJSONFileAtomic(dst, doc) == nil {
+			unlock := lockAccountPath(dst)
+			wErr := writeJSONFileAtomic(dst, doc)
+			unlock()
+			if wErr == nil {
 				existing[k] = doc
 				existingFile[k] = dst
 				imported++
@@ -157,10 +160,9 @@ func SyncNativeAccounts() (int, error) {
 		}
 		if wasBadAuth && (candFresher || (curExp == 0 && (c.RefreshToken != "" || (c.AccessToken != "" && curAcc != c.AccessToken)))) {
 			doc["license_status"] = "ok"
-			delete(doc, "license_message")
-			delete(doc, "unhealthy_at")
-			delete(doc, "unhealthy_until")
-			delete(doc, "unhealthy_token_fp")
+			for _, hk := range []string{"license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "unhealthy_token_fp", "rate_limit_error", "refresh_error"} {
+				delete(doc, hk)
+			}
 			if t, _ := doc["tier"].(string); t == "Auth Required" {
 				if tt, _ := doc["tier_type"].(string); tt != "" {
 					doc["tier"] = tt
@@ -186,7 +188,10 @@ func SyncNativeAccounts() (int, error) {
 			if dst == "" {
 				dst = filepath.Join(dir, sanitizeAccountFilename(em)+".json")
 			}
-			if writeJSONFileAtomic(dst, doc) == nil {
+			unlock := lockAccountPath(dst)
+			wErr := writeJSONFileAtomic(dst, doc)
+			unlock()
+			if wErr == nil {
 				imported++
 			}
 		}
@@ -228,11 +233,6 @@ func nativeHomes() []string {
 		}
 	}
 	add(paths.HomeDir())
-	if os.Getenv("ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS") != "1" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
-		if h, err := os.UserHomeDir(); err == nil {
-			add(h)
-		}
-	}
 	return out
 }
 

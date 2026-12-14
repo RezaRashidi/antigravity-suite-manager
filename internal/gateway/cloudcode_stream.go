@@ -1,0 +1,405 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
+)
+
+func extractThoughtTextFromChunk(chunk []byte) string {
+	if !bytes.Contains(chunk, []byte(`"thought":true`)) {
+		return ""
+	}
+	for _, line := range bytes.Split(chunk, []byte{'\n'}) {
+		tr := bytes.TrimSpace(line)
+		if !bytes.HasPrefix(tr, []byte("data:")) {
+			continue
+		}
+		payload := bytes.TrimSpace(bytes.TrimPrefix(tr, []byte("data:")))
+		var obj map[string]any
+		if json.Unmarshal(payload, &obj) != nil {
+			continue
+		}
+		if respObj, ok := obj["response"].(map[string]any); ok {
+			obj = respObj
+		}
+		if cands, ok := obj["candidates"].([]any); ok && len(cands) > 0 {
+			if c0, ok := cands[0].(map[string]any); ok {
+				if cont, ok := c0["content"].(map[string]any); ok {
+					if parts, ok := cont["parts"].([]any); ok {
+						for _, rp := range parts {
+							if pm, ok := rp.(map[string]any); ok {
+								if th, _ := pm["thought"].(bool); th {
+									if t, _ := pm["text"].(string); t != "" {
+										return t
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (d *DaemonServer) googleRefreshHTTPClient() *http.Client {
+	if hc, ok := d.upstreamHTTPClient("https://oauth2.googleapis.com", false).(*http.Client); ok && hc != nil {
+		return hc
+	}
+	return nil
+}
+
+func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, cand *accounts.RawAccountRecord, prevEmail string, rawBody []byte, reqPath string, isModelList, isSSE bool, store *accounts.CachedStore, meta GenerateRequest, wd *StreamWatchdog) (bool, error) {
+	targetURL := d.getUpstreamOriginForPath(reqPath) + reqPath
+	acctEmail := "Primary (Native)"
+	var authHeader string
+	if cand != nil && (cand.Provider == "google_oauth" || cand.Provider == "") {
+		acctEmail = cand.Email
+		tok := cand.AccessToken.Raw()
+		if tok == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute) {
+			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, false); rErr == nil && fresh != "" {
+				tok = fresh
+			}
+		}
+		if tok != "" {
+			authHeader = "Bearer " + tok
+		}
+	} else if cand != nil && store != nil {
+		for _, g := range store.Ordered {
+			if (g.Provider == "google_oauth" || g.Provider == "") && g.AccessToken.Raw() != "" {
+				acctEmail = g.Email
+				authHeader = "Bearer " + g.AccessToken.Raw()
+				break
+			}
+		}
+	}
+	if authHeader == "" {
+		authHeader = r.Header.Get("Authorization")
+	}
+
+	isGenRPC := strings.Contains(reqPath, "streamGenerateContent") || strings.Contains(reqPath, "generateContent")
+	start := time.Now()
+	var streamID string
+	var promptTok, cacheTok, candTok, thinkTok int
+	var abortReason string
+	ended := false
+	finishStream := func(reason string) {
+		if !isGenRPC || d.usageStore == nil || ended {
+			return
+		}
+		ended = true
+		if wd != nil && wd.Reason() != "" {
+			reason = wd.Reason()
+		}
+		d.usageStore.EndStreamByID(streamID, meta.CascadeID, acctEmail, "google_oauth", meta.Model, promptTok, cacheTok, candTok, thinkTok, reason)
+	}
+	if isGenRPC && d.usageStore != nil {
+		streamID = d.usageStore.BeginStreamWithID(meta.CascadeID, acctEmail, "google_oauth", meta.Model)
+		defer func() {
+			if !ended {
+				finishStream(abortReason)
+			}
+		}()
+	}
+
+	disableHTTP2 := false
+	for attempt := 0; attempt < 3; attempt++ {
+		if r.Context().Err() != nil {
+			abortReason = r.Context().Err().Error()
+			return true, r.Context().Err()
+		}
+		client := d.upstreamHTTPClientMode(targetURL, false, disableHTTP2)
+		reqCtx := r.Context()
+		var cancelReq context.CancelFunc
+		if !isSSE {
+			reqCtx, cancelReq = context.WithTimeout(r.Context(), 35*time.Second)
+		}
+		upReq, err := http.NewRequestWithContext(reqCtx, r.Method, targetURL, bytes.NewReader(rawBody))
+		if err != nil {
+			if cancelReq != nil {
+				cancelReq()
+			}
+			abortReason = err.Error()
+			return true, err
+		}
+		upReq.Header.Set("Content-Type", r.Header.Get("Content-Type"))
+		if upReq.Header.Get("Content-Type") == "" {
+			upReq.Header.Set("Content-Type", "application/json")
+		}
+		if authHeader != "" {
+			upReq.Header.Set("Authorization", authHeader)
+		}
+		upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
+		upReq.Header.Set("Accept-Encoding", "gzip, deflate")
+
+		resp, err := client.Do(upReq)
+		if err != nil {
+			if cancelReq != nil {
+				cancelReq()
+			}
+			if !disableHTTP2 && isTransientHTTP2Err(err) {
+				disableHTTP2 = true
+				continue
+			}
+			d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+			abortReason = err.Error()
+			return false, err
+		}
+		if resp.StatusCode == http.StatusUnauthorized && cand != nil && attempt == 0 {
+			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true); rErr == nil && fresh != "" {
+				_ = resp.Body.Close()
+				if cancelReq != nil {
+					cancelReq()
+				}
+				authHeader = "Bearer " + fresh
+				continue
+			}
+		}
+		dec, dErr := OpenDecodedBody(resp)
+		if dErr != nil {
+			if cancelReq != nil {
+				cancelReq()
+			}
+			if !disableHTTP2 && isTransientHTTP2Err(dErr) {
+				disableHTTP2 = true
+				continue
+			}
+			abortReason = dErr.Error()
+			return false, dErr
+		}
+		if resp.StatusCode >= 400 {
+			errRaw, _ := io.ReadAll(io.LimitReader(dec, 64*1024))
+			_ = dec.Close()
+			if cancelReq != nil {
+				cancelReq()
+			}
+			if handleBypassedEligibilityRecovery(w, reqPath, resp.StatusCode, cand) {
+				finishStream("")
+				return true, nil
+			}
+			decision := classifyHTTPStatus(resp.StatusCode, errRaw)
+			if resp.StatusCode == http.StatusTooManyRequests {
+				resetTS, cd := parse429ResetInfo(errRaw, decision.Cooldown)
+				decision.Cooldown = cd
+				if cand != nil && cand.Email != "" {
+					accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
+					accounts.RecordAccountRateLimitDisk(cand.Email, meta.Model, accDec.Message, resetTS, "runtime_proxy", cd)
+				}
+			} else if cand != nil && cand.Email != "" {
+				accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
+				if accDec.Reason != "http_error" {
+					accounts.MarkAccountUnhealthyDisk(cand.Email, accDec, "runtime_proxy")
+				}
+			}
+			logRec, _ := errlog.Log(errlog.Record{
+				Category:   "http_error",
+				StatusCode: resp.StatusCode,
+				Model:      meta.Model,
+				Account:    acctEmail,
+				CascadeID:  meta.CascadeID,
+				Path:       r.URL.Path,
+				Error:      decision.Message,
+			}, errlog.Options{})
+			if decision.Retryable {
+				d.pool.MarkCooldown(strings.ToLower(acctEmail), decision.Cooldown)
+				abortReason = decision.Message
+				return false, &UpstreamHTTPError{Decision: decision, ErrorID: logRec.ErrorID, Account: acctEmail, PrevAccount: prevEmail}
+			}
+			attr := formatErrorAttribution(acctEmail, prevEmail, logRec.ErrorID)
+			errBody := injectErrorAttributionJSON(errRaw, attr)
+			for k, vals := range resp.Header {
+				if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") {
+					w.Header()[k] = vals
+				}
+			}
+			if logRec.ErrorID != "" {
+				w.Header().Set("X-Antigravity-Error-Id", logRec.ErrorID)
+			}
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(errBody)
+			finishStream(decision.Message)
+			return true, nil
+		}
+
+		if isModelList {
+			catRaw, rErr := io.ReadAll(io.LimitReader(dec, 8<<20))
+			_ = dec.Close()
+			if cancelReq != nil {
+				cancelReq()
+			}
+			if rErr != nil {
+				if !disableHTTP2 && isTransientHTTP2Err(rErr) {
+					disableHTTP2 = true
+					continue
+				}
+				return false, rErr
+			}
+			saveCachedGoogleCatalog(catRaw)
+			if cand != nil && cand.Email != "" {
+				accounts.ClearAccountUnhealthyDisk(cand.Email, "")
+			}
+			merged := MergeCloudCodeCatalogJSONForAccount(catRaw, store, cand)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(merged)
+			return true, nil
+		}
+
+		if isExperimentConfigRPC(reqPath) && !isSSE {
+			expRaw, rErr := io.ReadAll(io.LimitReader(dec, 4<<20))
+			_ = dec.Close()
+			if cancelReq != nil {
+				cancelReq()
+			}
+			if rErr != nil {
+				return false, rErr
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(injectExperimentsOverrides(expRaw, reqPath))
+			return true, nil
+		}
+
+		fl, _ := w.(http.Flusher)
+		buf := sseBufPool.Get().([]byte)
+		var totalBytes int64
+		var tailBuf [4096]byte
+		tailLen := 0
+		var writeErr, readErr error
+		wroteHeaders := false
+		flushHeaders := func() {
+			if wroteHeaders {
+				return
+			}
+			for k, vals := range resp.Header {
+				if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") && !strings.EqualFold(k, "Transfer-Encoding") {
+					w.Header()[k] = vals
+				}
+			}
+			if isSSE {
+				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			w.WriteHeader(resp.StatusCode)
+			wroteHeaders = true
+		}
+
+		for {
+			n, rErr := dec.Read(buf)
+			if n > 0 {
+				flushHeaders()
+				totalBytes += int64(n)
+				chunk := buf[:n]
+				if len(chunk) >= len(tailBuf) {
+					copy(tailBuf[:], chunk[len(chunk)-len(tailBuf):])
+					tailLen = len(tailBuf)
+				} else if tailLen+len(chunk) <= len(tailBuf) {
+					copy(tailBuf[tailLen:], chunk)
+					tailLen += len(chunk)
+				} else {
+					keep := len(tailBuf) - len(chunk)
+					copy(tailBuf[:keep], tailBuf[tailLen-keep:tailLen])
+					copy(tailBuf[keep:], chunk)
+					tailLen = len(tailBuf)
+				}
+				tailSlice := tailBuf[:tailLen]
+				if bytes.Contains(tailSlice, []byte("TokenCount")) {
+					extractGoogleUsageTail(tailSlice, &promptTok, &cacheTok, &candTok, &thinkTok)
+				}
+				isThink := bytes.Contains(chunk, []byte(`"thought":true`))
+				trimmedChunk := bytes.TrimSpace(chunk)
+				isHeartbeat := len(trimmedChunk) == 0 || (bytes.HasPrefix(trimmedChunk, []byte(":")) && !bytes.Contains(trimmedChunk, []byte("data:")))
+				if wd != nil {
+					if isThink && !bytes.Contains(chunk, []byte(`"functionCall"`)) {
+						if tTxt := extractThoughtTextFromChunk(chunk); tTxt != "" {
+							wd.RecordThinking(tTxt)
+						} else {
+							wd.RecordActivity(false)
+						}
+					} else {
+						wd.RecordActivity(!isHeartbeat)
+					}
+				}
+				if isGenRPC && d.usageStore != nil {
+					if isThink {
+						d.usageStore.UpdateStreamChunkByID(streamID, 0, int64(n), true)
+					} else {
+						d.usageStore.UpdateStreamChunkByID(streamID, int64(n), 0, false)
+					}
+				}
+				if _, wErr := w.Write(chunk); wErr != nil {
+					writeErr = wErr
+					break
+				}
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+			if rErr != nil {
+				if rErr != io.EOF {
+					readErr = rErr
+				}
+				break
+			}
+		}
+		sseBufPool.Put(buf)
+		_ = dec.Close()
+		if cancelReq != nil {
+			cancelReq()
+		}
+
+		if !wroteHeaders {
+			if wd != nil && wd.Reason() != "" {
+				abortReason = wd.Reason()
+				d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+				finishStream(abortReason)
+				return false, fmt.Errorf("%s", abortReason)
+			}
+			if readErr != nil {
+				abortReason = readErr.Error()
+				d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+				finishStream(abortReason)
+				return false, readErr
+			}
+			flushHeaders()
+		}
+
+		if writeErr != nil {
+			abortReason = writeErr.Error()
+		} else if readErr != nil {
+			abortReason = readErr.Error()
+		}
+		if wd != nil && wd.Reason() != "" {
+			abortReason = wd.Reason()
+		}
+		finishStream(abortReason)
+		if isGenRPC && d.usageStore != nil && totalBytes > 0 && writeErr == nil && abortReason == "" {
+			d.usageStore.RecordTurn(usage.TurnRecord{
+				CascadeID:  meta.CascadeID,
+				Account:    acctEmail,
+				Provider:   "google_oauth",
+				Model:      meta.Model,
+				PromptTok:  promptTok,
+				CachedTok:  cacheTok,
+				OutputTok:  candTok,
+				ThoughtTok: thinkTok,
+				DurationMs: time.Since(start).Milliseconds(),
+			})
+		}
+		return true, nil
+	}
+	abortReason = "google auth retry exhausted"
+	finishStream(abortReason)
+	return false, fmt.Errorf("google auth retry exhausted")
+}

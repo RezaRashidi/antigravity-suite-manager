@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,227 +17,51 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
-	"golang.org/x/net/proxy"
 )
 
-const maxTransportPool = 64
-
-type transportEntry struct {
-	key       string
-	transport *http.Transport
-	lastUsed  time.Time
-}
-
-type transportPool struct {
-	mu                   sync.Mutex
-	entries              map[string]*transportEntry
-	order                []string
-	allowInsecureTestTLS bool
-}
-
-func newTransportPool(allowInsecureTestTLS bool) *transportPool {
-	return &transportPool{
-		entries:              make(map[string]*transportEntry),
-		allowInsecureTestTLS: allowInsecureTestTLS,
+func extractHostOnly(hostPort string) (string, bool) {
+	h := strings.ToLower(strings.TrimSpace(hostPort))
+	if h == "" {
+		return "", false
 	}
-}
-
-func (p *transportPool) get(accountKey, proxyRaw string) (*http.Transport, error) {
-	acct := strings.ToLower(strings.TrimSpace(accountKey))
-	if acct == "" {
-		acct = "default"
-	}
-	px := strings.TrimSpace(proxyRaw)
-	poolKey := acct + "|" + px
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if ent, ok := p.entries[poolKey]; ok {
-		ent.lastUsed = time.Now()
-		return ent.transport, nil
-	}
-
-	tr, err := buildTransport(px, p.allowInsecureTestTLS)
-	if err != nil {
-		return nil, err
-	}
-
-	if len(p.entries) >= maxTransportPool {
-		oldestIdx := 0
-		oldestTime := time.Now().Add(24 * time.Hour)
-		for i, k := range p.order {
-			if e, exists := p.entries[k]; exists && e.lastUsed.Before(oldestTime) {
-				oldestTime = e.lastUsed
-				oldestIdx = i
-			}
+	if strings.HasPrefix(h, "[") {
+		if strings.HasSuffix(h, "]") {
+			return strings.Trim(h, "[]"), true
 		}
-		evictKey := p.order[oldestIdx]
-		if old := p.entries[evictKey]; old != nil {
-			old.transport.CloseIdleConnections()
-			delete(p.entries, evictKey)
-		}
-		p.order = append(p.order[:oldestIdx], p.order[oldestIdx+1:]...)
-	}
-
-	p.entries[poolKey] = &transportEntry{
-		key:       poolKey,
-		transport: tr,
-		lastUsed:  time.Now(),
-	}
-	p.order = append(p.order, poolKey)
-	return tr, nil
-}
-
-func (p *transportPool) reset(accountKey string) {
-	acct := strings.ToLower(strings.TrimSpace(accountKey))
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if acct == "" {
-		for k, ent := range p.entries {
-			ent.transport.CloseIdleConnections()
-			delete(p.entries, k)
-		}
-		p.order = nil
-		return
-	}
-
-	prefix := acct + "|"
-	var kept []string
-	for _, k := range p.order {
-		if strings.HasPrefix(k, prefix) {
-			if ent := p.entries[k]; ent != nil {
-				ent.transport.CloseIdleConnections()
-			}
-			delete(p.entries, k)
-		} else {
-			kept = append(kept, k)
-		}
-	}
-	p.order = kept
-}
-
-func buildTransport(proxyRaw string, allowInsecureTestTLS bool) (*http.Transport, error) {
-	baseDialer := &net.Dialer{
-		Timeout:   15 * time.Second,
-		KeepAlive: 30 * time.Second,
-	}
-
-	tr := &http.Transport{
-		DialContext:           baseDialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-		DisableCompression:    true,
-	}
-	if allowInsecureTestTLS {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
-	}
-
-	if proxyRaw == "" || strings.EqualFold(proxyRaw, "direct") || strings.EqualFold(proxyRaw, "tun") {
-		return tr, nil
-	}
-
-	u, err := url.Parse(proxyRaw)
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("invalid proxy url: %s", netprobe.RedactProxyURL(proxyRaw))
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme == "http" || scheme == "https" {
-		tr.Proxy = http.ProxyURL(u)
-		return tr, nil
-	}
-	if scheme == "socks5" || scheme == "socks5h" || scheme == "socks" {
-		if u.Scheme == "socks" || u.Scheme == "socks5h" {
-			normalized := *u
-			normalized.Scheme = "socks5"
-			u = &normalized
-		}
-		dialer, err := proxy.FromURL(u, baseDialer)
+		parsedHost, _, err := net.SplitHostPort(h)
 		if err != nil {
-			return nil, err
+			return "", false
 		}
-		tr.Proxy = nil
-		if cd, ok := dialer.(proxy.ContextDialer); ok {
-			tr.DialContext = cd.DialContext
-		} else {
-			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				type result struct {
-					conn net.Conn
-					err  error
-				}
-				ch := make(chan result, 1)
-				var mu sync.Mutex
-				abandoned := false
-				go func() {
-					c, e := dialer.Dial(network, addr)
-					mu.Lock()
-					if abandoned {
-						mu.Unlock()
-						if c != nil {
-							_ = c.Close()
-						}
-						return
-					}
-					ch <- result{c, e}
-					mu.Unlock()
-				}()
-				select {
-				case <-ctx.Done():
-					mu.Lock()
-					abandoned = true
-					select {
-					case r := <-ch:
-						if r.conn != nil {
-							_ = r.conn.Close()
-						}
-					default:
-					}
-					mu.Unlock()
-					return nil, ctx.Err()
-				case r := <-ch:
-					return r.conn, r.err
-				}
-			}
-		}
-		return tr, nil
+		return strings.Trim(parsedHost, "[]"), true
 	}
-	return nil, fmt.Errorf("unsupported proxy scheme: %s", scheme)
+	if net.ParseIP(h) != nil {
+		return h, true
+	}
+	if strings.Contains(h, ":") {
+		parsedHost, _, err := net.SplitHostPort(h)
+		if err != nil {
+			return "", false
+		}
+		return strings.Trim(parsedHost, "[]"), true
+	}
+	return h, true
 }
 
 func isLoopbackHostPort(hostPort string) bool {
-	hostOnly := strings.TrimSpace(strings.ToLower(hostPort))
-	if strings.Contains(hostOnly, ":") {
-		parsedHost, _, err := net.SplitHostPort(hostOnly)
-		if err != nil {
-			return false
-		}
-		hostOnly = parsedHost
+	hostOnly, ok := extractHostOnly(hostPort)
+	if !ok {
+		return false
 	}
-	hostOnly = strings.Trim(hostOnly, "[]")
 	return hostOnly == "127.0.0.1" || hostOnly == "localhost" || hostOnly == "::1"
 }
 
 func isAllowedTargetHost(hostPort string, allowTestHosts bool) bool {
-	h := strings.ToLower(strings.TrimSpace(hostPort))
-	if h == "" {
+	hostOnly, ok := extractHostOnly(hostPort)
+	if !ok || hostOnly == "" {
 		return false
-	}
-	hostOnly := h
-	if strings.Contains(h, ":") {
-		parsedHost, _, err := net.SplitHostPort(h)
-		if err != nil {
-			return false
-		}
-		hostOnly = parsedHost
 	}
 	if strings.HasSuffix(hostOnly, ".googleapis.com") || hostOnly == "googleapis.com" {
 		return true
@@ -363,7 +186,7 @@ func newEgressHandler(authToken string, allowTest bool, pool *transportPool) htt
 		accountKey := r.Header.Get("X-Agy-Account-Key")
 		proxyRaw := r.Header.Get("X-Agy-Proxy-Url")
 
-		tr, err := pool.get(accountKey, proxyRaw)
+		tr, err := pool.getForTarget(accountKey, proxyRaw, isLoopbackHostPort(targetHost))
 		if err != nil {
 			http.Error(w, netprobe.RedactProxyURL(err.Error()), http.StatusBadGateway)
 			return
@@ -373,6 +196,7 @@ func newEgressHandler(authToken string, allowTest bool, pool *transportPool) htt
 			Scheme:   targetScheme,
 			Host:     targetHost,
 			Path:     r.URL.Path,
+			RawPath:  r.URL.RawPath,
 			RawQuery: r.URL.RawQuery,
 		}
 

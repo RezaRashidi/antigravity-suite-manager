@@ -1,6 +1,6 @@
 import { DisposableScope } from './core/disposable.js';
 import { el, textNode, clearNode, replaceChildrenText, sanitizeHref } from './core/dom.js';
-import { fetchJson } from './core/api.js';
+import { fetchJson, agyAuthFetch } from './core/api.js';
 
 export const AntigravityRuntimeTS = {
     version: '4.0.0',
@@ -11,6 +11,7 @@ export const AntigravityRuntimeTS = {
     replaceChildrenText,
     sanitizeHref,
     fetchJson,
+    agyAuthFetch,
 };
 
 declare global {
@@ -20,7 +21,9 @@ declare global {
 }
 
 if (typeof globalThis !== 'undefined') {
-    (globalThis as Record<string, unknown>)['__AntigravityRuntimeTS'] = AntigravityRuntimeTS;
+    const g = globalThis as Record<string, unknown>;
+    g['__AntigravityRuntimeTS'] = AntigravityRuntimeTS;
+    g['__agyAuthFetch'] = agyAuthFetch;
 }
 
-export { DisposableScope, el, textNode, clearNode, replaceChildrenText, sanitizeHref, fetchJson };
+export { DisposableScope, el, textNode, clearNode, replaceChildrenText, sanitizeHref, fetchJson, agyAuthFetch };

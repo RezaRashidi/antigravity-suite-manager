@@ -85,6 +85,11 @@ func buildRootCmd() *cobra.Command {
 		newHistoryCmd(),
 		newBenchmarkCmd(),
 		newDaemonCmd(),
+		newInstancesCmd(),
+		newDetectCmd(&appDirOv, &ideDirOv),
+		newUsageCmd(),
+		newCleanDataCmd(),
+		newModelsCmd(),
 	)
 
 	return root

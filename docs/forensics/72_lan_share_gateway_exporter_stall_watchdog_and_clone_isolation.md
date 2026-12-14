@@ -41,4 +41,4 @@ Delivered four major suite capabilities with full security hardening and automat
 ## Verification
 - `node --test tests/*.js`: `35/35` tests passed (`fail 0`), including `tests/test_share_gateway.js`, `tests/test_response_copy_and_save.js`, and `tests/test_usage_speed_thinking_stall.js`.
 - `PYTHONPATH=src python3 -m unittest discover -s tests`: `272` tests passed (`OK`), including `tests/test_patch_target_scoping.py`.
-- `bash /home/reza/.antigravity-suite-manager/bin/manage-antigravity.sh patch-all`: exited `0` for both Antigravity App and Antigravity IDE.
+- `bash /home/user/.antigravity-suite-manager/bin/manage-antigravity.sh patch-all`: exited `0` for both Antigravity App and Antigravity IDE.

@@ -59,6 +59,8 @@ func localOriginGuard(next http.Handler) http.Handler {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -161,7 +163,8 @@ func preserveMaskedProxyPassword(existingRaw, incomingRaw string) string {
 	if !hasOld {
 		return in
 	}
-	if nu.User.Username() == "" || nu.User.Username() == ou.User.Username() {
+	if (nu.User.Username() == "" || nu.User.Username() == ou.User.Username()) &&
+		strings.EqualFold(nu.Host, ou.Host) && strings.EqualFold(nu.Scheme, ou.Scheme) {
 		nu.User = url.UserPassword(nu.User.Username(), oldPass)
 		return nu.String()
 	}
@@ -175,6 +178,9 @@ func sanitizeProxyCfgForClient(cfg map[string]any) map[string]any {
 	}
 	if rawURL, ok := out["url"].(string); ok {
 		out["url"] = sanitizeProxyURLString(rawURL)
+	}
+	if pw, ok := out["password"].(string); ok && strings.TrimSpace(pw) != "" {
+		out["password"] = "***"
 	}
 	return out
 }

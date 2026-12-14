@@ -73,38 +73,49 @@ type DiscoveredModel struct {
 
 // Account mirrors sanitized account + quota + health status.
 type Account struct {
-	Email             string            `json:"email"`
-	DisplayEmail      string            `json:"display_email,omitempty"`
-	Provider          string            `json:"provider,omitempty"`
-	ProviderPreset    string            `json:"provider_preset,omitempty"`
-	APIFormat         string            `json:"api_format,omitempty"`
-	APIURL            string            `json:"api_url,omitempty"`
-	AllowUnauthorized bool              `json:"allow_unauthorized,omitempty"`
-	Label             string            `json:"label,omitempty"`
-	Name              string            `json:"name"`
-	Plan              string            `json:"plan"`
-	Tier              string            `json:"tier"`
-	TierType          string            `json:"tier_type"`
-	KeySuffix         string            `json:"key_suffix,omitempty"`
-	ChatGPTAccountID  string            `json:"chatgpt_account_id,omitempty"`
-	BaseURL           string            `json:"base_url,omitempty"`
-	PaidMetered       bool              `json:"paid_metered,omitempty"`
-	DiscoveredModels  []DiscoveredModel `json:"discovered_models,omitempty"`
-	AvailableModels   []string          `json:"available_models,omitempty"`
-	IsPrimary         bool              `json:"is_primary"`
-	IsBypassed        bool              `json:"is_bypassed"`
-	LicenseStatus     string            `json:"license_status"`
-	LicenseMessage    string            `json:"license_message"`
-	VerifyURL         string            `json:"verify_url"`
-	AppealURL         string            `json:"appeal_url"`
-	ActionURL         string            `json:"action_url"`
-	ActionLabel       string            `json:"action_label"`
-	ErrorBadge        string            `json:"error_badge"`
-	ReasonCode        string            `json:"reason_code"`
-	RefreshError      string            `json:"refresh_error"`
-	ModelCount        int               `json:"model_count"`
-	Quotas            []QuotaBucket     `json:"quotas"`
-	RateLimitError    *RateLimitError   `json:"rate_limit_error,omitempty"`
+	Email                string            `json:"email"`
+	DisplayEmail         string            `json:"display_email,omitempty"`
+	Provider             string            `json:"provider,omitempty"`
+	ProviderPreset       string            `json:"provider_preset,omitempty"`
+	APIFormat            string            `json:"api_format,omitempty"`
+	APIURL               string            `json:"api_url,omitempty"`
+	AllowUnauthorized    bool              `json:"allow_unauthorized,omitempty"`
+	Label                string            `json:"label,omitempty"`
+	Name                 string            `json:"name"`
+	Plan                 string            `json:"plan"`
+	Tier                 string            `json:"tier"`
+	TierType             string            `json:"tier_type"`
+	KeySuffix            string            `json:"key_suffix,omitempty"`
+	ChatGPTAccountID     string            `json:"chatgpt_account_id,omitempty"`
+	BaseURL              string            `json:"base_url,omitempty"`
+	PaidMetered          bool              `json:"paid_metered,omitempty"`
+	DiscoveredModels     []DiscoveredModel `json:"discovered_models,omitempty"`
+	AvailableModels      []string          `json:"available_models,omitempty"`
+	IsPrimary            bool              `json:"is_primary"`
+	IsBypassed           bool              `json:"is_bypassed"`
+	LicenseStatus        string            `json:"license_status"`
+	LicenseMessage       string            `json:"license_message"`
+	VerifyURL            string            `json:"verify_url"`
+	AppealURL            string            `json:"appeal_url"`
+	ActionURL            string            `json:"action_url"`
+	ActionLabel          string            `json:"action_label"`
+	ErrorBadge           string            `json:"error_badge"`
+	ReasonCode           string            `json:"reason_code"`
+	RefreshError         string            `json:"refresh_error"`
+	ModelCount           int               `json:"model_count"`
+	ContextWindow        int               `json:"context_window,omitempty"`
+	ModelContextWindows  map[string]int    `json:"model_context_windows,omitempty"`
+	ReasoningSummary     string            `json:"reasoning_summary,omitempty"`
+	CloudAICompanionProj string            `json:"cloudaicompanion_project,omitempty"`
+	PlanNotice           string            `json:"plan_notice,omitempty"`
+	PlanNoticeURL        string            `json:"plan_notice_url,omitempty"`
+	AvailableModelIDs    []string          `json:"available_model_ids,omitempty"`
+	QuotasUpdatedAt      string            `json:"quotas_updated_at,omitempty"`
+	UnhealthySource      string            `json:"unhealthy_source,omitempty"`
+	UnhealthyAt          string            `json:"unhealthy_at,omitempty"`
+	UnhealthyUntil       string            `json:"unhealthy_until,omitempty"`
+	Quotas               []QuotaBucket     `json:"quotas"`
+	RateLimitError       *RateLimitError   `json:"rate_limit_error,omitempty"`
 }
 
 // Snapshot represents full multi-account state + bindings + router connectivity.
@@ -139,7 +150,13 @@ func decodeSnapshotPolicy(raw []byte, snap *Snapshot) {
 }
 
 // LoadSnapshot queries live router if online, else falls back cleanly to disk accounts + bindings.
+// Inside an active daemon process it reads directly from disk/cache to prevent recursive HTTP self-loops.
 func LoadSnapshot() Snapshot {
+	if localDaemonActive.Load() {
+		snap := ReadDiskSnapshot()
+		snap.RouterOnline = true
+		return snap
+	}
 	snap := Snapshot{Bindings: map[string]any{}, SharedAppIde: true}
 	if imp, err := SyncNativeAccounts(); err == nil && imp > 0 {
 		snap.ImportedCount = imp
@@ -153,42 +170,11 @@ func LoadSnapshot() Snapshot {
 		if resp, err := httpClient(1800 * time.Millisecond).Do(req); err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				if raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024)); rErr == nil {
+				if raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024)); err == nil {
 					var rawObj map[string]any
 					_ = json.Unmarshal(raw, &rawObj)
 					if json.Unmarshal(raw, &snap) == nil && snap.Accounts != nil {
-						snap.RouterOnline = true
-						decodeSnapshotPolicy(raw, &snap)
-						snap.Order = readOrderFile()
-						diskB := readBindingsFile()
-						if _, hasTopShared := rawObj["shared_app_ide"]; !hasTopShared {
-							if sh, ok := snap.Bindings["__shared_app_ide"].(bool); ok {
-								snap.SharedAppIde = sh
-							} else if sh, ok := diskB["__shared_app_ide"].(bool); ok {
-								snap.SharedAppIde = sh
-							} else {
-								snap.SharedAppIde = true
-							}
-						}
-						if snap.ActiveApp == "" {
-							if v, ok := snap.Bindings["__active_app_account"].(string); ok && v != "" {
-								snap.ActiveApp = v
-							} else if v, ok := diskB["__active_app_account"].(string); ok && v != "" {
-								snap.ActiveApp = v
-							} else {
-								snap.ActiveApp = snap.ActiveDefault
-							}
-						}
-						if snap.ActiveIde == "" {
-							if v, ok := snap.Bindings["__active_ide_account"].(string); ok && v != "" {
-								snap.ActiveIde = v
-							} else if v, ok := diskB["__active_ide_account"].(string); ok && v != "" {
-								snap.ActiveIde = v
-							} else {
-								snap.ActiveIde = snap.ActiveDefault
-							}
-						}
-						sanitizeSnapshotEmails(&snap)
+						hydrateRouterSnapshot(&snap, raw, rawObj, snap.ImportedCount)
 						return snap
 					}
 				}
@@ -197,6 +183,12 @@ func LoadSnapshot() Snapshot {
 	}
 
 	// Disk fallback (when App/IDE/Router is closed)
+	return ReadDiskSnapshot()
+}
+
+// ReadDiskSnapshot reads accounts, bindings, order, and router policy directly from local disk without RPC.
+func ReadDiskSnapshot() Snapshot {
+	snap := Snapshot{Bindings: map[string]any{}, SharedAppIde: true}
 	snap.RouterPolicy = ReadRouterPolicy()
 	snap.Bindings = readBindingsFile()
 	if sh, ok := snap.Bindings["__shared_app_ide"].(bool); ok {
@@ -226,8 +218,12 @@ func LoadSnapshot() Snapshot {
 		if json.Unmarshal(raw, &acc) != nil || strings.TrimSpace(acc.Email) == "" {
 			continue
 		}
+		acc.Provider = inferAccountProvider(acc.Provider, acc.Email)
 		if acc.RateLimitError != nil && acc.RateLimitError.ExpiresAtMs > 0 && time.Now().UnixMilli() >= acc.RateLimitError.ExpiresAtMs {
 			acc.RateLimitError = nil
+		}
+		if acc.UnhealthyUntil != "" && isUnhealthyExpired(acc.UnhealthyUntil, time.Now()) {
+			clearSnapshotAccountHealth(&acc)
 		}
 		if acc.Provider != "" && acc.Provider != "google_oauth" && acc.LicenseStatus == "ok" && strings.HasPrefix(acc.RefreshError, "Refresh failed") {
 			acc.RefreshError = ""
@@ -296,6 +292,15 @@ func RefreshAll(force bool) (Snapshot, error) {
 
 // RefreshAccount refreshes quotas & verification/license status for a single account (or all if email=="") matching Account Selector logic.
 func RefreshAccount(email string, force bool) (Snapshot, error) {
+	if localDaemonActive.Load() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_ = RefreshLiveAccounts(ctx, email, force)
+		InvalidateCache()
+		snap := ReadDiskSnapshot()
+		snap.RouterOnline = true
+		return snap, nil
+	}
 	imported, _ := SyncNativeAccounts()
 	u := RouterBaseURL() + "/api/multi-account/state?refresh=1&wait=1"
 	if force {
@@ -310,6 +315,9 @@ func RefreshAccount(email string, force bool) (Snapshot, error) {
 	if reqErr != nil {
 		return LoadSnapshot(), reqErr
 	}
+	if tok := readRouterSessionToken(); tok != "" {
+		refReq.Header.Set("X-Agy-Session-Token", tok)
+	}
 	resp, err := httpClient(9 * time.Second).Do(refReq)
 	if err != nil {
 		snap := LoadSnapshot()
@@ -322,6 +330,13 @@ func RefreshAccount(email string, force bool) (Snapshot, error) {
 		return snap, fmt.Errorf("router offline (start Antigravity App or IDE to live-refresh quotas): %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		snap := LoadSnapshot()
+		if imported > snap.ImportedCount {
+			snap.ImportedCount = imported
+		}
+		return snap, fmt.Errorf("router HTTP %d", resp.StatusCode)
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
 	if err != nil {
 		return LoadSnapshot(), err
@@ -332,9 +347,19 @@ func RefreshAccount(email string, force bool) (Snapshot, error) {
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return LoadSnapshot(), err
 	}
+	if snap.Accounts == nil {
+		return LoadSnapshot(), fmt.Errorf("invalid router snapshot")
+	}
+	hydrateRouterSnapshot(&snap, raw, rawObj, imported)
+	return snap, nil
+}
+
+func hydrateRouterSnapshot(snap *Snapshot, raw []byte, rawObj map[string]any, imported int) {
 	snap.RouterOnline = true
-	snap.ImportedCount = imported
-	decodeSnapshotPolicy(raw, &snap)
+	if imported > snap.ImportedCount {
+		snap.ImportedCount = imported
+	}
+	decodeSnapshotPolicy(raw, snap)
 	snap.Order = readOrderFile()
 	diskB := readBindingsFile()
 	if _, hasTopShared := rawObj["shared_app_ide"]; !hasTopShared {
@@ -347,19 +372,41 @@ func RefreshAccount(email string, force bool) (Snapshot, error) {
 		}
 	}
 	if snap.ActiveApp == "" {
-		if v, ok := diskB["__active_app_account"].(string); ok && v != "" {
+		if v, ok := snap.Bindings["__active_app_account"].(string); ok && v != "" {
+			snap.ActiveApp = v
+		} else if v, ok := diskB["__active_app_account"].(string); ok && v != "" {
 			snap.ActiveApp = v
 		} else {
 			snap.ActiveApp = snap.ActiveDefault
 		}
 	}
 	if snap.ActiveIde == "" {
-		if v, ok := diskB["__active_ide_account"].(string); ok && v != "" {
+		if v, ok := snap.Bindings["__active_ide_account"].(string); ok && v != "" {
+			snap.ActiveIde = v
+		} else if v, ok := diskB["__active_ide_account"].(string); ok && v != "" {
 			snap.ActiveIde = v
 		} else {
 			snap.ActiveIde = snap.ActiveDefault
 		}
 	}
-	sanitizeSnapshotEmails(&snap)
-	return snap, nil
+	if snap.SharedAppIde && snap.ActiveDefault != "" {
+		snap.ActiveApp = snap.ActiveDefault
+		snap.ActiveIde = snap.ActiveDefault
+	}
+	sanitizeSnapshotEmails(snap)
+}
+
+func clearSnapshotAccountHealth(acc *Account) {
+	if acc.LicenseStatus != "" && acc.LicenseStatus != "ok" {
+		acc.LicenseStatus = "ok"
+	}
+	acc.LicenseMessage = ""
+	acc.ErrorBadge = ""
+	acc.ReasonCode = ""
+	acc.VerifyURL = ""
+	acc.AppealURL = ""
+	acc.ActionURL = ""
+	acc.UnhealthySource = ""
+	acc.UnhealthyAt = ""
+	acc.UnhealthyUntil = ""
 }

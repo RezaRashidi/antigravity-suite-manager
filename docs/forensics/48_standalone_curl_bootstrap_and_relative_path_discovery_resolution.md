@@ -4,8 +4,8 @@
 On fresh workstations or uninstalled instances, two distinct execution failures were encountered during setup and binary deployment:
 1. Piped bootstrap execution via `curl -fsSL https://raw.githubusercontent.com/.../install.sh | bash` failed with:
    `Error: manage-antigravity.sh not found.`
-2. Running `install.sh` from an extracted release archive (e.g. `/home/reza/Downloads/antigravity-suite-manager-main/install.sh`) and selecting Option `[N]` (Install New Binary) in the Control Center failed with:
-   `bash: /home/reza/Downloads/antigravity-suite-manager-main/src/bin/manage-antigravity.sh: No such file or directory`
+2. Running `install.sh` from an extracted release archive (e.g. `/home/user/Downloads/antigravity-suite-manager-main/install.sh`) and selecting Option `[N]` (Install New Binary) in the Control Center failed with:
+   `bash: /home/user/Downloads/antigravity-suite-manager-main/src/bin/manage-antigravity.sh: No such file or directory`
 
 Both failures stemmed from path resolution assumptions:
 - **Failure 1**: `install.sh` depended on sourcing an external helper file (`bin/lib/installer/bootstrap.sh`) to perform auto-bootstrapping, but that file does not exist locally when streaming `install.sh` over curl to bash.

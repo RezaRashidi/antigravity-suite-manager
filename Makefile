@@ -7,7 +7,8 @@ ICONDIR ?= $(PREFIX)/share/icons
 all: build
 
 build:
-	go build -mod=mod -ldflags="-s -w -X 'gioui.org/app.ID=antigravity-turbo'" -o bin/antigravity-turbo ./cmd/antigravity-turbo
+	npm --prefix runtime-ts run build
+	go build -ldflags="-s -w -X 'gioui.org/app.ID=antigravity-turbo'" -o bin/antigravity-turbo ./cmd/antigravity-turbo
 
 install: build
 	@mkdir -p $(BINDIR) $(ICONDIR)
@@ -20,4 +21,4 @@ install: build
 	@echo "Installed antigravity-turbo and thin manage-antigravity.sh shim to $(BINDIR)."
 
 clean:
-	rm -f bin/antigravity-turbo bin/scale_icon /tmp/scaled_*.raw /tmp/raw_*_1024.raw
+	rm -f bin/antigravity-turbo /tmp/scaled_*.raw /tmp/raw_*_1024.raw

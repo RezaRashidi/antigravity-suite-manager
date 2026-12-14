@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -89,27 +90,21 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 
 	if (remoteAhead || hasNewBinary) && os.Getenv("ANTIGRAVITY_TEST") != "1" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		_, _ = updater.ApplySelf(ctx)
+		_, applyErr := updater.ApplySelf(ctx)
 		cancel()
+		if applyErr != nil {
+			return "", fmt.Errorf("self-update failed before patching: %w", applyErr)
+		}
 
 		if runtime.GOOS != "windows" {
 			repoDir := updater.FindSuiteRepoDir()
 			if repoDir == "" {
 				repoDir = filepath.Join(paths.HomeDir(), ".antigravity-suite-manager")
 			}
-			manageSh := filepath.Join(repoDir, "bin", "manage-antigravity.sh")
 			if st, err := os.Stat(filepath.Join(repoDir, ".git")); err == nil && st.IsDir() {
-				if _, err := os.Stat(manageSh); err == nil {
-					gitCtx, cancelGit := context.WithTimeout(context.Background(), 30*time.Second)
-					_ = exec.CommandContext(gitCtx, "git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
-					cancelGit()
-					shCtx, cancelSh := context.WithTimeout(context.Background(), 5*time.Minute)
-					_, shErr := exec.CommandContext(shCtx, "bash", manageSh, "--no-auto-update", "patch-all", scope, "--force").CombinedOutput()
-					cancelSh()
-					if shErr == nil {
-						return fmt.Sprintf("Synced remote repo, binary & applied patches (%s)", strings.ToUpper(scope)), nil
-					}
-				}
+				gitCtx, cancelGit := context.WithTimeout(context.Background(), 30*time.Second)
+				_ = exec.CommandContext(gitCtx, "git", "-C", repoDir, "-c", "core.fileMode=false", "pull", "--ff-only", "--quiet", "origin", "main").Run()
+				cancelGit()
 			}
 		}
 	}
@@ -149,7 +144,10 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 			if err != nil {
 				return "", fmt.Errorf("IDE patch failed: %w", err)
 			}
-			u, tot, _ := checksums.Sync(ideInfo.Dir, false)
+			u, tot, csErr := checksums.Sync(ideInfo.Dir, false)
+			if csErr != nil && !errors.Is(csErr, os.ErrNotExist) {
+				return "", fmt.Errorf("IDE checksum sync failed: %w", csErr)
+			}
 			msgs = append(msgs, fmt.Sprintf("IDE (%d patches, %s)", len(applied), checksums.FormatSyncSummary(u, tot)))
 		}
 	}
@@ -157,7 +155,9 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 		return "Already up to date: " + strings.Join(upToDate, " | "), nil
 	}
 	if os.Getenv("ANTIGRAVITY_TEST") != "1" {
-		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: appOv, IDEDir: ideOv})
+		if _, sErr := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv}); sErr != nil {
+			return "", fmt.Errorf("shortcut apply failed: %w", sErr)
+		}
 	}
 	if len(msgs) == 0 {
 		return "No installed App/IDE target found to patch", nil
@@ -202,6 +202,9 @@ func (s *AppState) ApplyPatchToggleWithData(target, patchID string, enable, purg
 		dir := ideDir
 		if target == "app" {
 			dir = appDir
+		}
+		if strings.TrimSpace(dir) == "" {
+			return "", fmt.Errorf("%s is not installed — install it first or set its path in Control Center", strings.ToUpper(target))
 		}
 		if enable {
 			var err error
@@ -255,17 +258,37 @@ func (s *AppState) UpdateSinglePatch(target, patchID string) {
 		em, hasEmb := embeddedReg[patchID]
 		remoteAhead := hasRem && (!hasEmb || patcher.CompareVersions(rm.Version, em.Version) > 0)
 
+		appDir, ideDir, appOv, ideOv := s.getInstallDirs()
+		dir := ideDir
+		if target == "app" {
+			dir = appDir
+		}
+		if strings.TrimSpace(dir) == "" {
+			return "", fmt.Errorf("%s is not installed — install it first or set its path in Control Center", strings.ToUpper(target))
+		}
 		if remoteAhead || hasNewBinary {
 			exe := updater.ResolveExecutablePath()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			_, _ = updater.ApplySelfWithProgress(ctx, func(pct int, stage string) {
+			_, applyErr := updater.ApplySelfWithProgress(ctx, func(pct int, stage string) {
 				s.setBanner(fmt.Sprintf("[%d%%] %s", pct, stage), "", true)
 			})
 			cancel()
+			if applyErr != nil && os.Getenv("ANTIGRAVITY_TEST") != "1" {
+				return "", fmt.Errorf("self-update failed: %w", applyErr)
+			}
 
 			if exe != "" && !strings.HasSuffix(exe, " (deleted)") && os.Getenv("ANTIGRAVITY_TEST") != "1" {
 				patchCtx, cancelPatch := context.WithTimeout(context.Background(), 2*time.Minute)
-				_, pErr := exec.CommandContext(patchCtx, exe, "patch", target, "--only", patchID).CombinedOutput()
+				pArgs := []string{"patch", target, "--only", patchID}
+				if strings.TrimSpace(appOv) != "" {
+					pArgs = append(pArgs, "--app-dir", appOv)
+				}
+				if strings.TrimSpace(ideOv) != "" {
+					pArgs = append(pArgs, "--ide-dir", ideOv)
+				}
+				pCmd := exec.CommandContext(patchCtx, exe, pArgs...)
+				hideCommandWindow(pCmd)
+				_, pErr := pCmd.CombinedOutput()
 				cancelPatch()
 				if pErr == nil {
 					return fmt.Sprintf("Updated %s on %s cleanly", patchID, strings.ToUpper(target)), nil
@@ -273,13 +296,14 @@ func (s *AppState) UpdateSinglePatch(target, patchID string) {
 			}
 		}
 
-		appDir, ideDir, _, _ := s.getInstallDirs()
 		if target == "ide" {
 			_, err := patcher.PatchIDE(ideDir, []string{patchID}, false)
 			if err != nil {
 				return "", err
 			}
-			_, _, _ = checksums.Sync(ideDir, false)
+			if _, _, csErr := checksums.Sync(ideDir, false); csErr != nil && !errors.Is(csErr, os.ErrNotExist) {
+				return "", csErr
+			}
 			return fmt.Sprintf("Updated %s on IDE cleanly", patchID), nil
 		}
 		_, err := patcher.PatchApp(appDir, []string{patchID}, false)
@@ -324,7 +348,12 @@ func (s *AppState) InstallTargetVersion(target, verOrURL string, forceDownload b
 		} else {
 			_, err = patcher.PatchApp(dir, nil, true)
 		}
-		_, _ = shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, AppDir: appOv, IDEDir: ideOv})
-		return fmt.Sprintf("Installed & patched %s v%s", strings.ToUpper(target), rel.Version), err
+		if err != nil {
+			return "", err
+		}
+		if _, sErr := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv}); sErr != nil {
+			return "", fmt.Errorf("installed %s v%s, but shortcut failed: %w", strings.ToUpper(target), rel.Version, sErr)
+		}
+		return fmt.Sprintf("Installed & patched %s v%s", strings.ToUpper(target), rel.Version), nil
 	})
 }

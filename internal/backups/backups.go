@@ -226,11 +226,11 @@ func CreateAtPath(category, outPath string) (BackupEntry, error) {
 		return BackupEntry{}, err
 	}
 	home := paths.HomeDir()
-	tmp := fmt.Sprintf("%s.%d.%d.tmp", outPath, os.Getpid(), time.Now().UnixNano())
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(outPath), ".backup-*.tar.gz.tmp")
 	if err != nil {
 		return BackupEntry{}, err
 	}
+	tmp := f.Name()
 	gw := gzip.NewWriter(f)
 	tw := tar.NewWriter(gw)
 

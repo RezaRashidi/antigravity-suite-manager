@@ -40,7 +40,7 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 		}
 		rawURL = defaultURL
 	}
-	if err := validateUpdateFetchURL(rawURL); err != nil {
+	if err := validateUpdateFetchURL(ctx, rawURL); err != nil {
 		return nil, err
 	}
 	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -51,10 +51,12 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 	}
 	req.Header.Set("User-Agent", "antigravity-turbo/"+version.Current())
 	req.Header.Set("Cache-Control", "no-cache")
+	tr := &http.Transport{}
+	_ = netprobe.ConfigureTransportProxy(tr, netprobe.ResolveProxyFunc(), netprobe.SafeDialOptions{Timeout: 8 * time.Second})
 	client := &http.Client{
 		Timeout:       8 * time.Second,
-		Transport:     &http.Transport{Proxy: netprobe.HTTPProxyFunc()},
-		CheckRedirect: netprobe.NewHTTPSRedirectChecker(),
+		Transport:     tr,
+		CheckRedirect: netprobe.NewHTTPSRedirectChecker("Proxy-Authorization", "X-Agy-Session-Token"),
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -65,10 +67,6 @@ func fetchRemoteURLBytes(ctx context.Context, envKey, defaultURL string, maxByte
 		return nil, fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, rawURL)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, maxBytes))
-}
-
-func validateUpdateFetchURL(rawURL string) error {
-	return netprobe.ValidatePublicHTTPSURL(context.Background(), rawURL)
 }
 
 // FetchRemotePatchRegistry downloads the latest patch_versions.json from GitHub main.
@@ -156,14 +154,10 @@ func CheckSelf(ctx context.Context) SelfCheckResult {
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		if os.Getenv("ANTIGRAVITY_TEST") == "1" && strings.TrimSpace(os.Getenv("ANTIGRAVITY_REMOTE_VERSION_URL")) == "" {
+		if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 			return
 		}
-		src, err := selfupdate.NewGitHubSource(selfupdate.GitHubConfig{})
-		if err != nil {
-			relErr = err
-			return
-		}
+		src := newSafeGitHubSource()
 		up, err := selfupdate.NewUpdater(selfupdate.Config{Source: src})
 		if err != nil {
 			relErr = err

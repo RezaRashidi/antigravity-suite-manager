@@ -2,10 +2,14 @@ package gateway
 
 import (
 	"bufio"
+	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -22,7 +26,7 @@ func PromptCacheKey(cascadeID, provider, model string) string {
 	return "agy-" + hex.EncodeToString(sum[:12])
 }
 
-// OpenDecodedBody unwraps Content-Encoding (gzip) safely over a streaming io.Reader without O(N^2) buffering.
+// OpenDecodedBody unwraps Content-Encoding (gzip, deflate) safely over a streaming io.Reader without O(N^2) buffering.
 func OpenDecodedBody(resp *http.Response) (io.ReadCloser, error) {
 	if resp == nil || resp.Body == nil {
 		return io.NopCloser(strings.NewReader("")), nil
@@ -42,6 +46,32 @@ func OpenDecodedBody(resp *http.Response) (io.ReadCloser, error) {
 			Closer: multiCloser{gz, resp.Body},
 		}, nil
 	}
+	if strings.Contains(enc, "deflate") {
+		var hdr [2]byte
+		n, rErr := io.ReadFull(resp.Body, hdr[:])
+		if rErr != nil && rErr != io.EOF && rErr != io.ErrUnexpectedEOF {
+			_ = resp.Body.Close()
+			return nil, rErr
+		}
+		joined := io.MultiReader(bytes.NewReader(hdr[:n]), resp.Body)
+		if zr, zErr := zlib.NewReader(joined); zErr == nil {
+			return struct {
+				io.Reader
+				io.Closer
+			}{
+				Reader: zr,
+				Closer: multiCloser{zr, resp.Body},
+			}, nil
+		}
+		fr := flate.NewReader(io.MultiReader(bytes.NewReader(hdr[:n]), resp.Body))
+		return struct {
+			io.Reader
+			io.Closer
+		}{
+			Reader: fr,
+			Closer: multiCloser{fr, resp.Body},
+		}, nil
+	}
 	return resp.Body, nil
 }
 
@@ -59,8 +89,26 @@ func (m multiCloser) Close() error {
 	return first
 }
 
+const maxSSELineBytes = 4 << 20
+
+func readSSELine(br *bufio.Reader, maxBytes int) (string, error) {
+	var sb strings.Builder
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(frag) > 0 {
+			if sb.Len()+len(frag) > maxBytes {
+				return "", fmt.Errorf("SSE line exceeds %d bytes", maxBytes)
+			}
+			sb.Write(frag)
+		}
+		if err != bufio.ErrBufferFull {
+			return sb.String(), err
+		}
+	}
+}
+
 // StreamSSEEvents reads SSE lines cleanly across arbitrary chunk boundaries (preserving multi-byte UTF-8)
-// and stops promptly when ctx is canceled or onEOF finishes flushing zlib/gzip streams.
+// with bounded line lengths and stops promptly when ctx is canceled or onEOF finishes flushing zlib/gzip streams.
 func StreamSSEEvents(ctx context.Context, r io.Reader, onData func(eventName, data string) error) error {
 	br := bufio.NewReaderSize(r, 16*1024)
 	eventName := ""
@@ -85,7 +133,7 @@ func StreamSSEEvents(ctx context.Context, r io.Reader, onData func(eventName, da
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		line, readErr := br.ReadString('\n')
+		line, readErr := readSSELine(br, maxSSELineBytes)
 		if len(line) > 0 {
 			if !utf8.ValidString(line) {
 				line = strings.ToValidUTF8(line, "\uFFFD")

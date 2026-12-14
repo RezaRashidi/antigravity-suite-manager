@@ -1,12 +1,12 @@
 # Issue 63: Subagent Model-Aware Account Allocation, Language Server Catalog Clobbering & Monitor Model Protection
 
 ## 1. Problem Statement
-When running a Paid Pro account (e.g., `risaai315@gmail.com`) with tiered models such as `Gemini 4 Carbon (High)` (`MODEL_PLACEHOLDER_M427` / `gemini-4-carbon-high`), multi-turn execution succeeded initially, then crashed mid-execution inside Antigravity Language Server with:
+When running a Paid Pro account (e.g., `user1@example.com`) with tiered models such as `Gemini 4 Carbon (High)` (`MODEL_PLACEHOLDER_M427` / `gemini-4-carbon-high`), multi-turn execution succeeded initially, then crashed mid-execution inside Antigravity Language Server with:
 ```
 Agent execution terminated due to error.
 unknown model key MODEL_PLACEHOLDER_M427: model not found
 ```
-Additionally, the UI model dropdown for `risaai315@gmail.com` reverted to the Free Pro flat model list (missing `Low`/`Medium`/`High` tiers) until switching away from and back to the account.
+Additionally, the UI model dropdown for `user1@example.com` reverted to the Free Pro flat model list (missing `Low`/`Medium`/`High` tiers) until switching away from and back to the account.
 
 ## 2. Root Cause Analysis
 1. **Unchecked Cross-Account Subagent Leasing (`subagent_allocator.js`):**

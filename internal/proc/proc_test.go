@@ -29,4 +29,7 @@ func TestExistsWaitExitAndRelaunchValidation(t *testing.T) {
 	}
 	// Ensure helper never panics even across invalid target
 	_ = IsAntigravityRunning("unknown")
+	if WaitExit(pid, 10*time.Millisecond) {
+		t.Fatalf("expected WaitExit on live self PID to return false on short timeout")
+	}
 }

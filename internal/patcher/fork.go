@@ -28,7 +28,9 @@ func patchAppFork(distDir, ver string) error {
 
 func patchIdeFork(ideDir, outDir, ver string) error {
 	PatchIdeConversationForking(ideDir)
-	_ = os.WriteFile(filepath.Join(outDir, "antigravity_fork_patch.marker"), []byte("ANTIGRAVITY_SUITE_FORK_PATCH_V1|VER="+ver+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(outDir, "antigravity_fork_patch.marker"), []byte("ANTIGRAVITY_SUITE_FORK_PATCH_V1|VER="+ver+"\n"), 0o644); err != nil {
+		return err
+	}
 	return RecordManifestApplied("ide", outDir, "fork", ver)
 }
 

@@ -13,9 +13,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 )
 
 func TestDownloadSegmentedAndSingleFallback(t *testing.T) {
+	defer netprobe.EnableTestLoopback()()
 	tmp := t.TempDir()
 	t.Setenv("REAL_HOME", tmp)
 	t.Setenv("HOME", tmp)
@@ -121,5 +124,34 @@ func TestDownloadSegmentedAndSingleFallback(t *testing.T) {
 	}
 	if _, err := ResolveTarget(t.Context(), "app", "http://example.com/pkg.tar.gz", "1.0.0"); err == nil {
 		t.Fatal("expected ResolveTarget to reject non-HTTPS http:// override URL")
+	}
+	if _, err := ResolveTarget(t.Context(), "app", "https://evil.example.com/pkg.tar.gz", "1.0.0"); err == nil {
+		t.Fatal("expected ResolveTarget to reject untrusted HTTPS host")
+	}
+	relOfficial, err := ResolveTarget(t.Context(), "ide", "https://edgedl.me.gvt1.com/edgedl/release2/j0qc3/antigravity/stable/2.40.0-abc/linux-x64/Antigravity%20IDE.tar.gz", "2.41.0")
+	if err != nil || relOfficial == nil || relOfficial.Version != "2.40.0" {
+		t.Fatalf("expected official gvt1 URL accepted, got rel=%+v err=%v", relOfficial, err)
+	}
+}
+
+func TestResolveTargetDowngradeCacheFallback(t *testing.T) {
+	tmp := t.TempDir()
+	cacheDir := filepath.Join(tmp, "cache")
+	_ = os.MkdirAll(cacheDir, 0o700)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CACHE_DIR", cacheDir)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, "cfg"))
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+
+	// Seed two cached versions strictly older than any upstream release so downgrade behavior is deterministic online or offline.
+	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.2.tar.gz"), []byte("a"), 0o600)
+	_ = os.WriteFile(filepath.Join(cacheDir, "Antigravity-App-0.0.1.tar.gz"), []byte("b"), 0o600)
+	rel, err := ResolveTarget(t.Context(), "app", "downgrade", "0.0.2")
+	if err != nil || rel == nil || rel.Version != "0.0.1" {
+		t.Fatalf("expected downgrade from 0.0.2 to resolve 0.0.1, got rel=%+v err=%v", rel, err)
+	}
+	if _, err := ResolveTarget(t.Context(), "app", "downgrade", "0.0.1"); err == nil {
+		t.Fatalf("expected downgrade from oldest 0.0.1 to fail cleanly")
 	}
 }

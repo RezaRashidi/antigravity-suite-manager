@@ -44,12 +44,12 @@ var e = c ? `antigravity-ide://file${c}` : "antigravity-ide://?windowId=_blank";
 ## ۳. اقدامات اصلاحی و پیاده‌سازی (Engineering Solutions)
 
 ### ۱. اصلاح قطعی مشکل کی‌رینگ در لایه لانچرها
-- در قالب لانچر اپلیکیشن ([`app_launcher.sh`](file:///home/reza/.antigravity-suite-manager/bin/lib/sh/app_launcher.sh)) و IDE ([`ide_launcher.sh`](file:///home/reza/.antigravity-suite-manager/bin/lib/sh/ide_launcher.sh)) و لانچرهای فعال سیستم، تضمین شد که در صورت فعال بودن حالت Normal، قبل از اجرای باینری برنامه، فایل مارکر `antigravity-keyring-unavailable` در مسیرهای کش بررسی و ساخته شود. بنابراین `language_server` در بدو شروع متوجه غیرفعال بودن کی‌رینگ شده و هرگز درخواستی به D-Bus ارسال نمی‌کند.
-- در ماژول [`keyring_dbus.py`](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/auth/keyring_dbus.py) فراخوانی اینتراکتیو دیالوگ قفل با آرگومان پیش‌فرض `interactive: bool = False` مسدود شد.
-- در ماژول [`router/accounts.js`](file:///home/reza/.antigravity-suite-manager/bin/lib/patch/router/accounts.js) بررسی گارد مارکر قرار گرفت تا از فراخوانی بیهوده کی‌رینگ جلوگیری شود.
+- در قالب لانچر اپلیکیشن ([`app_launcher.sh`](file:///home/user/.antigravity-suite-manager/bin/lib/sh/app_launcher.sh)) و IDE ([`ide_launcher.sh`](file:///home/user/.antigravity-suite-manager/bin/lib/sh/ide_launcher.sh)) و لانچرهای فعال سیستم، تضمین شد که در صورت فعال بودن حالت Normal، قبل از اجرای باینری برنامه، فایل مارکر `antigravity-keyring-unavailable` در مسیرهای کش بررسی و ساخته شود. بنابراین `language_server` در بدو شروع متوجه غیرفعال بودن کی‌رینگ شده و هرگز درخواستی به D-Bus ارسال نمی‌کند.
+- در ماژول [`keyring_dbus.py`](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/auth/keyring_dbus.py) فراخوانی اینتراکتیو دیالوگ قفل با آرگومان پیش‌فرض `interactive: bool = False` مسدود شد.
+- در ماژول [`router/accounts.js`](file:///home/user/.antigravity-suite-manager/bin/lib/patch/router/accounts.js) بررسی گارد مارکر قرار گرفت تا از فراخوانی بیهوده کی‌رینگ جلوگیری شود.
 
 ### ۲. تصحیح هندلر ورودی دکمه Open IDE
-- در لانچر [`antigravity-ide`](file:///home/reza/.local/bin/antigravity-ide) و ژنراتور آن [`ide_launcher.sh`](file:///home/reza/.antigravity-suite-manager/bin/lib/sh/ide_launcher.sh)، منطق استخراج و دیکود مسیر قرار گرفت:
+- در لانچر [`antigravity-ide`](file:///home/user/.local/bin/antigravity-ide) و ژنراتور آن [`ide_launcher.sh`](file:///home/user/.antigravity-suite-manager/bin/lib/sh/ide_launcher.sh)، منطق استخراج و دیکود مسیر قرار گرفت:
 ```bash
 IDE_ARGS=()
 for arg in "$@"; do
@@ -66,16 +66,16 @@ done
 با این تغییر، مسیر دایرکتوری به طور تمیز و استاندارد به باینری تحویل داده شده و IDE آن را به عنوان ورک‌اسپیس کامل پروژه باز می‌کند.
 
 ### ۳. حذف کامل اکانت ۲ فانتوم و سخت‌گیرانه کردن شروط شناسایی
-- در [`clones_scan_app.py`](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/detect/clones_scan_app.py)، [`instance_list.py`](file:///home/reza/.antigravity-suite-manager/bin/lib/sh/instance_list.py)، [`status_env_inspect.py`](file:///home/reza/.antigravity-suite-manager/bin/lib/sh/status_env_inspect.py) و [`keyring_status.py`](file:///home/reza/.antigravity-suite-manager/src/antigravity_suite/auth/keyring_status.py) شرط احراز هویت اکانت ۲ به صورت زیر اصلاح شد:
+- در [`clones_scan_app.py`](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/detect/clones_scan_app.py)، [`instance_list.py`](file:///home/user/.antigravity-suite-manager/bin/lib/sh/instance_list.py)، [`status_env_inspect.py`](file:///home/user/.antigravity-suite-manager/bin/lib/sh/status_env_inspect.py) و [`keyring_status.py`](file:///home/user/.antigravity-suite-manager/src/antigravity_suite/auth/keyring_status.py) شرط احراز هویت اکانت ۲ به صورت زیر اصلاح شد:
 ```python
 acc2_exists = (os.path.isfile(acc2_lnch) or os.path.isfile(acc2_dt) or acc2_run) and os.path.isdir(acc2_profile)
 ```
-- در اسکریپت اینتراکتیو [`keyring.sh`](file:///home/reza/.antigravity-suite-manager/bin/lib/sh/keyring.sh)، تا زمانی که اکانت ۲ واقعاً نصب نشده باشد، گزینه‌های مربوط به آن مخفی شده و منو تنها برای App اصلی و IDE نمایش داده می‌شود.
+- در اسکریپت اینتراکتیو [`keyring.sh`](file:///home/user/.antigravity-suite-manager/bin/lib/sh/keyring.sh)، تا زمانی که اکانت ۲ واقعاً نصب نشده باشد، گزینه‌های مربوط به آن مخفی شده و منو تنها برای App اصلی و IDE نمایش داده می‌شود.
 - پوشه باقیمانده و بی‌استفاده `~/.antigravity-profile2` از دیسک پاک‌سازی شد.
 
 ---
 
 ## ۴. اعتبارسنجی و تست‌ها
-- ایجاد تست‌های واحد جامع در [`tests/test_keyring_and_clone_detection.py`](file:///home/reza/.antigravity-suite-manager/tests/test_keyring_and_clone_detection.py).
+- ایجاد تست‌های واحد جامع در [`tests/test_keyring_and_clone_detection.py`](file:///home/user/.antigravity-suite-manager/tests/test_keyring_and_clone_detection.py).
 - اجرای موفقیت‌آمیز تمامی ۱۷۲ تست سوئیت (`172 passed in 10.09s`).
 - بررسی و تایید قانون حداکثر ۱۰۰ خط کد برای تمامی فایل‌های پایتون و شل پروژه (`0 files > 100 lines`).
