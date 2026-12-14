@@ -326,8 +326,9 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag_name }}
           TARGET_SHA: ${{ steps.sync.outputs.target_sha }}
         run: |
           set -euo pipefail
-          gh release edit "${RELEASE_TAG}" --draft=false --target "${TARGET_SHA}" --latest
+          gh release edit "${RELEASE_TAG}" --repo "${GH_REPO}" --draft=false --target "${TARGET_SHA}" --latest
