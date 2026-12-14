@@ -125,16 +125,9 @@ func readExperimentsConfigMap() map[string]any {
 }
 
 func discoverDefaultLSBinary() string {
-	for _, p := range []string{
-		os.Getenv("ANTIGRAVITY_LS_BINARY"),
-		"/opt/Antigravity-x64/resources/bin/language_server",
-		"/opt/antigravity-ide/resources/app/extensions/antigravity/bin/language_server_linux_x64.bin",
-		"/opt/antigravity-ide/resources/app/extensions/antigravity/bin/language_server_linux_x64",
-	} {
+	for _, p := range paths.CandidateLSBinaries() {
 		if p != "" {
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p
-			}
+			return p
 		}
 	}
 	return ""

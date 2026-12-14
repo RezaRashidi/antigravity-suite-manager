@@ -88,18 +88,41 @@ func TestInjectExperimentsOverridesProtoSchema(t *testing.T) {
 		t.Fatalf("expected fork flipped true and intValue preserved: %s", string(outExisting))
 	}
 
-	// 3. :fetchConfig must populate experimentConfig.experimentFlags as array without top-level flags object.
-	outFetch := injectExperimentsOverrides([]byte(`{}`), "/v1internal:fetchConfig")
-	var fetchDoc map[string]any
-	if err := json.Unmarshal(outFetch, &fetchDoc); err != nil {
-		t.Fatalf("unmarshal fetchConfig: %v", err)
+	// 3. :fetchConfig and :fetchDefaultConfig must populate experimentConfig.experimentFlags as array without top-level flags object.
+	for _, cfgPath := range []string{"/v1internal:fetchConfig", "/v1beta:fetchDefaultConfig"} {
+		if !isExperimentConfigRPC(cfgPath) {
+			t.Fatalf("expected %s classified as experiment config RPC", cfgPath)
+		}
+		outFetch := injectExperimentsOverrides([]byte(`{}`), cfgPath)
+		var fetchDoc map[string]any
+		if err := json.Unmarshal(outFetch, &fetchDoc); err != nil {
+			t.Fatalf("unmarshal %s: %v", cfgPath, err)
+		}
+		expCfg, ok := fetchDoc["experimentConfig"].(map[string]any)
+		if !ok {
+			t.Fatalf("expected experimentConfig object on %s, got %s", cfgPath, string(outFetch))
+		}
+		if arr, okArr := expCfg["experimentFlags"].([]any); !okArr || len(arr) == 0 {
+			t.Fatalf("expected experimentConfig.experimentFlags array on %s, got %s", cfgPath, string(outFetch))
+		}
 	}
-	expCfg, ok := fetchDoc["experimentConfig"].(map[string]any)
-	if !ok {
-		t.Fatalf("expected experimentConfig object on :fetchConfig, got %s", string(outFetch))
+
+	// 4. :listExperiments also patches filteredFlags when present as array or map.
+	withFiltered := `{"flags":[],"filteredFlags":[{"name":"enable-conversation-forking","boolValue":false}]}`
+	outFiltered := injectExperimentsOverrides([]byte(withFiltered), "/v1internal:listExperiments")
+	var ffDoc map[string]any
+	if err := json.Unmarshal(outFiltered, &ffDoc); err != nil {
+		t.Fatalf("unmarshal filteredFlags: %v", err)
 	}
-	if arr, okArr := expCfg["experimentFlags"].([]any); !okArr || len(arr) == 0 {
-		t.Fatalf("expected experimentConfig.experimentFlags array, got %s", string(outFetch))
+	ffArr, _ := ffDoc["filteredFlags"].([]any)
+	var ffPatched bool
+	for _, item := range ffArr {
+		if m, ok := item.(map[string]any); ok && m["name"] == "enable-conversation-forking" && m["boolValue"] == true {
+			ffPatched = true
+		}
+	}
+	if !ffPatched {
+		t.Fatalf("expected filteredFlags patched alongside flags: %s", string(outFiltered))
 	}
 }
 

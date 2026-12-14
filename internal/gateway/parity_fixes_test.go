@@ -210,12 +210,19 @@ func TestDaemonGinInternalGatewayAndEligibility(t *testing.T) {
 		t.Fatalf("expected 200 OK catalog for codex_oauth active account, got %d (%s)", wCat.Code, wCat.Body.String())
 	}
 
-	// Eligibility middleware for non-Google active account on :retrieveUserQuota
+	// Eligibility middleware for non-Google active account on :retrieveUserQuota and :retrieveUserQuotaSummary
 	reqElig := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:retrieveUserQuota", strings.NewReader(`{}`))
 	wElig := httptest.NewRecorder()
 	h.ServeHTTP(wElig, reqElig)
-	if wElig.Code != http.StatusOK || !strings.Contains(wElig.Body.String(), "quotaGroups") {
-		t.Fatalf("expected synthetic quotaGroups for codex_oauth, got %d (%s)", wElig.Code, wElig.Body.String())
+	if wElig.Code != http.StatusOK || !strings.Contains(wElig.Body.String(), `"buckets"`) || strings.Contains(wElig.Body.String(), "quotaGroups") {
+		t.Fatalf("expected synthetic RetrieveUserQuotaResponse buckets for codex_oauth, got %d (%s)", wElig.Code, wElig.Body.String())
+	}
+
+	reqSum := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:retrieveUserQuotaSummary", strings.NewReader(`{}`))
+	wSum := httptest.NewRecorder()
+	h.ServeHTTP(wSum, reqSum)
+	if wSum.Code != http.StatusOK || !strings.Contains(wSum.Body.String(), `"groups"`) || !strings.Contains(wSum.Body.String(), `"buckets"`) {
+		t.Fatalf("expected synthetic RetrieveUserQuotaSummaryResponse groups+buckets for codex_oauth, got %d (%s)", wSum.Code, wSum.Body.String())
 	}
 
 	specs := CollectInjectedCatalogSpecs(accounts.GetCachedStore())
@@ -229,4 +236,208 @@ func TestDaemonGinInternalGatewayAndEligibility(t *testing.T) {
 		t.Fatalf("expected my-local-model from custom_models.json in CollectInjectedCatalogSpecs, got %+v", specs)
 	}
 	_ = redact.Secret("")
+}
+
+func TestGatewayParityV240Fixes(t *testing.T) {
+	setupIsolatedGatewayEnv(t)
+	cfgDir := os.Getenv("ANTIGRAVITY_CONFIG_DIR")
+	accDir := os.Getenv("ANTIGRAVITY_ACCOUNTS_DIR")
+	homeDir := os.Getenv("REAL_HOME")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	_ = os.MkdirAll(accDir, 0o700)
+
+	// 1. Paths & allowed hosts & AiCode / Gen RPC classification
+	if !isCloudCodeLSPath("/v1beta:fetchDefaultConfig") || !isCloudCodeLSPath("/v1beta:fetchLicenses") {
+		t.Fatalf("expected /v1beta:* LS paths allowed")
+	}
+	if !isAllowedLSHost("businessaicode.googleapis.com", "") {
+		t.Fatalf("expected businessaicode.googleapis.com allowed")
+	}
+	if !isAiCodeRPC("/v1beta:fetchDefaultConfig") {
+		t.Fatalf("expected :fetchDefaultConfig routed to aicode origin")
+	}
+	for _, genPath := range []string{
+		"/v1internal:streamGenerateChat",
+		"/v1internal:generateChat",
+		"/v1internal:internalAtomicAgenticChat",
+		"/v1internal:completeCode",
+		"/v1internal:tabChat",
+	} {
+		if !isCloudCodeGenRPC(genPath) {
+			t.Fatalf("expected %s recognized as gen RPC", genPath)
+		}
+	}
+	for _, nonGen := range []string{"/v1internal:fetchAvailableModels", "/v1internal:countTokens", "/v1internal:loadCodeAssist"} {
+		if isCloudCodeGenRPC(nonGen) {
+			t.Fatalf("expected %s NOT recognized as gen RPC", nonGen)
+		}
+	}
+
+	// 2. forwardGoogleRaw preserves safe native LS headers while stripping local proxy/auth headers
+	var gotUpHdrs http.Header
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUpHdrs = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"totalTokens":5}`))
+	}))
+	defer up.Close()
+
+	_ = os.WriteFile(filepath.Join(accDir, "user1@example.com.json"), []byte(`{"email":"user1@example.com","provider":"google_oauth","access_token":"tok-1","is_primary":true,"license_status":"ok"}`), 0o600)
+	accounts.InvalidateCache()
+	d := NewDaemonServer(DaemonOptions{HTTPClient: up.Client(), UpstreamOrigin: up.URL})
+
+	reqHdr := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:countTokens", strings.NewReader(`{"model":"gemini-3-flash"}`))
+	reqHdr.Header.Set("X-Goog-Api-Client", "gl-go/1.24")
+	reqHdr.Header.Set("X-Goog-Request-Reason", "user-interactive")
+	reqHdr.Header.Set("X-Cloudaicompanion-Trace-Id", "trace-123")
+	reqHdr.Header.Set("X-Client-Protocol", "rest")
+	reqHdr.Header.Set("X-Goog-User-Project", "proj-1")
+	reqHdr.Header.Set("X-Vertex-AI-LLM-Shared-Request-Type", "shared")
+	reqHdr.Header.Set("X-Goog-Ext-Custom-Trace", "ext-val")
+	reqHdr.Header.Set("X-Agy-Session-Token", "secret-local-tok")
+	reqHdr.Header.Set("Cookie", "session=secret")
+	rrHdr := httptest.NewRecorder()
+	d.Handler().ServeHTTP(rrHdr, reqHdr)
+	if rrHdr.Code != http.StatusOK {
+		t.Fatalf("countTokens failed: %d %s", rrHdr.Code, rrHdr.Body.String())
+	}
+	for k, want := range map[string]string{
+		"X-Goog-Api-Client":                   "gl-go/1.24",
+		"X-Goog-Request-Reason":               "user-interactive",
+		"X-Cloudaicompanion-Trace-Id":         "trace-123",
+		"X-Client-Protocol":                   "rest",
+		"X-Goog-User-Project":                 "proj-1",
+		"X-Vertex-AI-LLM-Shared-Request-Type": "shared",
+		"X-Goog-Ext-Custom-Trace":             "ext-val",
+	} {
+		if gotUpHdrs.Get(k) != want {
+			t.Fatalf("expected header %s=%q preserved, got %q", k, want, gotUpHdrs.Get(k))
+		}
+	}
+	if gotUpHdrs.Get("X-Agy-Session-Token") != "" || gotUpHdrs.Get("Cookie") != "" {
+		t.Fatalf("expected local auth/cookie headers stripped, got %+v", gotUpHdrs)
+	}
+
+	// 3. tryInterceptInChatCommand wraps SSE chunk in {"response":{"candidates":...}}
+	cmdReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:streamGenerateContent?alt=sse", nil)
+	cmdRec := httptest.NewRecorder()
+	if !d.tryInterceptInChatCommand(cmdRec, cmdReq, map[string]any{
+		"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "/whoami"}}}},
+	}, "cid-whoami", accounts.GetCachedStore()) {
+		t.Fatalf("expected /whoami intercepted")
+	}
+	if !strings.Contains(cmdRec.Body.String(), `"response":{"candidates"`) {
+		t.Fatalf("expected CloudCode SSE response envelope, got %s", cmdRec.Body.String())
+	}
+
+	// 4. Eligibility synthetic payloads: fetchAdminControls & googleBypass loadCodeAssist
+	admRec := httptest.NewRecorder()
+	if !writeSyntheticEligibilityPayload(admRec, "/v1internal:fetchAdminControls", "proj-bp", true) {
+		t.Fatalf("expected fetchAdminControls handled")
+	}
+	var admDoc map[string]any
+	_ = json.Unmarshal(admRec.Body.Bytes(), &admDoc)
+	if admDoc["adminControlsApplicable"] != true || admDoc["secureModeEnabled"] != false || admDoc["remoteControlEnabled"] != true || admDoc["remoteAgentsEnabled"] != true {
+		t.Fatalf("unexpected fetchAdminControls JSON: %s", admRec.Body.String())
+	}
+
+	lcaRec := httptest.NewRecorder()
+	if !writeSyntheticEligibilityPayload(lcaRec, "/v1internal:loadCodeAssist", "proj-bp", true) {
+		t.Fatalf("expected loadCodeAssist handled")
+	}
+	var lcaDoc map[string]any
+	_ = json.Unmarshal(lcaRec.Body.Bytes(), &lcaDoc)
+	if _, hasTopTOS := lcaDoc["usesGcpTos"]; hasTopTOS {
+		t.Fatalf("unexpected top-level usesGcpTos in LoadCodeAssistResponse: %s", lcaRec.Body.String())
+	}
+	if lcaDoc["currentTier"] == nil || lcaDoc["paidTier"] == nil || lcaDoc["g1Tier"] == nil {
+		t.Fatalf("expected currentTier, paidTier, g1Tier in bypassed loadCodeAssist: %s", lcaRec.Body.String())
+	}
+
+	// 5. PlaceholderID range M1000..M1199 + catalog_resolve v2.40.0 mappings + stale list removal
+	ph := PlaceholderID("Custom Model X")
+	if n, ok := parsePlaceholderNum(ph); !ok || n < 1000 || n > 1199 {
+		t.Fatalf("expected PlaceholderID in M1000..M1199, got %s", ph)
+	}
+	gemRec := &accounts.RawAccountRecord{Provider: "gemini_api_key"}
+	for phID, wantSlug := range map[string]string{
+		"MODEL_PLACEHOLDER_M18":                  "gemini-3-flash",
+		"MODEL_PLACEHOLDER_M198":                 "gemini-3.5-flash-lite",
+		"MODEL_PLACEHOLDER_M667":                 "gemini-pro-orchestrator",
+		"MODEL_PLACEHOLDER_M669":                 "gemini-flash-worker-agy",
+		"MODEL_PLACEHOLDER_M681":                 "gemini-pro-orchestrator-argon",
+		"MODEL_PLACEHOLDER_M21":                  "gemini-3.1-flash-image",
+		"MODEL_PLACEHOLDER_M400":                 "claude-opus-5-5-low",
+		"MODEL_PLACEHOLDER_M405":                 "claude-sonnet-5-5-high",
+		"MODEL_PLACEHOLDER_M470":                 "gemini-nano-banana-3",
+		"MODEL_PLACEHOLDER_M578":                 "gemini-4-hydrogen-sonar",
+		"MODEL_GOOGLE_GEMINI_2_5_FLASH":          "gemini-2.5-flash",
+		"MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE":     "gemini-2.5-flash-lite",
+		"MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING": "gemini-2.5-flash",
+	} {
+		got, _ := ResolveRequestedModelForAccount(phID, gemRec)
+		if got != wantSlug {
+			t.Fatalf("ResolveRequestedModelForAccount(%s) = %q, want %q", phID, got, wantSlug)
+		}
+	}
+
+	codexRec := &accounts.RawAccountRecord{
+		Email: "codex@example.com", Provider: "codex_oauth",
+		RawDoc: map[string]any{"available_models": []any{"gpt-6.3-astra"}},
+	}
+	mergedRaw := MergeCloudCodeCatalogJSONForAccount([]byte(`{"models":{"gemini-3-flash":{"displayName":"G3"}},"tieredModelIds":{"flash":["gemini-3-flash"]},"tabModelIds":["x"],"commandModelIds":["x"],"commitMessageModelIds":["x"],"mqueryModelIds":["x"],"webSearchModelIds":["x"],"audioTranscriptionModelIds":["x"],"imageGenerationModelIds":["x"]}`), &accounts.CachedStore{Ordered: []*accounts.RawAccountRecord{codexRec}}, codexRec)
+	var mergedDoc map[string]any
+	_ = json.Unmarshal(mergedRaw, &mergedDoc)
+	for _, removedKey := range []string{"defaultOverrideModelConfig", "tieredModelIds", "tabModelIds", "commandModelIds", "commitMessageModelIds", "mqueryModelIds", "webSearchModelIds", "audioTranscriptionModelIds", "imageGenerationModelIds"} {
+		if _, exists := mergedDoc[removedKey]; exists {
+			t.Fatalf("expected %s removed when non-Google catalog active, got %s", removedKey, string(mergedRaw))
+		}
+	}
+
+	// 6. InjectModelsIntoGRPCWeb must not corrupt MapEntry wire layout (field 2 = nested proto message)
+	var subMsg, mapEntry, mapBody []byte
+	subMsg = append(subMsg, 0x0a, 0x04, 't', 'e', 's', 't')
+	mapEntry = append(mapEntry, 0x0a, 0x03, 'k', 'e', 'y', 0x12, byte(len(subMsg)))
+	mapEntry = append(mapEntry, subMsg...)
+	mapBody = append(mapBody, 0x0a, byte(len(mapEntry)))
+	mapBody = append(mapBody, mapEntry...)
+	mapBody = append(mapBody, 0x0a, byte(len(mapEntry)))
+	mapBody = append(mapBody, mapEntry...)
+	mapFrame := make([]byte, 5+len(mapBody))
+	mapFrame[4] = byte(len(mapBody))
+	copy(mapFrame[5:], mapBody)
+	gotGRPC := InjectModelsIntoGRPCWeb(mapFrame, []CatalogInjectSpec{{DisplayName: "Custom"}})
+	if string(gotGRPC) != string(mapFrame) {
+		t.Fatalf("expected MapEntry protobuf frame left uncorrupted")
+	}
+
+	// 7. handleGetAvailableModelsGRPC uses TLS InsecureSkipVerify and x-codeium-csrf-token from LS discovery
+	daemonDir := filepath.Join(homeDir, ".gemini", "antigravity", "daemon")
+	_ = os.MkdirAll(daemonDir, 0o700)
+	_ = os.WriteFile(filepath.Join(daemonDir, "hub_99999.json"), []byte(`{"port":49999,"csrfToken":"csrf-hub-tok"}`), 0o600)
+	ls := discoverLocalLS()
+	if ls.Port != 49999 || ls.CSRF != "csrf-hub-tok" {
+		t.Fatalf("expected discoverLocalLS to read hub json, got %+v", ls)
+	}
+	fakeLSBin := filepath.Join(homeDir, "language_server_fake")
+	_ = os.WriteFile(fakeLSBin, []byte("bin"), 0o755)
+	t.Setenv("ANTIGRAVITY_LS_BINARY", fakeLSBin)
+	if discoverDefaultLSBinary() != fakeLSBin {
+		t.Fatalf("expected discoverDefaultLSBinary to use CandidateLSBinaries, got %q", discoverDefaultLSBinary())
+	}
+
+	var gotCSRF string
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCSRF = r.Header.Get("x-codeium-csrf-token")
+		w.Header().Set("Content-Type", "application/grpc-web+proto")
+		_, _ = w.Write([]byte{0, 0, 0, 0, 0})
+	}))
+	defer tlsSrv.Close()
+	grpcReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/GetAvailableModels", strings.NewReader("body"))
+	grpcReq.Header.Set("X-Antigravity-LS-URL", tlsSrv.URL+"/exa.language_server_pb.LanguageServerService/GetAvailableModels")
+	grpcRec := httptest.NewRecorder()
+	d.Handler().ServeHTTP(grpcRec, grpcReq)
+	if grpcRec.Code != http.StatusOK || gotCSRF != "csrf-hub-tok" {
+		t.Fatalf("expected TLS GetAvailableModels proxy 200 + csrf-hub-tok, got code=%d csrf=%q body=%s", grpcRec.Code, gotCSRF, grpcRec.Body.String())
+	}
 }

@@ -159,7 +159,6 @@ func BuildCascadeSummary(s CascadeSummary) []byte {
 	meta = appendBytesField(meta, 6, []byte(s.UUID))
 	if s.ProjectID != "" {
 		meta = appendBytesField(meta, 18, []byte(s.ProjectID))
-		meta = appendBytesField(meta, 14, []byte(s.ProjectID))
 	}
 	out = appendBytesField(out, 17, meta)
 	if s.Source != 0 {
@@ -219,10 +218,6 @@ func ParseCascadeSummary(raw []byte) CascadeSummary {
 				parseAnnotationsSubmsg(v, &cs)
 			case 17:
 				parseMetadataSubmsg(v, &cs)
-			case 19:
-				if uri := string(v); uri != "" {
-					cs.WorkspaceURIs = append(cs.WorkspaceURIs, uri)
-				}
 			}
 		default:
 			m := protowire.ConsumeFieldValue(num, typ, b)
@@ -236,6 +231,18 @@ func ParseCascadeSummary(raw []byte) CascadeSummary {
 		cs.Title = cs.Summary
 	}
 	return cs
+}
+
+func appendUniqueWorkspaceURI(cs *CascadeSummary, uri string) {
+	if uri == "" {
+		return
+	}
+	for _, existing := range cs.WorkspaceURIs {
+		if existing == uri {
+			return
+		}
+	}
+	cs.WorkspaceURIs = append(cs.WorkspaceURIs, uri)
 }
 
 func parseWorkspaceSubmsg(raw []byte, cs *CascadeSummary) {
@@ -253,7 +260,7 @@ func parseWorkspaceSubmsg(raw []byte, cs *CascadeSummary) {
 			}
 			b = b[m:]
 			if num == 1 && len(v) > 0 {
-				cs.WorkspaceURIs = append(cs.WorkspaceURIs, string(v))
+				appendUniqueWorkspaceURI(cs, string(v))
 			}
 		} else {
 			m := protowire.ConsumeFieldValue(num, typ, b)
@@ -318,10 +325,23 @@ func parseMetadataSubmsg(raw []byte, cs *CascadeSummary) {
 				return
 			}
 			b = b[m:]
-			if (num == 18 || num == 14) && cs.ProjectID == "" {
-				cs.ProjectID = string(v)
-			} else if num == 6 && cs.UUID == "" {
-				cs.UUID = string(v)
+			switch num {
+			case 1:
+				if len(cs.WorkspaceURIs) == 0 {
+					parseWorkspaceSubmsg(v, cs)
+				}
+			case 6:
+				if cs.UUID == "" {
+					cs.UUID = string(v)
+				}
+			case 7:
+				if len(cs.WorkspaceURIs) == 0 && len(v) > 0 {
+					appendUniqueWorkspaceURI(cs, string(v))
+				}
+			case 18, 14:
+				if cs.ProjectID == "" {
+					cs.ProjectID = string(v)
+				}
 			}
 		} else {
 			m := protowire.ConsumeFieldValue(num, typ, b)

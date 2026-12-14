@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,7 +34,10 @@ func getLSHTTPClient() *http.Client {
 	defer lsHTTPClientMu.Unlock()
 	if lsHTTPClient == nil {
 		lsHTTPClient = &http.Client{
-			Timeout: 5 * time.Second,
+			Timeout: 20 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
 			Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // local loopback LS uses self-signed cert
 			},
@@ -44,28 +46,9 @@ func getLSHTTPClient() *http.Client {
 	return lsHTTPClient
 }
 
-func processAlive(pid int) bool {
-	if pid <= 0 {
-		return true
-	}
-	if runtime.GOOS == "linux" {
-		_, err := os.Stat(fmt.Sprintf("/proc/%d", pid))
-		return err == nil
-	}
-	return true
-}
-
 func discoverLocalLS() lsRuntimeInfo {
-	fp := filepath.Join(paths.ConfigDir(), "ls_runtime.json")
-	if raw, err := os.ReadFile(fp); err == nil {
-		var doc struct {
-			Port int    `json:"port"`
-			CSRF string `json:"csrf"`
-			PID  int    `json:"pid"`
-		}
-		if json.Unmarshal(raw, &doc) == nil && doc.Port > 0 && strings.TrimSpace(doc.CSRF) != "" && processAlive(doc.PID) {
-			return lsRuntimeInfo{Port: doc.Port, CSRF: strings.TrimSpace(doc.CSRF)}
-		}
+	if ep, ok := paths.DiscoverLSRuntime(); ok && ep.Port > 0 && ep.CSRFToken != "" {
+		return lsRuntimeInfo{Port: ep.Port, CSRF: ep.CSRFToken}
 	}
 	if runtime.GOOS != "linux" {
 		return lsRuntimeInfo{}

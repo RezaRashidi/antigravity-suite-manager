@@ -26,7 +26,7 @@ trap cleanup EXIT
 
 CGO_ENABLED=0 GOOS="$TARGET_OS" GOARCH="$TARGET_ARCH" \
     go build -mod=mod -tags nomsgpack -trimpath -ldflags="-s -w" -o "$TMP_DAEMON" ./cmd/antigravity-daemon
-gzip -9 -c "$TMP_DAEMON" > "${GZ_TARGET}.tmp"
+gzip -5 -c "$TMP_DAEMON" > "${GZ_TARGET}.tmp"
 mv -f "${GZ_TARGET}.tmp" "$GZ_TARGET"
 
 CGO_VAL="1"

@@ -29,7 +29,19 @@ var (
 func isAiCodeRPC(reqPath string) bool {
 	p := strings.SplitN(reqPath, "?", 2)[0]
 	return strings.Contains(p, ":fetchConfig") || strings.Contains(p, "/FetchConfig") ||
+		strings.Contains(p, ":fetchDefaultConfig") ||
 		strings.Contains(p, ":fetchLicenses") || strings.HasPrefix(p, "/v1alpha")
+}
+
+func isCloudCodeGenRPC(reqPath string) bool {
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	return strings.Contains(p, "streamGenerateContent") ||
+		strings.Contains(p, "generateContent") ||
+		strings.Contains(p, "streamGenerateChat") ||
+		strings.Contains(p, "generateChat") ||
+		strings.Contains(p, "internalAtomicAgenticChat") ||
+		strings.Contains(p, "completeCode") ||
+		strings.Contains(p, "tabChat")
 }
 
 func (d *DaemonServer) getUpstreamOriginForPath(reqPath string) string {
@@ -97,8 +109,8 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 
 	reqPath := r.URL.RequestURI()
 	isModelList := strings.Contains(r.URL.Path, "fetchAvailableModels")
-	isGen := strings.Contains(r.URL.Path, "streamGenerateContent") || strings.Contains(r.URL.Path, "generateContent")
-	isSSE := strings.Contains(r.URL.Path, "streamGenerateContent") || strings.Contains(r.URL.RawQuery, "alt=sse")
+	isGen := isCloudCodeGenRPC(r.URL.Path)
+	isSSE := strings.Contains(r.URL.Path, "streamGenerateContent") || strings.Contains(r.URL.Path, "streamGenerateChat") || strings.Contains(r.URL.RawQuery, "alt=sse")
 	store := accounts.GetCachedStore()
 
 	env := parseCloudCodeEnvelopeFast(r, rawBody, store)

@@ -3,6 +3,7 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -109,5 +110,76 @@ func TestValidateAndOpenExternalURLCommands(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
 	if err := OpenExternalURL("https://github.com/RezaRashidi/antigravity-suite-manager"); err != nil {
 		t.Fatalf("expected OpenExternalURL to pass in test mode: %v", err)
+	}
+}
+
+func TestDiscoverLSRuntimeAndCandidateLSBinaries(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	_ = os.MkdirAll(cfgDir, 0o700)
+
+	daemonDir := filepath.Join(tmp, ".gemini", "antigravity", "daemon")
+	_ = os.MkdirAll(daemonDir, 0o700)
+
+	// Dead PID hub file must be skipped in favor of live PID ls_ file.
+	_ = os.WriteFile(filepath.Join(daemonDir, "hub_dead.json"), []byte(`{"httpPort":41111,"csrfToken":"dead-tok","pid":999999999}`), 0o600)
+	// Live PID (current test process) daemon file with httpPort only.
+	pidStr := strconv.Itoa(os.Getpid())
+	_ = os.WriteFile(filepath.Join(daemonDir, "ls_live.json"), []byte(`{"httpPort":42222,"csrfToken":"live-tok","pid":`+pidStr+`,"lsVersion":"2.40.0"}`), 0o600)
+
+	ep, ok := DiscoverLSRuntime()
+	if !ok || ep.Port != 42222 || ep.HTTPPort != 42222 || ep.HTTPSPort != 0 || ep.CSRFToken != "live-tok" || ep.Version != "2.40.0" || ep.Source != "ls_live.json" {
+		t.Fatalf("unexpected DiscoverLSRuntime from daemon dir: ok=%v ep=%+v", ok, ep)
+	}
+
+	// Remove live daemon file -> falls back to ConfigDir()/ls_runtime.json.
+	_ = os.Remove(filepath.Join(daemonDir, "ls_live.json"))
+	_ = os.WriteFile(filepath.Join(cfgDir, "ls_runtime.json"), []byte(`{"port":43333,"httpsPort":43333,"csrf":"rt-tok"}`), 0o600)
+	ep2, ok2 := DiscoverLSRuntime()
+	if !ok2 || ep2.Port != 43333 || ep2.HTTPSPort != 43333 || ep2.CSRFToken != "rt-tok" || ep2.Source != "ls_runtime.json" {
+		t.Fatalf("unexpected DiscoverLSRuntime fallback: ok=%v ep=%+v", ok2, ep2)
+	}
+
+	// CandidateLSBinaries includes ANTIGRAVITY_LS_BINARY + App/IDE install binaries.
+	customBin := filepath.Join(tmp, "custom_ls")
+	_ = os.WriteFile(customBin, []byte("mock-ls"), 0o600)
+	t.Setenv("ANTIGRAVITY_LS_BINARY", customBin)
+
+	appDir := filepath.Join(tmp, "app-install")
+	appLS := filepath.Join(appDir, "resources", "bin", "language_server")
+	_ = os.MkdirAll(filepath.Dir(appLS), 0o755)
+	_ = os.WriteFile(appLS, []byte("mock-app-ls"), 0o600)
+	srcDir := filepath.Join(tmp, "src-asar")
+	_ = os.MkdirAll(srcDir, 0o755)
+	_ = os.WriteFile(filepath.Join(srcDir, "package.json"), []byte(`{"version":"2.40.0"}`), 0o644)
+	_ = asarutil.Pack(filepath.Join(appDir, "resources", "app.asar"), srcDir, nil)
+
+	ideDir := filepath.Join(tmp, "ide-install")
+	ideLS := filepath.Join(ideDir, "resources", "app", "extensions", "antigravity", "bin", "language_server_linux_x64")
+	_ = os.MkdirAll(filepath.Dir(ideLS), 0o755)
+	_ = os.MkdirAll(filepath.Join(ideDir, "resources", "app", "out"), 0o755)
+	_ = os.WriteFile(filepath.Join(ideDir, "resources", "app", "out", "main.js"), []byte("// main"), 0o644)
+	_ = os.WriteFile(ideLS, []byte("mock-ide-ls"), 0o600)
+
+	if err := SaveInstallOverrides(appDir, ideDir); err != nil {
+		t.Fatal(err)
+	}
+	cands := CandidateLSBinaries()
+	hasCustom, hasApp, hasIDE := false, false, false
+	for _, c := range cands {
+		switch c {
+		case customBin:
+			hasCustom = true
+		case appLS:
+			hasApp = true
+		case ideLS:
+			hasIDE = true
+		}
+	}
+	if !hasCustom || !hasApp || !hasIDE {
+		t.Fatalf("expected custom, app, and ide LS binaries in %v", cands)
 	}
 }

@@ -20,7 +20,7 @@ func patchAppContextCost(distDir, ver string) error {
 		lsCode := string(lsRaw)
 		lsCode = reDevUIStartEnd.ReplaceAllString(lsCode, "")
 		lsCode = reDevUIEnvStartEnd.ReplaceAllString(lsCode, "")
-		waitRe := regexp.MustCompile(`([ \t]*const loginShellEnv = await shellEnvReads\.take\(\);)`)
+		waitRe := regexp.MustCompile(`([ \t]*(?:const loginShellEnv = await shellEnvReads\.take\(\);|const \[loginShellEnv[^\]]*\]\s*=\s*await Promise\.all\(\[[\s\S]{0,400}?shellEnvReads\.take\(\)[\s\S]{0,400}?\]\);))`)
 		anchorRe := waitRe
 		if !anchorRe.MatchString(lsCode) {
 			anchorRe = reLsFnAnchor

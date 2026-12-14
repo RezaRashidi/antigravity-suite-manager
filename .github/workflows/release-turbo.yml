@@ -125,12 +125,12 @@ jobs:
           echo "auto_bumped=$AUTO_BUMPED" >> "$GITHUB_OUTPUT"
           echo "Resolved version=$VER tag=$TAG should_release=$SHOULD_REL auto_bumped=$AUTO_BUMPED"
 
-  build-amd64-and-windows:
+  test-linux:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Sync auto-bumped VERSION for build
+      - name: Sync auto-bumped VERSION for tests
         if: needs.prepare.outputs.auto_bumped == 'true'
         env:
           RELEASE_VER: ${{ needs.prepare.outputs.version }}
@@ -175,11 +175,95 @@ jobs:
           npm --prefix runtime-ts ci --ignore-scripts
           npm --prefix runtime-ts run build
           node --test tests/test_*.js
-      - name: Build Antigravity Turbo binaries (Linux amd64 + Windows amd64/arm64)
+
+  build-linux-amd64:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sync auto-bumped VERSION for build
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        env:
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+        run: printf '%s\n' "$RELEASE_VER" > VERSION
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+          cache: true
+      - name: Install Gio Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
+      - name: Build Antigravity Turbo binary (Linux amd64)
         run: |
           mkdir -p release-assets
           bash scripts/build-turbo.sh linux amd64 release-assets/antigravity-turbo-linux-amd64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: turbo-linux-amd64
+          path: release-assets/*
+
+  build-windows-amd64:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sync auto-bumped VERSION for build
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        env:
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+        run: printf '%s\n' "$RELEASE_VER" > VERSION
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+          cache: true
+      - name: Build Antigravity Turbo binary (Windows amd64)
+        run: |
+          mkdir -p release-assets
           bash scripts/build-turbo.sh windows amd64 release-assets/antigravity-turbo-windows-amd64.exe
+      - name: Optional Authenticode Code Signing (Windows)
+        env:
+          WIN_CODESIGN_PFX_BASE64: ${{ secrets.WIN_CODESIGN_PFX_BASE64 }}
+          WIN_CODESIGN_PASSWORD: ${{ secrets.WIN_CODESIGN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          set +x
+          if [ -z "${WIN_CODESIGN_PFX_BASE64:-}" ]; then
+            echo "Skipping optional Windows Authenticode signing (secret not configured)."
+            exit 0
+          fi
+          if [ -z "${WIN_CODESIGN_PASSWORD:-}" ]; then
+            echo "::error::WIN_CODESIGN_PFX_BASE64 is configured but WIN_CODESIGN_PASSWORD is empty." >&2
+            exit 1
+          fi
+          echo "::add-mask::${WIN_CODESIGN_PASSWORD}"
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends osslsigncode
+          trap 'rm -f /tmp/codesign.pfx' EXIT
+          echo "$WIN_CODESIGN_PFX_BASE64" | base64 -d > /tmp/codesign.pfx
+          for f in release-assets/antigravity-turbo-windows-*.exe; do
+            osslsigncode sign -pkcs12 /tmp/codesign.pfx -pass "$WIN_CODESIGN_PASSWORD" -n "Antigravity Turbo" -i "https://github.com/RezaRashidi/antigravity-suite-manager" -t "https://timestamp.digicert.com" -in "$f" -out "${f}.signed"
+            mv -f "${f}.signed" "$f"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: turbo-windows-amd64
+          path: release-assets/*
+
+  build-windows-arm64:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Sync auto-bumped VERSION for build
+        if: needs.prepare.outputs.auto_bumped == 'true'
+        env:
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
+        run: printf '%s\n' "$RELEASE_VER" > VERSION
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+          cache: true
+      - name: Build Antigravity Turbo binary (Windows arm64)
+        run: |
+          mkdir -p release-assets
           bash scripts/build-turbo.sh windows arm64 release-assets/antigravity-turbo-windows-arm64.exe
       - name: Optional Authenticode Code Signing (Windows)
         env:
@@ -206,7 +290,7 @@ jobs:
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: turbo-amd64-windows
+          name: turbo-windows-arm64
           path: release-assets/*
 
   build-linux-arm64:
@@ -223,23 +307,11 @@ jobs:
         with:
           go-version: '1.26'
           cache: true
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: runtime-ts/package-lock.json
       - name: Install Gio Linux arm64 dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
-      - name: Build TypeScript UI bundles
-        run: |
-          npm --prefix runtime-ts ci --ignore-scripts
-          npm --prefix runtime-ts run build
-      - name: Vet, Test & Build Linux arm64 binary
-        env:
-          ANTIGRAVITY_TEST: '1'
+      - name: Vet & Build Linux arm64 binary
         run: |
           go vet -mod=mod ./...
-          go test -mod=mod -count=1 ./...
           mkdir -p release-assets
           bash scripts/build-turbo.sh linux arm64 release-assets/antigravity-turbo-linux-arm64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -291,7 +363,7 @@ jobs:
           go test -run='^$' -fuzz=FuzzShareFirewallAndUUIDs -fuzztime=2s ./internal/sharegw
 
   publish-release:
-    needs: [prepare, build-amd64-and-windows, build-linux-arm64, test-windows, fuzz-smoke]
+    needs: [prepare, test-linux, build-linux-amd64, build-windows-amd64, build-windows-arm64, build-linux-arm64, test-windows, fuzz-smoke]
     if: needs.prepare.outputs.should_release == 'true'
     permissions:
       contents: write

@@ -32,10 +32,10 @@ var alwaysBlockedMethods = toSet(
 	"CloneGitHubRepo", "DeleteAllUserData", "DeleteAgent", "DeleteAgentMessage",
 	"DeleteCascadeMemory", "DeleteSkill", "DeleteRemoteSkill", "DeletePlugin",
 	"DeleteTrigger", "CreateTrigger", "UpdateTrigger", "InstallCascadePlugin",
-	"AuthLogout", "AuthLogoutFailed", "CancelLogin", "GetHubOAuthAccessTokenHeadless",
+	"AuthLogout", "CancelLogin", "GetHubOAuthAccessTokenHeadless",
 	"StartMcpOAuthSignIn", "CompleteMcpOAuth", "DisconnectMcpOAuth", "StartPluginAuthSignIn",
-	"DisconnectRemotePlugin", "UpdatePermissionSettings", "UpdatePermissionSettingssync",
-	"CreateCustomizationFile", "UpdateCustomization", "UpdateCustomizationPathsFileBattle",
+	"DisconnectRemotePlugin", "UpdatePermissionSettings",
+	"CreateCustomizationFile", "UpdateCustomization", "UpdateCustomizationPathsFile",
 	"UpdateAgentConfig", "UpdateAgent", "EnableAgent", "DisableAgent", "ApplyUpdate",
 	"CreateDebugBundle", "DumpFlightRecorder", "DumpPprof", "CreateTrajectoryShare",
 	"StartBattleMode", "EndBattleMode", "EliminateBattleModeArm", "JetboxDeleteSummary",
@@ -50,6 +50,12 @@ var alwaysBlockedMethods = toSet(
 	"InstallCustomization", "UploadRemoteSkill", "UploadToDrive", "CreateRemoteAgent",
 	"ClaimBankedQuotaReset", "ManageSidecar", "ManageConversationSidecar",
 	"SwitchLoginToAuthCode", "Login",
+	"SetGeminiApiKey", "SaveRemoteUserCredential", "DeleteRemoteUserCredential",
+	"GetRemotePluginAccessToken", "ClearNativeMemories", "DeleteNativeMemory",
+	"PutNativeMemory", "SetDefaultRemotePlugin", "SetProjectArchived",
+	"LaunchMcpApp", "DownloadBuildWithGooglePlugin", "RenewTriggerCredentials",
+	"CopyBuiltinWorkflowToWorkspace", "UploadAgentRemoteSessionAttachment",
+	"AppendAgentRemoteSessionMessage", "CancelAgentRemoteSessionMessage", "UpdateAgentRemoteSession",
 )
 
 var interactiveChatMethods = toSet(
@@ -97,8 +103,7 @@ var safeReadMethods = toSet(
 	"HasAuthToken", "GetAuthStatus", "GetUserStatus", "GetCapabilities",
 	"GetAvailableModels", "ListAvailableModels", "GetCascadeModelConfigs",
 	"GetCascadeModelConfigData", "GetCommandModelConfigs", "GetModelStatuses",
-	"GetServerConfiguration", "GetMendelFlags", "GetExperiments", "ListExperiments",
-	"GetFeatureFlags", "GetClientSettings", "GetUserPreferences", "FetchAdminControls",
+	"GetServerConfiguration", "GetMendelFlags", "FetchAdminControls",
 	"JetboxSubscribeToState", "WarmUpEnvironment", "RecordAnalyticsEvent",
 	"RecordObservabilityData", "ListTriggers", "ListTriggerOptions", "GetStatus",
 	"GetUserSettings", "GetLocalUserInfo", "GetProfileData", "GetLoginSession",
@@ -126,6 +131,9 @@ var safeReadMethods = toSet(
 	"ListAgentBlueprints", "ListAgentTriggers", "ListEnvironments",
 	"ListAvailableResources", "ListMcpPrompts", "ListMcpResources", "ListLicenses",
 	"ListProfiles", "GetAvailableCascadePlugins", "GetMarketplaceFeatured", "GetMarketplaceBundles",
+	"GetUserQuotaSummary", "StreamModelResponse", "ListAgentSidecars", "GetAgent",
+	"ListAgentParticipants", "GetAgentRemoteSession", "GetAgentRemoteSessionPresence",
+	"GetAgentRemoteSessionUnreadStates", "WatchAgentRemoteSession", "LoadSharedTrajectory",
 )
 
 var emptyGuestSafeMethods = toSet(
@@ -147,7 +155,7 @@ var cascadeScopedMethods = toSet(
 	"DeleteQueuedUserInputStep", "RevertToCascadeStep", "AcknowledgeCascadeCodeEdit",
 	"AcknowledgeCodeActionStep", "SendStepsToBackground", "UpdateConversationAnnotations",
 	"SendAudioChunk", "StartNarration", "EndNarration", "SendNarrationTurn", "EndAudioSession",
-	"RecordChatFeedback", "GetModelResponse", "ListBackgroundTasks", "SubscribeToSidecars",
+	"RecordChatFeedback", "GetModelResponse", "StreamModelResponse", "ListBackgroundTasks", "SubscribeToSidecars",
 	"GetCascadeNuxes", "GetWorktreeDiff", "GetBattleWorktreeDiff",
 )
 

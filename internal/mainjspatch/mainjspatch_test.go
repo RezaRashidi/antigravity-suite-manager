@@ -1,0 +1,108 @@
+package mainjspatch
+
+import (
+	"encoding/json"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestPatchNoGoogleSignInV239AndV240(t *testing.T) {
+	v239 := `
+function jvb(a,b){a._authActor.send({type:"AUTH_SUCCESS",data:b});}
+const x=c.hasToken?"yes":"no";
+q!=="signedOut"&&q!=="validatingLogin"&&q!=="loginError"&&Lyb(a,{trigger:"validate_no_token"},!1);
+r&&t?jvb(a,t):(a.startupAuth.fallback=r?"transient_fallback":"error_fallback",a._authActor.send({type:"SIGN_OUT"}));
+(h=h==="uninitialized"&&k!=="licenseRequired"&&k!=="projectRequired"?a._authActor.send({type:"SIGN_OUT"}):p(await q(r(a,{trigger:"validate_invalid",failureCase:k},c,d?{callOptions:d,projectId:c.projectId,location:c.location}:void 0))));
+`
+	out239, cnt239 := PatchNoGoogleSignIn(v239)
+	if cnt239 != 3 {
+		t.Fatalf("expected 3 replacements for v2.39.0, got %d\n%s", cnt239, out239)
+	}
+	if strings.Contains(out239, `type:"SIGN_OUT"`) {
+		t.Fatalf("expected all SIGN_OUT sends bypassed in v2.39.0, got:\n%s", out239)
+	}
+	if !strings.Contains(out239, `jvb(a,c||{isGcpTos:!1,projectId:"",location:""})`) {
+		t.Fatalf("expected jvb bypass call in v2.39.0, got:\n%s", out239)
+	}
+
+	v240 := `
+function nyb(a,b){a.sessionGeneration=Yxb(b.sessionGeneration);a._authActor.send({type:"AUTH_SUCCESS",data:b});}
+const x=m.hasToken?"yes":"no";
+q!=="signedOut"&&q!=="validatingLogin"&&q!=="loginError"&&Lyb(a,{trigger:"validate_no_token"},!1);
+!a.disableOfflineSessionRestore&&r&&t?nyb(a,t):(a.startupAuth.fallback=r?"transient_fallback":"error_fallback",a._authActor.send({type:"SIGN_OUT"}));
+((h=h==="uninitialized")&&k!=="licenseRequired"&&k!=="projectRequired"?a._authActor.send({type:"SIGN_OUT"}):p(await q(r(a,{trigger:"validate_invalid",failureCase:k},m,d?{callOptions:d,projectId:m.projectId,location:m.location}:void 0))));
+`
+	out240, cnt240 := PatchNoGoogleSignIn(v240)
+	if cnt240 != 3 {
+		t.Fatalf("expected 3 replacements for v2.40.0, got %d\n%s", cnt240, out240)
+	}
+	if strings.Contains(out240, `type:"SIGN_OUT"`) {
+		t.Fatalf("expected all SIGN_OUT sends bypassed in v2.40.0, got:\n%s", out240)
+	}
+	if !strings.Contains(out240, `nyb(a,m||{isGcpTos:!1,projectId:"",location:""})`) {
+		t.Fatalf("expected nyb bypass call in v2.40.0, got:\n%s", out240)
+	}
+	if !strings.Contains(out240, `!a.disableOfflineSessionRestore&&r&&t?nyb(a,t):(a.startupAuth.fallback=r?"transient_fallback":"error_fallback",nyb(a,t||m||{isGcpTos:!1,projectId:"",location:""}))`) {
+		t.Fatalf("expected v2.40.0 catchRe2 bypass preserving disableOfflineSessionRestore, got:\n%s", out240)
+	}
+
+	// Verify kvbRe also handles unparenthesized outer form `(h=h==="uninitialized")&&k!=="licenseRequired"...`
+	v240NoOuter := strings.Replace(v240, `((h=h==="uninitialized")`, `(h=h==="uninitialized")`, 1)
+	out240NoOuter, cntNoOuter := PatchNoGoogleSignIn(v240NoOuter)
+	if cntNoOuter != 3 || strings.Contains(out240NoOuter, `type:"SIGN_OUT"`) {
+		t.Fatalf("expected 3 replacements without outer paren, got cnt=%d\n%s", cntNoOuter, out240NoOuter)
+	}
+
+	// Idempotent on second run and no-op when AUTH_SUCCESS missing.
+	if outAgain, cntAgain := PatchNoGoogleSignIn(out240); cntAgain != 0 || outAgain != out240 {
+		t.Fatalf("expected idempotent PatchNoGoogleSignIn, got cnt=%d", cntAgain)
+	}
+	if outNoop, cntNoop := PatchNoGoogleSignIn(`console.log("noop")`); cntNoop != 0 || outNoop != `console.log("noop")` {
+		t.Fatalf("expected no-op when anchor missing, got cnt=%d", cntNoop)
+	}
+}
+
+func TestPatchDefaultNoProjectLegacyAndV240(t *testing.T) {
+	legacy := `const kdr=(a,b,c,d,e,f)=>{if(b)return b;if(d&&f)return fn(a);if(c){let y=e.find(z=>z.conversationIds.includes(a));return y}};`
+	outLeg, cntLeg := PatchDefaultNoProject(legacy)
+	if cntLeg != 1 {
+		t.Fatalf("expected 1 replacement for legacy arrow kdr, got %d\n%s", cntLeg, outLeg)
+	}
+	if !strings.Contains(outLeg, `if((e&&f)||(d&&f))return fn(a)`) {
+		t.Fatalf("unexpected legacy kdr patch: %s", outLeg)
+	}
+
+	v240 := `function kdr(a,b,{enableStandaloneConversations:c,strictWorkspaceRouting:d,isWorkspaceEmpty:f,conversationLocations:g},h){return b?b:d&&f?"outside-of-project":(x=Udr(x,g,h))?x:c?"outside-of-project":void 0}`
+	out240, cnt240 := PatchDefaultNoProject(v240)
+	if cnt240 != 1 {
+		t.Fatalf("expected 1 replacement for v2.40.0 kdr, got %d\n%s", cnt240, out240)
+	}
+	if !strings.Contains(out240, `return b?b:(c&&f)||(d&&f)?"outside-of-project":`) {
+		t.Fatalf("unexpected v2.40.0 kdr patch: %s", out240)
+	}
+	if outAgain, cntAgain := PatchDefaultNoProject(out240); cntAgain != 0 || outAgain != out240 {
+		t.Fatalf("expected idempotent v2.40.0 PatchDefaultNoProject, got cnt=%d", cntAgain)
+	}
+
+	if _, err := exec.LookPath("node"); err != nil {
+		return
+	}
+	patchedJSON, _ := json.Marshal(out240)
+	driver := `
+const vm = require('vm');
+const ctx = { x: null, Udr: () => 'last-ws-id' };
+vm.runInNewContext(` + string(patchedJSON) + `, ctx);
+const r1 = ctx.kdr({}, undefined, { enableStandaloneConversations: true, strictWorkspaceRouting: false, isWorkspaceEmpty: true, conversationLocations: [] }, {});
+if (r1 !== 'outside-of-project') { console.error('FAIL r1:', r1); process.exit(1); }
+const r2 = ctx.kdr({}, 'explicit-proj', { enableStandaloneConversations: true, strictWorkspaceRouting: false, isWorkspaceEmpty: true, conversationLocations: [] }, {});
+if (r2 !== 'explicit-proj') { console.error('FAIL r2:', r2); process.exit(2); }
+const r3 = ctx.kdr({}, undefined, { enableStandaloneConversations: true, strictWorkspaceRouting: false, isWorkspaceEmpty: false, conversationLocations: [] }, {});
+if (r3 !== 'last-ws-id') { console.error('FAIL r3:', r3); process.exit(3); }
+console.log('OK');
+`
+	out, err := exec.Command("node", "-e", driver).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "OK") {
+		t.Fatalf("v2.40.0 kdr VM execution failed: err=%v out=%s", err, string(out))
+	}
+}

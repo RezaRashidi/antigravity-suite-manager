@@ -301,14 +301,6 @@ func buildProviderCatalogDoc(rec *accounts.RawAccountRecord) map[string]any {
 	if len(sortedIDs) > 0 {
 		defaultID = sortedIDs[0]
 	}
-	var defOverride map[string]any
-	if defaultID != "" {
-		if mObj, ok := models[defaultID].(map[string]any); ok {
-			if ph, _ := mObj["model"].(string); ph != "" {
-				defOverride = map[string]any{"modelOrAlias": map[string]any{"model": ph}}
-			}
-		}
-	}
 	sorts := []any{}
 	if len(sortedIDs) > 0 {
 		sorts = []any{map[string]any{"displayName": "Recommended", "groups": []any{map[string]any{"modelIds": sortedIDs}}}}
@@ -321,9 +313,6 @@ func buildProviderCatalogDoc(rec *accounts.RawAccountRecord) map[string]any {
 	}
 	if defaultID != "" {
 		out["defaultAgentModelId"] = defaultID
-	}
-	if defOverride != nil {
-		out["defaultOverrideModelConfig"] = defOverride
 	}
 	return out
 }

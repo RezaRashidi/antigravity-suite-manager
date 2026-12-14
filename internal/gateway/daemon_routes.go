@@ -52,7 +52,7 @@ func (d *DaemonServer) aclMiddleware() gin.HandlerFunc {
 		if orig != "" && validLocalOrigin {
 			w.Header().Set("Access-Control-Allow-Origin", orig)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Agy-Session-Token")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Agy-Session-Token, x-api-key, X-Antigravity-Account")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions && scope != ScopeChatGuest {
@@ -73,7 +73,7 @@ func (d *DaemonServer) aclMiddleware() gin.HandlerFunc {
 				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden LS origin/host"})
 				return
 			}
-		} else if scope == ScopeLocalAdmin && !d.isAuthorizedLocal(r) {
+		} else if scope == ScopeLocalAdmin && !d.isAuthorizedLocal(r) && !(isAPICompatPath(cleanDaemonPath(r.URL.Path)) && d.isAuthorizedCompatLocal(r)) {
 			rec, _ := errlog.Log(errlog.Record{
 				Source:     "go_daemon",
 				Category:   "security_block",
@@ -103,6 +103,7 @@ func (d *DaemonServer) buildGinHandler() http.Handler {
 	mux.HandleFunc("/v1/chat/completions", d.handleOpenAICompatStream)
 	mux.HandleFunc("/v1/responses", d.handleOpenAICompatStream)
 	mux.HandleFunc("/v1/messages", d.handleAnthropicCompatStream)
+	mux.HandleFunc("/v1/models", d.handleOpenAICompatModels)
 	mux.HandleFunc("/GetAvailableModels", d.handleGetAvailableModelsGRPC)
 	mux.HandleFunc("/devui/", d.handleDevUI)
 
@@ -167,4 +168,45 @@ func (d *DaemonServer) buildGinHandler() http.Handler {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 	})
 	return r
+}
+
+func isAPICompatPath(p string) bool {
+	switch strings.TrimRight(p, "/") {
+	case "/v1/chat/completions", "/v1/responses", "/v1/messages", "/v1/models":
+		return true
+	default:
+		return false
+	}
+}
+
+// isAuthorizedCompatLocal permits OpenAI/Anthropic SDK clients on loopback to authenticate
+// against /v1/* compat routes using Authorization: Bearer <session_token> or x-api-key: <session_token>.
+func (d *DaemonServer) isAuthorizedCompatLocal(r *http.Request) bool {
+	if r.Host != "" && !isLoopbackHost(r.Host) {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+		return false
+	}
+	if orig := strings.TrimSpace(r.Header.Get("Origin")); orig != "" && !isAllowedLocalOrigin(orig) {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("X-Agy-Remote-Gateway")) == "1" {
+		return d.isValidInternalGateway(r)
+	}
+	if d.token == "" {
+		return false
+	}
+	if auth := strings.TrimSpace(r.Header.Get("Authorization")); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		tok := strings.TrimSpace(auth[7:])
+		if len(tok) == len(d.token) && subtle.ConstantTimeCompare([]byte(tok), []byte(d.token)) == 1 {
+			return true
+		}
+	}
+	if key := strings.TrimSpace(r.Header.Get("x-api-key")); key != "" {
+		if len(key) == len(d.token) && subtle.ConstantTimeCompare([]byte(key), []byte(d.token)) == 1 {
+			return true
+		}
+	}
+	return false
 }

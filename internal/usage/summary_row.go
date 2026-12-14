@@ -100,6 +100,7 @@ type summaryToolCall struct {
 
 type summaryLine struct {
 	Type            string            `json:"type"`
+	Source          string            `json:"source"`
 	Role            string            `json:"role"`
 	Model           string            `json:"model"`
 	StepIndex       *float64          `json:"step_index"`
@@ -113,6 +114,7 @@ type summaryLine struct {
 	UserInput       cappedText        `json:"user_input"`
 	Text            cappedText        `json:"text"`
 	Content         cappedText        `json:"content"`
+	TruncatedFields []string          `json:"truncated_fields"`
 	ToolCalls       []summaryToolCall `json:"tool_calls"`
 }
 

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -68,8 +69,40 @@ func RefreshLiveAccounts(ctx context.Context, targetEmail string, force bool) er
 	return g.Wait()
 }
 
+func cloudCodeClientMetadataPlatform() string {
+	switch runtime.GOOS {
+	case "linux":
+		if runtime.GOARCH == "arm64" {
+			return "LINUX_ARM64"
+		}
+		return "LINUX_AMD64"
+	case "windows":
+		if runtime.GOARCH == "arm64" {
+			return "WINDOWS_ARM64"
+		}
+		return "WINDOWS_AMD64"
+	case "darwin":
+		if runtime.GOARCH == "arm64" {
+			return "DARWIN_ARM64"
+		}
+		return "DARWIN_AMD64"
+	default:
+		return "PLATFORM_UNSPECIFIED"
+	}
+}
+
+func loadCodeAssistRequestBody() []byte {
+	raw, _ := json.Marshal(map[string]any{
+		"metadata": map[string]string{
+			"ideType":  "ANTIGRAVITY",
+			"platform": cloudCodeClientMetadataPlatform(),
+		},
+	})
+	return raw
+}
+
 // RefreshGoogleQuota fetches CloudCode loadCodeAssist, fetchAvailableModels, and retrieveUserQuotaSummary
-// matching v3.0.2 telemetry.js semantics and persists quotas + tier + health atomically.
+// matching v2.40.0 telemetry semantics and persists quotas + tier + health atomically.
 func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccountRecord, force bool) error {
 	if rec == nil || (rec.Provider != "" && rec.Provider != "google_oauth") {
 		return nil
@@ -122,44 +155,113 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 		}
 
 		proj := strings.TrimSpace(rec.CloudAICompanionProj)
-		var lcaProj, lcaTierType, verifyMsg, verifyURL, planNotice, planURL string
-		var geoBlocked, requiresVerify, hasTier bool
-		if code, lcaRaw, lErr := doCC("/v1internal:loadCodeAssist", []byte(`{"metadata":{"ideType":"ANTIGRAVITY"}}`)); lErr == nil && code == http.StatusOK {
-			lcaProj = strings.TrimSpace(gjson.GetBytes(lcaRaw, "cloudaicompanionProject").String())
-			if lcaProj != "" {
-				proj = lcaProj
-			}
-			lcaTierType = classifyLoadCodeAssistTier(lcaRaw)
-			hasTier = gjson.GetBytes(lcaRaw, "currentTier").Exists() || gjson.GetBytes(lcaRaw, "paidTier").Exists()
-			planNotice = strings.TrimSpace(gjson.GetBytes(lcaRaw, "planNotice.message").String())
-			planURL = strings.TrimSpace(gjson.GetBytes(lcaRaw, "planNotice.url").String())
-			gjson.GetBytes(lcaRaw, "ineligibleTiers").ForEach(func(_, item gjson.Result) bool {
-				rc := strings.ToUpper(item.Get("reasonCode").String())
-				if rc == "VALIDATION_REQUIRED" {
-					requiresVerify = true
-					verifyMsg = item.Get("reasonMessage").String()
-					verifyURL = item.Get("validationUrl").String()
+		var lcaInfo loadCodeAssistInfo
+		var verifyMsg, verifyURL, verifyLabel, tosMsg, tosURL, tosLabel, noLicMsg string
+		var geoBlocked, requiresVerify, hasTOS, noLicense, lcaOK bool
+		var lcaRestriction HealthDecision
+		if code, lcaRaw, lErr := doCC("/v1internal:loadCodeAssist", loadCodeAssistRequestBody()); lErr == nil {
+			if code == http.StatusOK {
+				lcaOK = true
+				lcaInfo = parseLoadCodeAssistInfo(lcaRaw)
+				if lcaInfo.Project != "" {
+					proj = lcaInfo.Project
 				}
-				if strings.Contains(rc, "UNSUPPORTED") || strings.Contains(rc, "COUNTRY") || strings.Contains(rc, "REGION") {
+				for _, item := range lcaInfo.IneligibleTiers {
+					rMsg := nonEmptyOr(item.ReasonMessage, item.ValidationErrorMessage)
+					rURL := nonEmptyOr(item.ValidationURL, nonEmptyOr(item.AppealURL, item.ValidationLearnMoreURL))
+					switch {
+					case item.ReasonCode == "VALIDATION_REQUIRED":
+						requiresVerify = true
+						verifyMsg = rMsg
+						verifyURL = rURL
+						verifyLabel = item.ValidationURLLinkText
+					case strings.Contains(item.ReasonCode, "TOS_VIOLATION") || strings.Contains(item.ReasonCode, "TERMS_OF_SERVICE") || strings.Contains(item.ReasonCode, "ACCOUNT_DISABLED") || strings.Contains(item.ReasonCode, "SUSPENDED"):
+						hasTOS = true
+						tosMsg = rMsg
+						tosURL = rURL
+						tosLabel = item.ValidationURLLinkText
+					case strings.Contains(item.ReasonCode, "UNSUPPORTED") || strings.Contains(item.ReasonCode, "COUNTRY") || strings.Contains(item.ReasonCode, "REGION"):
+						geoBlocked = true
+					case strings.Contains(item.ReasonCode, "SUBSCRIPTION_REQUIRED") || strings.Contains(item.ReasonCode, "NO_LICENSE"):
+						noLicense = true
+						noLicMsg = rMsg
+					}
+				}
+				switch {
+				case hasTOS:
+					appeal := nonEmptyOr(tosURL, "https://antigravity.google.com/appeal")
+					lcaRestriction = HealthDecision{
+						Reason:      "tos_violation",
+						ReasonCode:  "TOS_VIOLATION",
+						ErrorBadge:  "TOS DISABLED",
+						Message:     nonEmptyOr(tosMsg, "This service has been disabled in this account for violation of Terms of Service."),
+						AppealURL:   appeal,
+						ActionURL:   appeal,
+						ActionLabel: nonEmptyOr(tosLabel, "Submit Appeal"),
+						Cooldown:    6 * time.Hour,
+						Retryable:   true,
+					}
+				case requiresVerify && !lcaInfo.HasTier:
+					vURL := nonEmptyOr(verifyURL, "https://accounts.google.com/ServiceLogin")
+					lcaRestriction = HealthDecision{
+						Reason:      "verify_required",
+						ReasonCode:  "VALIDATION_REQUIRED",
+						ErrorBadge:  "VERIFY",
+						Message:     nonEmptyOr(verifyMsg, "Verify your account to continue."),
+						VerifyURL:   vURL,
+						ActionURL:   vURL,
+						ActionLabel: nonEmptyOr(verifyLabel, "Verify Account"),
+						Cooldown:    30 * time.Minute,
+						Retryable:   true,
+					}
+				case noLicense && !lcaInfo.HasTier:
+					lcaRestriction = HealthDecision{
+						Reason:     "no_license",
+						ReasonCode: "NO_LICENSE",
+						ErrorBadge: "NO_PLAN",
+						Message:    nonEmptyOr(noLicMsg, "No active plan/license"),
+						Cooldown:   30 * time.Minute,
+						Retryable:  true,
+					}
+				}
+			} else if code >= 400 {
+				decLCA := ClassifyGoogleHTTPStatus(code, lcaRaw)
+				switch decLCA.Reason {
+				case "google_blocked":
 					geoBlocked = true
+				case "tos_violation", "verify_required", "auth_failed", "no_license":
+					lcaRestriction = decLCA
 				}
-				return true
-			})
+			}
 		}
 
 		if proj == "" {
 			proj = "aicode-consumers"
 		}
 		projPayload, _ := json.Marshal(map[string]string{"project": proj})
-		mCode, mRaw, _ := doCC("/v1internal:fetchAvailableModels", projPayload)
-		tierType := lcaTierType
+		mCode, mRaw, mErr := doCC("/v1internal:fetchAvailableModels", projPayload)
+		tierType := lcaInfo.TierType
+		planName := lcaInfo.PlanName
 		var modelNames, modelIDs []string
 		var modelBuckets []QuotaBucket
-		if mCode == http.StatusOK {
+		var mRestriction HealthDecision
+		if mErr == nil && mCode == http.StatusOK {
 			var mTier string
 			mTier, modelNames, modelIDs, modelBuckets = classifyCloudCodeModels(mRaw)
 			if tierType == "" {
 				tierType = mTier
+			}
+			if planName == "" && mTier != "" {
+				if mTier == "Paid Pro" {
+					planName = "Google AI Pro"
+				} else {
+					planName = mTier
+				}
+			}
+		} else if mErr == nil && (mCode == http.StatusUnauthorized || mCode == http.StatusForbidden) {
+			mDec := ClassifyGoogleHTTPStatus(mCode, mRaw)
+			if mDec.Reason == "tos_violation" || mDec.Reason == "verify_required" || mDec.Reason == "auth_failed" {
+				mRestriction = mDec
 			}
 		}
 
@@ -170,18 +272,30 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 		qCode, qRaw, qErr := doCC("/v1internal:retrieveUserQuotaSummary", qBody)
 
 		var buckets []QuotaBucket
-		status := "ok"
+		var bankedResets any
+		var modelAvailabilities map[string]any
+		qOK := false
+		status := ""
 		var dec HealthDecision
+		activeRestriction := lcaRestriction
+		if activeRestriction.Reason == "" {
+			activeRestriction = mRestriction
+		}
 		if qErr == nil && qCode == http.StatusOK {
-			groups := gjson.GetBytes(qRaw, "groups").Array()
-			if len(groups) == 0 {
-				groups = gjson.GetBytes(qRaw, "quotaGroups").Array()
-			}
-			buckets = ParseGroupsToBuckets(groups)
+			qOK = true
+			buckets = ParseQuotaSummaryBuckets(qRaw)
+			bankedResets, modelAvailabilities = parseQuotaSummaryExtras(qRaw)
 			if len(buckets) == 0 && len(modelBuckets) > 0 {
 				buckets = modelBuckets
 			}
-			clearAccountUnhealthySources(rec.Email, "quota", "runtime_proxy")
+			if activeRestriction.Reason != "" {
+				status = activeRestriction.Reason
+				dec = activeRestriction
+				MarkAccountUnhealthyDisk(rec.Email, dec, "quota")
+			} else {
+				clearAccountUnhealthySources(rec.Email)
+				status = "ok"
+			}
 		} else if qErr == nil && qCode == http.StatusTooManyRequests {
 			dec = ClassifyGoogleHTTPStatus(qCode, qRaw)
 			resetTS := gjson.GetBytes(qRaw, "error.details.0.metadata.quotaResetTimeStamp").String()
@@ -196,20 +310,36 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 			} else {
 				status = "rate_limited_429"
 			}
-		} else if qErr == nil && (qCode == http.StatusForbidden || qCode == http.StatusUnauthorized) {
-			if requiresVerify && !hasTier {
+		} else if qErr == nil && (qCode == http.StatusForbidden || qCode == http.StatusUnauthorized || qCode == http.StatusPreconditionFailed) {
+			qDec := ClassifyGoogleHTTPStatus(qCode, qRaw)
+			if qDec.Reason == "google_blocked" {
+				geoBlocked = true
+			}
+			if qDec.Reason == "tos_violation" || qDec.Reason == "auth_failed" {
+				dec = qDec
+				status = dec.Reason
+				MarkAccountUnhealthyDisk(rec.Email, dec, "quota")
+			} else if requiresVerify && !lcaInfo.HasTier {
 				status = "verify_required"
-				MarkAccountUnhealthyDisk(rec.Email, HealthDecision{Reason: "verify_required", ReasonCode: "VALIDATION_REQUIRED", ErrorBadge: "VERIFY", Message: nonEmptyOr(verifyMsg, "Verify your account to continue."), VerifyURL: nonEmptyOr(verifyURL, "https://accounts.google.com/ServiceLogin"), Cooldown: 30 * time.Minute}, "quota")
-			} else if len(modelIDs) > 0 && len(modelBuckets) > 0 {
+				MarkAccountUnhealthyDisk(rec.Email, activeRestriction, "quota")
+			} else if len(modelIDs) > 0 && len(modelBuckets) > 0 && activeRestriction.Reason == "" {
 				buckets = modelBuckets
-				clearAccountUnhealthySources(rec.Email, "quota", "runtime_proxy")
+				clearAccountUnhealthySources(rec.Email)
+				status = "ok"
 			} else {
-				dec = ClassifyGoogleHTTPStatus(qCode, qRaw)
+				dec = qDec
 				status = dec.Reason
 				MarkAccountUnhealthyDisk(rec.Email, dec, "quota")
 			}
-		} else if len(modelBuckets) > 0 {
-			buckets = modelBuckets
+		} else {
+			if len(modelBuckets) > 0 {
+				buckets = modelBuckets
+			}
+			if activeRestriction.Reason != "" {
+				dec = activeRestriction
+				status = dec.Reason
+				MarkAccountUnhealthyDisk(rec.Email, dec, "quota")
+			}
 		}
 
 		if len(buckets) > 0 && len(modelBuckets) > 0 {
@@ -224,6 +354,9 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 				}
 			}
 		}
+		if status == "ok" && len(buckets) > 0 && !HasRemainingQuota(Account{Quotas: buckets}) {
+			status = "exhausted"
+		}
 
 		nowISO := time.Now().UTC().Format(time.RFC3339)
 		mutateAccountDoc(rec.Email, func(doc map[string]any) bool {
@@ -231,31 +364,71 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 				doc["quotas"] = buckets
 				doc["quotas_updated_at"] = nowISO
 			}
+			if lcaInfo.TierID != "" {
+				doc["tier_id"] = lcaInfo.TierID
+			}
+			if planName != "" {
+				doc["plan"] = planName
+			}
 			if tierType != "" {
 				doc["tier_type"] = tierType
+				curTier, _ := doc["tier"].(string)
+				if status == "ok" && (curTier == "" || isErrorTierLabel(curTier) || strings.EqualFold(curTier, "Paid Pro") || strings.EqualFold(curTier, "Free") || strings.EqualFold(curTier, "Ultra") || strings.EqualFold(curTier, "Ultra Lite") || strings.EqualFold(curTier, "Plus")) {
+					doc["tier"] = tierType
+				}
 			}
 			if len(modelNames) > 0 {
 				doc["available_models"] = modelNames
 				doc["available_model_ids"] = modelIDs
 				doc["model_count"] = len(modelIDs)
 			}
-			if lcaProj != "" {
-				doc["cloudaicompanion_project"] = lcaProj
+			if lcaInfo.Project != "" {
+				doc["cloudaicompanion_project"] = lcaInfo.Project
 			}
 			if geoBlocked {
 				doc["is_bypassed"] = true
-			} else if hasTier || status == "ok" {
+			} else if lcaOK {
 				doc["is_bypassed"] = false
 			}
-			if planNotice != "" {
-				doc["plan_notice"] = planNotice
-				doc["plan_notice_url"] = planURL
-			}
-			if status == "ok" {
-				src, _ := doc["unhealthy_source"].(string)
-				if cur, _ := doc["license_status"].(string); cur == "" || src == "quota" || src == "runtime_proxy" {
-					doc["license_status"] = "ok"
+			if lcaOK {
+				doc["gcp_managed"] = lcaInfo.GCPManaged
+				doc["is_workspace_user"] = lcaInfo.IsWorkspaceUser
+				if lcaInfo.ProjectValidationError != "" {
+					doc["project_validation_error"] = lcaInfo.ProjectValidationError
+				} else {
+					delete(doc, "project_validation_error")
 				}
+				if lcaInfo.AvailableCredits != nil {
+					doc["available_credits"] = lcaInfo.AvailableCredits
+				} else {
+					delete(doc, "available_credits")
+				}
+			}
+			if qOK {
+				if bankedResets != nil {
+					doc["banked_resets"] = bankedResets
+				} else {
+					delete(doc, "banked_resets")
+				}
+				if len(modelAvailabilities) > 0 {
+					doc["model_availabilities"] = modelAvailabilities
+				} else {
+					delete(doc, "model_availabilities")
+				}
+			}
+			if lcaInfo.PlanNotice != "" {
+				doc["plan_notice"] = lcaInfo.PlanNotice
+				doc["plan_notice_url"] = lcaInfo.PlanNoticeURL
+			} else if lcaOK {
+				delete(doc, "plan_notice")
+				delete(doc, "plan_notice_url")
+			}
+			switch status {
+			case "ok":
+				clearHealthFieldsInDoc(doc)
+				doc["license_status"] = "ok"
+			case "exhausted":
+				doc["license_status"] = "exhausted"
 			}
 			return true
 		})

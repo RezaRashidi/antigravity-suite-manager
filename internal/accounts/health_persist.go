@@ -109,6 +109,57 @@ func mutateAccountDoc(email string, fn func(doc map[string]any) bool) bool {
 	return true
 }
 
+var unhealthyDocKeys = []string{
+	"license_message",
+	"error_badge",
+	"reason_code",
+	"verify_url",
+	"appeal_url",
+	"action_url",
+	"action_label",
+	"unhealthy_source",
+	"unhealthy_at",
+	"unhealthy_until",
+	"unhealthy_token_fp",
+	"rate_limit_error",
+	"refresh_error",
+}
+
+func isErrorTierLabel(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "tos disabled", "verify required", "auth required", "no license", "google blocked", "resource exhausted":
+		return true
+	default:
+		return false
+	}
+}
+
+func clearHealthFieldsInDoc(doc map[string]any) bool {
+	if doc == nil {
+		return false
+	}
+	changed := false
+	if ls, _ := doc["license_status"].(string); ls != "" && ls != "ok" {
+		doc["license_status"] = "ok"
+		changed = true
+	}
+	for _, k := range unhealthyDocKeys {
+		if _, ok := doc[k]; ok {
+			delete(doc, k)
+			changed = true
+		}
+	}
+	if curTier, _ := doc["tier"].(string); isErrorTierLabel(curTier) {
+		if tt, _ := doc["tier_type"].(string); strings.TrimSpace(tt) != "" {
+			doc["tier"] = strings.TrimSpace(tt)
+		} else {
+			delete(doc, "tier")
+		}
+		changed = true
+	}
+	return changed
+}
+
 // MarkAccountUnhealthyDisk persists health/verification status to the account JSON atomically.
 func MarkAccountUnhealthyDisk(email string, d HealthDecision, source string) {
 	mutateAccountDoc(email, func(doc map[string]any) bool {
@@ -118,18 +169,31 @@ func MarkAccountUnhealthyDisk(email string, d HealthDecision, source string) {
 		doc["reason_code"] = d.ReasonCode
 		if d.VerifyURL != "" {
 			doc["verify_url"] = d.VerifyURL
+		} else {
+			delete(doc, "verify_url")
 		}
 		if d.AppealURL != "" {
 			doc["appeal_url"] = d.AppealURL
+		} else {
+			delete(doc, "appeal_url")
 		}
 		if d.ActionURL != "" {
 			doc["action_url"] = d.ActionURL
+		} else {
+			delete(doc, "action_url")
+		}
+		if d.ActionLabel != "" {
+			doc["action_label"] = d.ActionLabel
+		} else {
+			delete(doc, "action_label")
 		}
 		doc["unhealthy_source"] = source
 		now := time.Now().UTC()
 		doc["unhealthy_at"] = now.Format(time.RFC3339)
 		if d.Cooldown > 0 {
 			doc["unhealthy_until"] = now.Add(d.Cooldown).Format(time.RFC3339)
+		} else {
+			delete(doc, "unhealthy_until")
 		}
 		return true
 	})
@@ -183,17 +247,7 @@ func clearAccountUnhealthySources(email string, sources ...string) bool {
 				return false
 			}
 		}
-		changed := false
-		if ls, _ := doc["license_status"].(string); ls != "" && ls != "ok" {
-			doc["license_status"] = "ok"
-			changed = true
-		}
-		for _, k := range []string{"license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "rate_limit_error", "refresh_error"} {
-			if _, ok := doc[k]; ok {
-				delete(doc, k)
-				changed = true
-			}
-		}
+		changed := clearHealthFieldsInDoc(doc)
 		return changed
 	})
 }

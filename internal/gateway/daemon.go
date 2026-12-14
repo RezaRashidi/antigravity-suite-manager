@@ -213,8 +213,8 @@ func (d *DaemonServer) SetShareHandler(h http.Handler) { d.shareHandler = h }
 func isCloudCodeLSPath(p string) bool {
 	return strings.HasPrefix(p, "/v1internal:") || strings.HasPrefix(p, "/v1internal/") ||
 		strings.HasPrefix(p, "/v1alpha:") || strings.HasPrefix(p, "/v1alpha/") ||
-		strings.HasPrefix(p, "/v1beta/") || strings.HasPrefix(p, "/gemini-native") ||
-		p == "/GetAvailableModels"
+		strings.HasPrefix(p, "/v1beta:") || strings.HasPrefix(p, "/v1beta/") ||
+		strings.HasPrefix(p, "/gemini-native") || p == "/GetAvailableModels"
 }
 
 func hasDevUIStaticExt(p string) bool {
@@ -315,7 +315,7 @@ func isAllowedLSHost(raw, orig string) bool {
 	}
 	h = strings.ToLower(strings.TrimSpace(h))
 	switch h {
-	case "daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "aicode.googleapis.com", "oauth2.googleapis.com":
+	case "daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "aicode.googleapis.com", "businessaicode.googleapis.com", "oauth2.googleapis.com":
 		return true
 	default:
 		return false

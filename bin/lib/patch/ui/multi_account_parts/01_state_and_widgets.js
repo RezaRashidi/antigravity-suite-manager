@@ -273,7 +273,7 @@ function buildTierBadgeEl(a) {
     if (isBad) return null;
     const tt = String(a.tier_type || a.tier || '');
     const plan = String(a.plan || '').toLowerCase();
-    if (tt === 'Paid Pro') return uiEl('span', { className: 'agy-tier-badge-sm paid', text: 'Paid Pro' });
+    if (tt === 'Ultra' || tt === 'Ultra Lite' || tt === 'Paid Pro' || tt === 'Plus') return uiEl('span', { className: 'agy-tier-badge-sm paid', text: tt });
     if (tt === 'Free Pro' || tt.toLowerCase() === 'free' || plan.includes('free')) return null;
     if (tt === 'PRO' || tt === 'TEAMS_TIER_PRO') return uiEl('span', { className: 'agy-tier-badge-sm paid', text: 'Paid Pro' });
     return null;

@@ -452,6 +452,9 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 		lt.ModelBreakdown = append([]TurnModelBreakdown(nil), lt.ModelBreakdown...)
 		sess.LastTurn = &lt
 	}
+	if sess.Title == "" && stepCache.fallbackTitle != "" {
+		sess.Title = stepCache.fallbackTitle
+	}
 	if sess.Title == "" {
 		if len(cid) >= 8 {
 			sess.Title = cid[:8]

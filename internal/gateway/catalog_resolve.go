@@ -9,30 +9,41 @@ import (
 )
 
 var googlePlaceholderToSlug = map[string]string{
-	"MODEL_PLACEHOLDER_M18":  "gemini-3-flash-preview",
-	"MODEL_PLACEHOLDER_M19":  "gemini-2.5-flash-lite",
-	"MODEL_PLACEHOLDER_M28":  "gemini-2.5-flash-lite",
-	"MODEL_PLACEHOLDER_M50":  "gemini-3.1-flash-lite",
-	"MODEL_PLACEHOLDER_M198": "gemini-2.5-flash-lite",
-	"MODEL_PLACEHOLDER_M322": "gemini-3.8-flash",
-	"MODEL_PLACEHOLDER_M427": "gemini-4-carbon",
-	"MODEL_PLACEHOLDER_M437": "gemini-4-carbon",
-	"MODEL_PLACEHOLDER_M438": "gemini-4-carbon",
-	"MODEL_PLACEHOLDER_M525": "gemini-4-hydrogen",
-	"MODEL_PLACEHOLDER_M526": "gemini-4-hydrogen",
-	"MODEL_PLACEHOLDER_M527": "gemini-4-hydrogen",
-	"MODEL_PLACEHOLDER_M528": "gemini-4-hydrogen",
-	"MODEL_PLACEHOLDER_M530": "gemini-4-hydrogen",
-	"MODEL_PLACEHOLDER_M531": "gemini-4-hydrogen",
-	"MODEL_PLACEHOLDER_M532": "gemini-4-neon",
-	"MODEL_PLACEHOLDER_M533": "gemini-4-neon",
-	"MODEL_PLACEHOLDER_M534": "gemini-4-neon",
-	"MODEL_PLACEHOLDER_M535": "gemini-4-neon",
-	"MODEL_PLACEHOLDER_M537": "gemini-4-neon",
-	"MODEL_PLACEHOLDER_M578": "gemini-4-hydrogen",
-	"MODEL_PLACEHOLDER_M667": "gemini-2.5-pro",
-	"MODEL_PLACEHOLDER_M669": "gemini-2.5-flash",
-	"MODEL_PLACEHOLDER_M681": "gemini-4-argon",
+	"MODEL_PLACEHOLDER_M18":                  "gemini-3-flash",
+	"MODEL_PLACEHOLDER_M19":                  "gemini-2.5-flash-lite",
+	"MODEL_PLACEHOLDER_M21":                  "gemini-3.1-flash-image",
+	"MODEL_PLACEHOLDER_M28":                  "gemini-2.5-flash-lite",
+	"MODEL_PLACEHOLDER_M50":                  "gemini-3.1-flash-lite",
+	"MODEL_PLACEHOLDER_M198":                 "gemini-3.5-flash-lite",
+	"MODEL_PLACEHOLDER_M322":                 "gemini-3.8-flash",
+	"MODEL_PLACEHOLDER_M400":                 "claude-opus-5-5-low",
+	"MODEL_PLACEHOLDER_M401":                 "claude-opus-5-5-medium",
+	"MODEL_PLACEHOLDER_M402":                 "claude-opus-5-5-high",
+	"MODEL_PLACEHOLDER_M403":                 "claude-sonnet-5-5-low",
+	"MODEL_PLACEHOLDER_M404":                 "claude-sonnet-5-5-medium",
+	"MODEL_PLACEHOLDER_M405":                 "claude-sonnet-5-5-high",
+	"MODEL_PLACEHOLDER_M427":                 "gemini-4-carbon",
+	"MODEL_PLACEHOLDER_M437":                 "gemini-4-carbon",
+	"MODEL_PLACEHOLDER_M438":                 "gemini-4-carbon",
+	"MODEL_PLACEHOLDER_M470":                 "gemini-nano-banana-3",
+	"MODEL_PLACEHOLDER_M525":                 "gemini-4-hydrogen",
+	"MODEL_PLACEHOLDER_M526":                 "gemini-4-hydrogen",
+	"MODEL_PLACEHOLDER_M527":                 "gemini-4-hydrogen",
+	"MODEL_PLACEHOLDER_M528":                 "gemini-4-hydrogen",
+	"MODEL_PLACEHOLDER_M530":                 "gemini-4-hydrogen",
+	"MODEL_PLACEHOLDER_M531":                 "gemini-4-hydrogen",
+	"MODEL_PLACEHOLDER_M532":                 "gemini-4-neon",
+	"MODEL_PLACEHOLDER_M533":                 "gemini-4-neon",
+	"MODEL_PLACEHOLDER_M534":                 "gemini-4-neon",
+	"MODEL_PLACEHOLDER_M535":                 "gemini-4-neon",
+	"MODEL_PLACEHOLDER_M537":                 "gemini-4-neon",
+	"MODEL_PLACEHOLDER_M578":                 "gemini-4-hydrogen-sonar",
+	"MODEL_PLACEHOLDER_M667":                 "gemini-pro-orchestrator",
+	"MODEL_PLACEHOLDER_M669":                 "gemini-flash-worker-agy",
+	"MODEL_PLACEHOLDER_M681":                 "gemini-pro-orchestrator-argon",
+	"MODEL_GOOGLE_GEMINI_2_5_FLASH":          "gemini-2.5-flash",
+	"MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE":     "gemini-2.5-flash-lite",
+	"MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING": "gemini-2.5-flash",
 }
 
 func splitReasoningEffortSuffix(raw string) (base, effort string) {
@@ -125,7 +136,7 @@ func ResolveRequestedModelForAccount(rawModel string, rec *accounts.RawAccountRe
 				return cm.ID, eff
 			}
 		}
-		if strings.HasPrefix(bLow, "gemini-") || strings.HasPrefix(bLow, "claude-") || strings.HasPrefix(bLow, "model_placeholder_") || base == "" {
+		if strings.HasPrefix(bLow, "gemini-") || strings.HasPrefix(bLow, "claude-") || strings.HasPrefix(bLow, "model_placeholder_") || strings.HasPrefix(bLow, "model_google_") || base == "" {
 			return list[0].ID, eff
 		}
 		return base, eff
@@ -145,14 +156,15 @@ func ResolveRequestedModelForAccount(rawModel string, rec *accounts.RawAccountRe
 		}
 		sort.SliceStable(slugs, func(i, j int) bool { return geminiRank(slugs[i]) < geminiRank(slugs[j]) })
 
+		if staticSlug, exists := googlePlaceholderToSlug[strings.ToUpper(clean)]; exists {
+			if seen[strings.ToLower(staticSlug)] || len(seen) == 0 {
+				return staticSlug, eff
+			}
+			return slugs[0], eff
+		}
+
 		// Check dynamic placeholder range M1530..M1650 using identical allocation order as buildProviderCatalogDoc
 		if pNum, ok := parsePlaceholderNum(clean); ok {
-			if staticSlug, exists := googlePlaceholderToSlug[strings.ToUpper(clean)]; exists {
-				if seen[strings.ToLower(staticSlug)] || len(seen) == 0 {
-					return staticSlug, eff
-				}
-				return slugs[0], eff
-			}
 			curPh := 1530
 			for _, slug := range slugs {
 				if curPh > 1650 {
@@ -180,7 +192,7 @@ func ResolveRequestedModelForAccount(rawModel string, rec *accounts.RawAccountRe
 			}
 		}
 		low := strings.ToLower(base)
-		if strings.HasPrefix(low, "claude-") || strings.HasPrefix(low, "gpt-") || strings.HasPrefix(low, "codex-") || reNonChatGemini.MatchString(low) || base == "" {
+		if strings.HasPrefix(low, "claude-") || strings.HasPrefix(low, "gpt-") || strings.HasPrefix(low, "codex-") || strings.HasPrefix(low, "model_google_") || strings.HasPrefix(low, "model_placeholder_") || reNonChatGemini.MatchString(low) || base == "" {
 			return slugs[0], eff
 		}
 		return base, eff

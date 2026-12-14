@@ -33,13 +33,16 @@ type GoogleOAuthCred struct {
 // or installed Antigravity language_server binaries without hardcoding static secrets in repo code.
 func DiscoverGoogleOAuthCreds(preferredClientID string) []GoogleOAuthCred {
 	var out []GoogleOAuthCred
-	seen := map[string]bool{}
+	seenPair := map[string]bool{}
+	seenCID := map[string]bool{}
 	add := func(cid, sec string) {
 		cid, sec = strings.TrimSpace(cid), strings.TrimSpace(sec)
-		if cid == "" || sec == "" || seen[cid] {
+		key := cid + "\x00" + sec
+		if cid == "" || sec == "" || seenPair[key] {
 			return
 		}
-		seen[cid] = true
+		seenPair[key] = true
+		seenCID[cid] = true
 		out = append(out, GoogleOAuthCred{ClientID: cid, ClientSecret: sec})
 	}
 	add(os.Getenv("ANTIGRAVITY_GOOGLE_CLIENT_ID"), os.Getenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET"))
@@ -54,7 +57,7 @@ func DiscoverGoogleOAuthCreds(preferredClientID string) []GoogleOAuthCred {
 			}
 		}
 	}
-	if len(out) == 0 || (preferredClientID != "" && !seen[preferredClientID]) {
+	if len(out) == 0 || (preferredClientID != "" && !seenCID[preferredClientID]) {
 		for _, binPath := range candidateLSBinaries() {
 			if isTestProcess() && os.Getenv("ANTIGRAVITY_LS_BINARY") == "" {
 				continue
@@ -71,7 +74,10 @@ func DiscoverGoogleOAuthCreds(preferredClientID string) []GoogleOAuthCred {
 				for _, cr := range cached {
 					add(cr.ClientID, cr.ClientSecret)
 				}
-				break
+				if len(cached) > 0 {
+					break
+				}
+				continue
 			}
 			binCredCacheMu.Unlock()
 
@@ -83,19 +89,29 @@ func DiscoverGoogleOAuthCreds(preferredClientID string) []GoogleOAuthCred {
 			binCredCacheSig = sig
 			binCredCached = found
 			binCredCacheMu.Unlock()
-			if len(found) > 0 && !isTestProcess() {
+			// Only persist automatically when binary yields a single unambiguous pair;
+			// multi-pair .rodata tables are sorted by length independently and must not corrupt oauth_credentials.json.
+			if len(found) == 1 && !isTestProcess() {
 				persistDiscoveredGoogleCreds(found[0])
 			}
-			break
-		}
-	}
-	if preferredClientID != "" {
-		for i := range out {
-			if out[i].ClientID == preferredClientID && i > 0 {
-				out[0], out[i] = out[i], out[0]
+			if len(found) > 0 {
 				break
 			}
 		}
+	}
+	if preferredClientID != "" && len(out) > 1 {
+		reordered := make([]GoogleOAuthCred, 0, len(out))
+		for _, c := range out {
+			if c.ClientID == preferredClientID {
+				reordered = append(reordered, c)
+			}
+		}
+		for _, c := range out {
+			if c.ClientID != preferredClientID {
+				reordered = append(reordered, c)
+			}
+		}
+		out = reordered
 	}
 	return out
 }
@@ -149,7 +165,19 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 					end++
 				}
 				cand := string(window[start:end])
-				if reGoogleSecret.MatchString(cand) && !seenSec[cand] {
+				// In Go .rodata, 35-char GOCSPX- secrets are concatenated without NUL delimiters,
+				// so greedy scanning can spill into the adjacent string; extract the canonical 35-char prefix first.
+				if len(cand) > 35 {
+					shortCand := cand[:35]
+					if reGoogleSecret.MatchString(shortCand) && !seenSec[shortCand] {
+						seenSec[shortCand] = true
+						secs = append(secs, shortCand)
+					}
+					if end-start < 47 && reGoogleSecret.MatchString(cand) && !seenSec[cand] {
+						seenSec[cand] = true
+						secs = append(secs, cand)
+					}
+				} else if reGoogleSecret.MatchString(cand) && !seenSec[cand] {
 					seenSec[cand] = true
 					secs = append(secs, cand)
 				}
@@ -169,9 +197,36 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 			carry = tot
 		}
 	}
+	return pairBinaryGoogleCreds(cids, secs)
+}
+
+// pairBinaryGoogleCreds pairs extracted OAuth client IDs and secrets. When multiple IDs/secrets
+// exist in Go .rodata (where strings are sorted by length independently), diagonal pairs are
+// emitted first followed by cross-pairs so token refresh can validate against Google's endpoint.
+func pairBinaryGoogleCreds(cids, secs []string) []GoogleOAuthCred {
+	if len(cids) == 0 || len(secs) == 0 {
+		return nil
+	}
+	if len(cids) == 1 && len(secs) == 1 {
+		return []GoogleOAuthCred{{ClientID: cids[0], ClientSecret: secs[0]}}
+	}
 	var out []GoogleOAuthCred
+	seen := map[string]bool{}
+	addPair := func(cid, sec string) {
+		k := cid + "\x00" + sec
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, GoogleOAuthCred{ClientID: cid, ClientSecret: sec})
+	}
 	for i := 0; i < len(cids) && i < len(secs); i++ {
-		out = append(out, GoogleOAuthCred{ClientID: cids[i], ClientSecret: secs[i]})
+		addPair(cids[i], secs[i])
+	}
+	for _, cid := range cids {
+		for _, sec := range secs {
+			addPair(cid, sec)
+		}
 	}
 	return out
 }
@@ -196,19 +251,5 @@ func persistDiscoveredGoogleCreds(cred GoogleOAuthCred) {
 }
 
 func candidateLSBinaries() []string {
-	var list []string
-	if custom := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_BINARY")); custom != "" {
-		list = append(list, custom)
-	}
-	for _, base := range []string{"/opt/Antigravity-x64", "/opt/antigravity-ide", paths.DetectApp("").Dir, paths.DetectIDE("").Dir} {
-		if base == "" {
-			continue
-		}
-		list = append(list,
-			filepath.Join(base, "resources", "bin", "language_server"),
-			filepath.Join(base, "resources", "app", "extensions", "antigravity", "bin", "language_server_linux_x64.bin"),
-			filepath.Join(base, "resources", "app", "extensions", "antigravity", "bin", "language_server_linux_x64"),
-		)
-	}
-	return list
+	return paths.CandidateLSBinaries()
 }

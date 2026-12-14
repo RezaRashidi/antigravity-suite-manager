@@ -144,6 +144,7 @@ func patchAppSelector(distDir, ver string) error {
 	defaultsPath := filepath.Join(distDir, "lsDefaults.js")
 	if raw, err := os.ReadFile(defaultsPath); err == nil {
 		code := reCloudCodeLiteral.ReplaceAllString(string(raw), `$1(process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || 'http://127.0.0.1:41999')`)
+		code = reCloudCodeEndpointFlag.ReplaceAllString(code, `'--cloud_code_endpoint',\n            (process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT || 'http://127.0.0.1:41999')`)
 		if err := os.WriteFile(defaultsPath, []byte(code), 0o644); err != nil {
 			return err
 		}

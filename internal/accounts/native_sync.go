@@ -3,9 +3,11 @@ package accounts
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
@@ -39,8 +41,23 @@ func shouldSkipNativeSyncForIsolatedTest() bool {
 	return false
 }
 
+func collectNativeCandidates() []nativeAccountCandidate {
+	var out []nativeAccountCandidate
+	collect := func(paths []string, fn func(string) (nativeAccountCandidate, bool)) {
+		for _, p := range paths {
+			if c, ok := fn(p); ok {
+				out = append(out, c)
+			}
+		}
+	}
+	collect(discoverNativeTokenFiles(), parseJetskiTokenFile)
+	collect(discoverNativeVscdbFiles(), parseStateVscdbAccount)
+	collect(collectGeminiNamedFiles("antigravity_state.pbtxt", false), parseAntigravityStatePbtxt)
+	return append(out, discoverWindowsCredentialCandidates()...)
+}
+
 // SyncNativeAccounts discovers natively logged-in Antigravity App & IDE accounts
-// (jetski-standalone-oauth-token and User/globalStorage/state.vscdb on Linux/Windows)
+// (jetski-standalone-oauth-token, antigravity_state.pbtxt, and state.vscdb on Linux/Windows)
 // and persists missing or updated credentials into the shared accounts directory.
 func SyncNativeAccounts() (int, error) {
 	if shouldSkipNativeSyncForIsolatedTest() {
@@ -51,8 +68,7 @@ func SyncNativeAccounts() (int, error) {
 		return 0, err
 	}
 
-	existing := map[string]map[string]any{}
-	existingFile := map[string]string{}
+	existing, existingFile := map[string]map[string]any{}, map[string]string{}
 	hasAnyPrimary := false
 	for _, fp := range findAccountFiles() {
 		raw, err := os.ReadFile(fp)
@@ -64,33 +80,18 @@ func SyncNativeAccounts() (int, error) {
 			continue
 		}
 		em, _ := doc["email"].(string)
-		em = strings.TrimSpace(em)
-		if em == "" {
+		if em = strings.TrimSpace(em); em == "" {
 			continue
 		}
 		k := strings.ToLower(em)
-		existing[k] = doc
-		existingFile[k] = fp
+		existing[k], existingFile[k] = doc, fp
 		if prim, _ := doc["is_primary"].(bool); prim {
 			hasAnyPrimary = true
 		}
 	}
 
-	var candidates []nativeAccountCandidate
-	for _, fp := range discoverNativeTokenFiles() {
-		if c, ok := parseJetskiTokenFile(fp); ok {
-			candidates = append(candidates, c)
-		}
-	}
-	for _, dbp := range discoverNativeVscdbFiles() {
-		if c, ok := parseStateVscdbAccount(dbp); ok {
-			candidates = append(candidates, c)
-		}
-	}
-	candidates = append(candidates, discoverWindowsCredentialCandidates()...)
-
 	imported := 0
-	for _, c := range candidates {
+	for _, c := range collectNativeCandidates() {
 		em := strings.TrimSpace(c.Email)
 		if em == "" || !strings.Contains(em, "@") {
 			continue
@@ -98,25 +99,12 @@ func SyncNativeAccounts() (int, error) {
 		k := strings.ToLower(em)
 		doc, exists := existing[k]
 		if !exists {
-			doc = map[string]any{
-				"email": em,
-			}
-			if !hasAnyPrimary {
-				doc["is_primary"] = true
-				hasAnyPrimary = true
-			} else {
-				doc["is_primary"] = false
-			}
+			doc = map[string]any{"email": em, "is_primary": !hasAnyPrimary, "auth_method": nonEmptyOr(c.AuthMethod, "oauth")}
+			hasAnyPrimary = true
 			if c.Name != "" {
 				doc["name"] = c.Name
 			}
-			if c.AuthMethod != "" {
-				doc["auth_method"] = c.AuthMethod
-			} else {
-				doc["auth_method"] = "oauth"
-			}
-			tok := buildTokenMap(c)
-			if len(tok) > 0 {
+			if tok := buildTokenMap(c); len(tok) > 0 {
 				doc["token"] = tok
 			}
 			if c.IDToken != "" {
@@ -127,63 +115,12 @@ func SyncNativeAccounts() (int, error) {
 			wErr := writeJSONFileAtomic(dst, doc)
 			unlock()
 			if wErr == nil {
-				existing[k] = doc
-				existingFile[k] = dst
+				existing[k], existingFile[k] = doc, dst
 				imported++
 			}
 			continue
 		}
-
-		// Merge new refresh_token / access_token into an existing record if missing or upgraded.
-		tokMap, _ := doc["token"].(map[string]any)
-		if tokMap == nil {
-			tokMap = map[string]any{}
-		}
-		changed := false
-		curRef, _ := tokMap["refresh_token"].(string)
-		curAcc, _ := tokMap["access_token"].(string)
-		curExp := parseAnyExpiryTimestamp(tokMap["expiry_timestamp"])
-		if curExp == 0 {
-			curExp = parseAnyExpiryTimestamp(tokMap["expiry"])
-		}
-		ls, _ := doc["license_status"].(string)
-		wasBadAuth := ls == "auth_failed" || ls == "verify_required"
-		candFresher := c.ExpiryTimestamp > 0 && (curExp == 0 || c.ExpiryTimestamp > curExp)
-		if c.RefreshToken != "" && curRef != c.RefreshToken && (curExp == 0 || candFresher) && (curRef == "" || len(c.RefreshToken) > 10) {
-			tokMap["refresh_token"] = c.RefreshToken
-			changed = true
-		}
-		if c.AccessToken != "" && (curAcc == "" || (curAcc != c.AccessToken && (candFresher || (wasBadAuth && curExp == 0)))) {
-			tokMap["access_token"] = c.AccessToken
-			curAcc = c.AccessToken
-			changed = true
-		}
-		if wasBadAuth && (candFresher || (curExp == 0 && (c.RefreshToken != "" || (c.AccessToken != "" && curAcc != c.AccessToken)))) {
-			doc["license_status"] = "ok"
-			for _, hk := range []string{"license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "unhealthy_token_fp", "rate_limit_error", "refresh_error"} {
-				delete(doc, hk)
-			}
-			if t, _ := doc["tier"].(string); t == "Auth Required" {
-				if tt, _ := doc["tier_type"].(string); tt != "" {
-					doc["tier"] = tt
-				} else {
-					doc["tier"] = "PRO"
-				}
-			}
-			changed = true
-		}
-		if c.ExpiryTimestamp > 0 && curExp < c.ExpiryTimestamp && (curAcc == c.AccessToken || curAcc == "") {
-			tokMap["expiry_timestamp"] = c.ExpiryTimestamp
-			changed = true
-		}
-		if c.Name != "" {
-			if prevName, _ := doc["name"].(string); prevName == "" {
-				doc["name"] = c.Name
-				changed = true
-			}
-		}
-		if changed {
-			doc["token"] = tokMap
+		if mergeNativeCandidateIntoDoc(doc, c) {
 			dst := existingFile[k]
 			if dst == "" {
 				dst = filepath.Join(dir, sanitizeAccountFilename(em)+".json")
@@ -197,6 +134,53 @@ func SyncNativeAccounts() (int, error) {
 		}
 	}
 	return imported, nil
+}
+
+func mergeNativeCandidateIntoDoc(doc map[string]any, c nativeAccountCandidate) bool {
+	tokMap, _ := doc["token"].(map[string]any)
+	if tokMap == nil {
+		tokMap = map[string]any{}
+	}
+	changed := false
+	curRef, _ := tokMap["refresh_token"].(string)
+	curAcc, _ := tokMap["access_token"].(string)
+	curExp := parseAnyExpiryTimestamp(tokMap["expiry_timestamp"])
+	if curExp == 0 {
+		curExp = parseAnyExpiryTimestamp(tokMap["expiry"])
+	}
+	ls, _ := doc["license_status"].(string)
+	wasBadAuth := ls == "auth_failed" || ls == "verify_required"
+	candFresher := c.ExpiryTimestamp > 0 && (curExp == 0 || c.ExpiryTimestamp > curExp)
+	if c.RefreshToken != "" && curRef != c.RefreshToken && (curExp == 0 || candFresher) && (curRef == "" || len(c.RefreshToken) > 10) {
+		tokMap["refresh_token"] = c.RefreshToken
+		changed = true
+	}
+	if c.AccessToken != "" && (curAcc == "" || (curAcc != c.AccessToken && (candFresher || (wasBadAuth && curExp == 0)))) {
+		tokMap["access_token"], curAcc, changed = c.AccessToken, c.AccessToken, true
+	}
+	if wasBadAuth && (candFresher || (curExp == 0 && (c.RefreshToken != "" || (c.AccessToken != "" && curAcc != c.AccessToken)))) {
+		doc["license_status"] = "ok"
+		for _, hk := range []string{"license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "unhealthy_token_fp", "rate_limit_error", "refresh_error"} {
+			delete(doc, hk)
+		}
+		if t, _ := doc["tier"].(string); t == "Auth Required" {
+			tt, _ := doc["tier_type"].(string)
+			doc["tier"] = nonEmptyOr(tt, "PRO")
+		}
+		changed = true
+	}
+	if c.ExpiryTimestamp > 0 && curExp < c.ExpiryTimestamp && (curAcc == c.AccessToken || curAcc == "") {
+		tokMap["expiry_timestamp"] = c.ExpiryTimestamp
+		changed = true
+	}
+	if prevName, _ := doc["name"].(string); c.Name != "" && prevName == "" {
+		doc["name"] = c.Name
+		changed = true
+	}
+	if changed {
+		doc["token"] = tokMap
+	}
+	return changed
 }
 
 func buildTokenMap(c nativeAccountCandidate) map[string]any {
@@ -219,21 +203,10 @@ func buildTokenMap(c nativeAccountCandidate) map[string]any {
 }
 
 func nativeHomes() []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		c := filepath.Clean(p)
-		if !seen[c] {
-			seen[c] = true
-			out = append(out, c)
-		}
+	if h := strings.TrimSpace(paths.HomeDir()); h != "" {
+		return []string{filepath.Clean(h)}
 	}
-	add(paths.HomeDir())
-	return out
+	return nil
 }
 
 func nativeConfigRoots() []string {
@@ -261,57 +234,78 @@ func nativeConfigRoots() []string {
 	if os.Getenv("ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS") != "1" && os.Getenv("ANTIGRAVITY_TEST") != "1" {
 		add(os.Getenv("APPDATA"))
 		add(os.Getenv("LOCALAPPDATA"))
-		if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-			add(xdg)
-		}
+		add(os.Getenv("XDG_CONFIG_HOME"))
 	}
 	return out
 }
 
-func discoverNativeTokenFiles() []string {
+func appendExistingFile(files *[]string, seen map[string]bool, p string) {
+	if p == "" {
+		return
+	}
+	c := filepath.Clean(p)
+	if seen[c] {
+		return
+	}
+	if st, err := os.Stat(c); err == nil && !st.IsDir() {
+		seen[c] = true
+		*files = append(*files, c)
+	}
+}
+
+func hiddenHomeDirs(h string) []string {
+	ents, err := os.ReadDir(h)
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, ent := range ents {
+		if ent.IsDir() && strings.HasPrefix(ent.Name(), ".") {
+			dirs = append(dirs, filepath.Join(h, ent.Name()))
+		}
+	}
+	return dirs
+}
+
+func collectGeminiNamedFiles(filename string, includeRoot bool) []string {
 	seen := map[string]bool{}
 	var files []string
-	addIfExists := func(p string) {
-		if p == "" {
-			return
-		}
-		c := filepath.Clean(p)
-		if seen[c] {
-			return
-		}
-		if st, err := os.Stat(c); err == nil && !st.IsDir() {
-			seen[c] = true
-			files = append(files, c)
-		}
-	}
-
 	for _, h := range nativeHomes() {
-		addIfExists(filepath.Join(h, ".gemini", "jetski-standalone-oauth-token"))
-		addIfExists(filepath.Join(h, ".gemini", "antigravity", "jetski-standalone-oauth-token"))
-		addIfExists(filepath.Join(h, ".gemini", "antigravity-ide", "jetski-standalone-oauth-token"))
-		addIfExists(filepath.Join(h, ".gemini", "antigravity-dev", "jetski-standalone-oauth-token"))
-		addIfExists(filepath.Join(h, ".gemide", "jetski-standalone-oauth-token"))
-		if gemEnts, gErr := os.ReadDir(filepath.Join(h, ".gemini")); gErr == nil {
+		if includeRoot {
+			appendExistingFile(&files, seen, filepath.Join(h, ".gemini", filename))
+			appendExistingFile(&files, seen, filepath.Join(h, ".gemide", filename))
+		}
+		for _, sub := range []string{"antigravity", "antigravity-ide", "antigravity-dev"} {
+			appendExistingFile(&files, seen, filepath.Join(h, ".gemini", sub, filename))
+		}
+		if gemEnts, err := os.ReadDir(filepath.Join(h, ".gemini")); err == nil {
 			for _, ent := range gemEnts {
 				if ent.IsDir() {
-					addIfExists(filepath.Join(h, ".gemini", ent.Name(), "jetski-standalone-oauth-token"))
+					appendExistingFile(&files, seen, filepath.Join(h, ".gemini", ent.Name(), filename))
 				}
 			}
 		}
-		if ents, err := os.ReadDir(h); err == nil {
-			for _, ent := range ents {
-				if ent.IsDir() && strings.HasPrefix(ent.Name(), ".") {
-					addIfExists(filepath.Join(h, ent.Name(), "jetski-standalone-oauth-token"))
-					addIfExists(filepath.Join(h, ent.Name(), ".gemini", "jetski-standalone-oauth-token"))
-					addIfExists(filepath.Join(h, ent.Name(), ".gemini", "antigravity", "jetski-standalone-oauth-token"))
-				}
+		if includeRoot {
+			for _, base := range hiddenHomeDirs(h) {
+				appendExistingFile(&files, seen, filepath.Join(base, filename))
+				appendExistingFile(&files, seen, filepath.Join(base, ".gemini", filename))
+				appendExistingFile(&files, seen, filepath.Join(base, ".gemini", "antigravity", filename))
 			}
 		}
 	}
+	return files
+}
+
+func discoverNativeTokenFiles() []string {
+	files := collectGeminiNamedFiles("jetski-standalone-oauth-token", true)
+	seen := make(map[string]bool, len(files))
+	for _, f := range files {
+		seen[f] = true
+	}
 	for _, root := range nativeConfigRoots() {
-		for _, appName := range []string{"antigravity", "Antigravity", "Antigravity IDE", "antigravity-ide"} {
-			addIfExists(filepath.Join(root, appName, "jetski-standalone-oauth-token"))
-			addIfExists(filepath.Join(root, appName, "User", "jetski-standalone-oauth-token"))
+		for _, app := range []string{"antigravity", "Antigravity", "Antigravity IDE", "antigravity-ide"} {
+			appendExistingFile(&files, seen, filepath.Join(root, app, "jetski-standalone-oauth-token"))
+			appendExistingFile(&files, seen, filepath.Join(root, app, "User", "jetski-standalone-oauth-token"))
 		}
 	}
 	return files
@@ -320,43 +314,110 @@ func discoverNativeTokenFiles() []string {
 func discoverNativeVscdbFiles() []string {
 	seen := map[string]bool{}
 	var files []string
-	addIfExists := func(p string) {
-		if p == "" {
-			return
-		}
-		c := filepath.Clean(p)
-		if seen[c] {
-			return
-		}
-		if st, err := os.Stat(c); err == nil && !st.IsDir() {
-			seen[c] = true
-			files = append(files, c)
-		}
-	}
 	for _, root := range nativeConfigRoots() {
-		for _, appName := range []string{"Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide"} {
-			addIfExists(filepath.Join(root, appName, "User", "globalStorage", "state.vscdb"))
+		for _, app := range []string{"Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide"} {
+			appendExistingFile(&files, seen, filepath.Join(root, app, "User", "globalStorage", "state.vscdb"))
 		}
 	}
-	// Check cloned dot-profile folders (e.g. ~/.ag-work/.config/Antigravity/User/globalStorage/state.vscdb)
 	for _, h := range nativeHomes() {
-		if ents, err := os.ReadDir(h); err == nil {
-			for _, ent := range ents {
-				if !ent.IsDir() || !strings.HasPrefix(ent.Name(), ".") {
-					continue
-				}
-				base := filepath.Join(h, ent.Name())
-				for _, rel := range []string{
-					filepath.Join("User", "globalStorage", "state.vscdb"),
-					filepath.Join(".config", "Antigravity", "User", "globalStorage", "state.vscdb"),
-					filepath.Join(".config", "Antigravity IDE", "User", "globalStorage", "state.vscdb"),
-				} {
-					addIfExists(filepath.Join(base, rel))
-				}
+		for _, base := range hiddenHomeDirs(h) {
+			for _, rel := range []string{"User", ".config/Antigravity/User", ".config/Antigravity IDE/User"} {
+				appendExistingFile(&files, seen, filepath.Join(base, filepath.FromSlash(rel), "globalStorage", "state.vscdb"))
 			}
 		}
 	}
 	return files
+}
+
+func applyUnifiedOAuthValue(cand *nativeAccountCandidate, val string) {
+	if acc, tt, ref, exp := decodeUnifiedOAuthProtobuf(val); acc != "" || ref != "" {
+		cand.AccessToken = nonEmptyOr(acc, cand.AccessToken)
+		cand.TokenType = nonEmptyOr(tt, cand.TokenType)
+		cand.RefreshToken = nonEmptyOr(ref, cand.RefreshToken)
+		if exp > 0 {
+			cand.ExpiryTimestamp = exp
+		}
+		return
+	}
+	if strings.HasPrefix(val, "ya29.") {
+		cand.AccessToken = val
+	} else if strings.HasPrefix(val, "1//") {
+		cand.RefreshToken = val
+	}
+}
+
+func parseAntigravityStatePbtxt(fp string) (nativeAccountCandidate, bool) {
+	f, err := os.Open(fp)
+	if err != nil {
+		return nativeAccountCandidate{}, false
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 1024*1024))
+	if err != nil || len(raw) == 0 {
+		return nativeAccountCandidate{}, false
+	}
+	cand := nativeAccountCandidate{SourcePath: fp, AuthMethod: "oauth"}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 && strings.Count(line[:idx], `"`)%2 == 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), "}"))
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(line[:colon]))
+		val := strings.TrimSpace(line[colon+1:])
+		if unq, uErr := strconv.Unquote(val); uErr == nil {
+			val = unq
+		} else {
+			val = strings.Trim(val, `"'`)
+		}
+		if val = strings.TrimSpace(val); val == "" {
+			continue
+		}
+		switch key {
+		case "email", "user_email", "account_email", "last_signed_in_email":
+			if strings.Contains(val, "@") && cand.Email == "" {
+				cand.Email = val
+			}
+		case "name", "display_name", "user_name":
+			cand.Name = nonEmptyOr(cand.Name, val)
+		case "access_token", "oauth_access_token":
+			cand.AccessToken = val
+		case "refresh_token", "oauth_refresh_token":
+			cand.RefreshToken = val
+		case "id_token":
+			cand.IDToken = val
+		case "token_type":
+			cand.TokenType = val
+		case "expiry_timestamp", "seconds":
+			if n, nErr := strconv.ParseInt(val, 10, 64); nErr == nil && n > 0 {
+				if n > 1e12 {
+					n /= 1000
+				}
+				cand.ExpiryTimestamp = n
+			}
+		case "oauth_token", "unified_oauth_token":
+			applyUnifiedOAuthValue(&cand, val)
+		}
+	}
+	if cand.Email == "" && cand.IDToken != "" {
+		cand.Email = extractEmailFromJWT(cand.IDToken)
+	}
+	if !strings.Contains(cand.Email, "@") || (cand.AccessToken == "" && cand.RefreshToken == "") {
+		return nativeAccountCandidate{}, false
+	}
+	return cand, true
+}
+
+type jetskiTokenFields struct {
+	Email        string `json:"email"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	TokenType    string `json:"token_type"`
+	ExpiryTS     int64  `json:"expiry_timestamp"`
+	ExpiryAny    any    `json:"expiry"`
 }
 
 func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
@@ -366,32 +427,17 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 	}
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
 	var obj struct {
-		Email        string `json:"email"`
-		IDTokenEmail string `json:"id_token_email"`
-		Name         string `json:"name"`
-		IDToken      string `json:"id_token"`
-		AuthMethod   string `json:"auth_method"`
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiryTS     int64  `json:"expiry_timestamp"`
-		ExpiryAny    any    `json:"expiry"`
-		Token        *struct {
-			Email        string `json:"email"`
-			AccessToken  string `json:"access_token"`
-			RefreshToken string `json:"refresh_token"`
-			TokenType    string `json:"token_type"`
-			ExpiryTS     int64  `json:"expiry_timestamp"`
-			ExpiryAny    any    `json:"expiry"`
-		} `json:"token"`
+		jetskiTokenFields
+		IDTokenEmail string             `json:"id_token_email"`
+		Name         string             `json:"name"`
+		IDToken      string             `json:"id_token"`
+		AuthMethod   string             `json:"auth_method"`
+		Token        *jetskiTokenFields `json:"token"`
 	}
 	if json.Unmarshal(raw, &obj) != nil {
 		return nativeAccountCandidate{}, false
 	}
-	em := strings.TrimSpace(obj.Email)
-	if em == "" {
-		em = strings.TrimSpace(obj.IDTokenEmail)
-	}
+	em := nonEmptyOr(obj.Email, obj.IDTokenEmail)
 	if em == "" && obj.Token != nil {
 		em = strings.TrimSpace(obj.Token.Email)
 	}
@@ -405,20 +451,12 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 	if exp == 0 && obj.ExpiryAny != nil {
 		exp = parseAnyExpiryTimestamp(obj.ExpiryAny)
 	}
-	if obj.Token != nil {
-		if obj.Token.AccessToken != "" {
-			accTok = obj.Token.AccessToken
-		}
-		if obj.Token.RefreshToken != "" {
-			refTok = obj.Token.RefreshToken
-		}
-		if obj.Token.TokenType != "" {
-			tokType = obj.Token.TokenType
-		}
-		if obj.Token.ExpiryTS > 0 {
-			exp = obj.Token.ExpiryTS
-		} else if obj.Token.ExpiryAny != nil {
-			if e := parseAnyExpiryTimestamp(obj.Token.ExpiryAny); e > 0 {
+	if t := obj.Token; t != nil {
+		accTok, refTok, tokType = nonEmptyOr(t.AccessToken, accTok), nonEmptyOr(t.RefreshToken, refTok), nonEmptyOr(t.TokenType, tokType)
+		if t.ExpiryTS > 0 {
+			exp = t.ExpiryTS
+		} else if t.ExpiryAny != nil {
+			if e := parseAnyExpiryTimestamp(t.ExpiryAny); e > 0 {
 				exp = e
 			}
 		}
@@ -429,58 +467,26 @@ func parseJetskiTokenFile(fp string) (nativeAccountCandidate, bool) {
 	if exp > 1e12 {
 		exp /= 1000
 	}
-	return nativeAccountCandidate{
-		Email:           em,
-		Name:            strings.TrimSpace(obj.Name),
-		AccessToken:     accTok,
-		RefreshToken:    refTok,
-		TokenType:       tokType,
-		ExpiryTimestamp: exp,
-		IDToken:         obj.IDToken,
-		AuthMethod:      obj.AuthMethod,
-		SourcePath:      fp,
-	}, true
+	return nativeAccountCandidate{Email: em, Name: strings.TrimSpace(obj.Name), AccessToken: accTok, RefreshToken: refTok, TokenType: tokType, ExpiryTimestamp: exp, IDToken: obj.IDToken, AuthMethod: obj.AuthMethod, SourcePath: fp}, true
 }
 
 func parseStateVscdbAccount(dbPath string) (nativeAccountCandidate, bool) {
-	items, err := readSQLiteItemTableKeys(dbPath, []string{
-		"antigravityAuthStatus",
-		"antigravityUnifiedStateSync.oauthToken",
-	})
+	items, err := readSQLiteItemTableKeys(dbPath, []string{"antigravityAuthStatus", "antigravityUnifiedStateSync.oauthToken"})
 	if err != nil {
 		return nativeAccountCandidate{}, false
 	}
-	var cand nativeAccountCandidate
-	cand.SourcePath = dbPath
-	cand.AuthMethod = "oauth"
-	if authRaw, ok := items["antigravityAuthStatus"]; ok && authRaw != "" {
-		var authObj struct {
-			Name   string `json:"name"`
-			Email  string `json:"email"`
-			APIKey string `json:"apiKey"`
-		}
+	cand := nativeAccountCandidate{SourcePath: dbPath, AuthMethod: "oauth"}
+	if authRaw := items["antigravityAuthStatus"]; authRaw != "" {
+		var authObj struct{ Name, Email, APIKey string }
 		if json.Unmarshal([]byte(authRaw), &authObj) == nil {
-			cand.Email = strings.TrimSpace(authObj.Email)
-			cand.Name = strings.TrimSpace(authObj.Name)
+			cand.Email, cand.Name = strings.TrimSpace(authObj.Email), strings.TrimSpace(authObj.Name)
 			if strings.HasPrefix(authObj.APIKey, "ya29.") {
 				cand.AccessToken = authObj.APIKey
 			}
 		}
 	}
-	if oauthB64, ok := items["antigravityUnifiedStateSync.oauthToken"]; ok && oauthB64 != "" {
-		acc, tokType, ref, exp := decodeUnifiedOAuthProtobuf(oauthB64)
-		if acc != "" {
-			cand.AccessToken = acc
-		}
-		if tokType != "" {
-			cand.TokenType = tokType
-		}
-		if ref != "" {
-			cand.RefreshToken = ref
-		}
-		if exp > 0 {
-			cand.ExpiryTimestamp = exp
-		}
+	if oauthB64 := items["antigravityUnifiedStateSync.oauthToken"]; oauthB64 != "" {
+		applyUnifiedOAuthValue(&cand, oauthB64)
 	}
 	if cand.Email == "" || (cand.AccessToken == "" && cand.RefreshToken == "") {
 		return nativeAccountCandidate{}, false

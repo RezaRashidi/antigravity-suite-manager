@@ -21,11 +21,44 @@ func translateOpenAIChunkWithState(evName string, obj map[string]any, usage *Usa
 	return translateOpenAIChunkWithDSML(evName, obj, usage, pendingCalls, nil)
 }
 
+func flushPendingToolCalls(pendingCalls map[string]*pendingToolCall) []ContentPart {
+	if len(pendingCalls) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(pendingCalls))
+	for k := range pendingCalls {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]ContentPart, 0, len(keys))
+	for _, k := range keys {
+		pc := pendingCalls[k]
+		if pc != nil && pc.part.Name != "" {
+			pc.part.ArgsJSON = pc.args.String()
+			out = append(out, pc.part)
+		}
+		delete(pendingCalls, k)
+	}
+	return out
+}
+
 func translateOpenAIChunkWithDSML(evName string, obj map[string]any, usage *UsageStats, pendingCalls map[string]*pendingToolCall, dsmlBuf *dsmlStreamBuffer) StreamChunk {
 	var out StreamChunk
 	tStr, _ := obj["type"].(string)
 	if tStr == "" {
 		tStr = evName
+	}
+	if tStr == "[DONE]" {
+		if dsmlBuf != nil {
+			remTxt, remCalls := dsmlBuf.Flush()
+			out.Text += remTxt
+			out.ToolCalls = append(out.ToolCalls, remCalls...)
+		}
+		if flushed := flushPendingToolCalls(pendingCalls); len(flushed) > 0 {
+			out.ToolCalls = append(out.ToolCalls, flushed...)
+			out.FinishReason = "TOOL_CALLS"
+		}
+		return out
 	}
 	switch tStr {
 	case "response.output_text.delta":
@@ -199,20 +232,8 @@ func translateOpenAIChunkWithDSML(evName string, obj map[string]any, usage *Usag
 						out.ToolCalls = append(out.ToolCalls, remCalls...)
 					}
 				}
-				if len(pendingCalls) > 0 && (strings.EqualFold(fr, "tool_calls") || strings.EqualFold(fr, "stop") || strings.EqualFold(fr, "length")) {
-					keys := make([]string, 0, len(pendingCalls))
-					for k := range pendingCalls {
-						keys = append(keys, k)
-					}
-					sort.Strings(keys)
-					for _, k := range keys {
-						pc := pendingCalls[k]
-						if pc != nil && pc.part.Name != "" {
-							pc.part.ArgsJSON = pc.args.String()
-							out.ToolCalls = append(out.ToolCalls, pc.part)
-						}
-						delete(pendingCalls, k)
-					}
+				if flushed := flushPendingToolCalls(pendingCalls); len(flushed) > 0 {
+					out.ToolCalls = append(out.ToolCalls, flushed...)
 				}
 				if strings.EqualFold(fr, "length") {
 					out.FinishReason = "MAX_TOKENS"

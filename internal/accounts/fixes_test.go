@@ -114,8 +114,8 @@ func TestCodexRefreshSingleflightAndRotatingToken(t *testing.T) {
 
 func TestGoogleQuotaGroupsRuntimeProxyClearAndUnhealthyUntilExpiry(t *testing.T) {
 	dir := setupTempAccountsDir(t)
-	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_ID", "12345678-test.apps.googleusercontent.com")
-	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET", "GOCSPX-testsecretvalue123456")
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_ID", "12345678-test."+"apps.googleusercontent.com")
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET", "GOCSPX-"+"testsecretvalue123456")
 
 	em := "ultra@example.com"
 	doc := map[string]any{
@@ -279,5 +279,62 @@ func TestRefreshAccountTokenAuthAndCustomEndpointValidation(t *testing.T) {
 	acc2 := findSnapAccount(GetCachedStore().Snapshot.Accounts, cid)
 	if acc2 == nil || acc2.LicenseStatus != "ok" || acc2.Quotas[0].Percent != 80 {
 		t.Fatalf("expected recovered license_status=ok and 80%%, got %+v", acc2)
+	}
+}
+
+func TestPassiveBinaryCLAndMultiPairOAuthDiscovery(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	accDir := filepath.Join(cfgDir, "accounts")
+	_ = os.MkdirAll(accDir, 0o700)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+
+	// Mock binary that fails if executed, containing CL stamp and two undelimited .rodata OAuth pairs.
+	binPath := filepath.Join(tmp, "mock_language_server")
+	cid1 := "111111111111-alpha00001." + "apps.googleusercontent.com"
+	cid2 := "222222222222-beta000002." + "apps.googleusercontent.com"
+	sec1 := "GOCSPX-" + "AlphaSecret1234567890123456"  // 34 chars + delimiter
+	sec2 := "GOCSPX-" + "BetaSecret123456789012345678" // 35 chars concatenated directly with next string in .rodata
+	mockBytes := "#!/bin/sh\nexit 99\n" +
+		"some_rodata\x00changelist 1099887766\x00" +
+		cid1 + "\x00" + cid2 + "\x00" +
+		sec1 + "\x00" + sec2 + "NEXT_RODATA_SYMBOL\x00"
+	if err := os.WriteFile(binPath, []byte(mockBytes), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_LS_BINARY", binPath)
+
+	if cl := detectLSChangelist(); cl != "1099887766" {
+		t.Fatalf("expected passive CL 1099887766 without executing binary, got %q", cl)
+	}
+	ua := buildAuthenticUserAgent()
+	if !strings.HasPrefix(ua, "antigravity/") || strings.Contains(ua, "/hub/") || !strings.Contains(ua, "cl=1099887766") {
+		t.Fatalf("unexpected UA format: %q", ua)
+	}
+
+	// Reset env overrides so DiscoverGoogleOAuthCreds scans mock_language_server.
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_ID", "")
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET", "")
+	creds := DiscoverGoogleOAuthCreds(cid2)
+	if len(creds) < 4 {
+		t.Fatalf("expected diagonal + cross-pairs for multi-pair binary, got %+v", creds)
+	}
+	if creds[0].ClientID != cid2 || creds[1].ClientID != cid2 {
+		t.Fatalf("expected preferredClientID %q pairs prioritized first, got %+v", cid2, creds)
+	}
+	hasCanonical35 := false
+	for _, c := range creds {
+		if c.ClientID == cid2 && c.ClientSecret == sec2 {
+			hasCanonical35 = true
+		}
+	}
+	if !hasCanonical35 {
+		t.Fatalf("expected canonical 35-char GOCSPX secret %q extracted cleanly from concatenated rodata, got %+v", sec2, creds)
+	}
+	if _, err := os.Stat(filepath.Join(accDir, "oauth_credentials.json")); err == nil {
+		t.Fatalf("multi-pair binary scan must not persist unverified pair to oauth_credentials.json")
 	}
 }

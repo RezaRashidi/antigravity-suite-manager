@@ -13,7 +13,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -29,12 +30,28 @@ type CatalogInjectSpec struct {
 	SupportsThink bool
 }
 
-// PlaceholderID returns a deterministic MODEL_PLACEHOLDER_M400..M599 identifier for custom model names.
+// PlaceholderID returns a deterministic MODEL_PLACEHOLDER_M1000..M1199 identifier for custom model names
+// (above live CloudCode M18..M681 and below reserved custom/codex/BYOK ranges M1250..M1650).
 func PlaceholderID(displayName string) string {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(displayName))))
-	num := 400 + (h.Sum32() % 200)
+	num := 1000 + (h.Sum32() % 200)
 	return fmt.Sprintf("MODEL_PLACEHOLDER_M%d", num)
+}
+
+func isPlainUTF8Text(b []byte) bool {
+	if len(b) == 0 || !utf8.Valid(b) {
+		return false
+	}
+	for _, r := range string(b) {
+		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
+			return false
+		}
+		if r == unicode.ReplacementChar {
+			return false
+		}
+	}
+	return true
 }
 
 // InjectModelsIntoGRPCWeb safely decodes a gRPC-web GetAvailableModels payload using google.golang.org/protobuf/encoding/protowire
@@ -84,8 +101,13 @@ func InjectModelsIntoGRPCWeb(frame []byte, specs []CatalogInjectSpec) []byte {
 	if bestField == 0 {
 		return frame
 	}
-	// Discover sub-field types in a sample entry (1=name string, 2=displayName string).
+	// Discover sub-field types and ensure repeated entries match simple {1: id string, 2: displayName string}
+	// rather than a single wrapper field or protobuf MapEntry whose field 2 is a nested message.
+	if bestCnt < 2 {
+		return frame
+	}
 	subTypes := map[protowire.Number]protowire.Type{}
+	var f2Sample []byte
 	sb := samples[bestField]
 	for len(sb) > 0 {
 		num, typ, n := protowire.ConsumeTag(sb)
@@ -99,8 +121,14 @@ func InjectModelsIntoGRPCWeb(frame []byte, specs []CatalogInjectSpec) []byte {
 		}
 		if _, exists := subTypes[num]; !exists {
 			subTypes[num] = typ
+			if num == 2 && typ == protowire.BytesType {
+				f2Sample, _ = protowire.ConsumeBytes(sb)
+			}
 		}
 		sb = sb[vLen:]
+	}
+	if subTypes[1] != protowire.BytesType || subTypes[2] != protowire.BytesType || !isPlainUTF8Text(f2Sample) {
+		return frame
 	}
 
 	var outBody []byte
@@ -268,12 +296,12 @@ func (d *DaemonServer) handleGetAvailableModelsGRPC(w http.ResponseWriter, r *ht
 		return
 	}
 	upReq.Header.Set("Content-Type", "application/grpc-web+proto")
-	cli := &http.Client{
-		Timeout: 20 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
+	if csrf := strings.TrimSpace(r.Header.Get("x-codeium-csrf-token")); csrf != "" {
+		upReq.Header.Set("x-codeium-csrf-token", csrf)
+	} else if ls := discoverLocalLS(); ls.CSRF != "" {
+		upReq.Header.Set("x-codeium-csrf-token", ls.CSRF)
 	}
+	cli := getLSHTTPClient()
 	resp, err := cli.Do(upReq)
 	if err != nil {
 		writeJSONDaemon(w, http.StatusBadGateway, map[string]string{"error": err.Error()})

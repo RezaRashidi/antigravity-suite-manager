@@ -314,3 +314,88 @@ func TestDisplayModelNameOrchestratorAndNoPrefixHijack(t *testing.T) {
 		}
 	}
 }
+
+func TestV240PlaceholdersLiveCatalogOverrideAndTranscriptSystemMessage(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	_ = os.MkdirAll(cfgDir, 0o755)
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", filepath.Join(cfgDir, "accounts"))
+	_ = os.MkdirAll(filepath.Join(cfgDir, "accounts"), 0o700)
+
+	// 1. Live cached_available_models.json overrides static PlaceholderNames for both MODEL_PLACEHOLDER_M* and MODEL_GOOGLE_*.
+	_ = os.WriteFile(filepath.Join(cfgDir, "cached_available_models.json"), []byte(`{
+		"models": {
+			"gemini-3-flash-live": {"displayName": "Gemini 3 Flash Live", "model": "MODEL_PLACEHOLDER_M18"},
+			"gemini-2.5-flash-live": {"displayName": "Gemini 2.5 Flash Live", "model": "MODEL_GOOGLE_GEMINI_2_5_FLASH"}
+		}
+	}`), 0o600)
+	customRatesMu.Lock()
+	customRatesAt = time.Time{}
+	customRatesMu.Unlock()
+	cachedCatalogNames.mu.Lock()
+	cachedCatalogNames.path = ""
+	cachedCatalogNames.mu.Unlock()
+
+	if got := ResolvePlaceholderModel("MODEL_PLACEHOLDER_M18"); got != "gemini-3-flash-live" {
+		t.Fatalf("expected live catalog override for M18, got %q", got)
+	}
+	if got := ResolvePlaceholderModel("MODEL_GOOGLE_GEMINI_2_5_FLASH"); got != "gemini-2.5-flash-live" {
+		t.Fatalf("expected live catalog override for MODEL_GOOGLE_GEMINI_2_5_FLASH, got %q", got)
+	}
+
+	// Static fallback for all new v2.40.0 placeholders when absent from live catalog.
+	staticCases := map[string]string{
+		"MODEL_PLACEHOLDER_M19":                  "tab_flash_lite_preview",
+		"MODEL_PLACEHOLDER_M21":                  "gemini-3.1-flash-image",
+		"MODEL_PLACEHOLDER_M28":                  "tab_jump_flash_lite_preview",
+		"MODEL_PLACEHOLDER_M50":                  "gemini-3.1-flash-lite",
+		"MODEL_PLACEHOLDER_M198":                 "gemini-3.5-flash-lite",
+		"MODEL_PLACEHOLDER_M322":                 "gemini-3.8-flash-tiered",
+		"MODEL_PLACEHOLDER_M470":                 "gemini-nano-banana-3",
+		"MODEL_PLACEHOLDER_M578":                 "gemini-4-hydrogen-sonar",
+		"MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE":     "gemini-2.5-flash-lite",
+		"MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING": "gemini-2.5-flash-thinking",
+	}
+	for in, want := range staticCases {
+		if got := ResolvePlaceholderModel(in); got != want {
+			t.Errorf("ResolvePlaceholderModel(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if _, ok := ResolveRate("MODEL_PLACEHOLDER_M578"); !ok {
+		t.Fatalf("expected ResolveRate for MODEL_PLACEHOLDER_M578 (gemini-4-hydrogen-sonar)")
+	}
+
+	// 2. v2.40.0 subagent transcript with SYSTEM_MESSAGE (SessionStart + [Message]) + GENERIC (truncated_fields)
+	// must group multi-step PLANNER_RESPONSE into 1 turn and extract clean title fallback.
+	subCID := "v240-sub-1"
+	subLogs := filepath.Join(tmp, ".gemini", "antigravity", "brain", subCID, ".system_generated", "logs")
+	if err := os.MkdirAll(subLogs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nowISO := time.Now().UTC().Format(time.RFC3339)
+	subLines := strings.Join([]string{
+		`{"step_index":0,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"` + nowISO + `","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\nThe following system message was injected by a SessionStart hook:\n[agy-fast startup snapshot] Workspace: /repo\n</SYSTEM_MESSAGE>"}`,
+		`{"step_index":1,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"` + nowISO + `","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-14T20:06:00Z sender=parent-1 priority=MESSAGE_PRIORITY_HIGH content=Audit ShareGW & Usage v2.40.0 parity\n</SYSTEM_MESSAGE>","truncated_fields":["content"]}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + nowISO + `","model":"MODEL_PLACEHOLDER_M578","input_tokens":500,"cache_read_tokens":1500,"output_tokens":120}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"` + nowISO + `","content":"tool output truncated","truncated_fields":["content"]}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"` + nowISO + `","model":"MODEL_PLACEHOLDER_M578","input_tokens":600,"cache_read_tokens":1800,"output_tokens":80}`,
+	}, "\n") + "\n"
+	tPath := filepath.Join(subLogs, "transcript.jsonl")
+	if err := os.WriteFile(tPath, []byte(subLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(tPath)
+	sess := scanTranscriptFile(subCID, tPath, "user1@example.com", fi.ModTime().UnixMilli(), fi.Size(), 0, map[string]AccountMeta{}, nil)
+	if sess == nil {
+		t.Fatalf("expected non-nil scanned session")
+	}
+	if sess.Title != "Audit ShareGW & Usage v2.40.0 parity" {
+		t.Fatalf("expected clean [Message] title fallback, got %q", sess.Title)
+	}
+	if len(sess.Turns) != 1 || sess.Turns[0].Steps != 2 || sess.Turns[0].OutputTokens != 200 {
+		t.Fatalf("expected 1 grouped turn with 2 steps and 200 output tokens, got %+v", sess.Turns)
+	}
+}

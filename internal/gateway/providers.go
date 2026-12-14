@@ -147,6 +147,23 @@ func (a *OpenAIAdapter) StreamGenerate(ctx context.Context, acct AccountRef, req
 	}
 	err = StreamSSEEvents(ctx, decBody, func(evName, data string) error {
 		if data == "[DONE]" {
+			var doneChunk StreamChunk
+			if dsmlBuf != nil {
+				remTxt, remCalls := dsmlBuf.Flush()
+				doneChunk.Text = remTxt
+				doneChunk.ToolCalls = append(doneChunk.ToolCalls, remCalls...)
+			}
+			if flushed := flushPendingToolCalls(pendingFnCalls); len(flushed) > 0 {
+				doneChunk.ToolCalls = append(doneChunk.ToolCalls, flushed...)
+				if !emittedReason {
+					doneChunk.FinishReason = "TOOL_CALLS"
+					emittedReason = true
+				}
+			}
+			if doneChunk.Text != "" || len(doneChunk.ToolCalls) > 0 || doneChunk.FinishReason != "" {
+				outChunks++
+				return emit(doneChunk)
+			}
 			return nil
 		}
 		var obj map[string]any
@@ -169,16 +186,27 @@ func (a *OpenAIAdapter) StreamGenerate(ctx context.Context, acct AccountRef, req
 		}
 		return nil
 	})
-	if err == nil && dsmlBuf != nil {
-		remTxt, remCalls := dsmlBuf.Flush()
-		if remTxt != "" || len(remCalls) > 0 {
+	if err == nil {
+		var eofChunk StreamChunk
+		if dsmlBuf != nil {
+			remTxt, remCalls := dsmlBuf.Flush()
+			eofChunk.Text = remTxt
+			eofChunk.ToolCalls = append(eofChunk.ToolCalls, remCalls...)
+		}
+		if flushed := flushPendingToolCalls(pendingFnCalls); len(flushed) > 0 {
+			eofChunk.ToolCalls = append(eofChunk.ToolCalls, flushed...)
+			if !emittedReason {
+				eofChunk.FinishReason = "TOOL_CALLS"
+				emittedReason = true
+			}
+		}
+		if eofChunk.Text != "" || len(eofChunk.ToolCalls) > 0 || eofChunk.FinishReason != "" {
 			outChunks++
 			if !emittedReason {
 				emittedReason = true
-				_ = emit(StreamChunk{Text: remTxt, ToolCalls: remCalls, FinishReason: "STOP"})
-			} else {
-				_ = emit(StreamChunk{Text: remTxt, ToolCalls: remCalls})
+				eofChunk.FinishReason = "STOP"
 			}
+			_ = emit(eofChunk)
 		}
 	}
 	if err == nil && !emittedReason && outChunks > 0 {

@@ -27,19 +27,65 @@ func readLineReusable(r *bufio.Reader, overflow *bytes.Buffer) (line []byte, com
 }
 
 type transcriptStepCache struct {
-	tPath        string
-	offset       int64
-	size         int64
-	mtimeMs      int64
-	title        string
-	steps        []timingStepCandidate
-	seenSteps    map[string]bool
-	lastUserStep int
-	nextUserStep int
-	tools        map[string]int
-	skills       map[string]int
-	projects     map[string]int
-	lastUsed     time.Time
+	tPath         string
+	offset        int64
+	size          int64
+	mtimeMs       int64
+	title         string
+	fallbackTitle string
+	steps         []timingStepCandidate
+	seenSteps     map[string]bool
+	lastUserStep  int
+	nextUserStep  int
+	tools         map[string]int
+	skills        map[string]int
+	projects      map[string]int
+	lastUsed      time.Time
+}
+
+func extractSystemMessageTitle(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(strings.ToLower(trimmed), "<user_request>") {
+		return cleanSessionTitle(trimmed)
+	}
+	if idx := strings.Index(trimmed, "[Message]"); idx >= 0 {
+		sub := trimmed[idx:]
+		if cIdx := strings.Index(sub, "content="); cIdx >= 0 {
+			rest := sub[cIdx+len("content="):]
+			if endIdx := strings.Index(strings.ToLower(rest), "</system_message>"); endIdx >= 0 {
+				rest = rest[:endIdx]
+			}
+			if clean := cleanSessionTitle(rest); clean != "" {
+				return clean
+			}
+		}
+	}
+	const preamble = "the following is a <system_message>"
+	if strings.HasPrefix(strings.ToLower(trimmed), preamble) {
+		if nl := strings.Index(trimmed, "\n\n"); nl >= 0 {
+			trimmed = strings.TrimSpace(trimmed[nl+2:])
+		}
+	}
+	const sysOpen = "<system_message>"
+	const sysClose = "</system_message>"
+	low := strings.ToLower(trimmed)
+	if sIdx := strings.Index(low, sysOpen); sIdx >= 0 {
+		inner := trimmed[sIdx+len(sysOpen):]
+		if eIdx := strings.Index(strings.ToLower(inner), sysClose); eIdx >= 0 {
+			inner = inner[:eIdx]
+		}
+		trimmed = strings.TrimSpace(inner)
+	}
+	if trimmed == "" ||
+		strings.HasPrefix(trimmed, "The following system message was injected by a SessionStart hook:") ||
+		strings.HasPrefix(trimmed, "[agy-fast startup snapshot]") ||
+		strings.HasPrefix(strings.ToLower(trimmed), preamble) {
+		return ""
+	}
+	return cleanSessionTitle(trimmed)
 }
 
 func cloneStringIntMap(src map[string]int) map[string]int {
@@ -141,6 +187,27 @@ func readTranscriptStepsIncremental(prev *transcriptStepCache, tPath string, mti
 						}
 						if clean := cleanSessionTitle(rawTxt); clean != "" {
 							c.title = clean
+						}
+					}
+				} else if rowType == "system_message" {
+					if c.lastUserStep < 0 {
+						if hasStepIdx {
+							c.lastUserStep = stepIdx
+							if stepIdx >= c.nextUserStep {
+								c.nextUserStep = stepIdx + 1
+							}
+						} else {
+							c.lastUserStep = c.nextUserStep
+							c.nextUserStep++
+						}
+					}
+					if c.title == "" && c.fallbackTitle == "" {
+						rawTxt := string(row.Content)
+						if rawTxt == "" {
+							rawTxt = string(row.Text)
+						}
+						if clean := extractSystemMessageTitle(rawTxt); clean != "" {
+							c.fallbackTitle = clean
 						}
 					}
 				} else if rowType == "" || rowType == "planner_response" || role == "assistant" || role == "model" {

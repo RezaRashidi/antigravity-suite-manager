@@ -48,7 +48,9 @@
                 padding-top: 2px !important;
                 padding-bottom: 2px !important;
             }
-            html[data-suite-compact="1"] [data-testid="conversation-row-sidebar"] {
+            html[data-suite-compact="1"] [data-testid="conversation-row-sidebar"],
+            html[data-suite-compact="1"] [data-testid="conversation-row-chat-icon"],
+            html[data-suite-compact="1"] [data-testid="conversation-row-draft"] {
                 padding-top: 3px !important;
                 padding-bottom: 3px !important;
                 min-height: 26px !important;

@@ -96,6 +96,13 @@ function setup(baseWin, hubWcv, curtainView, win, url) {
 	if !strings.Contains(string(lsJS), "__suiteDevUiUrl") || strings.Contains(string(lsJS), "+ '/devui'") {
 		t.Fatalf("expected AGY_DEV_UI_URL in languageServer.js to have scheme+host+port only without /devui path, got: %s", string(lsJS))
 	}
+	utilsJS, err := asarutil.ReadFile(asarPath, "dist/utils.js")
+	if err != nil {
+		t.Fatalf("missing packed utils.js: %v", err)
+	}
+	if !strings.Contains(string(utilsJS), "_agyMultiAccountUiAttached") {
+		t.Fatalf("expected per-window _agyMultiAccountUiAttached guard in dist/utils.js")
+	}
 	if _, err := asarutil.ReadFile(asarPath, "dist/agy_turbo_client.js"); err != nil {
 		t.Fatalf("missing packed agy_turbo_client.js: %v", err)
 	}
@@ -422,5 +429,62 @@ func TestPatchIDESelectorCopiesOnlyRequiredUIFilesAndRollsBackOnError(t *testing
 	}
 	if _, err := os.Stat(filepath.Join(outFail, "antigravity-multi-account-ide.js")); !os.IsNotExist(err) {
 		t.Fatalf("expected PatchIDE rollback to remove newly created patch files")
+	}
+}
+
+func TestPatchAppV240LanguageServerPromiseAllAndLsDefaults(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", filepath.Join(tmp, "home"))
+
+	appDir := filepath.Join(tmp, "app-240")
+	srcDir := filepath.Join(tmp, "src-asar")
+	dist := filepath.Join(srcDir, "dist")
+	if err := os.MkdirAll(filepath.Join(dist, "ideInstall"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(appDir, "resources"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(srcDir, "package.json"), []byte(`{"name":"antigravity","version":"2.40.0","main":"dist/main.js"}`), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "main.js"), []byte("electron_1.app\n    .whenReady()\n    .then(() => {});\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "preload.js"), []byte("const electron_1 = require('electron');\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "lsDefaults.js"), []byte("exports.LS_CLOUD_CODE_ENDPOINT = 'https://daily-cloudcode-pa.googleapis.com';\nexports.baseLsArgs = () => ['--cloud_code_endpoint', 'https://daily-cloudcode-pa.googleapis.com'];\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "languageServer.js"), []byte(`async function startLanguageServer(port, csrf, options = {}) {
+    const [loginShellEnv, wslEnvExports] = await Promise.all([
+        shellEnvReads.take(),
+        Promise.resolve({}),
+    ]);
+    const args = [...baseArgs()];
+    env['ANTIGRAVITY_SERVER_CSRF_TOKEN'] = csrf;
+}
+`), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "ipcHandlers.js"), []byte("function registerIpcHandlers() {\n}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "ideInstall", "constants.js"), []byte("switch(process.platform) { case 'linux': return '/opt/antigravity'; }\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(dist, "utils.js"), []byte("function setup(win, url) {\n    await win.loadURL(url);\n}\n"), 0o644)
+
+	asarPath := filepath.Join(appDir, "resources", "app.asar")
+	if err := asarutil.Pack(asarPath, srcDir, map[string]bool{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := PatchApp(appDir, []string{"selector", "context_cost", "fork"}, false); err != nil {
+		t.Fatalf("PatchApp v2.40.0 failed: %v", err)
+	}
+	lsJS, err := asarutil.ReadFile(asarPath, "dist/languageServer.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lsText := string(lsJS)
+	idxPromiseEnd := strings.Index(lsText, "]);")
+	idxDevUI := strings.Index(lsText, "const __suiteDevUiUrl =")
+	if idxPromiseEnd < 0 || idxDevUI < idxPromiseEnd {
+		t.Fatalf("expected __suiteDevUiUrl inserted AFTER Promise.all([...]); in languageServer.js, got:\n%s", lsText)
+	}
+	defJS, err := asarutil.ReadFile(asarPath, "dist/lsDefaults.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(defJS), "daily-cloudcode-pa.googleapis.com") {
+		t.Fatalf("expected all daily-cloudcode-pa endpoints rewritten in dist/lsDefaults.js, got:\n%s", string(defJS))
 	}
 }

@@ -38,8 +38,11 @@ func buildAppMultiAccountUiSnippet() string {
             }
         } catch (e) { console.error('[MultiAccount] UI injection error:', e.message); }
     };
-    win.webContents.on('did-start-loading', () => { __agyLastJsUrl = null; });
-    win.webContents.on('did-finish-load', __injectMultiAccountUI);
+    if (win && win.webContents && !win._agyMultiAccountUiAttached) {
+        win._agyMultiAccountUiAttached = true;
+        win.webContents.on('did-start-loading', () => { __agyLastJsUrl = null; });
+        win.webContents.on('did-finish-load', __injectMultiAccountUI);
+    }
     /* MULTI_ACCOUNT_UI_END */`
 }
 
@@ -153,31 +156,58 @@ try {
             }
             const savedFlags = ${__expJson};
             const k = 'jetski.developer.customFlagOverrides';
-            let f = {};
-            try { f = JSON.parse(window.localStorage.getItem(k) || '{}'); } catch (_) {}
-            if (!f || typeof f !== 'object' || Array.isArray(f)) f = {};
             const forkDefaults = ['enable-conversation-forking', 'enable-fork-in-new-worktree', 'enable-fork-at-historical-step'];
-            for (const fk of forkDefaults) {
-                if (typeof savedFlags[fk] === 'boolean') f[fk] = savedFlags[fk];
-                else if (!(fk in f)) f[fk] = true;
+            const legacyDefaults = { 'enable-developer-mode': false, 'enable-git-vcs-ui': false, 'enable-jj-vcs-ui': false, 'enable-abfs-workspace-ui': false, 'google-workspace-mentions': false };
+            const mergeOverrides = (base) => {
+                const f = (base && typeof base === 'object' && !Array.isArray(base)) ? Object.assign({}, base) : {};
+                for (const fk of forkDefaults) {
+                    if (typeof savedFlags[fk] === 'boolean') f[fk] = savedFlags[fk];
+                    else if (!(fk in f)) f[fk] = true;
+                }
+                for (const [eid, evalBool] of Object.entries(savedFlags)) {
+                    if (typeof evalBool === 'boolean') f[eid] = evalBool;
+                }
+                for (const [lk, lv] of Object.entries(legacyDefaults)) {
+                    if (!(lk in f)) f[lk] = lv;
+                }
+                return f;
+            };
+            let _origSetItem = null;
+            if (typeof Storage !== 'undefined' && Storage.prototype && typeof Storage.prototype.setItem === 'function') {
+                _origSetItem = Storage.prototype._agyOrigSetItem || Storage.prototype.setItem;
+                Storage.prototype._agyOrigSetItem = _origSetItem;
+                if (!Storage.prototype._agyForkSetItemPatched) {
+                    Storage.prototype._agyForkSetItemPatched = true;
+                    Storage.prototype.setItem = function(key, val) {
+                        if (key === k && this === window.localStorage && !window.__ANTIGRAVITY_SUITE_EXPERIMENTS_LOADED__) {
+                            try {
+                                const parsed = JSON.parse(String(val || '{}'));
+                                return _origSetItem.call(this, key, JSON.stringify(mergeOverrides(parsed)));
+                            } catch (_) {}
+                        }
+                        return _origSetItem.call(this, key, val);
+                    };
+                }
             }
-            if (savedFlags['enable-conversation-forking'] !== false) {
-                if (!('enable-fork-provenance' in f)) f['enable-fork-provenance'] = true;
-                if (!('enable-fork-with-subagents' in f)) f['enable-fork-with-subagents'] = true;
+            const applyForkAndExpOverrides = () => {
+                try {
+                    let f = {};
+                    try { f = JSON.parse(window.localStorage.getItem(k) || '{}'); } catch (_) {}
+                    const nextStr = JSON.stringify(mergeOverrides(f));
+                    if (_origSetItem) _origSetItem.call(window.localStorage, k, nextStr);
+                    else window.localStorage.setItem(k, nextStr);
+                    if (typeof savedFlags['enable-context-usage-indicator'] === 'boolean') {
+                        window.localStorage.setItem('contextUsageIndicatorEnabled', savedFlags['enable-context-usage-indicator'] ? 'true' : 'false');
+                    } else if (window.localStorage.getItem('contextUsageIndicatorEnabled') === null) {
+                        window.localStorage.setItem('contextUsageIndicatorEnabled', 'true');
+                    }
+                    window.localStorage.removeItem('jetski.developer.featureEnvironmentOverride');
+                } catch (_) {}
+            };
+            applyForkAndExpOverrides();
+            if (typeof document !== 'undefined' && document && typeof document.addEventListener === 'function') {
+                document.addEventListener('DOMContentLoaded', applyForkAndExpOverrides, { once: true });
             }
-            for (const [eid, evalBool] of Object.entries(savedFlags)) {
-                if (typeof evalBool === 'boolean') f[eid] = evalBool;
-            }
-            for (const [lk, lv] of Object.entries({ 'enable-developer-mode': false, 'enable-git-vcs-ui': false, 'enable-jj-vcs-ui': false, 'enable-abfs-workspace-ui': false, 'google-workspace-mentions': false })) {
-                if (!(lk in f)) f[lk] = lv;
-            }
-            window.localStorage.setItem(k, JSON.stringify(f));
-            if (typeof savedFlags['enable-context-usage-indicator'] === 'boolean') {
-                window.localStorage.setItem('contextUsageIndicatorEnabled', savedFlags['enable-context-usage-indicator'] ? 'true' : 'false');
-            } else if (window.localStorage.getItem('contextUsageIndicatorEnabled') === null) {
-                window.localStorage.setItem('contextUsageIndicatorEnabled', 'true');
-            }
-            window.localStorage.removeItem('jetski.developer.featureEnvironmentOverride');
         } catch (_) {}
     })();` + "`" + `;
     if (webFrame && typeof webFrame.executeJavaScriptInIsolatedWorld === 'function') {

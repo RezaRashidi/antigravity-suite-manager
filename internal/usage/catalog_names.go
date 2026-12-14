@@ -72,8 +72,8 @@ func loadCatalogNameMaps() (byKeyDisplay, byPhSlug map[string]string) {
 		if lk != "" && dn != "" {
 			dispMap[lk] = dn
 		}
-		if ph != "" && strings.HasPrefix(ph, "model_placeholder_m") {
-			if lk != "" {
+		if ph != "" && (strings.HasPrefix(ph, "model_placeholder_m") || strings.HasPrefix(ph, "model_google_")) {
+			if lk != "" && lk != ph {
 				phMap[ph] = lk
 			}
 			if dn != "" {

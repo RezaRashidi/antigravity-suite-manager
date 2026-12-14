@@ -213,21 +213,25 @@ func TestDaemonLiveHTTPSSEEndToEnd(t *testing.T) {
 		path     string
 		body     string
 		wantText string
+		wantEnd  string
 	}{
 		{
 			path:     "/v1/chat/completions",
-			body:     `{"model":"gpt-4o","provider":"openai","api_key":"sk-test","base_url":"` + upstream.URL + `","messages":[{"role":"user","content":"hi"}]}`,
-			wantText: `"text":"chat-ok"`,
+			body:     `{"model":"gpt-4o","provider":"openai","api_key":"sk-test","base_url":"` + upstream.URL + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+			wantText: `"content":"chat-ok"`,
+			wantEnd:  "data: [DONE]",
 		},
 		{
 			path:     "/v1/responses",
-			body:     `{"model":"gpt-5","provider":"openai","api_key":"sk-test","base_url":"` + upstream.URL + `","messages":[{"role":"user","content":"hi"}]}`,
-			wantText: `"text":"resp-ok"`,
+			body:     `{"model":"gpt-5","provider":"openai","api_key":"sk-test","base_url":"` + upstream.URL + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+			wantText: `"delta":"resp-ok"`,
+			wantEnd:  "event: response.completed",
 		},
 		{
 			path:     "/v1/messages",
-			body:     `{"model":"claude-sonnet-4-5","api_key":"sk-ant","base_url":"` + upstream.URL + `","messages":[{"role":"user","content":"hi"}]}`,
+			body:     `{"model":"claude-sonnet-4-5","api_key":"sk-ant","base_url":"` + upstream.URL + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`,
 			wantText: `"text":"anth-ok"`,
+			wantEnd:  "event: message_stop",
 		},
 	}
 
@@ -245,8 +249,8 @@ func TestDaemonLiveHTTPSSEEndToEnd(t *testing.T) {
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("POST %s status=%d body=%s", tc.path, res.StatusCode, out)
 		}
-		if !strings.Contains(out, tc.wantText) || !strings.Contains(out, "data: [DONE]") {
-			t.Fatalf("POST %s missing expected SSE chunk %s or [DONE] in %s", tc.path, tc.wantText, out)
+		if !strings.Contains(out, tc.wantText) || !strings.Contains(out, tc.wantEnd) {
+			t.Fatalf("POST %s missing expected SSE chunk %s or %s in %s", tc.path, tc.wantText, tc.wantEnd, out)
 		}
 	}
 }

@@ -30,33 +30,45 @@ type ModelRate struct {
 
 // PlaceholderNames maps internal host placeholders to canonical model names.
 var PlaceholderNames = map[string]string{
-	"model_placeholder_m400": "claude-opus-5-5-low",
-	"model_placeholder_m401": "claude-opus-5-5-medium",
-	"model_placeholder_m402": "claude-opus-5-5-high",
-	"model_placeholder_m403": "claude-sonnet-5-5-low",
-	"model_placeholder_m404": "claude-sonnet-5-5-medium",
-	"model_placeholder_m405": "claude-sonnet-5-5-high",
-	"model_placeholder_m525": "gemini-4-hydrogen-high",
-	"model_placeholder_m526": "gemini-4-hydrogen-medium",
-	"model_placeholder_m527": "gemini-4-hydrogen-low",
-	"model_placeholder_m528": "gemini-4-hydrogen-xhigh",
-	"model_placeholder_m529": "gemini-4-hydrogen-minimal",
-	"model_placeholder_m530": "gemini-4-hydrogen-high",
-	"model_placeholder_m531": "gemini-4-hydrogen-xhigh",
-	"model_placeholder_m532": "gemini-4-neon-high",
-	"model_placeholder_m533": "gemini-4-neon-medium",
-	"model_placeholder_m534": "gemini-4-neon-low",
-	"model_placeholder_m535": "gemini-4-neon-xhigh",
-	"model_placeholder_m417": "gemini-4-argon",
-	"model_placeholder_m418": "gemini-4-argon-low",
-	"model_placeholder_m419": "gemini-4-argon-high",
-	"model_placeholder_m427": "gemini-4-carbon-high",
-	"model_placeholder_m437": "gemini-4-carbon-medium",
-	"model_placeholder_m438": "gemini-4-carbon-low",
-	"model_placeholder_m537": "gemini-pro-orchestrator-neon",
-	"model_placeholder_m667": "gemini-pro-orchestrator",
-	"model_placeholder_m669": "gemini-flash-worker-agy",
-	"model_placeholder_m681": "gemini-pro-orchestrator-argon",
+	"model_placeholder_m18":                  "gemini-3-flash",
+	"model_placeholder_m19":                  "tab_flash_lite_preview",
+	"model_placeholder_m21":                  "gemini-3.1-flash-image",
+	"model_placeholder_m28":                  "tab_jump_flash_lite_preview",
+	"model_placeholder_m50":                  "gemini-3.1-flash-lite",
+	"model_placeholder_m198":                 "gemini-3.5-flash-lite",
+	"model_placeholder_m322":                 "gemini-3.8-flash-tiered",
+	"model_placeholder_m400":                 "claude-opus-5-5-low",
+	"model_placeholder_m401":                 "claude-opus-5-5-medium",
+	"model_placeholder_m402":                 "claude-opus-5-5-high",
+	"model_placeholder_m403":                 "claude-sonnet-5-5-low",
+	"model_placeholder_m404":                 "claude-sonnet-5-5-medium",
+	"model_placeholder_m405":                 "claude-sonnet-5-5-high",
+	"model_placeholder_m470":                 "gemini-nano-banana-3",
+	"model_placeholder_m525":                 "gemini-4-hydrogen-high",
+	"model_placeholder_m526":                 "gemini-4-hydrogen-medium",
+	"model_placeholder_m527":                 "gemini-4-hydrogen-low",
+	"model_placeholder_m528":                 "gemini-4-hydrogen-xhigh",
+	"model_placeholder_m529":                 "gemini-4-hydrogen-minimal",
+	"model_placeholder_m530":                 "gemini-4-hydrogen-high",
+	"model_placeholder_m531":                 "gemini-4-hydrogen-xhigh",
+	"model_placeholder_m532":                 "gemini-4-neon-high",
+	"model_placeholder_m533":                 "gemini-4-neon-medium",
+	"model_placeholder_m534":                 "gemini-4-neon-low",
+	"model_placeholder_m535":                 "gemini-4-neon-xhigh",
+	"model_placeholder_m417":                 "gemini-4-argon",
+	"model_placeholder_m418":                 "gemini-4-argon-low",
+	"model_placeholder_m419":                 "gemini-4-argon-high",
+	"model_placeholder_m427":                 "gemini-4-carbon-high",
+	"model_placeholder_m437":                 "gemini-4-carbon-medium",
+	"model_placeholder_m438":                 "gemini-4-carbon-low",
+	"model_placeholder_m537":                 "gemini-pro-orchestrator-neon",
+	"model_placeholder_m578":                 "gemini-4-hydrogen-sonar",
+	"model_placeholder_m667":                 "gemini-pro-orchestrator",
+	"model_placeholder_m669":                 "gemini-flash-worker-agy",
+	"model_placeholder_m681":                 "gemini-pro-orchestrator-argon",
+	"model_google_gemini_2_5_flash":          "gemini-2.5-flash",
+	"model_google_gemini_2_5_flash_lite":     "gemini-2.5-flash-lite",
+	"model_google_gemini_2_5_flash_thinking": "gemini-2.5-flash-thinking",
 }
 
 var defaultRates = map[string]ModelRate{
@@ -334,10 +346,10 @@ func ResolveRate(modelID string) (ModelRate, bool) {
 
 func resolveRateWithKey(modelID string) (string, ModelRate, bool) {
 	norm := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(modelID, "models/")))
-	if mapped, ok := PlaceholderNames[norm]; ok {
-		norm = mapped
-	} else if slug := lookupCatalogPlaceholderSlug(norm); slug != "" {
+	if slug := lookupCatalogPlaceholderSlug(norm); slug != "" {
 		norm = slug
+	} else if mapped, ok := PlaceholderNames[norm]; ok {
+		norm = mapped
 	}
 	if strings.HasSuffix(norm, ":free") {
 		return norm, ModelRate{Name: norm, Input: 0, Output: 0, CacheRead: 0, ContextLimit: 128000}, true
@@ -419,29 +431,29 @@ func ExportRates() (models map[string]ModelRate, compact map[string][3]float64) 
 	return models, compact
 }
 
-// ResolvePlaceholderModel translates internal host MODEL_PLACEHOLDER_M* IDs to readable canonical IDs.
+// ResolvePlaceholderModel translates internal host MODEL_PLACEHOLDER_M* and MODEL_GOOGLE_* IDs to readable canonical IDs.
 func ResolvePlaceholderModel(raw string) string {
 	s := strings.TrimSpace(strings.TrimPrefix(raw, "models/"))
 	if s == "" {
 		return ""
 	}
 	low := strings.ToLower(s)
-	if mapped, ok := PlaceholderNames[low]; ok {
-		return mapped
-	}
 	if slug := lookupCatalogPlaceholderSlug(low); slug != "" {
 		return slug
+	}
+	if mapped, ok := PlaceholderNames[low]; ok {
+		return mapped
 	}
 	// Strip optional reasoning suffix (-low/-medium/-high/-xhigh) when checking custom/codex/gemini placeholders.
 	if strings.HasPrefix(low, "model_placeholder_m") {
 		if idx := strings.IndexByte(low[19:], '-'); idx > 0 {
 			base := low[:19+idx]
 			suffix := low[19+idx:]
-			if mapped, ok := PlaceholderNames[base]; ok {
-				return mapped + suffix
-			}
 			if slug := lookupCatalogPlaceholderSlug(base); slug != "" {
 				return slug + suffix
+			}
+			if mapped, ok := PlaceholderNames[base]; ok {
+				return mapped + suffix
 			}
 		}
 	}

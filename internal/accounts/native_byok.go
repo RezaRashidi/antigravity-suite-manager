@@ -30,28 +30,45 @@ type GeminiApiKeyStatus struct {
 	LSPort         int    `json:"lsPort,omitempty"`
 }
 
-// DiscoverLanguageServer locates the active local Antigravity language_server HTTPS port and CSRF token.
-func DiscoverLanguageServer() (port int, csrf string, err error) {
+type lsEndpoint struct {
+	port       int
+	httpsPort  int
+	httpPort   int
+	csrf       string
+	preferHTTP bool
+}
+
+func discoverLanguageServerEndpoint() (lsEndpoint, error) {
 	if pRaw := strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_PORT")); pRaw != "" {
 		if p, convErr := strconv.Atoi(pRaw); convErr == nil && p > 0 {
-			return p, strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_CSRF")), nil
+			return lsEndpoint{
+				port: p,
+				csrf: strings.TrimSpace(os.Getenv("ANTIGRAVITY_LS_CSRF")),
+			}, nil
 		}
 	}
-	if raw, rErr := os.ReadFile(filepath.Join(paths.ConfigDir(), "ls_runtime.json")); rErr == nil {
-		var rt struct {
-			Port int    `json:"port"`
-			CSRF string `json:"csrf"`
+	if rt, ok := paths.DiscoverLSRuntime(); ok {
+		preferHTTP := rt.HTTPSPort == 0 && rt.HTTPPort > 0
+		port := rt.Port
+		if preferHTTP && rt.HTTPPort > 0 {
+			port = rt.HTTPPort
+		} else if !preferHTTP && rt.HTTPSPort > 0 {
+			port = rt.HTTPSPort
 		}
-		if json.Unmarshal(raw, &rt) == nil && rt.Port > 0 && strings.TrimSpace(rt.CSRF) != "" {
-			return rt.Port, strings.TrimSpace(rt.CSRF), nil
-		}
+		return lsEndpoint{
+			port:       port,
+			httpsPort:  rt.HTTPSPort,
+			httpPort:   rt.HTTPPort,
+			csrf:       rt.CSRFToken,
+			preferHTTP: preferHTTP,
+		}, nil
 	}
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
-		return 0, "", fmt.Errorf("language_server not running in test mode")
+		return lsEndpoint{}, fmt.Errorf("language_server not running in test mode")
 	}
 	procs, pErr := process.Processes()
 	if pErr != nil {
-		return 0, "", fmt.Errorf("list processes: %w", pErr)
+		return lsEndpoint{}, fmt.Errorf("list processes: %w", pErr)
 	}
 	for _, p := range procs {
 		args, aErr := p.CmdlineSlice()
@@ -62,7 +79,7 @@ func DiscoverLanguageServer() (port int, csrf string, err error) {
 		if !strings.Contains(joined, "language_server") {
 			continue
 		}
-		var candPort int
+		var httpsPort, httpPort int
 		var candCSRF string
 		for i := 0; i < len(args); i++ {
 			a := args[i]
@@ -71,34 +88,66 @@ func DiscoverLanguageServer() (port int, csrf string, err error) {
 				candCSRF = args[i+1]
 			case strings.HasPrefix(a, "--csrf_token="):
 				candCSRF = strings.TrimPrefix(a, "--csrf_token=")
-			case (a == "--https_server_port" || a == "--http_server_port") && i+1 < len(args):
-				candPort, _ = strconv.Atoi(args[i+1])
+			case a == "--https_server_port" && i+1 < len(args):
+				httpsPort, _ = strconv.Atoi(args[i+1])
 			case strings.HasPrefix(a, "--https_server_port="):
-				candPort, _ = strconv.Atoi(strings.TrimPrefix(a, "--https_server_port="))
+				httpsPort, _ = strconv.Atoi(strings.TrimPrefix(a, "--https_server_port="))
+			case a == "--http_server_port" && i+1 < len(args):
+				httpPort, _ = strconv.Atoi(args[i+1])
 			case strings.HasPrefix(a, "--http_server_port="):
-				candPort, _ = strconv.Atoi(strings.TrimPrefix(a, "--http_server_port="))
+				httpPort, _ = strconv.Atoi(strings.TrimPrefix(a, "--http_server_port="))
 			}
 		}
+		candPort := httpsPort
+		if candPort <= 0 {
+			candPort = httpPort
+		}
 		if candPort > 0 && candCSRF != "" {
-			return candPort, candCSRF, nil
+			return lsEndpoint{
+				port:       candPort,
+				httpsPort:  httpsPort,
+				httpPort:   httpPort,
+				csrf:       candCSRF,
+				preferHTTP: httpsPort == 0 && httpPort > 0,
+			}, nil
 		}
 	}
-	return 0, "", fmt.Errorf("no running language_server instance found")
+	return lsEndpoint{}, fmt.Errorf("no running language_server instance found")
 }
 
-func callLanguageServerRPC(ctx context.Context, method string, reqBody, dst any) error {
-	port, csrf, err := DiscoverLanguageServer()
+// DiscoverLanguageServer locates the active local Antigravity language_server port and CSRF token.
+func DiscoverLanguageServer() (port int, csrf string, err error) {
+	ep, err := discoverLanguageServerEndpoint()
 	if err != nil {
-		return err
+		return 0, "", err
 	}
-	payload, err := json.Marshal(reqBody)
-	if err != nil {
-		return err
+	return ep.port, ep.csrf, nil
+}
+
+func lsCandidateURLs(ep lsEndpoint, method string) []string {
+	httpsPort := ep.httpsPort
+	if httpsPort <= 0 {
+		httpsPort = ep.port
 	}
-	u := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/%s", port, method)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+	httpPort := ep.httpPort
+	if httpPort <= 0 {
+		httpPort = ep.port
+	}
+	httpsURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/%s", httpsPort, method)
+	httpURL := fmt.Sprintf("http://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/%s", httpPort, method)
+	if ep.preferHTTP {
+		if ep.httpsPort > 0 {
+			return []string{httpURL, httpsURL}
+		}
+		return []string{httpURL}
+	}
+	return []string{httpsURL, httpURL}
+}
+
+func doLanguageServerPost(ctx context.Context, targetURL, csrf string, payload []byte, dst any) (transportErr bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
@@ -107,20 +156,44 @@ func callLanguageServerRPC(ctx context.Context, method string, reqBody, dst any)
 	}
 	resp, err := loopbackTLSClient(4 * time.Second).Do(req)
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if resp.StatusCode >= 400 {
-		return fmt.Errorf("language_server HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return false, fmt.Errorf("language_server HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	if dst != nil && len(bytes.TrimSpace(raw)) > 0 {
-		return json.Unmarshal(raw, dst)
+		return false, json.Unmarshal(raw, dst)
 	}
-	return nil
+	return false, nil
+}
+
+func callLanguageServerRPC(ctx context.Context, method string, reqBody, dst any) error {
+	ep, err := discoverLanguageServerEndpoint()
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return err
+	}
+	urls := lsCandidateURLs(ep, method)
+	var lastErr error
+	for i, targetURL := range urls {
+		transportErr, callErr := doLanguageServerPost(ctx, targetURL, ep.csrf, payload, dst)
+		if callErr == nil {
+			return nil
+		}
+		lastErr = callErr
+		if !transportErr || i == len(urls)-1 {
+			return callErr
+		}
+	}
+	return lastErr
 }
 
 // GetNativeGeminiApiKeyStatus queries Antigravity language_server for native Gemini BYOK key state.

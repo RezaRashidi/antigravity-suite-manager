@@ -183,6 +183,20 @@ func PatchDefaultNoProject(source string) (string, int) {
 	}, 200, 120)
 	count += c2
 
+	kdrV240Re := regexp.MustCompile(
+		`(function ` + ident + `\(` + ident + `,` + ident + `,\{enableStandaloneConversations:(` + ident + `),strictWorkspaceRouting:(` + ident + `),isWorkspaceEmpty:(` + ident + `),conversationLocations:` + ident + `\},` + ident + `\)\{return ` + ident + `\?` + ident + `:)` +
+			`(` + ident + `)&&(` + ident + `)` +
+			`(\?"outside-of-project":\(` + ident + `=` + ident + `\(` + ident + `,` + ident + `,` + ident + `\)\)\?` + ident + `:` + ident + `\?"outside-of-project":void 0\})`,
+	)
+	var c2v240 int
+	out, c2v240 = replaceWindowSlice(out, "enableStandaloneConversations:", kdrV240Re, func(g []string) string {
+		if g[5] != g[3] || g[6] != g[4] {
+			return g[0]
+		}
+		return fmt.Sprintf(`%s(%s&&%s)||(%s&&%s)%s`, g[1], g[2], g[4], g[3], g[4], g[7])
+	}, 100, 300)
+	count += c2v240
+
 	ppcRe := regexp.MustCompile(`(function (` + ident + `)\((` + ident + `)\)\{return ` + ident + `\.includes\(` + ident + `\)\?` + ident + `:)("newWorkspace")(\}` + ws + `function ` + ident + `\(` + ident + `\)\{return ` + ident + `\}` + ws + `function ` + ident + `\(\)\{return ` + ident + `\("newConversationDefault",` + ident + `,(` + ident + `),)("newWorkspace")(\)\})`)
 	var c3 int
 	out, c3 = replaceWindowSlice(out, `"newConversationDefault"`, ppcRe, func(g []string) string {
@@ -212,11 +226,11 @@ func PatchDefaultNoProject(source string) (string, int) {
 func PatchNoGoogleSignIn(source string) (string, int) {
 	out := source
 	count := 0
-	jvbRe := regexp.MustCompile(`function (` + ident + `)\(` + ident + `,` + ident + `\)\{` + ident + `\._authActor\.send\(\{type:"AUTH_SUCCESS"`)
+	jvbRe := regexp.MustCompile(`function (` + ident + `)\(` + ident + `,` + ident + `\)\{(?:[^;{}]+;)*` + ident + `\._authActor\.send\(\{type:"AUTH_SUCCESS"`)
 	jvbName := ""
 	pos := strings.Index(out, `._authActor.send({type:"AUTH_SUCCESS"`)
 	for pos != -1 {
-		start := pos - 120
+		start := pos - 160
 		if start < 0 {
 			start = 0
 		}
@@ -266,7 +280,7 @@ func PatchNoGoogleSignIn(source string) (string, int) {
 	}, 160, 120)
 	count += c2
 
-	kvbRe := regexp.MustCompile(`(\((` + ident + `)=` + ident + `==="uninitialized"&&(` + ident + `)!=="licenseRequired"&&` + ident + `!=="projectRequired"\?)(` + ident + `)\._authActor\.send\(\{type:"SIGN_OUT"\}\)(:` + ident + `\(await ` + ident + `\(` + ident + `\(` + ident + `,\{trigger:"validate_invalid",failureCase:` + ident + `\},` + ident + `,` + ident + `\?\{callOptions:` + ident + `,projectId:(` + ident + `)\.projectId,location:` + ident + `\.location\}:void 0\)\)\))`)
+	kvbRe := regexp.MustCompile(`(\(?\(?(` + ident + `)=` + ident + `==="uninitialized"\)?&&(` + ident + `)!=="licenseRequired"&&` + ident + `!=="projectRequired"\?)(` + ident + `)\._authActor\.send\(\{type:"SIGN_OUT"\}\)(:` + ident + `\(await ` + ident + `\(` + ident + `\(` + ident + `,\{trigger:"validate_invalid",failureCase:` + ident + `\},` + ident + `,` + ident + `\?\{callOptions:` + ident + `,projectId:(` + ident + `)\.projectId,location:` + ident + `\.location\}:void 0\)\)\))`)
 	var c3 int
 	out, c3 = replaceWindowSlice(out, `"licenseRequired"`, kvbRe, func(g []string) string {
 		aVar, tail, cVar := g[4], g[5], g[6]

@@ -1,7 +1,9 @@
 package sharegw
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/url"
 	"os"
@@ -211,8 +213,10 @@ func filterTrajectoriesJSON(raw []byte, allowedCID string) []byte {
 		switch v := doc[k].(type) {
 		case map[string]any:
 			kept := map[string]any{}
-			if val, exists := v[allowedCID]; exists {
-				kept[allowedCID] = val
+			for mapKey, val := range v {
+				if strings.EqualFold(mapKey, allowedCID) {
+					kept[mapKey] = val
+				}
 			}
 			doc[k] = kept
 		case []any:
@@ -222,6 +226,12 @@ func filterTrajectoriesJSON(raw []byte, allowedCID string) []byte {
 					id, _ := m["cascadeId"].(string)
 					if id == "" {
 						id, _ = m["conversationId"].(string)
+					}
+					if id == "" {
+						id, _ = m["sessionId"].(string)
+					}
+					if id == "" {
+						id, _ = m["id"].(string)
 					}
 					if strings.EqualFold(id, allowedCID) {
 						kept = append(kept, m)
@@ -249,11 +259,58 @@ func filterSummariesJSON(raw []byte, allowedCID string, allowFiles bool) []byte 
 	if !allowFiles {
 		delete(doc, "workspaces")
 		delete(doc, "workingDirectories")
+		delete(doc, "workspaceInfos")
 		delete(doc, "projects")
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
-		return raw
+		return []byte{}
 	}
 	return filterTrajectoriesJSON(out, allowedCID)
+}
+
+// filterConnectJSONFrames unwraps 5-byte ConnectRPC streaming envelopes ([flags(1), len(4 BE), json...]),
+// applies filterFn to each data frame fail-closed, and re-frames the filtered JSON envelopes.
+func filterConnectJSONFrames(raw []byte, filterFn func([]byte) []byte) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+	if raw[0] == '{' {
+		return filterFn(raw)
+	}
+	var out bytes.Buffer
+	off := 0
+	for off < len(raw) {
+		if len(raw)-off < 5 {
+			return []byte{}
+		}
+		flags := raw[off]
+		frameLen := int(binary.BigEndian.Uint32(raw[off+1 : off+5]))
+		if flags&0x01 != 0 || frameLen < 0 || off+5+frameLen > len(raw) {
+			return []byte{}
+		}
+		frame := raw[off+5 : off+5+frameLen]
+		off += 5 + frameLen
+		var next []byte
+		switch flags {
+		case 0x00:
+			next = filterFn(frame)
+			if len(next) == 0 {
+				return []byte{}
+			}
+		case 0x02:
+			if !json.Valid(frame) {
+				return []byte{}
+			}
+			next = frame
+		default:
+			return []byte{}
+		}
+		var hdr [5]byte
+		hdr[0] = flags
+		binary.BigEndian.PutUint32(hdr[1:5], uint32(len(next)))
+		out.Write(hdr[:])
+		out.Write(next)
+	}
+	return out.Bytes()
 }

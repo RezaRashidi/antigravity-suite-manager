@@ -133,8 +133,17 @@ func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, a
 			if defID, ok := synth["defaultAgentModelId"]; ok {
 				doc["defaultAgentModelId"] = defID
 			}
-			if defCfg, ok := synth["defaultOverrideModelConfig"]; ok {
-				doc["defaultOverrideModelConfig"] = defCfg
+			for _, staleKey := range []string{
+				"tieredModelIds",
+				"tabModelIds",
+				"commandModelIds",
+				"commitMessageModelIds",
+				"mqueryModelIds",
+				"webSearchModelIds",
+				"audioTranscriptionModelIds",
+				"imageGenerationModelIds",
+			} {
+				delete(doc, staleKey)
 			}
 			if b, err := json.Marshal(doc); err == nil {
 				return b

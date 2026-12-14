@@ -218,3 +218,314 @@ func TestSmartSwitchScoring(t *testing.T) {
 		t.Fatalf("expected smart switch to b@example.com, got chosen=%q err=%v", chosen, err)
 	}
 }
+
+func TestRefreshGoogleQuotaClearsLegacyGenerationTOSBypassAndPlanNotice(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	accPath := filepath.Join(dir, sanitizeAccountFilename("recovered@example.com")+".json")
+	stale := map[string]any{
+		"email":            "recovered@example.com",
+		"provider":         "google_oauth",
+		"license_status":   "tos_violation",
+		"license_message":  "This service has been disabled in this account for violation of Terms of Service.",
+		"tier":             "TOS Disabled",
+		"tier_type":        "Paid Pro",
+		"error_badge":      "TOS DISABLED",
+		"reason_code":      "TOS_VIOLATION",
+		"appeal_url":       "https://antigravity.google.com/appeal",
+		"action_url":       "https://antigravity.google.com/appeal",
+		"action_label":     "Submit Appeal",
+		"verify_url":       "https://antigravity.google.com/appeal",
+		"unhealthy_source": "generation",
+		"unhealthy_at":     "2026-12-11T10:48:01Z",
+		"is_bypassed":      true,
+		"plan_notice":      "Old ineligible notice",
+		"plan_notice_url":  "https://example.org/notice",
+		"rate_limit_error": map[string]any{"statusCode": 429, "message": "old limit", "expiresAtMs": time.Now().Add(time.Hour).UnixMilli()},
+		"token": map[string]any{
+			"access_token":  "live-access-tok",
+			"refresh_token": "live-refresh-tok",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	}
+	raw, _ := json.Marshal(stale)
+	if err := os.WriteFile(accPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Server still returns TOS_VIOLATION in loadCodeAssist -> MUST stay tos_violation even if quota returns 200.
+	tosClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var payload string
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				payload = `{"cloudaicompanionProject":"proj-1","ineligibleTiers":[{"reasonCode":"TOS_VIOLATION","reasonMessage":"Disabled for ToS","appealUrl":"https://antigravity.google.com/appeal"}]}`
+			case "/v1internal:fetchAvailableModels":
+				payload = `{"models":{"gemini-4-hydrogen-high":{"displayName":"Gemini 4 Hydrogen High"}}}`
+			case "/v1internal:retrieveUserQuotaSummary":
+				payload = `{"groups":[{"displayName":"Gemini","buckets":[{"window":"weekly","remainingFraction":0.8}]}]}`
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(payload))}, nil
+		}),
+	}
+	rec := GetCachedStore().ByID["recovered@example.com"]
+	if err := RefreshGoogleQuota(context.Background(), tosClient, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota TOS check error: %v", err)
+	}
+	stillTOS := findSnapAccount(GetCachedStore().Snapshot.Accounts, "recovered@example.com")
+	if stillTOS == nil || stillTOS.LicenseStatus != "tos_violation" || stillTOS.AppealURL == "" {
+		t.Fatalf("expected account to remain tos_violation when loadCodeAssist reports TOS_VIOLATION, got %+v", stillTOS)
+	}
+
+	// 2. Account is reactivated on Google side -> manual refresh clears TOS, generation source, error tier, bypass, plan_notice, and 429.
+	healthyClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var payload string
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				payload = `{"cloudaicompanionProject":"proj-1","paidTier":{"id":"g1-pro-tier"}}`
+			case "/v1internal:fetchAvailableModels":
+				payload = `{"models":{"gemini-4-hydrogen-high":{"displayName":"Gemini 4 Hydrogen High","quotaInfo":{"remainingFraction":0.5,"resetTime":"2026-12-16T00:00:00Z"}}}}`
+			case "/v1internal:retrieveUserQuotaSummary":
+				payload = `{"groups":[{"displayName":"Gemini","buckets":[{"window":"weekly","remainingFraction":0.5}]}]}`
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(payload))}, nil
+		}),
+	}
+	rec = GetCachedStore().ByID["recovered@example.com"]
+	if err := RefreshGoogleQuota(context.Background(), healthyClient, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota recovery error: %v", err)
+	}
+	recovered := findSnapAccount(GetCachedStore().Snapshot.Accounts, "recovered@example.com")
+	if recovered == nil || recovered.LicenseStatus != "ok" || recovered.Tier != "Paid Pro" || recovered.TierType != "Paid Pro" {
+		t.Fatalf("expected healthy Paid Pro account, got %+v", recovered)
+	}
+	if recovered.ErrorBadge != "" || recovered.AppealURL != "" || recovered.ActionLabel != "" || recovered.UnhealthySource != "" || recovered.IsBypassed || recovered.PlanNotice != "" || recovered.RateLimitError != nil {
+		t.Fatalf("expected all stale TOS/bypass/planNotice/429 fields cleared, got %+v", recovered)
+	}
+
+	// 3. Geo-blocked loadCodeAssist sets is_bypassed=true, and exhausted buckets set license_status=exhausted.
+	geoExhaustedClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				return &http.Response{StatusCode: 403, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"status":"FAILED_PRECONDITION","message":"UNSUPPORTED_REGION"}}`))}, nil
+			case "/v1internal:fetchAvailableModels":
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"models":{"gemini-3-flash":{"displayName":"Gemini 3 Flash","quotaInfo":{"remainingFraction":0,"resetTime":"2026-12-16T00:00:00Z"}}}}`))}, nil
+			default:
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0}]}]}`))}, nil
+			}
+		}),
+	}
+	rec = GetCachedStore().ByID["recovered@example.com"]
+	if err := RefreshGoogleQuota(context.Background(), geoExhaustedClient, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota geo+exhausted error: %v", err)
+	}
+	afterGeo := findSnapAccount(GetCachedStore().Snapshot.Accounts, "recovered@example.com")
+	if afterGeo == nil || !afterGeo.IsBypassed || afterGeo.LicenseStatus != "exhausted" {
+		t.Fatalf("expected is_bypassed=true and license_status=exhausted, got %+v", afterGeo)
+	}
+}
+
+func TestParseLoadCodeAssistPlansAndPlanUpgradeSync(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	accPath := filepath.Join(dir, sanitizeAccountFilename("planuser@example.com")+".json")
+	doc := map[string]any{
+		"email":     "planuser@example.com",
+		"provider":  "google_oauth",
+		"plan":      "Free",
+		"tier":      "Free",
+		"tier_type": "Free",
+		"token": map[string]any{
+			"access_token":  "live-access-tok",
+			"refresh_token": "live-refresh-tok",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	}
+	raw, _ := json.Marshal(doc)
+	if err := os.WriteFile(accPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify tier mapping across Ultra, Ultra Lite, Pro, Plus, Free
+	for _, tc := range []struct {
+		json     string
+		wantID   string
+		wantPlan string
+		wantType string
+	}{
+		{`{"paidTier":{"id":"g1-ultra-tier","description":"Google AI Ultra"}}`, "g1-ultra-tier", "Google AI Ultra", "Ultra"},
+		{`{"paidTier":{"id":"g1-ultra-lite-tier","name":"Google AI Ultra Lite"}}`, "g1-ultra-lite-tier", "Google AI Ultra Lite", "Ultra Lite"},
+		{`{"paidTier":{"id":"g1-pro-tier","description":"Google AI Pro"}}`, "g1-pro-tier", "Google AI Pro", "Paid Pro"},
+		{`{"currentTier":{"id":"g1-plus-tier","name":"Google AI Plus"}}`, "g1-plus-tier", "Google AI Plus", "Plus"},
+		{`{"currentTier":{"id":"free-tier","name":"Antigravity Starter Quota"}}`, "free-tier", "Antigravity Starter Quota", "Free"},
+	} {
+		tid, pn, tt := parseLoadCodeAssistPlan([]byte(tc.json))
+		if tid != tc.wantID || pn != tc.wantPlan || tt != tc.wantType {
+			t.Fatalf("parseLoadCodeAssistPlan(%s) = (%q,%q,%q), want (%q,%q,%q)", tc.json, tid, pn, tt, tc.wantID, tc.wantPlan, tc.wantType)
+		}
+	}
+
+	// Simulate Free -> Google AI Pro upgrade even with a -disabled experimental model present in catalog.
+	proClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var payload string
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				payload = `{"cloudaicompanionProject":"proj-pro","paidTier":{"id":"g1-pro-tier","description":"Google AI Pro"}}`
+			case "/v1internal:fetchAvailableModels":
+				payload = `{"models":{"gemini-4-hydrogen-high":{"displayName":"Gemini 4 Hydrogen High","quotaInfo":{"remainingFraction":0.9}},"exp-disabled":{"tagTitle":"Paid Pro","disabled":true}}}`
+			default:
+				payload = `{"groups":[{"displayName":"Gemini","buckets":[{"window":"weekly","remainingFraction":0.9}]}]}`
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(payload))}, nil
+		}),
+	}
+	rec := GetCachedStore().ByID["planuser@example.com"]
+	if err := RefreshGoogleQuota(context.Background(), proClient, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota upgrade error: %v", err)
+	}
+	upgraded := findSnapAccount(GetCachedStore().Snapshot.Accounts, "planuser@example.com")
+	if upgraded == nil || upgraded.Plan != "Google AI Pro" || upgraded.TierID != "g1-pro-tier" || upgraded.TierType != "Paid Pro" || upgraded.Tier != "Paid Pro" {
+		t.Fatalf("expected full upgrade sync to Google AI Pro, got %+v", upgraded)
+	}
+}
+
+func TestG1TierTopLevelBucketsExtrasAndIneligibleFields(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	// Verify g1Tier parsing (object & string) and classifyCloudCodeModels paid model IDs.
+	for _, tc := range []struct {
+		json     string
+		wantID   string
+		wantType string
+	}{
+		{`{"g1Tier":{"id":"g1-pro-tier","name":"Google AI Pro"},"currentTier":{"id":"free-tier"}}`, "g1-pro-tier", "Paid Pro"},
+		{`{"g1Tier":"G1_ULTRA_LITE_TIER"}`, "G1_ULTRA_LITE_TIER", "Ultra Lite"},
+	} {
+		tid, _, tt := parseLoadCodeAssistPlan([]byte(tc.json))
+		if tid != tc.wantID || tt != tc.wantType {
+			t.Fatalf("parseLoadCodeAssistPlan(%s) = (%q,%q), want (%q,%q)", tc.json, tid, tt, tc.wantID, tc.wantType)
+		}
+	}
+
+	mTier, _, _, _ := classifyCloudCodeModels([]byte(`{"models":{"gemini-4-hydrogen-high":{"displayName":"Hydrogen High"}}}`))
+	if mTier != "Paid Pro" {
+		t.Fatalf("expected hydrogen high model to classify Paid Pro, got %q", mTier)
+	}
+	mTierOpus, _, _, _ := classifyCloudCodeModels([]byte(`{"models":{"claude-opus-5-5":{"displayName":"Claude Opus 5.5"}}}`))
+	if mTierOpus != "Paid Pro" {
+		t.Fatalf("expected claude-opus-5-5 to classify Paid Pro, got %q", mTierOpus)
+	}
+
+	// Verify RefreshGoogleQuota sends metadata.platform, parses g1Tier + LoadCodeAssist extras + top-level buckets + bankedResets/modelAvailabilities.
+	em := "v240@example.com"
+	accPath := filepath.Join(dir, sanitizeAccountFilename(em)+".json")
+	doc := map[string]any{
+		"email":    em,
+		"provider": "google_oauth",
+		"token": map[string]any{
+			"access_token":  "live-access-tok",
+			"refresh_token": "live-refresh-tok",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	}
+	b, _ := json.Marshal(doc)
+	if err := os.WriteFile(accPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenPlatform string
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var payload string
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				rawReq, _ := io.ReadAll(r.Body)
+				var body struct {
+					Metadata struct {
+						IDEType  string `json:"ideType"`
+						Platform string `json:"platform"`
+					} `json:"metadata"`
+				}
+				_ = json.Unmarshal(rawReq, &body)
+				seenPlatform = body.Metadata.Platform
+				payload = `{
+					"cloudaicompanionProject":"proj-v240",
+					"g1Tier":{"id":"g1-pro-tier","description":"Google AI Pro"},
+					"gcpManaged":true,
+					"isWorkspaceUser":true,
+					"projectValidationError":{"message":"Project warning"},
+					"availableCredits":[{"creditType":"AI_CREDITS","creditAmount":"100"}]
+				}`
+			case "/v1internal:fetchAvailableModels":
+				payload = `{"models":{"claude-opus-5-5":{"displayName":"Claude Opus 5.5"}}}`
+			case "/v1internal:retrieveUserQuotaSummary":
+				payload = `{
+					"buckets":[
+						{"family":"gemini","window":"5h","remainingFraction":0.65,"displayName":"Five Hour Limit"},
+						{"modelOrAlias":{"model":"claude-opus-5-5"},"window":"weekly","remainingFraction":0.80}
+					],
+					"bankedResets":[{"family":"claude","remaining":2}],
+					"modelAvailabilities":{"claude-opus-5-5":{"available":true}}
+				}`
+			default:
+				return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(payload))}, nil
+		}),
+	}
+	rec := GetCachedStore().ByID[em]
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota v2.40.0 error: %v", err)
+	}
+	if seenPlatform == "" || seenPlatform == "PLATFORM_UNSPECIFIED" {
+		t.Fatalf("expected concrete CloudCode platform metadata, got %q", seenPlatform)
+	}
+	rawSaved, err := os.ReadFile(accPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(rawSaved, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["tier_type"] != "Paid Pro" || saved["gcp_managed"] != true || saved["is_workspace_user"] != true || saved["project_validation_error"] != "Project warning" {
+		t.Fatalf("unexpected saved v2.40.0 loadCodeAssist fields: %+v", saved)
+	}
+	if saved["available_credits"] == nil || saved["banked_resets"] == nil || saved["model_availabilities"] == nil {
+		t.Fatalf("expected available_credits, banked_resets, model_availabilities persisted: %+v", saved)
+	}
+	snap := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if snap == nil || len(snap.Quotas) != 2 {
+		t.Fatalf("expected 2 top-level buckets parsed, got %+v", snap)
+	}
+
+	// Verify IneligibleTier validationErrorMessage + validationUrlLinkText + validationLearnMoreUrl.
+	verifyEm := "verifyv240@example.com"
+	verifyPath := filepath.Join(dir, sanitizeAccountFilename(verifyEm)+".json")
+	doc["email"] = verifyEm
+	vb, _ := json.Marshal(doc)
+	if err := os.WriteFile(verifyPath, vb, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	verifyClient := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			var payload string
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				payload = `{"ineligibleTiers":[{"reasonCode":"VALIDATION_REQUIRED","validationErrorMessage":"Phone verification needed","validationUrlLinkText":"Verify Now","validationLearnMoreUrl":"https://accounts.google.com/learnmore"}]}`
+			case "/v1internal:fetchAvailableModels":
+				payload = `{"models":{}}`
+			default:
+				payload = `{}`
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(payload))}, nil
+		}),
+	}
+	if err := RefreshGoogleQuota(context.Background(), verifyClient, GetCachedStore().ByID[verifyEm], true); err != nil {
+		t.Fatalf("RefreshGoogleQuota verify error: %v", err)
+	}
+	vSnap := findSnapAccount(GetCachedStore().Snapshot.Accounts, verifyEm)
+	if vSnap == nil || vSnap.LicenseStatus != "verify_required" || vSnap.ActionLabel != "Verify Now" || vSnap.VerifyURL != "https://accounts.google.com/learnmore" || vSnap.LicenseMessage != "Phone verification needed" {
+		t.Fatalf("unexpected v2.40.0 IneligibleTier result: %+v", vSnap)
+	}
+}

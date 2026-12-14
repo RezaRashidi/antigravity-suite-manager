@@ -84,6 +84,7 @@ type Account struct {
 	Name                 string            `json:"name"`
 	Plan                 string            `json:"plan"`
 	Tier                 string            `json:"tier"`
+	TierID               string            `json:"tier_id,omitempty"`
 	TierType             string            `json:"tier_type"`
 	KeySuffix            string            `json:"key_suffix,omitempty"`
 	ChatGPTAccountID     string            `json:"chatgpt_account_id,omitempty"`
@@ -406,7 +407,12 @@ func clearSnapshotAccountHealth(acc *Account) {
 	acc.VerifyURL = ""
 	acc.AppealURL = ""
 	acc.ActionURL = ""
+	acc.ActionLabel = ""
+	acc.RefreshError = ""
 	acc.UnhealthySource = ""
 	acc.UnhealthyAt = ""
 	acc.UnhealthyUntil = ""
+	if isErrorTierLabel(acc.Tier) {
+		acc.Tier = acc.TierType
+	}
 }

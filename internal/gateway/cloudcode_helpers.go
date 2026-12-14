@@ -177,10 +177,14 @@ func (d *DaemonServer) tryInterceptInChatCommand(w http.ResponseWriter, r *http.
 		sb.WriteString("\n*To switch account, send:* `/switch <number or email>`")
 		reply = sb.String()
 	}
-	env := map[string]any{"candidates": []any{map[string]any{
-		"content":      map[string]any{"parts": []any{map[string]any{"text": reply}}},
-		"finishReason": "STOP",
-	}}}
+	env := map[string]any{
+		"response": map[string]any{
+			"candidates": []any{map[string]any{
+				"content":      map[string]any{"parts": []any{map[string]any{"text": reply}}},
+				"finishReason": "STOP",
+			}},
+		},
+	}
 	raw, _ := json.Marshal(env)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")

@@ -174,7 +174,7 @@ _bindScopeListener(window, "resize", () => {
     if (toastEl && toastEl.style?.opacity === '1') positionAbovePromptInput(toastEl, chipEl ? 48 : 12);
 });
 _bindScopeListener(document, "keydown", (e) => {
-    if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.shiftKey) { render(); void fetchState(true); return; }
+    if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.shiftKey) { render(); void fetchState(true, true, null, true); return; }
     if (!e.ctrlKey && !e.metaKey && !e.altKey) lastTypingTs = Date.now();
 }, { passive: true, capture: true });
 _bindScopeListener(document, "input", () => { lastTypingTs = Date.now(); }, { passive: true, capture: true });

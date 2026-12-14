@@ -224,6 +224,39 @@ func TestSyncNativeAccountsWindowsAndVscdb(t *testing.T) {
 	if strings.Contains(string(afterStaleRaw), "1//stale_revoked") || !strings.Contains(string(afterStaleRaw), "ya29.fresh_latest") {
 		t.Fatalf("stale candidate overwrote fresh token: %s", string(afterStaleRaw))
 	}
+
+	// 6. Read-only antigravity_state.pbtxt discovery: tokenless state is ignored, tokenized state syncs safely.
+	pbtxtPath := filepath.Join(agAppTokDir, "antigravity_state.pbtxt")
+	_ = os.Remove(filepath.Join(agAppTokDir, "jetski-standalone-oauth-token"))
+	tokenlessPbtxt := "installation_uuid: \"uuid-test\"\nlast_selected_agent_model: MODEL_PLACEHOLDER_M525\n"
+	if err := os.WriteFile(pbtxtPath, []byte(tokenlessPbtxt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cnt, err := SyncNativeAccounts(); err != nil || cnt != 0 {
+		t.Fatalf("expected tokenless antigravity_state.pbtxt to import 0, got cnt=%d err=%v", cnt, err)
+	}
+	pbtxtWithTok := tokenlessPbtxt + "user_email: \"pbtxtuser@example.com\"\noauth_token_info {\n  access_token: \"ya29.pbtxt-acc\"\n  refresh_token: \"1//0cpbtxt-ref\"\n  expiry_timestamp: 1800000000\n}\n"
+	if err := os.WriteFile(pbtxtPath, []byte(pbtxtWithTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncNativeAccounts(); err != nil {
+		t.Fatalf("SyncNativeAccounts(pbtxt) failed: %v", err)
+	}
+	pbSnap := LoadSnapshot()
+	foundPbtxt := false
+	for _, a := range pbSnap.Accounts {
+		if a.Email == "pbtxtuser@example.com" {
+			foundPbtxt = true
+			break
+		}
+	}
+	if !foundPbtxt {
+		t.Fatalf("expected pbtxtuser@example.com synced from antigravity_state.pbtxt, got %+v", pbSnap.Accounts)
+	}
+	pbAfter, _ := os.ReadFile(pbtxtPath)
+	if string(pbAfter) != pbtxtWithTok {
+		t.Fatalf("expected antigravity_state.pbtxt to remain untouched (read-only)")
+	}
 }
 
 func TestWindowsAppStorageAndCredBlobParsing(t *testing.T) {

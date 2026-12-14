@@ -37,10 +37,14 @@
             const sel = document.querySelector(
                 '[data-testid*="conversation-row"][data-selected="true"], ' +
                 '[data-testid="conversation-row-sidebar"][data-selected="true"], ' +
+                '[data-testid="conversation-row-chat-icon"][data-selected="true"], ' +
+                '[data-testid="conversation-row-draft"][data-selected="true"], ' +
                 '[data-testid="conversation-row-tab"][data-selected="true"], ' +
-                '[data-testid="conversation-row-sidebar"].bg-sidebar-secondary'
+                '[data-testid="conversation-row-sidebar"].bg-sidebar-secondary, ' +
+                '[data-testid="conversation-row-chat-icon"].bg-sidebar-secondary, ' +
+                '[data-testid="conversation-row-draft"].bg-sidebar-secondary'
             );
-            const selId = sel?.getAttribute?.('data-cascade-id');
+            const selId = sel?.getAttribute?.('data-cascade-id') || sel?.closest?.('[data-cascade-id]')?.getAttribute?.('data-cascade-id');
 
             if (cvId && cvId !== 'conversation' && cvId !== 'default' && cvId.length >= 8) {
                 if (cv?.dataset?.agyDraftId) delete cv.dataset.agyDraftId;
@@ -468,7 +472,8 @@
             if (typeof window.__customModelsRefreshChatSelector === 'function') {
                 try { await window.__customModelsRefreshChatSelector(); } catch (_) {}
             }
-            const csrfToken = window.__APP_CONFIG__?.csrfToken || window.__CODEIUM_CSRF__;
+            const getCsrfToken = () => String(window.__APP_CONFIG__?.csrfToken || window.__CODEIUM_CSRF__ || '').trim();
+            const csrfToken = getCsrfToken();
             if (csrfToken && !effDetail?.lsRefreshInFlight) {
                 try {
                     await fetch('/exa.language_server_pb.LanguageServerService/GetAvailableModels', {
@@ -679,7 +684,8 @@
                     for (let attemptIdx = 0; attemptIdx < retryDelays.length && (!statusObj || !matchesExpectedCatalog(statusObj)); attemptIdx++) {
                         await new Promise(r => setTimeout(r, retryDelays[attemptIdx]));
                         if (seq !== activeRefreshSeq) return;
-                        if (csrfToken && (attemptIdx > 0 || effDetail?.lsRefreshInFlight)) {
+                        const retryCsrf = getCsrfToken();
+                        if (retryCsrf && (attemptIdx > 0 || effDetail?.lsRefreshInFlight)) {
                             try {
                                 await Promise.race([
                                     fetch('/exa.language_server_pb.LanguageServerService/GetAvailableModels', {
@@ -687,7 +693,7 @@
                                         headers: {
                                             'Content-Type': 'application/json',
                                             'Connect-Protocol-Version': '1',
-                                            'x-codeium-csrf-token': csrfToken,
+                                            'x-codeium-csrf-token': retryCsrf,
                                         },
                                         body: JSON.stringify({ forceRefresh: true }),
                                     }),

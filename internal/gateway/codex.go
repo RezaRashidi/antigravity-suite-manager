@@ -325,7 +325,7 @@ func (a *OpenAIAdapter) doStreamPost(ctx context.Context, acct AccountRef, endpo
 
 func (a *OpenAIAdapter) postStreamWith400Fallback(ctx context.Context, acct AccountRef, endpoint string, bodyMap map[string]any) (*http.Response, io.ReadCloser, error) {
 	isCodex := a.ID() == "codex" || strings.EqualFold(acct.APIType, "codex")
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < 4; attempt++ {
 		resp, decBody, errRaw, err := a.doStreamPost(ctx, acct, endpoint, bodyMap)
 		if err != nil {
 			return nil, nil, err
@@ -346,10 +346,19 @@ func (a *OpenAIAdapter) postStreamWith400Fallback(ctx context.Context, acct Acco
 				continue
 			}
 		}
-		// Safe HTTP 400 retry before headers flush when model rejects temperature, stream_options, prompt_cache_key, or reasoning.summary
-		if resp.StatusCode == http.StatusBadRequest && attempt < 2 {
+		// Safe HTTP 400 retry before headers flush when model rejects temperature, max_completion_tokens, stream_options, prompt_cache_key, or reasoning.summary
+		if resp.StatusCode == http.StatusBadRequest && attempt < 3 {
 			low := strings.ToLower(string(errRaw))
 			retried := false
+			if strings.Contains(low, "max_completion_tokens") {
+				if v, had := bodyMap["max_completion_tokens"]; had {
+					delete(bodyMap, "max_completion_tokens")
+					if _, hasMax := bodyMap["max_tokens"]; !hasMax {
+						bodyMap["max_tokens"] = v
+					}
+					retried = true
+				}
+			}
 			if strings.Contains(low, "temperature") {
 				if _, had := bodyMap["temperature"]; had {
 					delete(bodyMap, "temperature")

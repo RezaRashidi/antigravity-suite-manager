@@ -359,8 +359,10 @@ func (d *DaemonServer) handleAccountRefresh(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
+	em := strField(m, "email")
+	d.refreshNonGoogleAccounts(r.Context(), em)
 	var snap accounts.Snapshot
-	if em := strField(m, "email"); em != "" {
+	if em != "" {
 		snap, _ = accounts.RefreshAccount(em, true)
 	} else {
 		snap, _ = accounts.RefreshAll(true)

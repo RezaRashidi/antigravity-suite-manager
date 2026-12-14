@@ -79,28 +79,43 @@ func handleBypassedEligibilityRecovery(w http.ResponseWriter, reqPath string, st
 
 func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj string, googleBypass bool) bool {
 	switch {
-	case strings.Contains(pathOnly, "retrieveUserQuota"):
+	case strings.Contains(pathOnly, "retrieveUserQuotaSummary"):
+		buckets := []map[string]any{
+			{"bucketId": "custom-5h", "window": "5h", "remainingFraction": 1.0, "displayName": "Active Session"},
+			{"bucketId": "custom-weekly", "window": "weekly", "remainingFraction": 1.0, "displayName": "Weekly Limit"},
+		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
-			"quotaGroups": []map[string]any{
+			"groups": []map[string]any{
 				{
 					"displayName": "Custom Provider",
-					"buckets": []map[string]any{
-						{"window": "5h", "remainingFraction": 1.0, "displayName": "Active Session"},
-						{"window": "weekly", "remainingFraction": 1.0, "displayName": "Weekly Limit"},
-					},
+					"description": "Custom Provider",
+					"buckets":     buckets,
 				},
+			},
+			"buckets": buckets,
+		})
+		return true
+	case strings.Contains(pathOnly, "retrieveUserQuota"):
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"buckets": []map[string]any{
+				{"modelId": "default", "remainingFraction": 1.0, "tokenType": "REQUESTS"},
 			},
 		})
 		return true
 	case strings.Contains(pathOnly, "loadCodeAssist"):
-		tier := map[string]any{"id": "custom-provider-tier", "name": "Custom Provider"}
 		if googleBypass {
-			tier = map[string]any{"id": "g1-pro-tier", "name": "Google AI Pro", "usesGcpTos": true}
+			tier := map[string]any{"id": "g1-pro-tier", "name": "Google AI Pro", "description": "Google AI Pro", "usesGcpTos": true}
+			writeJSONDaemon(w, http.StatusOK, map[string]any{
+				"cloudaicompanionProject": proj,
+				"currentTier":             tier,
+				"paidTier":                tier,
+				"g1Tier":                  tier,
+			})
+			return true
 		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
 			"cloudaicompanionProject": proj,
-			"currentTier":             tier,
-			"usesGcpTos":              googleBypass,
+			"currentTier":             map[string]any{"id": "custom-provider-tier", "name": "Custom Provider"},
 		})
 		return true
 	case strings.Contains(pathOnly, "onboardUser") || strings.Contains(pathOnly, "/operations/"):
@@ -113,11 +128,10 @@ func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj stri
 		return true
 	case strings.Contains(pathOnly, "fetchAdminControls") || strings.Contains(pathOnly, "getAdminControls"):
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
-			"adminControls": map[string]any{
-				"disabled":     false,
-				"mcpEnabled":   true,
-				"agentEnabled": true,
-			},
+			"adminControlsApplicable": true,
+			"secureModeEnabled":       false,
+			"remoteControlEnabled":    true,
+			"remoteAgentsEnabled":     true,
 		})
 		return true
 	case googleBypass && strings.Contains(pathOnly, "fetchLicenses"):
@@ -131,7 +145,7 @@ func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj stri
 
 func isExperimentConfigRPC(reqPath string) bool {
 	p := strings.SplitN(reqPath, "?", 2)[0]
-	return strings.Contains(p, ":listExperiments") || strings.Contains(p, ":fetchConfig") || strings.Contains(p, "/FetchConfig")
+	return strings.Contains(p, ":listExperiments") || strings.Contains(p, ":fetchConfig") || strings.Contains(p, "/FetchConfig") || strings.Contains(p, ":fetchDefaultConfig")
 }
 
 const defaultOrchestratorRolesJSON = `{"orchestrators":["gemini-4-neon","gemini-4-carbon","gemini-4-argon","claude-opus-5-5"],"executors":["gemini-4-hydrogen","claude-sonnet-5-5"]}`
@@ -241,11 +255,11 @@ func injectExperimentsOverrides(raw []byte, reqPath string) []byte {
 	prefs := readExperimentsConfigMap()
 	flags, _ := prefs["flags"].(map[string]any)
 	p := strings.SplitN(reqPath, "?", 2)[0]
-	isFetchConfig := strings.Contains(p, ":fetchConfig") || strings.Contains(p, "/FetchConfig")
+	isFetchConfig := strings.Contains(p, ":fetchConfig") || strings.Contains(p, "/FetchConfig") || strings.Contains(p, ":fetchDefaultConfig")
 	isListExp := p == "" || strings.Contains(p, "listExperiments")
 	changed := false
 
-	// Standard ListExperimentsResponse shape: { experimentIds: [...], flags: [{ name, boolValue }, ...] }
+	// Standard ListExperimentsResponse shape: { experimentIds: [...], flags: [{ name, boolValue }, ...], filteredFlags: [...] }
 	_, hasExpCfg := doc["experimentConfig"]
 	_, hasFlags := doc["flags"]
 	if isListExp && !hasFlags && !hasExpCfg {
@@ -259,6 +273,17 @@ func injectExperimentsOverrides(raw []byte, reqPath string) []byte {
 	} else if flagMap, ok := doc["flags"].(map[string]any); ok {
 		if applyServerFlagMap(flagMap, flags) {
 			doc["flags"] = flagMap
+			changed = true
+		}
+	}
+	if ffArr, ok := doc["filteredFlags"].([]any); ok {
+		if nextArr, touched := upsertProtoFlagArray(ffArr, flags); touched {
+			doc["filteredFlags"] = nextArr
+			changed = true
+		}
+	} else if ffMap, ok := doc["filteredFlags"].(map[string]any); ok {
+		if applyServerFlagMap(ffMap, flags) {
+			doc["filteredFlags"] = ffMap
 			changed = true
 		}
 	}

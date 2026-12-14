@@ -2,7 +2,6 @@ package sharegw
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,7 +9,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -50,20 +48,14 @@ func (s *Server) resolveLSAuth() LSAuthInfo {
 	if isTestRuntime() {
 		return cur
 	}
-	fp := filepath.Join(paths.ConfigDir(), "ls_runtime.json")
-	raw, err := os.ReadFile(fp)
-	if err != nil {
-		return cur
+	return discoverLSAuthFallback()
+}
+
+func discoverLSAuthFallback() LSAuthInfo {
+	if ep, ok := paths.DiscoverLSRuntime(); ok && ep.Port > 0 && ep.CSRFToken != "" {
+		return LSAuthInfo{Port: ep.Port, CSRFToken: ep.CSRFToken, PID: ep.PID}
 	}
-	var doc struct {
-		Port int    `json:"port"`
-		CSRF string `json:"csrf"`
-		PID  int    `json:"pid"`
-	}
-	if json.Unmarshal(raw, &doc) == nil && doc.Port > 0 && strings.TrimSpace(doc.CSRF) != "" {
-		return LSAuthInfo{Port: doc.Port, CSRFToken: strings.TrimSpace(doc.CSRF), PID: doc.PID}
-	}
-	return cur
+	return LSAuthInfo{}
 }
 
 func setGuestCookie(w http.ResponseWriter, token, sid string, overHTTPS bool) {
@@ -193,123 +185,158 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 	isRemote := isRemoteBrowserClient(r, cfg)
 
 	schemes := getLSSchemeOrder(ls.Port)
-	targetScheme := schemes[0]
-	targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", targetScheme, ls.Port))
+	fallback := ""
+	if len(schemes) > 1 {
+		fallback = schemes[1]
+	}
 	isWS := websocket.IsWebSocketUpgrade(r)
 	transport := lsSharedTransport
 	if isWS {
 		transport = lsWSTransport
 	}
 
-	var rp *httputil.ReverseProxy
-	rp = &httputil.ReverseProxy{
-		Transport:     transport,
-		FlushInterval: -1, // immediate SSE / chunked flush
-		Director: func(upReq *http.Request) {
-			upReq.URL.Scheme = targetURL.Scheme
-			upReq.URL.Host = targetURL.Host
-			upReq.URL.Path = upPath
-			upReq.URL.RawPath = ""
-			upReq.URL.RawQuery = upQuery
-			upReq.Host = targetURL.Host
-			stripHeaders := []string{
-				"Cookie", "Referer", "Accept-Encoding", "Keep-Alive",
-				"X-Agy-Session-Token", "X-Turbo-Token", "X-Agy-Gateway-Internal",
-				"X-Agy-Remote-Gateway", "X-Agy-Share-Scope",
-			}
-			if !isWS {
-				stripHeaders = append(stripHeaders, "Connection")
-			}
-			for _, h := range stripHeaders {
-				upReq.Header.Del(h)
-			}
-			upReq.Header.Set("Origin", fmt.Sprintf("%s://%s", targetScheme, targetURL.Host))
-			if ls.CSRFToken != "" {
-				if entry != nil && entry.Scope == "full" {
-					if cur := strings.TrimSpace(upReq.Header.Get("x-codeium-csrf-token")); cur == "" || cur == "guest-proxy-session" {
+	var serveAttempt func(scheme, nextFallback string, rw http.ResponseWriter, origReq *http.Request)
+	serveAttempt = func(scheme, nextFallback string, rw http.ResponseWriter, origReq *http.Request) {
+		targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", scheme, ls.Port))
+		gotResponse := false
+		rp := &httputil.ReverseProxy{
+			Transport:     transport,
+			FlushInterval: -1, // immediate SSE / chunked flush
+			Director: func(upReq *http.Request) {
+				upReq.URL.Scheme = targetURL.Scheme
+				upReq.URL.Host = targetURL.Host
+				upReq.URL.Path = upPath
+				upReq.URL.RawPath = ""
+				upReq.URL.RawQuery = upQuery
+				upReq.Host = targetURL.Host
+				stripHeaders := []string{
+					"Cookie", "Referer", "Accept-Encoding", "Keep-Alive",
+					"X-Agy-Session-Token", "X-Turbo-Token", "X-Agy-Gateway-Internal",
+					"X-Agy-Remote-Gateway", "X-Agy-Share-Scope",
+				}
+				if !isWS {
+					stripHeaders = append(stripHeaders, "Connection")
+				}
+				for _, h := range stripHeaders {
+					upReq.Header.Del(h)
+				}
+				upReq.Header.Set("Origin", fmt.Sprintf("%s://%s", scheme, targetURL.Host))
+				if ls.CSRFToken != "" {
+					if entry != nil && entry.Scope == "full" {
+						if cur := strings.TrimSpace(upReq.Header.Get("x-codeium-csrf-token")); cur == "" || cur == "guest-proxy-session" {
+							upReq.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
+						}
+					} else {
 						upReq.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
 					}
-				} else {
-					upReq.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
 				}
-			}
-			upReq.Body = io.NopCloser(bytes.NewReader(bodyBuf))
-			upReq.ContentLength = int64(len(bodyBuf))
-		},
-		ModifyResponse: func(upRes *http.Response) error {
-			setLSSchemeCached(ls.Port, targetScheme)
-			ct := strings.ToLower(upRes.Header.Get("Content-Type"))
-			isHTML := strings.Contains(ct, "text/html")
-			needsList := dec.FilterList
-			needsSum := dec.FilterSummaries
-			if !isHTML && !needsList && !needsSum {
-				upRes.Header.Del("Set-Cookie")
+				upReq.Body = io.NopCloser(bytes.NewReader(bodyBuf))
+				upReq.ContentLength = int64(len(bodyBuf))
+			},
+			ModifyResponse: func(upRes *http.Response) error {
+				if scheme == "http" && nextFallback == "https" && upRes.StatusCode == http.StatusBadRequest {
+					peek, _ := io.ReadAll(io.LimitReader(upRes.Body, 256))
+					if strings.Contains(strings.ToLower(string(peek)), "https server") {
+						_ = upRes.Body.Close()
+						return fmt.Errorf("upstream requires https")
+					}
+					upRes.Body = struct {
+						io.Reader
+						io.Closer
+					}{
+						Reader: io.MultiReader(bytes.NewReader(peek), upRes.Body),
+						Closer: upRes.Body,
+					}
+				}
+				gotResponse = true
+				setLSSchemeCached(ls.Port, scheme)
+				ct := strings.ToLower(upRes.Header.Get("Content-Type"))
+				isHTML := strings.Contains(ct, "text/html")
+				needsList := dec.FilterList
+				needsSum := dec.FilterSummaries
+				if !isHTML && !needsList && !needsSum {
+					upRes.Header.Del("Set-Cookie")
+					return nil
+				}
+				payload, rErr := io.ReadAll(io.LimitReader(upRes.Body, maxBufferedUpstreamSize+1))
+				_ = upRes.Body.Close()
+				if rErr != nil || len(payload) > maxBufferedUpstreamSize {
+					return fmt.Errorf("upstream response exceeded %d bytes", maxBufferedUpstreamSize)
+				}
+				for _, h := range []string{"Set-Cookie", "Content-Encoding", "Transfer-Encoding", "Content-Security-Policy", "Content-Security-Policy-Report-Only", "Cross-Origin-Opener-Policy", "Content-Length"} {
+					upRes.Header.Del(h)
+				}
+				if isHTML {
+					upRes.Header.Set("X-Frame-Options", "SAMEORIGIN")
+					upRes.Header.Set("X-Content-Type-Options", "nosniff")
+					upRes.Header.Set("Referrer-Policy", "no-referrer")
+					upRes.Header.Set("Content-Security-Policy", gatewayHTMLCSP)
+					txt := sanitizeHTMLHeadForBrowser(string(payload), entry)
+					bootTok := ""
+					isSrvSess := entry == nil
+					if (isSrvSess || (entry != nil && entry.Scope == "full")) && strings.EqualFold(origReq.Method, http.MethodGet) && !reHTMLCsrf.MatchString(txt) {
+						bootTok = s.mintLSBootstrapToken(origReq.Context(), ls)
+					}
+					inject := buildGuestHTMLInjection(entry, isSrvSess, isRemote, bootTok)
+					if strings.Contains(txt, "</head>") {
+						txt = strings.Replace(txt, "</head>", inject+"\n</head>", 1)
+					} else {
+						txt = inject + "\n" + txt
+					}
+					payload = []byte(txt)
+				} else if needsList {
+					if strings.Contains(ct, "json") && entry != nil {
+						cid := entry.CascadeID
+						if cid == "" {
+							cid = entry.ConversationID
+						}
+						if strings.Contains(ct, "connect+json") {
+							payload = filterConnectJSONFrames(payload, func(inner []byte) []byte {
+								return filterTrajectoriesJSON(inner, cid)
+							})
+						} else {
+							payload = filterTrajectoriesJSON(payload, cid)
+						}
+					} else {
+						// Fail closed for binary protobuf (application/proto, application/connect+proto):
+						// without compiled proto descriptors, foreign conversation entries cannot be safely stripped.
+						payload = []byte{}
+					}
+				} else if needsSum {
+					if strings.Contains(ct, "json") && entry != nil {
+						cid := entry.CascadeID
+						if cid == "" {
+							cid = entry.ConversationID
+						}
+						allowFiles := effectiveAllowFiles(entry)
+						if strings.Contains(ct, "connect+json") {
+							payload = filterConnectJSONFrames(payload, func(inner []byte) []byte {
+								return filterSummariesJSON(inner, cid, allowFiles)
+							})
+						} else {
+							payload = filterSummariesJSON(payload, cid, allowFiles)
+						}
+					} else {
+						// Fail closed for binary protobuf summaries/workspaces.
+						payload = []byte{}
+					}
+				}
+				upRes.Body = io.NopCloser(bytes.NewReader(payload))
+				upRes.ContentLength = int64(len(payload))
+				upRes.Header.Set("Content-Length", strconv.Itoa(len(payload)))
 				return nil
-			}
-			payload, rErr := io.ReadAll(io.LimitReader(upRes.Body, maxBufferedUpstreamSize+1))
-			_ = upRes.Body.Close()
-			if rErr != nil || len(payload) > maxBufferedUpstreamSize {
-				return fmt.Errorf("upstream response exceeded %d bytes", maxBufferedUpstreamSize)
-			}
-			for _, h := range []string{"Set-Cookie", "Content-Encoding", "Transfer-Encoding", "Content-Security-Policy", "Content-Security-Policy-Report-Only", "Cross-Origin-Opener-Policy", "Content-Length"} {
-				upRes.Header.Del(h)
-			}
-			if isHTML {
-				upRes.Header.Set("X-Frame-Options", "SAMEORIGIN")
-				upRes.Header.Set("X-Content-Type-Options", "nosniff")
-				upRes.Header.Set("Referrer-Policy", "no-referrer")
-				upRes.Header.Set("Content-Security-Policy", gatewayHTMLCSP)
-				txt := sanitizeHTMLHeadForBrowser(string(payload), entry)
-				bootTok := ""
-				isSrvSess := entry == nil
-				if (isSrvSess || (entry != nil && entry.Scope == "full")) && strings.EqualFold(r.Method, http.MethodGet) && !reHTMLCsrf.MatchString(txt) {
-					bootTok = s.mintLSBootstrapToken(r.Context(), ls)
+			},
+			ErrorHandler: func(errRW http.ResponseWriter, _ *http.Request, pErr error) {
+				if !gotResponse && nextFallback != "" && origReq.Context().Err() == nil {
+					serveAttempt(nextFallback, "", errRW, origReq.Clone(origReq.Context()))
+					return
 				}
-				inject := buildGuestHTMLInjection(entry, isSrvSess, isRemote, bootTok)
-				if strings.Contains(txt, "</head>") {
-					txt = strings.Replace(txt, "</head>", inject+"\n</head>", 1)
-				} else {
-					txt = inject + "\n" + txt
-				}
-				payload = []byte(txt)
-			} else if needsList {
-				if strings.Contains(ct, "json") && entry != nil {
-					cid := entry.CascadeID
-					if cid == "" {
-						cid = entry.ConversationID
-					}
-					payload = filterTrajectoriesJSON(payload, cid)
-				} else {
-					payload = []byte{} // fail closed for binary protobuf
-				}
-			} else if needsSum {
-				if strings.Contains(ct, "json") && entry != nil {
-					cid := entry.CascadeID
-					if cid == "" {
-						cid = entry.ConversationID
-					}
-					payload = filterSummariesJSON(payload, cid, effectiveAllowFiles(entry))
-				} else {
-					payload = []byte{}
-				}
-			}
-			upRes.Body = io.NopCloser(bytes.NewReader(payload))
-			upRes.ContentLength = int64(len(payload))
-			upRes.Header.Set("Content-Length", strconv.Itoa(len(payload)))
-			return nil
-		},
-		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, pErr error) {
-			if len(schemes) > 1 && targetScheme == schemes[0] && r.Context().Err() == nil {
-				targetScheme = schemes[1]
-				targetURL, _ = url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", targetScheme, ls.Port))
-				setLSSchemeCached(ls.Port, targetScheme)
-				rp.ServeHTTP(rw, req.Clone(context.WithoutCancel(req.Context())))
-				return
-			}
-			rw.Header().Set("Content-Type", "application/json")
-			rw.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(rw).Encode(map[string]any{"ok": false, "error": "Language Server unreachable: " + pErr.Error()})
-		},
+				errRW.Header().Set("Content-Type", "application/json")
+				errRW.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(errRW).Encode(map[string]any{"ok": false, "error": "Language Server unreachable: " + pErr.Error()})
+			},
+		}
+		rp.ServeHTTP(rw, origReq)
 	}
-	rp.ServeHTTP(w, r)
+	serveAttempt(schemes[0], fallback, w, r)
 }

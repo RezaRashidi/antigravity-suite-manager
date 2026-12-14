@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -84,12 +86,32 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 		for _, p := range m.Parts {
 			switch p.Type {
 			case "thinking":
-				continue
+				if p.Text == "" {
+					continue
+				}
+				sig := ""
+				if p.ID != "" {
+					sig = globalReasoningCache.Lookup(req.CascadeID, p.ID)
+				}
+				if sig == "" {
+					sig = globalReasoningCache.Lookup(req.CascadeID, anthropicThinkingSigKey(p.Text))
+				}
+				if sig != "" {
+					blocks = append(blocks, map[string]any{"type": "thinking", "thinking": p.Text, "signature": sig})
+				} else {
+					// Anthropic rejects unsigned thinking blocks with 400; render cross-provider reasoning as text.
+					blocks = append(blocks, map[string]any{"type": "text", "text": "<thinking>\n" + p.Text + "\n</thinking>"})
+				}
 			case "image_url":
 				if mime, b64, ok := decodeDataURL(p.URL); ok {
 					blocks = append(blocks, map[string]any{
 						"type":   "image",
 						"source": map[string]any{"type": "base64", "media_type": mime, "data": b64},
+					})
+				} else if strings.HasPrefix(strings.TrimSpace(p.URL), "https://") {
+					blocks = append(blocks, map[string]any{
+						"type":   "image",
+						"source": map[string]any{"type": "url", "url": strings.TrimSpace(p.URL)},
 					})
 				}
 			case "tool_use":
@@ -139,19 +161,10 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 		"max_tokens": maxTok,
 		"stream":     true,
 	}
-	if req.ReasoningEffort != "" && req.ReasoningEffort != "none" {
-		budget := 4096
-		switch strings.ToLower(req.ReasoningEffort) {
-		case "low", "minimal":
-			budget = 1024
-		case "high", "xhigh", "max":
-			budget = 16384
-		}
-		if maxTok <= budget {
-			payload["max_tokens"] = budget + 4096
-		}
-		payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+	if req.Temperature != nil {
+		payload["temperature"] = *req.Temperature
 	}
+	applyAnthropicThinkingConfig(payload, req, maxTok)
 	if req.SystemPrompt != "" {
 		payload["system"] = []map[string]any{
 			{
@@ -173,31 +186,11 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 		tools[len(tools)-1]["cache_control"] = map[string]any{"type": "ephemeral"}
 		payload["tools"] = tools
 	}
-	rawBody, _ := json.Marshal(payload)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/messages", bytes.NewReader(rawBody))
+	decBody, err := a.postStreamWith400Fallback(ctx, acct, base+"/messages", payload)
 	if err != nil {
 		return UsageStats{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("anthropic-version", "2023-06-01")
-	if acct.APIKey != "" {
-		httpReq.Header.Set("x-api-key", acct.APIKey)
-	}
-	applyCustomHeaders(httpReq, acct.CustomHeaders)
-
-	resp, err := resolveAdapterClient(a.Client, acct.AllowUnauth).Do(httpReq)
-	if err != nil {
-		return UsageStats{}, err
-	}
-	decBody, dErr := OpenDecodedBody(resp)
-	if dErr != nil {
-		return UsageStats{}, dErr
 	}
 	defer decBody.Close()
-	if resp.StatusCode >= 400 {
-		errRaw, _ := io.ReadAll(io.LimitReader(decBody, 64*1024))
-		return UsageStats{}, &UpstreamHTTPError{Decision: a.ClassifyError(resp.StatusCode, errRaw)}
-	}
 
 	var usage UsageStats
 	var emittedReason bool
@@ -205,7 +198,12 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 		part ContentPart
 		args strings.Builder
 	}
+	type pendingAnthropicThinking struct {
+		text strings.Builder
+		sig  strings.Builder
+	}
 	pendingBlocks := map[int]*pendingAnthropicBlock{}
+	pendingThinking := map[int]*pendingAnthropicThinking{}
 	err = StreamSSEEvents(ctx, decBody, func(evName, data string) error {
 		var obj map[string]any
 		if json.Unmarshal([]byte(data), &obj) != nil {
@@ -231,10 +229,20 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 		case "content_block_start":
 			idx := intFromMap(obj, "index")
 			if cb, ok := obj["content_block"].(map[string]any); ok {
-				if bt, _ := cb["type"].(string); bt == "tool_use" {
+				switch bt, _ := cb["type"].(string); bt {
+				case "tool_use":
 					id, _ := cb["id"].(string)
 					name, _ := cb["name"].(string)
 					pendingBlocks[idx] = &pendingAnthropicBlock{part: ContentPart{Type: "tool_use", ID: id, Name: name}}
+				case "thinking":
+					pt := &pendingAnthropicThinking{}
+					if t, _ := cb["thinking"].(string); t != "" {
+						pt.text.WriteString(t)
+					}
+					if s, _ := cb["signature"].(string); s != "" {
+						pt.sig.WriteString(s)
+					}
+					pendingThinking[idx] = pt
 				}
 			}
 		case "content_block_delta":
@@ -243,7 +251,16 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 				dt, _ := d["type"].(string)
 				switch dt {
 				case "thinking_delta":
-					chunk.Thinking, _ = d["thinking"].(string)
+					txt, _ := d["thinking"].(string)
+					chunk.Thinking = txt
+					if pt := pendingThinking[idx]; pt != nil {
+						pt.text.WriteString(txt)
+					}
+				case "signature_delta":
+					if pt := pendingThinking[idx]; pt != nil {
+						sigPart, _ := d["signature"].(string)
+						pt.sig.WriteString(sigPart)
+					}
 				case "text_delta":
 					chunk.Text, _ = d["text"].(string)
 				case "input_json_delta":
@@ -259,6 +276,12 @@ func (a *AnthropicAdapter) StreamGenerate(ctx context.Context, acct AccountRef, 
 				pb.part.ArgsJSON = pb.args.String()
 				chunk.ToolCalls = append(chunk.ToolCalls, pb.part)
 				delete(pendingBlocks, idx)
+			}
+			if pt := pendingThinking[idx]; pt != nil {
+				if pt.sig.Len() > 0 && pt.text.Len() > 0 {
+					globalReasoningCache.Store(req.CascadeID, anthropicThinkingSigKey(pt.text.String()), pt.sig.String())
+				}
+				delete(pendingThinking, idx)
 			}
 		case "message_delta":
 			if u, ok := obj["usage"].(map[string]any); ok {
@@ -303,4 +326,138 @@ func mapAnthropicStopReason(sr string) string {
 	default:
 		return "STOP"
 	}
+}
+
+func anthropicThinkingSigKey(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return "anth_think_" + hex.EncodeToString(sum[:12])
+}
+
+func isAnthropicAdaptiveThinkingModel(model string) bool {
+	low := strings.ToLower(strings.TrimSpace(model))
+	return strings.Contains(low, "4-6") || strings.Contains(low, "4.6") ||
+		strings.Contains(low, "-5-") || strings.Contains(low, "-5.") || strings.Contains(low, "claude-5")
+}
+
+func mapAnthropicAdaptiveEffort(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "minimal", "low":
+		return "low"
+	case "medium":
+		return "medium"
+	case "high":
+		return "high"
+	case "xhigh", "max":
+		return "max"
+	default:
+		return ""
+	}
+}
+
+func applyAnthropicThinkingConfig(payload map[string]any, req GenerateRequest, maxTok int) {
+	if req.RawBody != nil {
+		if rawTh, ok := req.RawBody["thinking"].(map[string]any); ok {
+			tType := strings.ToLower(strings.TrimSpace(strField(rawTh, "type")))
+			switch tType {
+			case "disabled":
+				return
+			case "adaptive":
+				payload["thinking"] = map[string]any{"type": "adaptive"}
+				if eff := mapAnthropicAdaptiveEffort(req.ReasoningEffort); eff != "" {
+					payload["output_config"] = map[string]any{"effort": eff}
+				}
+				return
+			case "enabled":
+				budget := 4096
+				if bt, okB := rawTh["budget_tokens"].(float64); okB && bt >= 1024 {
+					budget = int(bt)
+				}
+				if maxTok <= budget {
+					payload["max_tokens"] = budget + 4096
+				}
+				payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+				return
+			}
+		}
+	}
+	if req.ReasoningEffort == "" || strings.EqualFold(req.ReasoningEffort, "none") {
+		return
+	}
+	if isAnthropicAdaptiveThinkingModel(req.Model) {
+		payload["thinking"] = map[string]any{"type": "adaptive"}
+		if eff := mapAnthropicAdaptiveEffort(req.ReasoningEffort); eff != "" {
+			payload["output_config"] = map[string]any{"effort": eff}
+		}
+		return
+	}
+	budget := 4096
+	switch strings.ToLower(strings.TrimSpace(req.ReasoningEffort)) {
+	case "low", "minimal":
+		budget = 1024
+	case "high", "xhigh", "max":
+		budget = 16384
+	}
+	if maxTok <= budget {
+		payload["max_tokens"] = budget + 4096
+	}
+	payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
+}
+
+func (a *AnthropicAdapter) postStreamWith400Fallback(ctx context.Context, acct AccountRef, endpoint string, payload map[string]any) (io.ReadCloser, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		rawBody, _ := json.Marshal(payload)
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(rawBody))
+		if err != nil {
+			return nil, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("anthropic-version", "2023-06-01")
+		if acct.APIKey != "" {
+			httpReq.Header.Set("x-api-key", acct.APIKey)
+		}
+		applyCustomHeaders(httpReq, acct.CustomHeaders)
+		resp, err := resolveAdapterClient(a.Client, acct.AllowUnauth).Do(httpReq)
+		if err != nil {
+			return nil, err
+		}
+		decBody, dErr := OpenDecodedBody(resp)
+		if dErr != nil {
+			return nil, dErr
+		}
+		if resp.StatusCode < 400 {
+			return decBody, nil
+		}
+		errRaw, _ := io.ReadAll(io.LimitReader(decBody, 64*1024))
+		_ = decBody.Close()
+		if resp.StatusCode == http.StatusBadRequest && attempt < 2 {
+			low := strings.ToLower(string(errRaw))
+			retried := false
+			if strings.Contains(low, "temperature") {
+				if _, had := payload["temperature"]; had {
+					delete(payload, "temperature")
+					retried = true
+				}
+			}
+			if strings.Contains(low, "output_config") {
+				if _, had := payload["output_config"]; had {
+					delete(payload, "output_config")
+					retried = true
+				}
+			}
+			if strings.Contains(low, "adaptive") {
+				if th, ok := payload["thinking"].(map[string]any); ok && th["type"] == "adaptive" {
+					payload["thinking"] = map[string]any{"type": "enabled", "budget_tokens": 4096}
+					if mt, _ := payload["max_tokens"].(int); mt <= 4096 {
+						payload["max_tokens"] = 8192
+					}
+					retried = true
+				}
+			}
+			if retried {
+				continue
+			}
+		}
+		return nil, &UpstreamHTTPError{Decision: a.ClassifyError(resp.StatusCode, errRaw)}
+	}
+	return nil, &UpstreamHTTPError{Decision: classifyHTTPStatus(http.StatusBadRequest, []byte("bad request"))}
 }

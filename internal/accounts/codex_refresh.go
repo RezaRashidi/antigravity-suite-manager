@@ -130,10 +130,7 @@ func RefreshCodexToken(ctx context.Context, client *http.Client, rec *RawAccount
 			tokMap["expiry"] = expAt.UTC().Format(time.RFC3339)
 			doc["expiry_timestamp"] = expAt.Unix()
 			doc["token"] = tokMap
-			doc["license_status"] = "ok"
-			for _, k := range []string{"refresh_error", "license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "rate_limit_error"} {
-				delete(doc, k)
-			}
+			clearHealthFieldsInDoc(doc)
 			if aid := extractCodexAccountIDFromJWT(out.IDToken); aid != "" {
 				doc["chatgpt_account_id"] = aid
 			} else if aid := extractCodexAccountIDFromJWT(out.AccessToken); aid != "" {
@@ -299,10 +296,7 @@ func FetchCodexQuotasAndModels(ctx context.Context, client *http.Client, rec *Ra
 				if exhausted {
 					doc["license_status"] = "exhausted"
 				} else {
-					doc["license_status"] = "ok"
-					for _, k := range []string{"refresh_error", "license_message", "error_badge", "reason_code", "verify_url", "appeal_url", "action_url", "unhealthy_source", "unhealthy_at", "unhealthy_until", "rate_limit_error"} {
-						delete(doc, k)
-					}
+					clearHealthFieldsInDoc(doc)
 				}
 			}
 			if len(modelsList) > 0 {

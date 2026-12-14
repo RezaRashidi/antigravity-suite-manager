@@ -1,7 +1,9 @@
 package sharegw
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"io"
 	"net"
@@ -9,10 +11,12 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -827,5 +831,173 @@ func TestV4HardeningS1S3S8S10S13Regressions(t *testing.T) {
 	}
 	if len(srv.History(200)) < 3 {
 		t.Fatalf("S13: expected admin srv.History(200) to retain all events")
+	}
+}
+
+func TestV240ShareGWFirewallRPCConnectJSONSchemeRetryAndDiscovery(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, "cfg"))
+
+	// 1. discoverLSAuthFallback reads v2.40.0 ~/.gemini/antigravity/daemon/hub_*.json with PID liveness check.
+	daemonDir := filepath.Join(tmp, ".gemini", "antigravity", "daemon")
+	if err := os.MkdirAll(daemonDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	deadHub := filepath.Join(daemonDir, "hub_dead.json")
+	if err := os.WriteFile(deadHub, []byte(`{"port":41111,"csrfToken":"dead-tok","pid":99999999}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	liveHub := filepath.Join(daemonDir, "hub_live.json")
+	if err := os.WriteFile(liveHub, []byte(`{"httpsPort":42222,"csrfToken":"live-hub-csrf","pid":`+strconv.Itoa(os.Getpid())+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_ = os.Chtimes(deadHub, now, now)
+	_ = os.Chtimes(liveHub, now.Add(-time.Second), now.Add(-time.Second))
+	gotAuth := discoverLSAuthFallback()
+	if gotAuth.Port != 42222 || gotAuth.CSRFToken != "live-hub-csrf" || gotAuth.PID != os.Getpid() {
+		t.Fatalf("expected live hub_*.json discovery skipping dead PID, got %+v", gotAuth)
+	}
+
+	// 2. v2.40.0 RPC firewall: removed non-existent methods default-denied, new safe reads allowed, new blocked methods denied.
+	allowedCID := "11111111-2222-3333-4444-555555555555"
+	otherCID := "99999999-8888-7777-6666-555555555555"
+	entryRW := ShareEntry{Token: "v240-rw", CascadeID: allowedCID, Scope: "chat", Mode: "interactive", Interactive: true}
+
+	for _, removed := range []string{"GetExperiments", "ListExperiments", "GetFeatureFlags", "GetClientSettings", "GetUserPreferences"} {
+		d := EvaluateRPCPermission("/exa.language_server_pb.LanguageServerService/"+removed, []byte(`{}`), &entryRW)
+		if d.Allowed || !strings.HasPrefix(d.Reason, "unlisted_method:") {
+			t.Fatalf("expected removed method %s unlisted/denied, got %+v", removed, d)
+		}
+	}
+	for _, blocked := range []string{
+		"AuthLogout", "UpdatePermissionSettings", "UpdateCustomizationPathsFile",
+		"SetGeminiApiKey", "SaveRemoteUserCredential", "DeleteRemoteUserCredential",
+		"GetRemotePluginAccessToken", "ClearNativeMemories", "DeleteNativeMemory",
+		"PutNativeMemory", "SetDefaultRemotePlugin", "SetProjectArchived",
+		"LaunchMcpApp", "DownloadBuildWithGooglePlugin", "RenewTriggerCredentials",
+		"CopyBuiltinWorkflowToWorkspace", "UploadAgentRemoteSessionAttachment",
+		"AppendAgentRemoteSessionMessage", "CancelAgentRemoteSessionMessage", "UpdateAgentRemoteSession",
+	} {
+		d := EvaluateRPCPermission("/exa.language_server_pb.LanguageServerService/"+blocked, []byte(`{"cascadeId":"`+allowedCID+`"}`), &entryRW)
+		if d.Allowed || !strings.HasPrefix(d.Reason, "blocked_method:") {
+			t.Fatalf("expected blocked method %s denied, got %+v", blocked, d)
+		}
+	}
+	for _, safeRead := range []string{
+		"GetUserQuotaSummary", "StreamModelResponse", "ListAgentSidecars", "GetAgent",
+		"ListAgentParticipants", "GetAgentRemoteSession", "GetAgentRemoteSessionPresence",
+		"GetAgentRemoteSessionUnreadStates", "WatchAgentRemoteSession", "LoadSharedTrajectory",
+	} {
+		d := EvaluateRPCPermission("/exa.language_server_pb.LanguageServerService/"+safeRead, []byte(`{"cascadeId":"`+allowedCID+`"}`), &entryRW)
+		if !d.Allowed {
+			t.Fatalf("expected v2.40.0 safe read %s allowed, got %+v", safeRead, d)
+		}
+	}
+	if d := EvaluateRPCPermission("/exa.language_server_pb.LanguageServerService/StreamModelResponse", []byte(`{"cascadeId":"`+otherCID+`"}`), &entryRW); d.Allowed {
+		t.Fatalf("expected StreamModelResponse with foreign UUID blocked, got %+v", d)
+	}
+
+	// 3. Connect+JSON 5-byte envelope filtering, binary protobuf fail-closed, and concurrent HTTP->HTTPS retry.
+	wrapConnectFrame := func(flags byte, payload []byte) []byte {
+		var buf bytes.Buffer
+		var hdr [5]byte
+		hdr[0] = flags
+		binary.BigEndian.PutUint32(hdr[1:5], uint32(len(payload)))
+		buf.Write(hdr[:])
+		buf.Write(payload)
+		return buf.Bytes()
+	}
+
+	tlsLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			ct := r.Header.Get("X-Test-Mode")
+			if ct == "proto" {
+				w.Header().Set("Content-Type", "application/connect+proto")
+				_, _ = w.Write([]byte{0, 0, 0, 0, 4, 0x0a, 0x02, 'h', 'i'})
+				return
+			}
+			w.Header().Set("Content-Type", "application/connect+json")
+			dataJSON, _ := json.Marshal(map[string]any{
+				"trajectorySummaries": map[string]any{
+					allowedCID: map[string]any{"summary": "kept"},
+					otherCID:   map[string]any{"summary": "secret"},
+				},
+			})
+			_, _ = w.Write(wrapConnectFrame(0x00, dataJSON))
+			_, _ = w.Write(wrapConnectFrame(0x02, []byte(`{}`)))
+		case strings.HasSuffix(r.URL.Path, "/JetboxSubscribeToSummaries"):
+			w.Header().Set("Content-Type", "application/connect+json")
+			sumJSON, _ := json.Marshal(map[string]any{
+				"workspaces": []string{"/home/victim/secret"},
+				"sessions":   []map[string]any{{"sessionId": allowedCID}, {"sessionId": otherCID}},
+			})
+			_, _ = w.Write(wrapConnectFrame(0x00, sumJSON))
+			_, _ = w.Write(wrapConnectFrame(0x02, []byte(`{}`)))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true}`)
+		}
+	}))
+	defer tlsLS.Close()
+	tu, _ := url.Parse(tlsLS.URL)
+	tlsPort, _ := strconv.Atoi(tu.Port())
+
+	// Seed cache with "http" so ErrorHandler must retry "https" across concurrent requests.
+	setLSSchemeCached(tlsPort, "http")
+	srv := NewServer(Config{AllowShare: true, TrustProxy: false, AllowFiles: false})
+	srv.RegisterLS(LSAuthInfo{Port: tlsPort, CSRFToken: "tls-csrf"})
+	srv.PutShare(ShareEntry{Token: "tls-chat", CascadeID: allowedCID, Scope: "chat", Mode: "readonly", AllowFiles: false})
+	gw := httptest.NewServer(srv.buildModeEngine("chat"))
+	defer gw.Close()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := http.Post(gw.URL+"/s/tls-chat/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", "application/json", strings.NewReader(`{}`))
+			if err != nil {
+				t.Errorf("concurrent connect+json post failed: %v", err)
+				return
+			}
+			body, _ := io.ReadAll(res.Body)
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusOK || !bytes.Contains(body, []byte(allowedCID)) || bytes.Contains(body, []byte(otherCID)) {
+				t.Errorf("unexpected connect+json filtered response code=%d body=%q", res.StatusCode, string(body))
+			}
+		}()
+	}
+	wg.Wait()
+
+	// JetboxSubscribeToSummaries connect+json strips workspaces and foreign sessionId.
+	resSum, err := http.Post(gw.URL+"/s/tls-chat/exa.language_server_pb.LanguageServerService/JetboxSubscribeToSummaries", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("summaries connect+json post failed: %v", err)
+	}
+	sumBody, _ := io.ReadAll(resSum.Body)
+	_ = resSum.Body.Close()
+	if resSum.StatusCode != http.StatusOK || bytes.Contains(sumBody, []byte("victim")) || bytes.Contains(sumBody, []byte(otherCID)) || !bytes.Contains(sumBody, []byte(allowedCID)) {
+		t.Fatalf("unexpected connect+json summary response code=%d body=%q", resSum.StatusCode, string(sumBody))
+	}
+
+	// Binary protobuf response MUST fail closed to empty body.
+	reqProto, _ := http.NewRequest(http.MethodPost, gw.URL+"/s/tls-chat/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", strings.NewReader(`{}`))
+	reqProto.Header.Set("Content-Type", "application/json")
+	reqProto.Header.Set("X-Test-Mode", "proto")
+	resProto, err := http.DefaultClient.Do(reqProto)
+	if err != nil {
+		t.Fatalf("proto post failed: %v", err)
+	}
+	protoBody, _ := io.ReadAll(resProto.Body)
+	_ = resProto.Body.Close()
+	if resProto.StatusCode != http.StatusOK || len(protoBody) != 0 {
+		t.Fatalf("expected fail-closed empty body for binary proto, got code=%d len=%d", resProto.StatusCode, len(protoBody))
+	}
+	if bad := filterConnectJSONFrames([]byte{0x01, 0, 0, 0, 2, '{', '}'}, func(b []byte) []byte { return b }); len(bad) != 0 {
+		t.Fatalf("expected compressed connect frame rejected fail-closed")
 	}
 }

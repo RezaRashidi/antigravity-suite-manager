@@ -135,6 +135,37 @@ func TestNativeGeminiApiKeyRpc(t *testing.T) {
 	if st2, err := GetNativeGeminiApiKeyStatus(ctx); err != nil || st2.HasSavedKey {
 		t.Fatalf("expected cleared key, got st=%+v err=%v", st2, err)
 	}
+
+	// Verify v2.40.0 daemon/hub_*.json HTTP-only discovery and HTTPS->HTTP fallback on ls_runtime.json.
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-codeium-csrf-token") != "csrf-http-test" {
+			http.Error(w, "bad csrf", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"supported": true, "hasSavedKey": true, "active": true, "savedKeySuffix": "9876"})
+	}))
+	defer httpSrv.Close()
+	hu, _ := url.Parse(httpSrv.URL)
+	hPort, _ := strconv.Atoi(hu.Port())
+
+	daemonDir := filepath.Join(tmp, ".gemini", "antigravity", "daemon")
+	_ = os.MkdirAll(daemonDir, 0o700)
+	hubFile := filepath.Join(daemonDir, "hub_test.json")
+	_ = os.WriteFile(hubFile, []byte(`{"httpPort":`+strconv.Itoa(hPort)+`,"csrfToken":"csrf-http-test","pid":`+strconv.Itoa(os.Getpid())+`}`), 0o600)
+
+	stHTTP, err := GetNativeGeminiApiKeyStatus(ctx)
+	if err != nil || !stHTTP.HasSavedKey || stHTTP.SavedKeySuffix != "9876" || stHTTP.LSPort != hPort {
+		t.Fatalf("expected daemon hub_test.json HTTP RPC to succeed, got st=%+v err=%v", stHTTP, err)
+	}
+
+	// Remove daemon hub file and write legacy ls_runtime.json pointing at HTTP-only port -> verifies HTTPS->HTTP retry.
+	_ = os.Remove(hubFile)
+	_ = os.WriteFile(filepath.Join(cfgDir, "ls_runtime.json"), []byte(`{"port":`+strconv.Itoa(hPort)+`,"csrf":"csrf-http-test"}`), 0o600)
+	stFallback, err := GetNativeGeminiApiKeyStatus(ctx)
+	if err != nil || !stFallback.HasSavedKey || stFallback.SavedKeySuffix != "9876" {
+		t.Fatalf("expected HTTPS->HTTP fallback on ls_runtime.json to succeed, got st=%+v err=%v", stFallback, err)
+	}
 }
 
 func TestLoginCodexOAuthPKCE(t *testing.T) {

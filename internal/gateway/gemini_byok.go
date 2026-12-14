@@ -100,6 +100,13 @@ func (a *GeminiBYOKAdapter) StreamGenerate(ctx context.Context, acct AccountRef,
 				case "image_url":
 					if mime, b64, ok := decodeDataURL(p.URL); ok {
 						parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": mime, "data": b64}})
+					} else if isSafeRemoteMediaURI(p.URL) {
+						// Pass HTTPS/GCS URIs via Gemini fileData without server-side fetching (avoids SSRF).
+						mime := strings.TrimSpace(p.MimeType)
+						if mime == "" {
+							mime = inferImageMimeFromURL(p.URL)
+						}
+						parts = append(parts, map[string]any{"fileData": map[string]any{"mimeType": mime, "fileUri": p.URL}})
 					}
 				case "tool_use":
 					var args any = map[string]any{}
@@ -116,11 +123,18 @@ func (a *GeminiBYOKAdapter) StreamGenerate(ctx context.Context, acct AccountRef,
 					}
 					parts = append(parts, partObj)
 				case "tool_result":
-					var respObj any = map[string]any{"result": p.Text}
-					if p.Text != "" && (strings.HasPrefix(p.Text, "{") || strings.HasPrefix(p.Text, "[")) {
+					var respObj map[string]any = map[string]any{"result": p.Text}
+					trimmed := strings.TrimSpace(p.Text)
+					if trimmed != "" && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
 						var parsed any
-						if json.Unmarshal([]byte(p.Text), &parsed) == nil {
-							respObj = parsed
+						if json.Unmarshal([]byte(trimmed), &parsed) == nil {
+							switch v := parsed.(type) {
+							case map[string]any:
+								respObj = v
+							default:
+								// Gemini functionResponse.response must be a protobuf Struct (JSON object), never an array/scalar.
+								respObj = map[string]any{"result": v}
+							}
 						}
 					}
 					frObj := map[string]any{"name": p.Name, "response": respObj}
@@ -302,4 +316,23 @@ func (a *GeminiBYOKAdapter) StreamGenerate(ctx context.Context, acct AccountRef,
 		_ = emit(StreamChunk{FinishReason: "STOP"})
 	}
 	return usage, err
+}
+
+func isSafeRemoteMediaURI(raw string) bool {
+	u := strings.TrimSpace(raw)
+	return strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "gs://")
+}
+
+func inferImageMimeFromURL(raw string) string {
+	low := strings.ToLower(strings.SplitN(raw, "?", 2)[0])
+	switch {
+	case strings.HasSuffix(low, ".png"):
+		return "image/png"
+	case strings.HasSuffix(low, ".webp"):
+		return "image/webp"
+	case strings.HasSuffix(low, ".gif"):
+		return "image/gif"
+	default:
+		return "image/jpeg"
+	}
 }

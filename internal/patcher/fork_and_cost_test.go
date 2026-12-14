@@ -69,11 +69,75 @@ if (flags['enable-conversation-forking'] !== true || flags['enable-fork-in-new-w
   console.error('FAIL: fork flags missing', flags);
   process.exit(3);
 }
+if ('enable-fork-provenance' in flags || 'enable-fork-with-subagents' in flags) {
+  console.error('FAIL: dead fork flags should not be injected', flags);
+  process.exit(4);
+}
 console.log('OK');
 `
 	out, err := exec.Command("node", "-e", driver).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "OK") {
 		t.Fatalf("sandboxed preload execution failed: err=%v out=%s", err, string(out))
+	}
+
+	// Verify coordination with v2.40.0 installCustomFlagOverridesSync (Storage.prototype.setItem + DOMContentLoaded)
+	// and passthrough once __ANTIGRAVITY_SUITE_EXPERIMENTS_LOADED__ is set.
+	v240Driver := `
+const vm = require('vm');
+const executed = [];
+const sandbox = {
+  require(name) {
+    if (name === 'electron') {
+      return {
+        webFrame: {
+          executeJavaScriptInIsolatedWorld(worldId, scripts) {
+            executed.push(scripts[0].code);
+          }
+        }
+      };
+    }
+    throw new Error('module not found: ' + name);
+  },
+  process: { env: {} },
+};
+vm.runInNewContext(` + string(snippetJSON) + `, sandbox);
+
+function Storage() {}
+const store = {};
+Storage.prototype.getItem = function(k) { return Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null; };
+Storage.prototype.setItem = function(k, v) { store[k] = String(v); };
+Storage.prototype.removeItem = function(k) { delete store[k]; };
+const ls = new Storage();
+const domListeners = {};
+const win = { localStorage: ls };
+const doc = { addEventListener(ev, fn) { (domListeners[ev] = domListeners[ev] || []).push(fn); } };
+vm.runInNewContext(executed[0], { window: win, document: doc, Storage });
+
+// Simulate v2.40.0 installCustomFlagOverridesSync overwriting customFlagOverrides before UI mounts.
+ls.setItem('jetski.developer.customFlagOverrides', JSON.stringify({ 'some-upstream-flag': true }));
+let f = JSON.parse(store['jetski.developer.customFlagOverrides']);
+if (f['enable-conversation-forking'] !== true || f['some-upstream-flag'] !== true) {
+  console.error('FAIL: Storage.setItem hook did not preserve fork defaults', f); process.exit(5);
+}
+// Simulate DOMContentLoaded re-apply after synchronous reset.
+store['jetski.developer.customFlagOverrides'] = '{}';
+for (const fn of (domListeners.DOMContentLoaded || [])) fn();
+f = JSON.parse(store['jetski.developer.customFlagOverrides']);
+if (f['enable-conversation-forking'] !== true) {
+  console.error('FAIL: DOMContentLoaded did not re-apply fork defaults', f); process.exit(6);
+}
+// Once experiments UI loads, explicit user toggles must pass through unmodified.
+win.__ANTIGRAVITY_SUITE_EXPERIMENTS_LOADED__ = true;
+ls.setItem('jetski.developer.customFlagOverrides', JSON.stringify({ 'enable-conversation-forking': false }));
+f = JSON.parse(store['jetski.developer.customFlagOverrides']);
+if (f['enable-conversation-forking'] !== false) {
+  console.error('FAIL: user toggle overwritten after experiments UI loaded', f); process.exit(7);
+}
+console.log('OK');
+`
+	out2, err2 := exec.Command("node", "-e", v240Driver).CombinedOutput()
+	if err2 != nil || !strings.Contains(string(out2), "OK") {
+		t.Fatalf("v2.40.0 Storage/DOMContentLoaded preload test failed: err=%v out=%s", err2, string(out2))
 	}
 }
 
