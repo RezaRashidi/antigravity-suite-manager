@@ -149,6 +149,7 @@ func EnsureSelfInstalled(appOv, ideOv string) (installedPath string, freshlyInst
 		}
 	}
 	SyncSiblingBinaries(targetExe)
+	EnsureEmbeddedDaemon(targetExe)
 	if runtime.GOOS == "windows" {
 		_ = os.Remove(targetExe + ".old")
 	}
@@ -251,41 +252,11 @@ func replaceExeFile(srcTmp, exePath string) error {
 
 // CleanExecutablePath normalizes an executable path by stripping Linux " (deleted)" markers.
 func CleanExecutablePath(p string) string {
-	p = strings.TrimSpace(p)
-	for strings.HasSuffix(p, " (deleted)") {
-		p = strings.TrimSuffix(p, " (deleted)")
-	}
-	return p
+	return paths.CleanExecutablePath(p)
 }
 
 // ResolveExecutablePath resolves the real on-disk executable path before self-replacement,
 // stripping Linux " (deleted)" suffixes and falling back to known Turbo install paths.
 func ResolveExecutablePath() string {
-	exePath, err := os.Executable()
-	if err == nil && exePath != "" {
-		exePath = CleanExecutablePath(exePath)
-		if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil && resolved != "" {
-			exePath = CleanExecutablePath(resolved)
-		}
-	}
-	if exePath != "" {
-		if st, sErr := os.Stat(exePath); sErr == nil && !st.IsDir() {
-			return exePath
-		}
-	}
-	for _, cand := range []string{
-		filepath.Join(paths.HomeDir(), ".local", "bin", "antigravity-turbo"),
-		filepath.Join(paths.ConfigDir(), "bin", "antigravity-turbo"),
-	} {
-		if cand == "" {
-			continue
-		}
-		if runtime.GOOS == "windows" {
-			cand += ".exe"
-		}
-		if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
-			return cand
-		}
-	}
-	return exePath
+	return paths.ResolveTurboExecutablePath()
 }

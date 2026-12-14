@@ -10,7 +10,6 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 )
 
@@ -449,7 +448,7 @@ func (d *DaemonServer) handleErrorRecords(w http.ResponseWriter, r *http.Request
 }
 
 func (d *DaemonServer) handleMultiAccountBundleJS(w http.ResponseWriter, r *http.Request) {
-	raw, err := patcher.BuildMultiAccountBundleJS()
+	raw, err := d.admin().BuildMultiAccountBundleJS()
 	if err != nil {
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)

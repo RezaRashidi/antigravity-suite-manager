@@ -87,6 +87,7 @@ type GenerateRequest struct {
 	ReasoningEffort string         `json:"reasoningEffort,omitempty"`
 	Stream          bool           `json:"stream"`
 	RawBody         map[string]any `json:"rawBody,omitempty"`
+	RawNativeBody   []byte         `json:"-"`
 }
 
 // UsageStats captures token accounting returned by an upstream stream.

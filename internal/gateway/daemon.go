@@ -50,6 +50,7 @@ type DaemonOptions struct {
 	AutoExit       bool
 	IdleGrace      time.Duration
 	ShutdownFn     func()
+	AdminOps       AdminOps
 }
 
 // UIEvent mirrors one router UI notification event streamed via /api/multi-account/events.
@@ -93,13 +94,15 @@ type DaemonServer struct {
 	lastCascade    string
 	lastCascadeAt  time.Time
 
-	evMu       sync.Mutex
-	uiEvents   []UIEvent
-	uiNextSeq  atomic.Int64
-	autoExit   bool
-	idleGrace  time.Duration
-	shutdownFn func()
-	hostExitCh chan struct{}
+	evMu         sync.Mutex
+	uiEvents     []UIEvent
+	uiNextSeq    atomic.Int64
+	autoExit     bool
+	idleGrace    time.Duration
+	shutdownFn   func()
+	hostExitCh   chan struct{}
+	adminOps     AdminOps
+	defaultAdmin cliAdminOps
 }
 
 // readPersistedSessionToken reuses an existing router_session.json capability token across daemon restarts
@@ -172,6 +175,7 @@ func NewDaemonServer(opts DaemonOptions) *DaemonServer {
 		idleGrace:       opts.IdleGrace,
 		shutdownFn:      opts.ShutdownFn,
 		hostExitCh:      make(chan struct{}, 1),
+		adminOps:        opts.AdminOps,
 	}
 	pool := opts.Pool
 	if pool == nil {
@@ -399,6 +403,7 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 	go func() { _ = d.server.Serve(ln) }()
 	go func() { _ = usage.LivePricingSync(ctx) }()
 	go d.StartSleepWatchdog(ctx)
+	go d.StartCacheJanitor(ctx)
 	if d.autoExit {
 		go d.StartHostLifecycleWatchdog(ctx)
 	}

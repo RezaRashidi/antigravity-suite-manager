@@ -71,6 +71,9 @@ type ScannedBucket struct {
 	Cost         float64
 	Save         float64
 	Anom         int
+	TimedOut     int   `json:"timedOut,omitempty"`
+	DecodeMs     int64 `json:"decodeMs,omitempty"`
+	E2EMs        int64 `json:"e2eMs,omitempty"`
 }
 
 // CacheAnomaly captures a sudden drop in prompt cache hit rate inside a session.
@@ -198,6 +201,8 @@ type ScannedSession struct {
 	SubCIDs        []string
 	Buckets        []ScannedBucket
 	Turns          []ScannedTurn
+	TurnsCount     int          `json:"turnsCount,omitempty"`
+	LastTurn       *ScannedTurn `json:"lastTurn,omitempty"`
 	Anomalies      []CacheAnomaly
 	Tools          map[string]int
 	Skills         map[string]int
@@ -216,6 +221,48 @@ type ScannedSession struct {
 	ContextLimit   int
 	LastAbort      string
 	QuarantinedCnt int
+}
+
+func (ss *ScannedSession) turnCount() int {
+	if ss == nil {
+		return 0
+	}
+	if len(ss.Turns) > 0 {
+		return len(ss.Turns)
+	}
+	return ss.TurnsCount
+}
+
+func (ss *ScannedSession) lastTurn() *ScannedTurn {
+	if ss == nil {
+		return nil
+	}
+	if n := len(ss.Turns); n > 0 {
+		return &ss.Turns[n-1]
+	}
+	return ss.LastTurn
+}
+
+// compactSummary drops heavy per-turn slices for long-term in-memory & disk storage across hundreds of sessions.
+func (ss *ScannedSession) compactSummary() *ScannedSession {
+	if ss == nil {
+		return nil
+	}
+	cp := *ss
+	cp.TurnsCount = ss.turnCount()
+	if lt := ss.lastTurn(); lt != nil {
+		ltCopy := *lt
+		ltCopy.ModelBreakdown = append([]TurnModelBreakdown(nil), lt.ModelBreakdown...)
+		cp.LastTurn = &ltCopy
+	}
+	cp.Turns = nil
+	if len(cp.TTFTs) > 100 {
+		cp.TTFTs = append([]int64(nil), cp.TTFTs[len(cp.TTFTs)-100:]...)
+	}
+	if len(cp.Anomalies) > 20 {
+		cp.Anomalies = append([]CacheAnomaly(nil), cp.Anomalies[len(cp.Anomalies)-20:]...)
+	}
+	return &cp
 }
 
 // AccountMeta holds lightweight provider and context-window metadata loaded from accounts/*.json.

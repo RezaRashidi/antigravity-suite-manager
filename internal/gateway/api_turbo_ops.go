@@ -4,19 +4,14 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/bench"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/instances"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
 func (d *DaemonServer) handleTurboPatchSingle(w http.ResponseWriter, r *http.Request) {
@@ -34,73 +29,14 @@ func (d *DaemonServer) handleTurboPatchSingle(w http.ResponseWriter, r *http.Req
 		return
 	}
 	act := strings.ToLower(strField(m, "action"))
-	reg, _ := version.LoadPatchRegistry()
-	dir := paths.DetectApp("").Dir
-	if tgt == "ide" {
-		dir = paths.DetectIDE("").Dir
-	}
-	before := patcher.InspectTarget(tgt, dir)
-	var installed []string
-	for _, st := range before {
-		if st.Installed {
-			installed = append(installed, st.ID)
-		}
-	}
-	if act == "unpatch" {
-		ordered, cascaded := patcher.ResolveUnpatchPlan(reg, installed, []string{patchID})
-		var err error
-		if tgt == "ide" {
-			err = patcher.UnpatchIDEOnly(dir, []string{patchID})
-		} else {
-			err = patcher.UnpatchAppOnly(dir, []string{patchID})
-		}
-		if err != nil {
-			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		purged, _ := boolField(m, "purgeData")
-		if purged {
-			cands := patcher.ResolveUnpatchPurgeIDs(tgt, dir, []string{patchID})
-			cands = patcher.FilterPurgeIDsForRemainingTargets(cands, paths.DetectApp("").Dir, paths.DetectIDE("").Dir)
-			_, _ = patcher.PurgePatchData(cands)
-		}
-		invalidateInstalledPatchCache()
-		patchesPayload := map[string]any{
-			"app": patcher.InspectTarget("app", paths.DetectApp("").Dir),
-			"ide": patcher.InspectTarget("ide", paths.DetectIDE("").Dir),
-		}
-		writeJSONDaemon(w, http.StatusOK, map[string]any{
-			"ok": true, "target": tgt, "patchId": patchID, "action": act,
-			"purgedData": purged, "appliedIds": ordered, "cascadeRemoved": cascaded,
-			"patches": patchesPayload,
-		})
-		return
-	}
-	ordered, autoAdded, err := patcher.ResolveApplyPlan(reg, tgt, installed, []string{patchID})
-	if err != nil {
-		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	force := act == "update" || act == "patch"
-	if tgt == "ide" {
-		_, err = patcher.PatchIDE(dir, []string{patchID}, force)
-	} else {
-		_, err = patcher.PatchApp(dir, []string{patchID}, force)
-	}
+	purged, _ := boolField(m, "purgeData")
+	res, err := d.admin().PatchSingle(tgt, patchID, act, purged)
 	if err != nil {
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	invalidateInstalledPatchCache()
-	patchesPayload := map[string]any{
-		"app": patcher.InspectTarget("app", paths.DetectApp("").Dir),
-		"ide": patcher.InspectTarget("ide", paths.DetectIDE("").Dir),
-	}
-	writeJSONDaemon(w, http.StatusOK, map[string]any{
-		"ok": true, "target": tgt, "patchId": patchID, "action": act,
-		"appliedIds": ordered, "autoAddedPrereqs": autoAdded,
-		"patches": patchesPayload,
-	})
+	writeJSONDaemon(w, http.StatusOK, res)
 }
 
 func (d *DaemonServer) handleTurboCLIAction(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +76,11 @@ func (d *DaemonServer) handleTurboCLIAction(w http.ResponseWriter, r *http.Reque
 		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "action": action, "data": dash})
 	case "clean-cache":
-		n, _ := backups.CleanCache()
+		n, err := d.admin().BackupCleanCache()
+		if err != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "action": action, "output": fmt.Sprintf("Cleaned %d cached file(s).", n)})
 	case "clean-data":
 		if confirm, has := boolField(opt, "confirm"); has && !confirm {
@@ -155,9 +95,9 @@ func (d *DaemonServer) handleTurboCLIAction(w http.ResponseWriter, r *http.Reque
 		var n int
 		var err error
 		if scope == "cache" {
-			n, err = backups.CleanCache()
+			n, err = d.admin().BackupCleanCache()
 		} else {
-			n, err = backups.CleanData(scope)
+			n, err = d.admin().BackupCleanData(scope)
 		}
 		if err != nil {
 			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
@@ -171,14 +111,14 @@ func (d *DaemonServer) handleTurboCLIAction(w http.ResponseWriter, r *http.Reque
 		}
 		results := bench.RunNetworkBenchmark(r.Context(), bench.DefaultHosts)
 		var lines []string
-		for _, m := range results {
+		for _, bm := range results {
 			tlsStr := "fail"
-			if m.TLSHandshakeMs != nil {
-				tlsStr = fmt.Sprintf("%.1fms (%s)", *m.TLSHandshakeMs, m.NegotiatedALPN)
-			} else if m.TLSError != "" {
-				tlsStr = m.TLSError
+			if bm.TLSHandshakeMs != nil {
+				tlsStr = fmt.Sprintf("%.1fms (%s)", *bm.TLSHandshakeMs, bm.NegotiatedALPN)
+			} else if bm.TLSError != "" {
+				tlsStr = bm.TLSError
 			}
-			lines = append(lines, fmt.Sprintf("%s | IP=%s | TLS=%s | FakeIP=%v", m.Host, m.ResolvedIP, tlsStr, m.FakeIPDetected))
+			lines = append(lines, fmt.Sprintf("%s | IP=%s | TLS=%s | FakeIP=%v", bm.Host, bm.ResolvedIP, tlsStr, bm.FakeIPDetected))
 		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "action": action, "results": results, "output": strings.Join(lines, "\n")})
 	case "create-instance":
@@ -197,10 +137,8 @@ func (d *DaemonServer) handleTurboCLIAction(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
-			"ok":       true,
-			"action":   action,
-			"instance": inst,
-			"output":   fmt.Sprintf("Created %s instance %q (%s)", inst.Kind, inst.ID, inst.LauncherPath),
+			"ok": true, "action": action, "instance": inst,
+			"output": fmt.Sprintf("Created %s instance %q (%s)", inst.Kind, inst.ID, inst.LauncherPath),
 		})
 	case "list-instances":
 		list, err := instances.List()
@@ -218,26 +156,29 @@ func (d *DaemonServer) handleTurboCLIAction(w http.ResponseWriter, r *http.Reque
 		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "action": action, "instances": list, "output": outTxt})
 	case "backups-list":
-		bks, _ := backups.List()
+		res, err := d.admin().BackupsList()
+		if err != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		bks := res
+		if mRes, ok := res.(map[string]any); ok {
+			bks = mRes["backups"]
+		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "action": action, "backups": bks})
 	case "backups-create":
 		cat := strField(opt, "category")
 		if cat == "" {
 			cat = "all"
 		}
-		entry, err := backups.Create(cat, strField(opt, "label"))
+		entry, err := d.admin().BackupCreate(cat, strField(opt, "label"))
 		if err != nil {
 			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "action": action, "data": entry, "output": "Created " + entry.Name})
+		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "action": action, "data": entry, "output": "Backup created."})
 	case "backups-restore":
-		resolved, err := resolveSafeBackupPath(strField(opt, "file"))
-		if err != nil {
-			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		n, err := backups.Restore(resolved)
+		n, err := d.admin().BackupRestore(strField(opt, "file"))
 		if err != nil {
 			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -257,9 +198,7 @@ func (d *DaemonServer) handleTurboCLIAction(w http.ResponseWriter, r *http.Reque
 			_ = resp.Body.Close()
 		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
-			"ok":     bErr == nil,
-			"action": action,
-			"ms":     ms,
+			"ok": bErr == nil, "action": action, "ms": ms,
 			"output": fmt.Sprintf("Mode: %v | Configured Proxy: %v | Probe: %s (%dms)", cfg["mode"], cfg["url"], status, ms),
 		})
 	default:
@@ -285,22 +224,10 @@ func (d *DaemonServer) handleTurboPatch(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	force, _ := boolField(m, "force")
-	res := map[string]any{"ok": true}
-	if target == "app" || target == "all" {
-		applied, err := patcher.PatchApp(paths.DetectApp("").Dir, only, force)
-		if err != nil {
-			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		res["app"] = applied
-	}
-	if target == "ide" || target == "all" {
-		applied, err := patcher.PatchIDE(paths.DetectIDE("").Dir, only, force)
-		if err != nil {
-			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		res["ide"] = applied
+	res, err := d.admin().PatchBulk(target, only, force)
+	if err != nil {
+		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
 	invalidateInstalledPatchCache()
 	writeJSONDaemon(w, http.StatusOK, res)
@@ -323,47 +250,27 @@ func (d *DaemonServer) handleTurboUnpatch(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-	if target == "app" || target == "all" {
-		var err error
-		if len(only) > 0 {
-			err = patcher.UnpatchAppOnly(paths.DetectApp("").Dir, only)
-		} else {
-			err = patcher.UnpatchApp(paths.DetectApp("").Dir)
-		}
-		if err != nil {
-			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-	}
-	if target == "ide" || target == "all" {
-		var err error
-		if len(only) > 0 {
-			err = patcher.UnpatchIDEOnly(paths.DetectIDE("").Dir, only)
-		} else {
-			err = patcher.UnpatchIDE(paths.DetectIDE("").Dir)
-		}
-		if err != nil {
-			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-	}
-	if purge, _ := boolField(m, "purgeData"); purge {
-		var purgeIDs []string
-		if target == "app" || target == "all" {
-			purgeIDs = append(purgeIDs, patcher.ResolveUnpatchPurgeIDs("app", paths.DetectApp("").Dir, only)...)
-		}
-		if target == "ide" || target == "all" {
-			purgeIDs = append(purgeIDs, patcher.ResolveUnpatchPurgeIDs("ide", paths.DetectIDE("").Dir, only)...)
-		}
-		_, _ = patcher.PurgePatchData(purgeIDs)
+	purge, _ := boolField(m, "purgeData")
+	if err := d.admin().UnpatchBulk(target, only, purge); err != nil {
+		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
 	}
 	invalidateInstalledPatchCache()
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (d *DaemonServer) handleTurboBackupsList(w http.ResponseWriter, _ *http.Request) {
-	bks, _ := backups.List()
-	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "backups": bks, "categories": backups.CategoryManifest()})
+	res, err := d.admin().BackupsList()
+	if err != nil {
+		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	if mRes, ok := res.(map[string]any); ok {
+		mRes["ok"] = true
+		writeJSONDaemon(w, http.StatusOK, mRes)
+		return
+	}
+	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "backups": res})
 }
 
 func (d *DaemonServer) handleTurboBackupCreate(w http.ResponseWriter, r *http.Request) {
@@ -375,56 +282,17 @@ func (d *DaemonServer) handleTurboBackupCreate(w http.ResponseWriter, r *http.Re
 	if cat == "" {
 		cat = "all"
 	}
-	entry, err := backups.Create(cat, strField(m, "label"))
+	entry, err := d.admin().BackupCreate(cat, strField(m, "label"))
 	if err != nil {
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	bks, _ := backups.List()
+	res, _ := d.admin().BackupsList()
+	var bks any
+	if mRes, ok := res.(map[string]any); ok {
+		bks = mRes["backups"]
+	}
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "entry": entry, "backups": bks})
-}
-
-func resolveSafeBackupPath(rawFile string) (string, error) {
-	trimmed := strings.TrimSpace(rawFile)
-	base := filepath.Base(trimmed)
-	if base == "" || base == "." || base == ".." {
-		return "", fmt.Errorf("backup filename required")
-	}
-	roots := []string{filepath.Clean(backups.RootDir()), filepath.Clean(backups.LegacyRootDir())}
-	isUnderRoot := func(p string) bool {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			return false
-		}
-		for _, r := range roots {
-			rAbs, _ := filepath.Abs(r)
-			if rAbs != "" && strings.HasPrefix(abs, rAbs+string(os.PathSeparator)) {
-				return true
-			}
-		}
-		return false
-	}
-	checkReg := func(p string) bool {
-		if !isUnderRoot(p) {
-			return false
-		}
-		fi, err := os.Lstat(p)
-		return err == nil && fi.Mode().IsRegular()
-	}
-	if bks, err := backups.List(); err == nil {
-		for _, bk := range bks {
-			if (bk.Path == trimmed || bk.Name == base) && checkReg(bk.Path) {
-				return bk.Path, nil
-			}
-		}
-	}
-	for _, r := range roots {
-		cand := filepath.Join(r, base)
-		if checkReg(cand) {
-			return cand, nil
-		}
-	}
-	return "", fmt.Errorf("backup file not found: %s", base)
 }
 
 func (d *DaemonServer) handleTurboBackupRestore(w http.ResponseWriter, r *http.Request) {
@@ -432,12 +300,7 @@ func (d *DaemonServer) handleTurboBackupRestore(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	resolved, err := resolveSafeBackupPath(strField(m, "file"))
-	if err != nil {
-		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	n, err := backups.Restore(resolved)
+	n, err := d.admin().BackupRestore(strField(m, "file"))
 	if err != nil {
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return

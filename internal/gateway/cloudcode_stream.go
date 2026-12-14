@@ -16,38 +16,64 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
 
+type sseThoughtPart struct {
+	Thought bool   `json:"thought"`
+	Text    string `json:"text"`
+}
+
+type sseThoughtCandidate struct {
+	Content struct {
+		Parts []sseThoughtPart `json:"parts"`
+	} `json:"content"`
+}
+
+type sseThoughtPayload struct {
+	Response *struct {
+		Candidates []sseThoughtCandidate `json:"candidates"`
+	} `json:"response"`
+	Candidates []sseThoughtCandidate `json:"candidates"`
+}
+
+var (
+	sseThoughtHint = []byte(`"thought"`)
+	sseDataPrefix  = []byte("data:")
+)
+
 func extractThoughtTextFromChunk(chunk []byte) string {
-	if !bytes.Contains(chunk, []byte(`"thought":true`)) {
+	if !bytes.Contains(chunk, sseThoughtHint) {
 		return ""
 	}
-	for _, line := range bytes.Split(chunk, []byte{'\n'}) {
+	for rem := chunk; len(rem) > 0; {
+		var line []byte
+		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
+			line = rem[:idx]
+			rem = rem[idx+1:]
+		} else {
+			line = rem
+			rem = nil
+		}
 		tr := bytes.TrimSpace(line)
-		if !bytes.HasPrefix(tr, []byte("data:")) {
+		if !bytes.HasPrefix(tr, sseDataPrefix) {
 			continue
 		}
-		payload := bytes.TrimSpace(bytes.TrimPrefix(tr, []byte("data:")))
-		var obj map[string]any
-		if json.Unmarshal(payload, &obj) != nil {
+		payload := bytes.TrimSpace(tr[len(sseDataPrefix):])
+		if len(payload) == 0 || payload[0] != '{' {
 			continue
 		}
-		if respObj, ok := obj["response"].(map[string]any); ok {
-			obj = respObj
+		var env sseThoughtPayload
+		if json.Unmarshal(payload, &env) != nil {
+			continue
 		}
-		if cands, ok := obj["candidates"].([]any); ok && len(cands) > 0 {
-			if c0, ok := cands[0].(map[string]any); ok {
-				if cont, ok := c0["content"].(map[string]any); ok {
-					if parts, ok := cont["parts"].([]any); ok {
-						for _, rp := range parts {
-							if pm, ok := rp.(map[string]any); ok {
-								if th, _ := pm["thought"].(bool); th {
-									if t, _ := pm["text"].(string); t != "" {
-										return t
-									}
-								}
-							}
-						}
-					}
-				}
+		cands := env.Candidates
+		if env.Response != nil && len(env.Response.Candidates) > 0 {
+			cands = env.Response.Candidates
+		}
+		if len(cands) == 0 {
+			continue
+		}
+		for _, p := range cands[0].Content.Parts {
+			if p.Thought && p.Text != "" {
+				return p.Text
 			}
 		}
 	}
@@ -61,7 +87,7 @@ func (d *DaemonServer) googleRefreshHTTPClient() *http.Client {
 	return nil
 }
 
-func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, cand *accounts.RawAccountRecord, prevEmail string, rawBody []byte, reqPath string, isModelList, isSSE bool, store *accounts.CachedStore, meta GenerateRequest, wd *StreamWatchdog) (bool, error) {
+func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, cand *accounts.RawAccountRecord, prevEmail string, reqBody bodySegments, reqPath string, isModelList, isSSE bool, store *accounts.CachedStore, meta GenerateRequest, wd *StreamWatchdog) (bool, error) {
 	targetURL := d.getUpstreamOriginForPath(reqPath) + reqPath
 	acctEmail := "Primary (Native)"
 	var authHeader string
@@ -132,13 +158,23 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			}
 			reqCtx, cancelReq = context.WithTimeout(r.Context(), to)
 		}
-		upReq, err := http.NewRequestWithContext(reqCtx, r.Method, targetURL, bytes.NewReader(rawBody))
+		var bodyReader io.Reader
+		if reqBody.Len() > 0 {
+			bodyReader = reqBody.Reader()
+		}
+		upReq, err := http.NewRequestWithContext(reqCtx, r.Method, targetURL, bodyReader)
 		if err != nil {
 			if cancelReq != nil {
 				cancelReq()
 			}
 			abortReason = err.Error()
 			return true, err
+		}
+		if reqBody.Len() > 0 {
+			upReq.ContentLength = reqBody.Len()
+			upReq.GetBody = func() (io.ReadCloser, error) {
+				return io.NopCloser(reqBody.Reader()), nil
+			}
 		}
 		upReq.Header.Set("Content-Type", r.Header.Get("Content-Type"))
 		if upReq.Header.Get("Content-Type") == "" {

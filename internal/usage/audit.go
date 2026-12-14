@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Audit returns sorted conversation summaries matching optional query substring.
@@ -19,7 +21,7 @@ func (s *Store) Audit(query string, limit int) []AuditSession {
 	for cid, ss := range s.scanned {
 		merged[cid] = AuditSession{
 			CascadeID: cid, Title: ss.Title, Account: ss.AccountEmail, Model: DisplayModelName(ss.LastModel),
-			Turns: len(ss.Turns), PromptTok: ss.TotalInput, CachedTok: ss.TotalCache, OutputTok: ss.TotalOutput,
+			Turns: ss.turnCount(), PromptTok: ss.TotalInput, CachedTok: ss.TotalCache, OutputTok: ss.TotalOutput,
 			CostUSD: round6(ss.TotalCost), UpdatedAt: ss.MtimeMs,
 		}
 	}
@@ -91,10 +93,19 @@ func (s *Store) AuditSessionDetail(cascadeID string) map[string]any {
 		if s.auditCache == nil {
 			s.auditCache = map[string]*auditDetailCache{}
 		}
-		if _, exists := s.auditCache[cid]; !exists && len(s.auditCache) >= 8 {
-			for k := range s.auditCache {
-				delete(s.auditCache, k)
-				break
+		if _, exists := s.auditCache[cid]; !exists && len(s.auditCache) >= maxAuditCacheEntries {
+			var oldestK string
+			var oldestAt time.Time
+			for k, v := range s.auditCache {
+				if oldestK == "" || v == nil || v.lastUsed.Before(oldestAt) {
+					oldestK = k
+					if v != nil {
+						oldestAt = v.lastUsed
+					}
+				}
+			}
+			if oldestK != "" {
+				delete(s.auditCache, oldestK)
 			}
 		}
 		s.auditCache[cid] = det
@@ -165,23 +176,37 @@ func (s *Store) AuditSessionDetail(cascadeID string) map[string]any {
 	var turnRows []ScannedTurn
 
 	if scanned != nil {
+		var ttfts []int64
+		turnRows, ttfts = s.loadSessionTurns(cid, scanned, metaMap, bindings)
 		title, model, account, isSub = scanned.Title, scanned.LastModel, scanned.AccountEmail, scanned.IsSubagent
 		inTok, crTok, outTok, thTok = scanned.TotalInput, scanned.TotalCache, scanned.TotalOutput, scanned.TotalThoughts
 		costUSD, saveUSD = scanned.TotalCost, scanned.TotalSavings
 		ctxLimit, curCtx, quarCnt = scanned.ContextLimit, scanned.LastContext, scanned.QuarantinedCnt
-		anomalies, turnRows = scanned.Anomalies, scanned.Turns
-		turnsCount = len(scanned.Turns)
-		for _, t := range scanned.Turns {
+		anomalies = scanned.Anomalies
+		turnsCount = scanned.turnCount()
+		if len(turnRows) > turnsCount {
+			turnsCount = len(turnRows)
+		}
+		for _, t := range turnRows {
 			if t.InputTokens+t.CacheReadTokens > peakCtx {
 				peakCtx = t.InputTokens + t.CacheReadTokens
 			}
 		}
-		ttftMed = computeMedianInt64(scanned.TTFTs)
+		if peakCtx == 0 && curCtx > 0 {
+			peakCtx = curCtx
+		}
+		if len(ttfts) == 0 {
+			ttfts = scanned.TTFTs
+		}
+		ttftMed = computeMedianInt64(ttfts)
 		if scanned.TimedOut > 0 && scanned.DecodeMs >= 200 {
 			decTPS = round1(float64(scanned.TimedOut) / (float64(scanned.DecodeMs) / 1000.0))
 		}
 		if scanned.TimedOut > 0 && scanned.E2EMs >= 200 {
 			e2eTPS = round1(float64(scanned.TimedOut) / (float64(scanned.E2EMs) / 1000.0))
+		}
+		if scanned.Size >= (2 << 20) {
+			debug.FreeOSMemory()
 		}
 	} else if memSess != nil {
 		title, model, account, turnsCount = memSess.Title, memSess.Model, memSess.Account, memSess.Turns

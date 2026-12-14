@@ -49,6 +49,24 @@ function buildRendererSessionBootstrapJS(routerPort = 41999) {
     ].join(' ');
 }
 
+function resolveDaemonBinary() {
+    const home = getEffectiveHome();
+    const binName = process.platform === 'win32' ? 'antigravity-daemon.exe' : 'antigravity-daemon';
+    const cands = [
+        process.env.ANTIGRAVITY_DAEMON_BIN,
+        process.env.ANTIGRAVITY_TURBO_BIN ? path.join(path.dirname(process.env.ANTIGRAVITY_TURBO_BIN), binName) : '',
+        path.join(home, '.local', 'bin', binName),
+        path.join(home, '.config', 'antigravity', 'bin', binName),
+        path.join(getConfigDir(), 'bin', binName),
+        binName,
+    ].filter(Boolean);
+    for (const c of cands) {
+        if (c === binName) continue;
+        if (fs.existsSync(c)) return c;
+    }
+    return '';
+}
+
 function resolveTurboBinary() {
     const home = getEffectiveHome();
     const binName = process.platform === 'win32' ? 'antigravity-turbo.exe' : 'antigravity-turbo';
@@ -90,10 +108,14 @@ async function ensureGoDaemonRunning(routerPort = 41999, waitMs = 2500) {
     const port = Number(process.env.ANTIGRAVITY_ROUTER_PORT || routerPort) || 41999;
     if (await probeTcpPort(port, 150)) return { ok: true, port };
     if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return { ok: false, port };
-    const bin = resolveTurboBinary();
+    const daemonBin = resolveDaemonBinary();
+    const bin = daemonBin || resolveTurboBinary();
     if (!bin) return { ok: false, port, error: 'antigravity-turbo binary not found' };
+    const spawnArgs = daemonBin
+        ? ['--port', String(port), '--auto-exit']
+        : ['daemon', '--port', String(port), '--auto-exit'];
     try {
-        const child = spawn(bin, ['daemon', '--port', String(port), '--auto-exit'], {
+        const child = spawn(bin, spawnArgs, {
             detached: true,
             stdio: 'ignore',
             windowsHide: true,
@@ -172,6 +194,8 @@ function notifyHostExit(routerPort = 41999) {
 module.exports = {
     getRouterSessionToken,
     buildRendererSessionBootstrapJS,
+    resolveDaemonBinary,
+    resolveTurboBinary,
     ensureGoDaemonRunning,
     daemonFetch,
     recordLsRuntimeInfo,

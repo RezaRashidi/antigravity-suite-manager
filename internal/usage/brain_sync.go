@@ -1,10 +1,12 @@
 package usage
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -13,10 +15,10 @@ import (
 )
 
 const (
-	brainCacheVersion   = 3
+	brainCacheVersion   = 4
 	cleanTitleReadBytes = 64 * 1024
-	scanWorkers         = 4
-	maxStepCacheEntries = 16
+	scanWorkers         = 1
+	maxStepCacheEntries = 2
 )
 
 type brainCacheFile struct {
@@ -42,12 +44,14 @@ func (s *Store) ensureDiskCacheLoaded() {
 	if loaded || cp == "" {
 		return
 	}
-	raw, err := os.ReadFile(cp)
+	f, err := os.Open(cp)
 	if err != nil {
 		return
 	}
 	var doc brainCacheFile
-	if json.Unmarshal(raw, &doc) != nil || doc.Version != brainCacheVersion || len(doc.Entries) == 0 {
+	decErr := json.NewDecoder(bufio.NewReaderSize(f, 32*1024)).Decode(&doc)
+	_ = f.Close()
+	if decErr != nil || doc.Version != brainCacheVersion || len(doc.Entries) == 0 {
 		return
 	}
 	s.mu.Lock()
@@ -64,6 +68,7 @@ func (s *Store) ensureDiskCacheLoaded() {
 		if ss.Projects == nil {
 			ss.Projects = map[string]int{}
 		}
+		ss.Turns = nil
 		if _, exists := s.scanned[cid]; !exists {
 			s.scanned[cid] = ss
 		}
@@ -76,12 +81,14 @@ func (s *Store) saveDiskCache(entries map[string]*ScannedSession) {
 	if cp == "" || len(entries) == 0 {
 		return
 	}
-	raw, err := json.Marshal(brainCacheFile{Version: brainCacheVersion, Entries: entries})
-	if err != nil {
-		return
-	}
 	_ = os.MkdirAll(filepath.Dir(cp), 0o700)
-	_ = safefs.WriteFileAtomic(cp, raw, 0o600)
+	_ = safefs.WriteAtomicStream(cp, 0o600, func(w io.Writer) error {
+		bw := bufio.NewWriterSize(w, 32*1024)
+		if err := json.NewEncoder(bw).Encode(brainCacheFile{Version: brainCacheVersion, Entries: entries}); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
 }
 
 type brainScanTask struct {
@@ -196,6 +203,7 @@ func (s *Store) SyncBrain() (map[string]AccountMeta, map[string]string) {
 	}
 
 	updatedSteps := map[string]*transcriptStepCache{}
+	updatedDetails := map[string]*ScannedSession{}
 	diskTimingsByCID := map[string][]RouterTimingRecord{}
 	if len(tasks) > 0 {
 		ch := make(chan brainScanTask, len(tasks))
@@ -216,8 +224,10 @@ func (s *Store) SyncBrain() (map[string]AccountMeta, map[string]string) {
 				for task := range ch {
 					parsed, nextStep, dTimings := scanTranscriptFileWithMemCached(task.cid, task.tPath, task.bound, task.mtimeMs, task.size, task.rtSize, metaMap, task.subCIDs, nil, task.prevStep)
 					if parsed != nil {
+						compact := parsed.compactSummary()
 						resMu.Lock()
-						kept[task.cid] = parsed
+						kept[task.cid] = compact
+						updatedDetails[task.cid] = parsed
 						if nextStep != nil {
 							updatedSteps[task.cid] = nextStep
 						}
@@ -256,13 +266,10 @@ func (s *Store) SyncBrain() (map[string]AccountMeta, map[string]string) {
 		s.stepCache = map[string]*transcriptStepCache{}
 	}
 	for cid, sc := range updatedSteps {
-		if _, exists := s.stepCache[cid]; !exists && len(s.stepCache) >= maxStepCacheEntries {
-			for k := range s.stepCache {
-				delete(s.stepCache, k)
-				break
-			}
-		}
-		s.stepCache[cid] = sc
+		putStepCacheUnlocked(s, cid, sc)
+	}
+	for cid, fullSess := range updatedDetails {
+		putDetailCacheUnlocked(s, cid, fullSess)
 	}
 	for _, task := range tasks {
 		delete(s.forceRtRescan, task.cid)
@@ -279,6 +286,7 @@ func (s *Store) SyncBrain() (map[string]AccountMeta, map[string]string) {
 
 	if len(tasks) > 0 {
 		s.saveDiskCache(kept)
+		debug.FreeOSMemory()
 	}
 	return metaMap, bindings
 }
@@ -330,22 +338,15 @@ func (s *Store) SyncSingleBrain(cascadeID string) (map[string]AccountMeta, map[s
 	subCIDs := readSubagentIDs(filepath.Join(bDir, cid))
 	parsed, nextStep, diskTimings := scanTranscriptFileWithMemCached(cid, tPath, bound, mtimeMs, size, rtSize, metaMap, subCIDs, memRT, prevStep)
 	if parsed != nil {
+		compact := parsed.compactSummary()
 		s.mu.Lock()
-		parsed.IsSubagent = s.subagentIDs[cid]
-		s.scanned[cid] = parsed
+		compact.IsSubagent = s.subagentIDs[cid]
+		s.scanned[cid] = compact
 		delete(s.forceRtRescan, cid)
 		if nextStep != nil {
-			if s.stepCache == nil {
-				s.stepCache = map[string]*transcriptStepCache{}
-			}
-			if _, exists := s.stepCache[cid]; !exists && len(s.stepCache) >= maxStepCacheEntries {
-				for k := range s.stepCache {
-					delete(s.stepCache, k)
-					break
-				}
-			}
-			s.stepCache[cid] = nextStep
+			putStepCacheUnlocked(s, cid, nextStep)
 		}
+		putDetailCacheUnlocked(s, cid, parsed)
 		if len(diskTimings) > 0 && len(s.memTimings[cid]) > 0 {
 			rem := filterUndrainedTimings(s.memTimings[cid], diskTimings)
 			if len(rem) == 0 {
@@ -355,6 +356,9 @@ func (s *Store) SyncSingleBrain(cascadeID string) (map[string]AccountMeta, map[s
 			}
 		}
 		s.mu.Unlock()
+		if size >= (2 << 20) {
+			debug.FreeOSMemory()
+		}
 	}
 	return metaMap, bindings
 }

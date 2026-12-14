@@ -99,17 +99,18 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	isModelList := strings.Contains(r.URL.Path, "fetchAvailableModels")
 	isGen := strings.Contains(r.URL.Path, "streamGenerateContent") || strings.Contains(r.URL.Path, "generateContent")
 	isSSE := strings.Contains(r.URL.Path, "streamGenerateContent") || strings.Contains(r.URL.RawQuery, "alt=sse")
-
-	var bodyObj map[string]any
-	_ = json.Unmarshal(rawBody, &bodyObj)
 	store := accounts.GetCachedStore()
-	reqMeta := parseCloudCodeRequest(r, bodyObj)
-	if reqMeta.CascadeID == "" {
-		reqMeta.CascadeID = extractCascadeIDWithStore(r, bodyObj, store)
-	}
 
-	if d.tryInterceptInChatCommand(w, r, bodyObj, reqMeta.CascadeID, store) {
-		return
+	env := parseCloudCodeEnvelopeFast(r, rawBody, store)
+	reqMeta := env.meta
+
+	if env.hasChatSlash {
+		var slashBody map[string]any
+		if json.Unmarshal(rawBody, &slashBody) == nil {
+			if d.tryInterceptInChatCommand(w, r, slashBody, reqMeta.CascadeID, store) {
+				return
+			}
+		}
 	}
 
 	clientTarget := "app"
@@ -148,7 +149,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 
 	candidates := d.orderedAccountCandidates(store, primaryRec)
 	if len(candidates) == 0 {
-		candBody := rewriteCloudCodeRequestBody(rawBody, bodyObj, nil, store, subModelOverride, isGen)
+		candBody := rewriteCloudCodeRequestBodyFast(rawBody, &env, nil, store, subModelOverride, isGen)
 		done, gErr := d.forwardGoogleRaw(w, r, nil, primaryEmail, candBody, reqPath, isModelList, isSSE, store, reqMeta, wd)
 		if !done {
 			msg := "all upstream candidates exhausted"
@@ -160,6 +161,24 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	var parsedFullReq *GenerateRequest
+	ensureFullReq := func() GenerateRequest {
+		if parsedFullReq != nil {
+			return *parsedFullReq
+		}
+		var fullBody map[string]any
+		_ = json.Unmarshal(rawBody, &fullBody)
+		full := parseCloudCodeRequest(r, fullBody)
+		if full.CascadeID == "" {
+			full.CascadeID = reqMeta.CascadeID
+		}
+		if subModelOverride != "" {
+			full.Model = subModelOverride
+		}
+		parsedFullReq = &full
+		return full
+	}
+
 	var lastErr error
 	lastEmail := primaryEmail
 	for i, cand := range candidates {
@@ -168,15 +187,15 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		}
 		acctRef := rawRecordToAccountRef(cand)
 		lastEmail = acctRef.Email
-		candReq := reqMeta
-		resolvedMod, resolvedEff := ResolveRequestedModelForAccount(candReq.Model, cand)
-		if resolvedMod != "" {
-			candReq.Model = resolvedMod
-		}
-		if resolvedEff != "" && candReq.ReasoningEffort == "" {
-			candReq.ReasoningEffort = resolvedEff
-		}
 		if acctRef.Provider != "google_oauth" && isGen {
+			candReq := ensureFullReq()
+			resolvedMod, resolvedEff := ResolveRequestedModelForAccount(candReq.Model, cand)
+			if resolvedMod != "" {
+				candReq.Model = resolvedMod
+			}
+			if resolvedEff != "" && candReq.ReasoningEffort == "" {
+				candReq.ReasoningEffort = resolvedEff
+			}
 			if (acctRef.Provider == "codex" || acctRef.Provider == "codex_oauth") && cand != nil && (cand.AccessToken.Raw() == "" || (!cand.Expiry.IsZero() && time.Until(cand.Expiry) < 2*time.Minute)) {
 				if fresh, rErr := accounts.RefreshCodexToken(r.Context(), nil, cand); rErr == nil && fresh != "" {
 					acctRef.AccessToken = fresh
@@ -211,7 +230,15 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 			_, _ = w.Write(MergeCloudCodeCatalogJSONForAccount(cachedGoogle, store, cand))
 			return
 		}
-		candBody := rewriteCloudCodeRequestBody(rawBody, bodyObj, cand, store, subModelOverride, isGen)
+		candReq := reqMeta
+		resolvedMod, resolvedEff := ResolveRequestedModelForAccount(candReq.Model, cand)
+		if resolvedMod != "" {
+			candReq.Model = resolvedMod
+		}
+		if resolvedEff != "" && candReq.ReasoningEffort == "" {
+			candReq.ReasoningEffort = resolvedEff
+		}
+		candBody := rewriteCloudCodeRequestBodyFast(rawBody, &env, cand, store, subModelOverride, isGen)
 		done, gErr := d.forwardGoogleRaw(w, r, cand, primaryEmail, candBody, reqPath, isModelList, isSSE, store, candReq, wd)
 		if done {
 			if i > 0 && isGen && !strings.EqualFold(primaryEmail, acctRef.Email) {

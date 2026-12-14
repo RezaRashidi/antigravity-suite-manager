@@ -178,9 +178,9 @@ jobs:
       - name: Build Antigravity Turbo binaries (Linux amd64 + Windows amd64/arm64)
         run: |
           mkdir -p release-assets
-          CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -mod=mod -ldflags="-s -w -X 'gioui.org/app.ID=antigravity-turbo'" -o release-assets/antigravity-turbo-linux-amd64 ./cmd/antigravity-turbo
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=mod -ldflags="-s -w -H windowsgui -X 'gioui.org/app.ID=antigravity-turbo'" -o release-assets/antigravity-turbo-windows-amd64.exe ./cmd/antigravity-turbo
-          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -mod=mod -ldflags="-s -w -H windowsgui -X 'gioui.org/app.ID=antigravity-turbo'" -o release-assets/antigravity-turbo-windows-arm64.exe ./cmd/antigravity-turbo
+          bash scripts/build-turbo.sh linux amd64 release-assets/antigravity-turbo-linux-amd64
+          bash scripts/build-turbo.sh windows amd64 release-assets/antigravity-turbo-windows-amd64.exe
+          bash scripts/build-turbo.sh windows arm64 release-assets/antigravity-turbo-windows-arm64.exe
       - name: Optional Authenticode Code Signing (Windows)
         env:
           WIN_CODESIGN_PFX_BASE64: ${{ secrets.WIN_CODESIGN_PFX_BASE64 }}
@@ -241,7 +241,7 @@ jobs:
           go vet -mod=mod ./...
           go test -mod=mod -count=1 ./...
           mkdir -p release-assets
-          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -mod=mod -ldflags="-s -w -X 'gioui.org/app.ID=antigravity-turbo'" -o release-assets/antigravity-turbo-linux-arm64 ./cmd/antigravity-turbo
+          bash scripts/build-turbo.sh linux arm64 release-assets/antigravity-turbo-linux-arm64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: turbo-linux-arm64

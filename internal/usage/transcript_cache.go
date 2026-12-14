@@ -8,7 +8,23 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
+
+func readLineReusable(r *bufio.Reader, overflow *bytes.Buffer) (line []byte, complete bool, err error) {
+	frag, e := r.ReadSlice('\n')
+	if e != bufio.ErrBufferFull {
+		return frag, len(frag) > 0 && frag[len(frag)-1] == '\n', e
+	}
+	overflow.Reset()
+	overflow.Write(frag)
+	for e == bufio.ErrBufferFull {
+		frag, e = r.ReadSlice('\n')
+		overflow.Write(frag)
+	}
+	b := overflow.Bytes()
+	return b, len(b) > 0 && b[len(b)-1] == '\n', e
+}
 
 type transcriptStepCache struct {
 	tPath        string
@@ -23,6 +39,7 @@ type transcriptStepCache struct {
 	tools        map[string]int
 	skills       map[string]int
 	projects     map[string]int
+	lastUsed     time.Time
 }
 
 func cloneStringIntMap(src map[string]int) map[string]int {
@@ -80,10 +97,10 @@ func readTranscriptStepsIncremental(prev *transcriptStepCache, tPath string, mti
 	}
 
 	reader := bufio.NewReaderSize(f, 64*1024)
+	var lineBuf bytes.Buffer
 	var consumed int64
 	for {
-		line, rErr := reader.ReadBytes('\n')
-		complete := len(line) > 0 && line[len(line)-1] == '\n'
+		line, complete, rErr := readLineReusable(reader, &lineBuf)
 		if !complete {
 			if rErr != io.EOF || !json.Valid(bytes.TrimSpace(line)) {
 				break
@@ -184,6 +201,7 @@ func readTranscriptStepsIncremental(prev *transcriptStepCache, tPath string, mti
 	c.offset += consumed
 	c.size = size
 	c.mtimeMs = mtimeMs
+	c.lastUsed = time.Now()
 	return c, true
 }
 
@@ -219,6 +237,7 @@ type auditDetailCache struct {
 	errorsList       []ErrorEntry
 	seenPlannerReads map[string]bool
 	seenPlannerEdits map[string]bool
+	lastUsed         time.Time
 }
 
 func readAuditDetailIncremental(prev *auditDetailCache, tPath string) *auditDetailCache {
@@ -259,10 +278,10 @@ func readAuditDetailIncremental(prev *auditDetailCache, tPath string) *auditDeta
 		}
 	}
 	reader := bufio.NewReaderSize(f, 64*1024)
+	var lineBuf bytes.Buffer
 	var consumed int64
 	for {
-		line, rErr := reader.ReadBytes('\n')
-		complete := len(line) > 0 && line[len(line)-1] == '\n'
+		line, complete, rErr := readLineReusable(reader, &lineBuf)
 		if !complete {
 			if rErr != io.EOF || !json.Valid(bytes.TrimSpace(line)) {
 				break
@@ -373,5 +392,6 @@ func readAuditDetailIncremental(prev *auditDetailCache, tPath string) *auditDeta
 	c.offset += consumed
 	c.size = size
 	c.mtimeMs = mtimeMs
+	c.lastUsed = time.Now()
 	return c
 }

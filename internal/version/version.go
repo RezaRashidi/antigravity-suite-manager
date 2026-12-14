@@ -9,6 +9,13 @@ import (
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 )
 
+const (
+	// RepoSlug identifies the upstream GitHub repository for releases and manifests.
+	RepoSlug = "RezaRashidi/antigravity-suite-manager"
+	// RepoURL is the canonical HTTPS URL for starring or viewing the repository.
+	RepoURL = "https://github.com/" + RepoSlug
+)
+
 // PatchMeta describes one managed patch entry in patch_versions.json (schema v2).
 type PatchMeta struct {
 	Label          string              `json:"label"`
@@ -56,9 +63,9 @@ func Current() string {
 
 // LoadPatchRegistry parses the embedded bin/lib/patch/patch_versions.json file.
 func LoadPatchRegistry() (map[string]PatchMeta, error) {
-	raw, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/patch_versions.json")
-	if err != nil {
-		return nil, err
+	raw := suiteassets.PatchRegistryJSON
+	if len(raw) == 0 {
+		return map[string]PatchMeta{}, nil
 	}
 	var parsed PatchRegistryFile
 	if err := json.Unmarshal(raw, &parsed); err != nil {

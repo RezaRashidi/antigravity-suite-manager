@@ -8,6 +8,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -76,6 +77,7 @@ func newPatchCmd(appDirOv, ideDirOv *string) *cobra.Command {
 			if target != "all" && target != "app" && target != "ide" {
 				return fmt.Errorf("unknown patch target %q (expected all, app, or ide)", target)
 			}
+			updater.EnsureEmbeddedDaemon(paths.ResolveTurboExecutablePath())
 			if target == "app" || target == "all" {
 				appInfo := paths.DetectApp(*appDirOv)
 				if appInfo.Installed {

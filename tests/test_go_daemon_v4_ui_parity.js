@@ -216,4 +216,80 @@ test('agy_turbo_client builds Go daemon session bootstrap without Node router fa
     const js = client.buildRendererSessionBootstrapJS();
     assert.ok(js.includes('http://127.0.0.1:42999'));
     assert.ok(js.includes('tok-test-123'));
+
+    // Verify resolveDaemonBinary prefers standalone headless antigravity-daemon sibling.
+    const binDir = path.join(envCtx.tmp, 'bins');
+    fs.mkdirSync(binDir, { recursive: true });
+    const turboName = process.platform === 'win32' ? 'antigravity-turbo.exe' : 'antigravity-turbo';
+    const daemonName = process.platform === 'win32' ? 'antigravity-daemon.exe' : 'antigravity-daemon';
+    const fakeTurbo = path.join(binDir, turboName);
+    const fakeDaemon = path.join(binDir, daemonName);
+    fs.writeFileSync(fakeTurbo, 'turbo');
+    fs.writeFileSync(fakeDaemon, 'daemon');
+    const prevTurboEnv = process.env.ANTIGRAVITY_TURBO_BIN;
+    const prevDaemonEnv = process.env.ANTIGRAVITY_DAEMON_BIN;
+    process.env.ANTIGRAVITY_TURBO_BIN = fakeTurbo;
+    delete process.env.ANTIGRAVITY_DAEMON_BIN;
+    try {
+        assert.equal(client.resolveTurboBinary(), fakeTurbo);
+        assert.equal(client.resolveDaemonBinary(), fakeDaemon);
+    } finally {
+        if (prevTurboEnv === undefined) delete process.env.ANTIGRAVITY_TURBO_BIN;
+        else process.env.ANTIGRAVITY_TURBO_BIN = prevTurboEnv;
+        if (prevDaemonEnv === undefined) delete process.env.ANTIGRAVITY_DAEMON_BIN;
+        else process.env.ANTIGRAVITY_DAEMON_BIN = prevDaemonEnv;
+    }
+});
+
+test('Standalone headless antigravity-daemon delegates rare admin RPCs to sibling antigravity-turbo cleanly', async (t) => {
+    const envCtx = makeTempEnv();
+    const turboBin = path.join(envCtx.tmp, process.platform === 'win32' ? 'antigravity-turbo.exe' : 'antigravity-turbo');
+    const daemonBin = path.join(envCtx.tmp, process.platform === 'win32' ? 'antigravity-daemon.exe' : 'antigravity-daemon');
+    execFileSync('go', ['build', '-mod=mod', '-tags', 'nomsgpack', '-o', turboBin, './cmd/antigravity-turbo'], {
+        cwd: REPO_ROOT,
+        stdio: 'pipe',
+    });
+    execFileSync('go', ['build', '-mod=mod', '-tags', 'nomsgpack', '-o', daemonBin, './cmd/antigravity-daemon'], {
+        cwd: REPO_ROOT,
+        env: { ...process.env, CGO_ENABLED: '0' },
+        stdio: 'pipe',
+    });
+
+    const tok = 'b'.repeat(64);
+    const child = spawn(daemonBin, ['--port', '0', '--session-token', tok], {
+        cwd: REPO_ROOT,
+        env: { ...envCtx.env, ANTIGRAVITY_TURBO_BIN: turboBin },
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    t.after(() => {
+        try { child.kill('SIGTERM'); } catch (_) {}
+        fs.rmSync(envCtx.tmp, { recursive: true, force: true });
+    });
+
+    const baseUrl = await new Promise((resolve, reject) => {
+        let buf = '';
+        const timer = setTimeout(() => reject(new Error(`Standalone daemon timed out booting: ${buf}`)), 8000);
+        child.stdout.on('data', (d) => {
+            buf += d.toString('utf8');
+            const m = buf.match(/http:\/\/127\.0\.0\.1:\d+/);
+            if (m) {
+                clearTimeout(timer);
+                resolve(m[0]);
+            }
+        });
+        child.stderr.on('data', (d) => { buf += d.toString('utf8'); });
+        child.once('exit', (code) => {
+            clearTimeout(timer);
+            reject(new Error(`Standalone daemon exited prematurely (${code}): ${buf}`));
+        });
+    });
+
+    const bundleRes = await requestJson(baseUrl, 'GET', '/ui_bundle.js', tok);
+    assert.equal(bundleRes.status, 200);
+    assert.ok(bundleRes.text.includes('initFlyoutModule') && bundleRes.text.includes('initMountModule'));
+
+    const stateRes = await requestJson(baseUrl, 'GET', '/api/turbo/state', tok);
+    assert.equal(stateRes.status, 200);
+    assert.equal(stateRes.json.turboAvailable, true);
+    assert.ok('patches' in stateRes.json);
 });

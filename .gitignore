@@ -1,6 +1,9 @@
 # Build artifacts
 /antigravity-turbo
 /antigravity-turbo.exe
+/antigravity-daemon
+/antigravity-daemon.exe
+internal/updater/embedded_daemon.gz
 bin/scale_icon
 *.o
 *.raw

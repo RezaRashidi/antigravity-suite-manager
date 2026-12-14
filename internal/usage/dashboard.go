@@ -64,24 +64,22 @@ func (s *Store) Dashboard(rangeStr, accountFilter, fromStr, toStr string) map[st
 		if fullC > t.CostUSD {
 			save = fullC - t.CostUSD
 		}
-		es.Buckets = append(es.Buckets, ScannedBucket{
-			Day: dt.Format("2006-01-02"), HourKey: dt.Format("2006-01-02T15"),
-			MaxTsMs: t.TS, Model: mod, AccountEmail: es.AccountEmail,
-			Turns: 1, Inp: t.PromptTok, Cache: t.CachedTok, Out: t.OutputTok, Think: t.ThoughtTok, Cost: t.CostUSD, Save: save,
-		})
+		var bTimedOut int
+		var bDecodeMs, bE2EMs int64
 		if t.DurationMs >= minQualifiedMs && t.OutputTok >= minQualifiedTok {
 			es.TimedOut += t.OutputTok
 			es.DecodeMs += t.DurationMs
 			es.E2EMs += t.DurationMs
-			es.Turns = append(es.Turns, ScannedTurn{
-				TSMs:         t.TS,
-				AccountEmail: es.AccountEmail,
-				OutputTokens: t.OutputTok,
-				GenMs:        t.DurationMs,
-				DurationMs:   t.DurationMs,
-				TokPerSec:    t.TokPerSec,
-			})
+			bTimedOut = t.OutputTok
+			bDecodeMs = t.DurationMs
+			bE2EMs = t.DurationMs
 		}
+		es.Buckets = append(es.Buckets, ScannedBucket{
+			Day: dt.Format("2006-01-02"), HourKey: dt.Format("2006-01-02T15"),
+			MaxTsMs: t.TS, Model: mod, AccountEmail: es.AccountEmail,
+			Turns: 1, Inp: t.PromptTok, Cache: t.CachedTok, Out: t.OutputTok, Think: t.ThoughtTok, Cost: t.CostUSD, Save: save,
+			TimedOut: bTimedOut, DecodeMs: bDecodeMs, E2EMs: bE2EMs,
+		})
 	}
 	for _, es := range extraByCid {
 		sessions = append(sessions, es)
@@ -136,8 +134,9 @@ func (s *Store) Dashboard(rangeStr, accountFilter, fromStr, toStr string) map[st
 	var anomalies []CacheAnomaly
 
 	for _, ss := range sessions {
-		var sTurns, totalSessionTurns, sIn, sCache, sOut, sThink, sAnom int
+		var sTurns, totalSessionTurns, sIn, sCache, sOut, sThink, sAnom, sTimedOut int
 		var sCost, sSave float64
+		var sDecodeMs, sE2EMs int64
 		anyInBounds := false
 
 		for _, b := range ss.Buckets {
@@ -198,6 +197,9 @@ func (s *Store) Dashboard(rangeStr, accountFilter, fromStr, toStr string) map[st
 				sCost += b.Cost
 				sSave += b.Save
 				sAnom += b.Anom
+				sTimedOut += b.TimedOut
+				sDecodeMs += b.DecodeMs
+				sE2EMs += b.E2EMs
 				addModAgg(byModel, modDisp, b.Model, b)
 
 				slotKey := b.Day
@@ -271,45 +273,16 @@ func (s *Store) Dashboard(rangeStr, accountFilter, fromStr, toStr string) map[st
 				projectsAgg[k] += v
 			}
 		}
-		if sTurns == totalSessionTurns && len(ss.Buckets) > 0 {
+		if sDecodeMs > 0 {
+			aggTimedOut += sTimedOut
+			aggDecodeMs += sDecodeMs
+			aggE2EMs += sE2EMs
+			aggTTFTs = append(aggTTFTs, ss.TTFTs...)
+		} else if sTurns == totalSessionTurns && len(ss.Buckets) > 0 {
 			aggTimedOut += ss.TimedOut
 			aggDecodeMs += ss.DecodeMs
 			aggE2EMs += ss.E2EMs
 			aggTTFTs = append(aggTTFTs, ss.TTFTs...)
-		} else if len(ss.Turns) > 0 {
-			for _, tr := range ss.Turns {
-				ms := tr.TSMs
-				if ms == 0 {
-					ms = ss.MtimeMs
-				}
-				if bounds.StartMs > 0 && ms < bounds.StartMs {
-					continue
-				}
-				if bounds.EndMs > 0 && ms > bounds.EndMs {
-					continue
-				}
-				tAcc := tr.AccountEmail
-				if tAcc == "" {
-					tAcc = ss.AccountEmail
-				}
-				if accFilter != "" && !strings.EqualFold(accFilter, "all") && !strings.EqualFold(tAcc, accFilter) {
-					continue
-				}
-				if tr.GenMs >= minQualifiedMs && tr.OutputTokens >= minQualifiedTok {
-					if cand := float64(tr.OutputTokens) / (float64(tr.GenMs) / 1000.0); cand <= maxPlausibleTPS {
-						aggTimedOut += tr.OutputTokens
-						aggDecodeMs += tr.GenMs
-						if tr.DurationMs > tr.GenMs {
-							aggE2EMs += tr.DurationMs
-						} else {
-							aggE2EMs += tr.GenMs
-						}
-					}
-				}
-				if tr.TTFTMs > 0 {
-					aggTTFTs = append(aggTTFTs, tr.TTFTMs)
-				}
-			}
 		}
 
 		pTot := sIn + sCache

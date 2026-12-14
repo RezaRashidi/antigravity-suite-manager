@@ -435,7 +435,7 @@ func resolveBrainSubagents(brainDir, cid string, scannedMap map[string]*ScannedS
 		}
 		stat := SubagentStat{SubagentID: subID, Role: role, State: state, AccountEmail: em}
 		if ss := scannedMap[subID]; ss != nil {
-			stat.Turns = len(ss.Turns)
+			stat.Turns = ss.turnCount()
 			stat.Tokens = ss.TotalInput + ss.TotalCache + ss.TotalOutput
 			pt := ss.TotalInput + ss.TotalCache
 			if pt > 0 {

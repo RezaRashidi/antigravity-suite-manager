@@ -26,9 +26,10 @@ func readRouterTimings(logsDir string) []RouterTimingRecord {
 	}
 	defer f.Close()
 	var out []RouterTimingRecord
-	r := bufio.NewReaderSize(f, 64*1024)
+	r := bufio.NewReaderSize(f, 32*1024)
+	var overflow bytes.Buffer
 	for {
-		line, rErr := r.ReadBytes('\n')
+		line, _, rErr := readLineReusable(r, &overflow)
 		trimmed := bytes.TrimSpace(line)
 		if len(trimmed) > 2 {
 			var rt RouterTimingRecord

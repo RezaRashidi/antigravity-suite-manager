@@ -89,9 +89,14 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 	lastCacheStatus, lastCacheHitPct, lastCacheReadTok, lastPromptTok := "unknown", 0.0, 0, 0
 	var anomalies []CacheAnomaly
 	var turnsList []ScannedTurn
+	var ttfts []int64
 
 	if scanned != nil {
-		turns = len(scanned.Turns)
+		turnsList, ttfts = s.loadSessionTurns(cid, scanned, metaMap, bindings)
+		turns = scanned.turnCount()
+		if len(turnsList) > turns {
+			turns = len(turnsList)
+		}
 		inpTok = scanned.TotalInput
 		cacheTok = scanned.TotalCache
 		outTok = scanned.TotalOutput
@@ -105,8 +110,10 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		ctxLimit = scanned.ContextLimit
 		quarantinedCnt = scanned.QuarantinedCnt
 		anomalies = scanned.Anomalies
-		turnsList = scanned.Turns
-		ttftP50 = computeMedianInt64(scanned.TTFTs)
+		if len(ttfts) == 0 {
+			ttfts = scanned.TTFTs
+		}
+		ttftP50 = computeMedianInt64(ttfts)
 		if scanned.TimedOut > 0 && scanned.DecodeMs >= 200 {
 			avgTPS = float64(int((float64(scanned.TimedOut)/(float64(scanned.DecodeMs)/1000.0))*10+0.5)) / 10.0
 		}
@@ -118,8 +125,13 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		if lastAbort == "" {
 			lastAbort = scanned.LastAbort
 		}
-		if len(scanned.Turns) > 0 {
-			lt := scanned.Turns[len(scanned.Turns)-1]
+		var lt *ScannedTurn
+		if len(turnsList) > 0 {
+			lt = &turnsList[len(turnsList)-1]
+		} else {
+			lt = scanned.lastTurn()
+		}
+		if lt != nil {
 			tokPerSec = lt.TokPerSec
 			if tokPerSec == 0 {
 				tokPerSec = lt.E2ETokPerSec

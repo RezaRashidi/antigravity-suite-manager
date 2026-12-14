@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
@@ -182,7 +181,7 @@ func (d *DaemonServer) handleUpdaterControl(w http.ResponseWriter, r *http.Reque
 	switch {
 	case p == "/api/updater/check" && r.Method == http.MethodGet:
 		force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("force") == "true"
-		writeJSONDaemon(w, http.StatusOK, buildTargetUpdateCheck(r.Context(), tgt, force))
+		writeJSONDaemon(w, http.StatusOK, d.buildTargetUpdateCheck(r.Context(), tgt, force))
 	case p == "/api/updater/status" && r.Method == http.MethodGet:
 		writeJSONDaemon(w, http.StatusOK, readUpdaterStatusFile(tgt))
 	case p == "/api/updater/apply" && r.Method == http.MethodPost:
@@ -199,10 +198,10 @@ func (d *DaemonServer) handleUpdaterControl(w http.ResponseWriter, r *http.Reque
 			mode = "patches"
 		}
 		force, _ := boolField(m, "force")
-		code, out := triggerTurboDetachedUpdate(target, mode, strField(m, "installDir"), strField(m, "version"), strField(m, "url"), force)
+		code, out := d.triggerTurboDetachedUpdate(target, mode, strField(m, "installDir"), strField(m, "version"), strField(m, "url"), force)
 		writeJSONDaemon(w, code, out)
 	default:
-		res := updater.CheckSelf(r.Context())
+		res, _ := d.admin().CheckSelfUpdate(r.Context())
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "check": res, "version": version.Current()})
 	}
 }

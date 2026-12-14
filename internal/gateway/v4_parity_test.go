@@ -76,7 +76,7 @@ func decodeJSONMap(t *testing.T, rr *httptest.ResponseRecorder) map[string]any {
 
 func TestV4ControlAndProviderParityRoutes(t *testing.T) {
 	setupIsolatedGatewayEnv(t)
-	d := NewDaemonServer(DaemonOptions{})
+	d := NewDaemonServer(DaemonOptions{AdminOps: mockTestAdminOps{}})
 	h := d.Handler()
 	tok := d.SessionToken()
 
@@ -188,7 +188,7 @@ func TestV4TurboUsageShareUpdaterAndDevUI(t *testing.T) {
 		CascadeID: "conv-1234", Account: "user1@example.com", Provider: "google_oauth",
 		Model: "gemini-2.5-pro", PromptTok: 2048, CachedTok: 1024, OutputTok: 256, DurationMs: 1200,
 	})
-	d := NewDaemonServer(DaemonOptions{UsageStore: store})
+	d := NewDaemonServer(DaemonOptions{UsageStore: store, AdminOps: mockTestAdminOps{}})
 	h := d.Handler()
 	tok := d.SessionToken()
 

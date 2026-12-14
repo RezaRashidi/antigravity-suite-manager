@@ -133,7 +133,25 @@ var (
 	resolvedRateMiss  map[string]bool
 )
 
-func loadRatesFile(fp string, out map[string]ModelRate) {
+var relevantModelHints = []string{
+	"gemini", "claude", "gpt", "o1", "o3", "o4", "codex",
+	"deepseek", "grok", "qwen", "mistral", "moonshot", "kimi",
+	"hydrogen", "neon", "argon", "carbon", "orchestrator",
+	"anthropic", "openai", "google", "vertex", "xai",
+}
+
+func isRelevantLiveModel(provider, modelID string) bool {
+	lp := strings.ToLower(strings.TrimSpace(provider))
+	lm := strings.ToLower(strings.TrimSpace(modelID))
+	for _, hint := range relevantModelHints {
+		if strings.Contains(lm, hint) || strings.Contains(lp, hint) {
+			return true
+		}
+	}
+	return false
+}
+
+func loadRatesFile(fp string, out map[string]ModelRate, filterLargeLive bool) {
 	raw, err := os.ReadFile(fp)
 	if err != nil {
 		return
@@ -142,8 +160,12 @@ func loadRatesFile(fp string, out map[string]ModelRate) {
 		Models map[string]ModelRate `json:"models"`
 	}
 	if json.Unmarshal(raw, &wrapped) == nil && len(wrapped.Models) > 0 {
+		shouldFilter := filterLargeLive && len(wrapped.Models) > 200
 		for k, v := range wrapped.Models {
 			if lk := strings.ToLower(strings.TrimSpace(k)); lk != "" {
+				if shouldFilter && !isRelevantLiveModel("", lk) {
+					continue
+				}
 				out[lk] = v
 			}
 		}
@@ -151,8 +173,12 @@ func loadRatesFile(fp string, out map[string]ModelRate) {
 	}
 	var flat map[string]ModelRate
 	if json.Unmarshal(raw, &flat) == nil {
+		shouldFilter := filterLargeLive && len(flat) > 200
 		for k, v := range flat {
 			if lk := strings.ToLower(strings.TrimSpace(k)); lk != "" {
+				if shouldFilter && !isRelevantLiveModel("", lk) {
+					continue
+				}
 				out[lk] = v
 			}
 		}
@@ -163,8 +189,8 @@ func loadCustomRates() (string, map[string]ModelRate) {
 	cfgDir := paths.ConfigDir()
 	fp := filepath.Join(cfgDir, "model_prices.json")
 	out := map[string]ModelRate{}
-	loadRatesFile(filepath.Join(cfgDir, "model_prices_live.json"), out)
-	loadRatesFile(fp, out)
+	loadRatesFile(filepath.Join(cfgDir, "model_prices_live.json"), out, true)
+	loadRatesFile(fp, out, false)
 	return fp, out
 }
 
@@ -230,13 +256,13 @@ func syncLivePricingFromURL(ctx context.Context, rawURL string) error {
 		return err
 	}
 	parsed := map[string]ModelRate{}
-	for _, prov := range root {
+	for provName, prov := range root {
 		for mid, m := range prov.Models {
 			if m.Cost == nil {
 				continue
 			}
 			lk := strings.ToLower(strings.TrimSpace(mid))
-			if lk == "" {
+			if lk == "" || !isRelevantLiveModel(provName, lk) {
 				continue
 			}
 			ctxLim := 0

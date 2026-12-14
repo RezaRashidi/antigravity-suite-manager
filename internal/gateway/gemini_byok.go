@@ -82,123 +82,125 @@ func (a *GeminiBYOKAdapter) StreamGenerate(ctx context.Context, acct AccountRef,
 	}
 	u := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", base, req.Model)
 
-	contents := make([]map[string]any, 0, len(req.Messages))
-	for _, m := range req.Messages {
-		role := "user"
-		if m.Role == "assistant" || m.Role == "model" {
-			role = "model"
-		}
-		parts := make([]map[string]any, 0, len(m.Parts))
-		for _, p := range m.Parts {
-			switch p.Type {
-			case "thinking":
-				if p.Text != "" {
-					parts = append(parts, map[string]any{"text": p.Text, "thought": true})
-				}
-			case "image_url":
-				if mime, b64, ok := decodeDataURL(p.URL); ok {
-					parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": mime, "data": b64}})
-				}
-			case "tool_use":
-				var args any = map[string]any{}
-				if p.ArgsJSON != "" {
-					_ = json.Unmarshal([]byte(p.ArgsJSON), &args)
-				}
-				fcObj := map[string]any{"name": p.Name, "args": args}
-				if p.ID != "" {
-					fcObj["id"] = p.ID
-				}
-				partObj := map[string]any{"functionCall": fcObj}
-				if sig := globalReasoningCache.Lookup(req.CascadeID, p.ID); sig != "" {
-					partObj["thoughtSignature"] = sig
-				}
-				parts = append(parts, partObj)
-			case "tool_result":
-				var respObj any = map[string]any{"result": p.Text}
-				if p.Text != "" && (strings.HasPrefix(p.Text, "{") || strings.HasPrefix(p.Text, "[")) {
-					var parsed any
-					if json.Unmarshal([]byte(p.Text), &parsed) == nil {
-						respObj = parsed
+	rawBody := req.RawNativeBody
+	if len(rawBody) == 0 {
+		contents := make([]map[string]any, 0, len(req.Messages))
+		for _, m := range req.Messages {
+			role := "user"
+			if m.Role == "assistant" || m.Role == "model" {
+				role = "model"
+			}
+			parts := make([]map[string]any, 0, len(m.Parts))
+			for _, p := range m.Parts {
+				switch p.Type {
+				case "thinking":
+					if p.Text != "" {
+						parts = append(parts, map[string]any{"text": p.Text, "thought": true})
+					}
+				case "image_url":
+					if mime, b64, ok := decodeDataURL(p.URL); ok {
+						parts = append(parts, map[string]any{"inlineData": map[string]any{"mimeType": mime, "data": b64}})
+					}
+				case "tool_use":
+					var args any = map[string]any{}
+					if p.ArgsJSON != "" {
+						_ = json.Unmarshal([]byte(p.ArgsJSON), &args)
+					}
+					fcObj := map[string]any{"name": p.Name, "args": args}
+					if p.ID != "" {
+						fcObj["id"] = p.ID
+					}
+					partObj := map[string]any{"functionCall": fcObj}
+					if sig := globalReasoningCache.Lookup(req.CascadeID, p.ID); sig != "" {
+						partObj["thoughtSignature"] = sig
+					}
+					parts = append(parts, partObj)
+				case "tool_result":
+					var respObj any = map[string]any{"result": p.Text}
+					if p.Text != "" && (strings.HasPrefix(p.Text, "{") || strings.HasPrefix(p.Text, "[")) {
+						var parsed any
+						if json.Unmarshal([]byte(p.Text), &parsed) == nil {
+							respObj = parsed
+						}
+					}
+					frObj := map[string]any{"name": p.Name, "response": respObj}
+					if p.ID != "" {
+						frObj["id"] = p.ID
+					}
+					parts = append(parts, map[string]any{"functionResponse": frObj})
+				default:
+					if p.Text != "" {
+						parts = append(parts, map[string]any{"text": p.Text})
 					}
 				}
-				frObj := map[string]any{"name": p.Name, "response": respObj}
-				if p.ID != "" {
-					frObj["id"] = p.ID
-				}
-				parts = append(parts, map[string]any{"functionResponse": frObj})
-			default:
-				if p.Text != "" {
-					parts = append(parts, map[string]any{"text": p.Text})
-				}
+			}
+			if len(parts) > 0 {
+				contents = append(contents, map[string]any{"role": role, "parts": parts})
 			}
 		}
-		if len(parts) > 0 {
-			contents = append(contents, map[string]any{"role": role, "parts": parts})
-		}
-	}
 
-	payload := map[string]any{"contents": contents}
-	isGemma := strings.HasPrefix(strings.ToLower(req.Model), "gemma-")
-	if req.SystemPrompt != "" {
-		if isGemma {
-			if len(contents) > 0 {
-				if parts, ok := contents[0]["parts"].([]map[string]any); ok {
-					contents[0]["parts"] = append([]map[string]any{{"text": req.SystemPrompt + "\n\n"}}, parts...)
+		payload := map[string]any{"contents": contents}
+		isGemma := strings.HasPrefix(strings.ToLower(req.Model), "gemma-")
+		if req.SystemPrompt != "" {
+			if isGemma {
+				if len(contents) > 0 {
+					if parts, ok := contents[0]["parts"].([]map[string]any); ok {
+						contents[0]["parts"] = append([]map[string]any{{"text": req.SystemPrompt + "\n\n"}}, parts...)
+					}
+				} else {
+					payload["contents"] = []map[string]any{{"role": "user", "parts": []map[string]any{{"text": req.SystemPrompt}}}}
 				}
 			} else {
-				payload["contents"] = []map[string]any{{"role": "user", "parts": []map[string]any{{"text": req.SystemPrompt}}}}
+				payload["systemInstruction"] = map[string]any{"parts": []map[string]any{{"text": req.SystemPrompt}}}
 			}
-		} else {
-			payload["systemInstruction"] = map[string]any{"parts": []map[string]any{{"text": req.SystemPrompt}}}
 		}
-	}
-	if len(req.Tools) > 0 {
-		decls := make([]map[string]any, 0, len(req.Tools))
-		for _, t := range req.Tools {
-			d := map[string]any{"name": t.Name, "description": t.Description}
-			if t.Parameters != nil {
-				d["parameters"] = CoerceProtobufSchemaTypes(t.Parameters)
+		if len(req.Tools) > 0 {
+			decls := make([]map[string]any, 0, len(req.Tools))
+			for _, t := range req.Tools {
+				d := map[string]any{"name": t.Name, "description": t.Description}
+				if t.Parameters != nil {
+					d["parameters"] = CoerceProtobufSchemaTypes(t.Parameters)
+				}
+				decls = append(decls, d)
 			}
-			decls = append(decls, d)
+			payload["tools"] = []map[string]any{{"functionDeclarations": decls}}
 		}
-		payload["tools"] = []map[string]any{{"functionDeclarations": decls}}
-	}
-	genCfg := map[string]any{}
-	if req.Temperature != nil {
-		genCfg["temperature"] = *req.Temperature
-	}
-	if req.MaxOutputTokens > 0 {
-		genCfg["maxOutputTokens"] = req.MaxOutputTokens
-	}
-	if !isGemma && isThinkingGemini(req.Model) && req.ReasoningEffort != "" && req.ReasoningEffort != "none" {
-		lowMod := strings.ToLower(req.Model)
-		if strings.Contains(lowMod, "gemini-3") || strings.Contains(lowMod, "gemini-4") {
-			lvl := "MEDIUM"
-			switch strings.ToLower(req.ReasoningEffort) {
-			case "minimal":
-				lvl = "MINIMAL"
-			case "low":
-				lvl = "LOW"
-			case "high", "xhigh", "max":
-				lvl = "HIGH"
-			}
-			genCfg["thinkingConfig"] = map[string]any{"includeThoughts": true, "thinkingLevel": lvl}
-		} else {
-			budget := 8192
-			switch strings.ToLower(req.ReasoningEffort) {
-			case "low", "minimal":
-				budget = 2048
-			case "high", "xhigh", "max":
-				budget = 24576
-			}
-			genCfg["thinkingConfig"] = map[string]any{"includeThoughts": true, "thinkingBudget": budget}
+		genCfg := map[string]any{}
+		if req.Temperature != nil {
+			genCfg["temperature"] = *req.Temperature
 		}
+		if req.MaxOutputTokens > 0 {
+			genCfg["maxOutputTokens"] = req.MaxOutputTokens
+		}
+		if !isGemma && isThinkingGemini(req.Model) && req.ReasoningEffort != "" && req.ReasoningEffort != "none" {
+			lowMod := strings.ToLower(req.Model)
+			if strings.Contains(lowMod, "gemini-3") || strings.Contains(lowMod, "gemini-4") {
+				lvl := "MEDIUM"
+				switch strings.ToLower(req.ReasoningEffort) {
+				case "minimal":
+					lvl = "MINIMAL"
+				case "low":
+					lvl = "LOW"
+				case "high", "xhigh", "max":
+					lvl = "HIGH"
+				}
+				genCfg["thinkingConfig"] = map[string]any{"includeThoughts": true, "thinkingLevel": lvl}
+			} else {
+				budget := 8192
+				switch strings.ToLower(req.ReasoningEffort) {
+				case "low", "minimal":
+					budget = 2048
+				case "high", "xhigh", "max":
+					budget = 24576
+				}
+				genCfg["thinkingConfig"] = map[string]any{"includeThoughts": true, "thinkingBudget": budget}
+			}
+		}
+		if len(genCfg) > 0 {
+			payload["generationConfig"] = genCfg
+		}
+		rawBody, _ = json.Marshal(payload)
 	}
-	if len(genCfg) > 0 {
-		payload["generationConfig"] = genCfg
-	}
-
-	rawBody, _ := json.Marshal(payload)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(rawBody))
 	if err != nil {
 		return UsageStats{}, err

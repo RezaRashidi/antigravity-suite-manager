@@ -366,6 +366,7 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 							return nil, fmt.Errorf("failed replacing binary: %w", rErr)
 						}
 						SyncSiblingBinaries(exePath)
+						runSiblingExtractDaemon(ctx, exePath)
 						report(100, fmt.Sprintf("Updated to v%s — restarting...", rel.Version()))
 						return &SelfCheckResult{
 							CurrentVersion:   cur,
@@ -383,6 +384,7 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 					}
 					report(96, "Finalizing binary update...")
 					SyncSiblingBinaries(exePath)
+					runSiblingExtractDaemon(ctx, exePath)
 					report(100, fmt.Sprintf("Updated to v%s — restarting...", rel.Version()))
 					return &SelfCheckResult{
 						CurrentVersion:   cur,
@@ -412,18 +414,12 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 			}
 			tmpOut := tmpOutFile.Name()
 			_ = tmpOutFile.Close()
-			ldflags := "-s -w -X 'gioui.org/app.ID=antigravity-turbo'"
-			if runtime.GOOS == "windows" {
-				ldflags = "-s -w -H windowsgui -X 'gioui.org/app.ID=antigravity-turbo'"
-			}
-			cmd := exec.CommandContext(ctx, "go", "build", "-mod=mod", "-ldflags="+ldflags, "-o", tmpOut, "./cmd/antigravity-turbo")
-			cmd.Dir = repoDir
-			out, bErr := cmd.CombinedOutput()
-			if bErr == nil {
+			if bErr := buildTurboFromSource(ctx, repoDir, tmpOut); bErr == nil {
 				_ = os.Chmod(tmpOut, 0o755)
 				report(92, "Replacing executable binary...")
 				if rErr := replaceExeFile(tmpOut, exePath); rErr == nil {
 					SyncSiblingBinaries(exePath)
+					runSiblingExtractDaemon(ctx, exePath)
 					newVer := repoVer
 					if newVer == "" {
 						newVer = cur
@@ -442,7 +438,7 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 				}
 			} else {
 				_ = os.Remove(tmpOut)
-				return nil, fmt.Errorf("local Go rebuild failed: %w (%s)", bErr, strings.TrimSpace(string(out)))
+				return nil, bErr
 			}
 		}
 	}
@@ -474,6 +470,7 @@ func ApplySelfWithProgress(ctx context.Context, onProgress ProgressFn) (*SelfChe
 	}
 	report(96, "Syncing sibling binary paths...")
 	SyncSiblingBinaries(exePath)
+	runSiblingExtractDaemon(ctx, exePath)
 	report(100, fmt.Sprintf("Updated to v%s — restarting...", latest.Version()))
 	return &SelfCheckResult{
 		CurrentVersion:  cur,

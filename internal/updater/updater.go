@@ -23,9 +23,9 @@ import (
 
 const (
 	// RepoSlug identifies the upstream GitHub repository for releases and manifests.
-	RepoSlug = "RezaRashidi/antigravity-suite-manager"
+	RepoSlug = version.RepoSlug
 	// RepoURL is the canonical HTTPS URL for starring or viewing the repository.
-	RepoURL = "https://github.com/" + RepoSlug
+	RepoURL = version.RepoURL
 	// DefaultPatchRegistryURL points to the upstream main patch version manifest.
 	DefaultPatchRegistryURL = "https://raw.githubusercontent.com/" + RepoSlug + "/main/bin/lib/patch/patch_versions.json"
 	// DefaultVersionURL points to the upstream main repository VERSION file.

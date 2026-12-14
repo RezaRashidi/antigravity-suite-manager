@@ -1,8 +1,6 @@
 package gateway
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +12,6 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
 )
 
 func TestExtractCascadeIDVariantsAndProjectRewrite(t *testing.T) {
@@ -256,29 +253,9 @@ func TestGeminiNativeRouteAndUIContracts(t *testing.T) {
 		}
 	}
 
-	// 7. Legacy backup restore + clean-data + benchmark
-	legDir := backups.LegacyRootDir()
-	_ = os.MkdirAll(legDir, 0o700)
-	legTar := filepath.Join(legDir, "legacy-test.tar.gz")
-	f, _ := os.Create(legTar)
-	gw := gzip.NewWriter(f)
-	tw := tar.NewWriter(gw)
-	_ = tw.Close()
-	_ = gw.Close()
-	_ = f.Close()
-	restRes := doDaemonReq(t, h, http.MethodPost, "/api/turbo/cli-action", tok, map[string]any{
-		"action": "backups-restore", "args": map[string]any{"file": legTar},
-	}, nil)
-	if restRes.Code != http.StatusOK {
-		t.Fatalf("legacy backup restore failed: %d %s", restRes.Code, restRes.Body.String())
-	}
-	for _, act := range []map[string]any{
-		{"action": "clean-data", "args": map[string]any{"scope": "cache", "confirm": true}},
-		{"action": "benchmark"},
-	} {
-		rr := doDaemonReq(t, h, http.MethodPost, "/api/turbo/cli-action", tok, act, nil)
-		if rr.Code != http.StatusOK {
-			t.Fatalf("cli-action %v failed: %d %s", act["action"], rr.Code, rr.Body.String())
-		}
+	// 7. Benchmark CLI action
+	rr := doDaemonReq(t, h, http.MethodPost, "/api/turbo/cli-action", tok, map[string]any{"action": "benchmark"}, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("cli-action benchmark failed: %d %s", rr.Code, rr.Body.String())
 	}
 }

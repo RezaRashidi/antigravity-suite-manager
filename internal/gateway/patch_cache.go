@@ -14,12 +14,10 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/patchstatus"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 )
 
 var (
@@ -59,10 +57,10 @@ func cachedInstalledPatches() map[string]bool {
 
 	appDir, ideDir := paths.DetectApp("").Dir, paths.DetectIDE("").Dir
 	patches := map[string]bool{}
-	for _, st := range patcher.InspectTarget("app", appDir) {
+	for _, st := range patchstatus.InspectTarget("app", appDir) {
 		patches[st.ID] = st.Installed
 	}
-	for _, st := range patcher.InspectTarget("ide", ideDir) {
+	for _, st := range patchstatus.InspectTarget("ide", ideDir) {
 		if st.Installed {
 			patches[st.ID] = true
 		}
@@ -104,18 +102,18 @@ func readUpdaterStatusFile(target string) map[string]any {
 	return out
 }
 
-func buildTargetUpdateCheck(ctx context.Context, target string, force bool) map[string]any {
+func (d *DaemonServer) buildTargetUpdateCheck(ctx context.Context, target string, force bool) map[string]any {
 	t := "app"
 	info := paths.DetectApp("")
 	if target == "ide" {
 		t = "ide"
 		info = paths.DetectIDE("")
 	}
-	statuses := patcher.InspectTarget(t, info.Dir)
-	return buildTargetUpdateCheckWithData(ctx, t, info, statuses, force)
+	statuses := patchstatus.InspectTarget(t, info.Dir)
+	return d.buildTargetUpdateCheckWithData(ctx, t, info, statuses, force)
 }
 
-func buildTargetUpdateCheckWithData(ctx context.Context, t string, info paths.InstallInfo, statuses []patcher.TargetPatchStatus, force bool) map[string]any {
+func (d *DaemonServer) buildTargetUpdateCheckWithData(ctx context.Context, t string, info paths.InstallInfo, statuses []patchstatus.TargetPatchStatus, force bool) map[string]any {
 	if t != "ide" {
 		t = "app"
 	}
@@ -128,7 +126,7 @@ func buildTargetUpdateCheckWithData(ctx context.Context, t string, info paths.In
 	updateAvail := false
 	var relErr string
 	if force && os.Getenv("ANTIGRAVITY_TEST") != "1" {
-		rels, err := installer.FetchReleases(ctx, t)
+		rels, err := d.admin().FetchReleases(ctx, t)
 		if err != nil {
 			relErr = err.Error()
 		} else if len(rels) > 0 {
@@ -224,7 +222,7 @@ func isValidApplyVersion(ver string) bool {
 	return reValidApplyVersion.MatchString(v)
 }
 
-func triggerTurboDetachedUpdate(target, mode, installDir, ver, dlURL string, force bool) (int, map[string]any) {
+func (d *DaemonServer) triggerTurboDetachedUpdate(target, mode, installDir, ver, dlURL string, force bool) (int, map[string]any) {
 	ver = strings.TrimSpace(ver)
 	if !isValidApplyVersion(ver) {
 		return http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid version parameter"}
@@ -243,7 +241,7 @@ func triggerTurboDetachedUpdate(target, mode, installDir, ver, dlURL string, for
 		info = paths.DetectIDE(installDir)
 	}
 	if mode == "patches" && !force && info.Dir != "" {
-		chk := buildTargetUpdateCheck(context.Background(), t, false)
+		chk := d.buildTargetUpdateCheck(context.Background(), t, false)
 		if patched, _ := chk["patchedCount"].(int); patched > 0 {
 			outdated, _ := chk["outdatedPatches"].([]map[string]any)
 			missing, _ := chk["missingPatches"].([]map[string]any)
@@ -259,7 +257,7 @@ func triggerTurboDetachedUpdate(target, mode, installDir, ver, dlURL string, for
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return http.StatusOK, map[string]any{"ok": true, "target": t, "mode": mode, "installDir": info.Dir, "dryTest": true, "status": readUpdaterStatusFile(t)}
 	}
-	exe := updater.ResolveExecutablePath()
+	exe := d.admin().TurboExecutable()
 	if exe == "" {
 		return http.StatusNotFound, map[string]any{"ok": false, "error": "antigravity-turbo executable not found"}
 	}

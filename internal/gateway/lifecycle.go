@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
@@ -136,6 +138,34 @@ func (d *DaemonServer) handleTurboHostExit(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "autoExit": d.autoExit})
+}
+
+// StartCacheJanitor periodically evicts idle per-session turn/step/audit caches and returns
+// idle Go heap spans to the OS so steady-state RSS stays minimal after large prompts or audits.
+func (d *DaemonServer) StartCacheJanitor(ctx context.Context) {
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
+		return
+	}
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			evicted := 0
+			if d.usageStore != nil {
+				evicted = d.usageStore.EvictIdleCaches(2 * time.Minute)
+			}
+			if evicted == 0 && !d.hasActiveStreams() {
+				var ms runtime.MemStats
+				runtime.ReadMemStats(&ms)
+				if ms.HeapIdle > (8 << 20) {
+					debug.FreeOSMemory()
+				}
+			}
+		}
+	}
 }
 
 // StartSleepWatchdog detects OS suspend/resume wall-clock jumps and immediately flushes

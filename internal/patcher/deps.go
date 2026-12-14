@@ -5,27 +5,11 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/patchstatus"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
-var canonicalPatchOrder = []string{
-	"selector",
-	"models",
-	"codex",
-	"gemini_key",
-	"rtl",
-	"experiments",
-	"telemetry",
-	"response_export",
-	"stall_guard",
-	"chat_tools",
-	"fork",
-	"open_ide",
-	"context_cost",
-	"share",
-	"window_bounds",
-	"auto_updater",
-}
+var canonicalPatchOrder = patchstatus.CanonicalPatchOrder
 
 func patchAppliesToTargetAndOS(id string, meta version.PatchMeta, targetKind string) (appliesTarget bool, supportedOS bool) {
 	for _, t := range meta.Targets {
@@ -198,42 +182,5 @@ func ResolveUnpatchPlan(reg map[string]version.PatchMeta, installed, requested [
 
 // EnrichStatusDependencies populates Requires, RequiredBy, MissingPrereqs, and ActiveDependents.
 func EnrichStatusDependencies(reg map[string]version.PatchMeta, statuses []TargetPatchStatus) {
-	installedMap := map[string]bool{}
-	statusIdx := map[string]int{}
-	for i, st := range statuses {
-		statusIdx[st.ID] = i
-		if st.Installed {
-			installedMap[st.ID] = true
-		}
-	}
-	requiredByMap := map[string][]string{}
-	for _, st := range statuses {
-		meta := reg[st.ID]
-		for _, reqID := range meta.Requires {
-			if _, ok := statusIdx[reqID]; ok {
-				requiredByMap[reqID] = append(requiredByMap[reqID], st.ID)
-			}
-		}
-	}
-	for i := range statuses {
-		id := statuses[i].ID
-		meta := reg[id]
-		statuses[i].Role = meta.Role
-		if len(meta.Requires) > 0 {
-			statuses[i].Requires = append([]string(nil), meta.Requires...)
-			for _, reqID := range meta.Requires {
-				if !installedMap[reqID] {
-					statuses[i].MissingPrereqs = append(statuses[i].MissingPrereqs, reqID)
-				}
-			}
-		}
-		if children := requiredByMap[id]; len(children) > 0 {
-			statuses[i].RequiredBy = append([]string(nil), children...)
-			for _, childID := range children {
-				if installedMap[childID] {
-					statuses[i].ActiveDependents = append(statuses[i].ActiveDependents, childID)
-				}
-			}
-		}
-	}
+	patchstatus.EnrichStatusDependencies(reg, statuses)
 }

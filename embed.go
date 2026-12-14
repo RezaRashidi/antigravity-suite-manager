@@ -13,6 +13,12 @@ var SuiteVersion string
 //go:embed assets/antigravity-master-white.png
 var MasterIconPNG []byte
 
+// PatchRegistryJSON embeds only patch_versions.json (~20KB) so lightweight consumers like
+// internal/version and antigravity-daemon do not pull the full 1.4MB PatchFS into their binaries.
+//
+//go:embed bin/lib/patch/patch_versions.json
+var PatchRegistryJSON []byte
+
 // PatchFS embeds all JS/CSS/font/JSON patch payloads cleanly without including compiled binaries.
 //
 //go:embed bin/lib/patch/patch_versions.json

@@ -12,16 +12,12 @@ import (
 	"unicode"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/fonts"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/patchstatus"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
 )
 
@@ -68,18 +64,15 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 	force := r.URL.Query().Get("force") == "1"
 	appInfo := paths.DetectApp("")
 	ideInfo := paths.DetectIDE("")
-	appPatches := patcher.InspectTarget("app", appInfo.Dir)
-	idePatches := patcher.InspectTarget("ide", ideInfo.Dir)
-	reg, _ := version.LoadPatchRegistry()
-	patcher.EnrichStatusDependencies(reg, appPatches)
-	patcher.EnrichStatusDependencies(reg, idePatches)
+	appPatches := patchstatus.InspectTarget("app", appInfo.Dir)
+	idePatches := patchstatus.InspectTarget("ide", ideInfo.Dir)
 
 	rep := netprobe.Discover()
 	for i := range rep.Candidates {
 		rep.Candidates[i].URL = redact.ProxyURL(rep.Candidates[i].URL)
 	}
-	appUpd := buildTargetUpdateCheckWithData(r.Context(), "app", appInfo, appPatches, force)
-	ideUpd := buildTargetUpdateCheckWithData(r.Context(), "ide", ideInfo, idePatches, force)
+	appUpd := d.buildTargetUpdateCheckWithData(r.Context(), "app", appInfo, appPatches, force)
+	ideUpd := d.buildTargetUpdateCheckWithData(r.Context(), "ide", ideInfo, idePatches, force)
 	updaterSel := appUpd
 	if target == "ide" {
 		updaterSel = ideUpd
@@ -89,7 +82,11 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 		usage7d = d.usageStore.Dashboard("7d", "all", "", "")
 		todayUsage = d.usageStore.Dashboard("today", "all", "", "")
 	}
-	exe := updater.ResolveExecutablePath()
+	exe := d.admin().TurboExecutable()
+	bkManifest, _ := d.admin().BackupCategories()
+	if bkManifest == nil {
+		bkManifest = []any{}
+	}
 	writeJSONDaemon(w, http.StatusOK, map[string]any{
 		"ok":              true,
 		"target":          target,
@@ -109,7 +106,7 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 		"rtlConfig":       readRTLConfigJSON(),
 		"usageSummary":    usage7d,
 		"todayUsage":      todayUsage,
-		"backupManifest":  backups.CategoryManifest(),
+		"backupManifest":  bkManifest,
 	})
 }
 
@@ -136,7 +133,12 @@ func (d *DaemonServer) handleTurboRTL(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *DaemonServer) handleTurboRTLFonts(w http.ResponseWriter, _ *http.Request) {
-	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "fonts": fonts.List()})
+	res, err := d.admin().ListFonts()
+	if err != nil {
+		writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "fonts": res})
 }
 
 func (d *DaemonServer) handleTurboFailoverPolicy(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +167,7 @@ func (d *DaemonServer) handleTurboReleases(w http.ResponseWriter, r *http.Reques
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "target": tgt, "releases": []any{}})
 		return
 	}
-	rels, err := installer.FetchReleases(r.Context(), tgt)
+	rels, err := d.admin().FetchReleases(r.Context(), tgt)
 	if err != nil {
 		writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -175,15 +177,28 @@ func (d *DaemonServer) handleTurboReleases(w http.ResponseWriter, r *http.Reques
 
 func (d *DaemonServer) handleTurboSelfUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		res := updater.CheckSelf(r.Context())
-		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "check": res, "updateAvailable": res.UpdateAvailable, "latestVersion": res.LatestVersion, "currentVersion": res.CurrentVersion})
+		res, err := d.admin().CheckSelfUpdate(r.Context())
+		if err != nil {
+			writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		out := map[string]any{"ok": true, "check": res}
+		if b, mErr := json.Marshal(res); mErr == nil {
+			var parsed map[string]any
+			if json.Unmarshal(b, &parsed) == nil {
+				out["updateAvailable"] = parsed["updateAvailable"]
+				out["latestVersion"] = parsed["latestVersion"]
+				out["currentVersion"] = parsed["currentVersion"]
+			}
+		}
+		writeJSONDaemon(w, http.StatusOK, out)
 		return
 	}
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "dryTest": true})
 		return
 	}
-	res, err := updater.ApplySelf(r.Context())
+	res, err := d.admin().ApplySelfUpdate(r.Context())
 	if err != nil {
 		writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
@@ -205,7 +220,7 @@ func (d *DaemonServer) handleTurboApply(w http.ResponseWriter, r *http.Request) 
 		mode = "patches"
 	}
 	force, _ := boolField(m, "force")
-	code, out := triggerTurboDetachedUpdate(target, mode, strField(m, "installDir"), strField(m, "version"), strField(m, "url"), force)
+	code, out := d.triggerTurboDetachedUpdate(target, mode, strField(m, "installDir"), strField(m, "version"), strField(m, "url"), force)
 	writeJSONDaemon(w, code, out)
 }
 
@@ -214,7 +229,7 @@ func (d *DaemonServer) handleTurboChecksums(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	exe := updater.ResolveExecutablePath()
+	exe := d.admin().TurboExecutable()
 	if exe == "" || os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "dryTest": true})
 		return
@@ -246,7 +261,7 @@ func (d *DaemonServer) handleTurboShortcut(w http.ResponseWriter, r *http.Reques
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "dryTest": true})
 		return
 	}
-	exe := updater.ResolveExecutablePath()
+	exe := d.admin().TurboExecutable()
 	if exe == "" {
 		writeJSONDaemon(w, http.StatusNotFound, map[string]any{"ok": false, "error": "antigravity-turbo binary not installed"})
 		return
@@ -295,7 +310,7 @@ func (d *DaemonServer) handleTurboOpenURL(w http.ResponseWriter, r *http.Request
 	}
 	rawURL := strField(m, "url")
 	if rawURL == "" {
-		rawURL = updater.RepoURL
+		rawURL = version.RepoURL
 	}
 	safeURL, valid := validateBrowserOpenURL(rawURL)
 	if !valid {
@@ -324,7 +339,7 @@ func (d *DaemonServer) handleTurboOpenURL(w http.ResponseWriter, r *http.Request
 }
 
 func (d *DaemonServer) handleTurboOpenGUI(w http.ResponseWriter, _ *http.Request) {
-	exe := updater.ResolveExecutablePath()
+	exe := d.admin().TurboExecutable()
 	if exe == "" {
 		writeJSONDaemon(w, http.StatusNotFound, map[string]any{"ok": false, "error": "antigravity-turbo binary not installed"})
 		return

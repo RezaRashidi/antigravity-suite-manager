@@ -383,18 +383,25 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 		}
 
 		gs := groupSpeed[vIdx]
+		rtTotMs := rt.TotalMs
+		if rtTotMs == 0 && (rt.GenMs > 0 || rt.TTFTMs > 0) {
+			rtTotMs = rt.GenMs + rt.TTFTMs
+		}
 		if rt.GenMs >= minQualifiedMs && out >= minQualifiedTok {
 			if float64(out)/(float64(rt.GenMs)/1000.0) <= maxPlausibleTPS {
 				gs.qualOut += out
 				gs.qualGenMs += rt.GenMs
+				b.TimedOut += out
+				b.DecodeMs += rt.GenMs
+				if rtTotMs > rt.GenMs {
+					b.E2EMs += rtTotMs
+				} else {
+					b.E2EMs += rt.GenMs
+				}
 			}
 		} else if rt.TokPerSec > 0 && rt.GenMs > 0 {
 			gs.qualOut += out
 			gs.qualGenMs += rt.GenMs
-		}
-		rtTotMs := rt.TotalMs
-		if rtTotMs == 0 && (rt.GenMs > 0 || rt.TTFTMs > 0) {
-			rtTotMs = rt.GenMs + rt.TTFTMs
 		}
 		if rtTotMs >= 150 && out >= 3 {
 			if float64(out)/(float64(rtTotMs)/1000.0) <= maxPlausibleTPS {
@@ -436,8 +443,14 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 		sess.LastModel = ResolveEffectiveTurnModel("", "", "", accMeta)
 	}
 	finalizeTurnBreakdowns(sess.Turns)
+	sess.TurnsCount = len(sess.Turns)
 	if len(sess.Turns) > 200 {
 		sess.Turns = append([]ScannedTurn(nil), sess.Turns[len(sess.Turns)-200:]...)
+	}
+	if n := len(sess.Turns); n > 0 {
+		lt := sess.Turns[n-1]
+		lt.ModelBreakdown = append([]TurnModelBreakdown(nil), lt.ModelBreakdown...)
+		sess.LastTurn = &lt
 	}
 	if sess.Title == "" {
 		if len(cid) >= 8 {

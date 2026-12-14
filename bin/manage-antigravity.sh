@@ -19,8 +19,8 @@ find_turbo_bin() {
     done
     if [ -n "$REPO_DIR" ] && [ -f "${REPO_DIR}/go.mod" ] && command -v go >/dev/null 2>&1; then
         mkdir -p "${HOME}/.local/bin" 2>/dev/null || true
-        (cd "$REPO_DIR" && go build -mod=mod -o "${HOME}/.local/bin/antigravity-turbo" ./cmd/antigravity-turbo)
-        [ -x "${HOME}/.local/bin/antigravity-turbo" ] && { echo "${HOME}/.local/bin/antigravity-turbo"; return 0; }
+        (cd "$REPO_DIR" && bash "${REPO_DIR}/scripts/build-turbo.sh" "$(go env GOOS)" "$(go env GOARCH)" "${HOME}/.local/bin/antigravity-turbo")
+        [ -x "${HOME}/.local/bin/antigravity-turbo" ] && { "${HOME}/.local/bin/antigravity-turbo" admin-rpc --op extract-daemon >/dev/null 2>&1 || true; echo "${HOME}/.local/bin/antigravity-turbo"; return 0; }
     fi
     return 1
 }

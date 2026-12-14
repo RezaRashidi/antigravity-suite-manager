@@ -265,6 +265,14 @@ func WriteStreamAtomic(dst string, src io.Reader, perm os.FileMode, entryMax int
 
 // WriteFileAtomic writes data to dst atomically with masked file permissions.
 func WriteFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	return WriteAtomicStream(dst, perm, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// WriteAtomicStream streams content from writeFn into a temp file and atomically replaces dst.
+func WriteAtomicStream(dst string, perm os.FileMode, writeFn func(io.Writer) error) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -280,7 +288,7 @@ func WriteFileAtomic(dst string, data []byte, perm os.FileMode) error {
 		}
 	}()
 
-	if _, err := tmpFile.Write(data); err != nil {
+	if err := writeFn(tmpFile); err != nil {
 		_ = tmpFile.Close()
 		return err
 	}

@@ -40,6 +40,17 @@ type Store struct {
 	forceRtRescan    map[string]bool
 	stepCache        map[string]*transcriptStepCache
 	auditCache       map[string]*auditDetailCache
+	detailCache      map[string]*sessionDetailCache
+}
+
+type sessionDetailCache struct {
+	mtimeMs  int64
+	size     int64
+	rtSize   int64
+	accKey   string
+	turns    []ScannedTurn
+	ttfts    []int64
+	lastUsed time.Time
 }
 
 // NewStore creates a usage Store tracking usage_turns.jsonl inside ConfigDir and ~/.gemini/antigravity/brain.
@@ -56,6 +67,7 @@ func NewStore() *Store {
 		forceRtRescan:  map[string]bool{},
 		stepCache:      map[string]*transcriptStepCache{},
 		auditCache:     map[string]*auditDetailCache{},
+		detailCache:    map[string]*sessionDetailCache{},
 	}
 }
 
@@ -208,13 +220,14 @@ func (s *Store) SyncIncremental() (int64, error) {
 		_ = f.Close()
 		return 0, err
 	}
-	reader := bufio.NewReader(f)
+	reader := bufio.NewReaderSize(f, 32*1024)
+	var overflow bytes.Buffer
 	var consumedBytes int64
 	var parsed []TurnRecord
 	needTitles := map[string]string{}
 	for {
-		line, rErr := reader.ReadBytes('\n')
-		if len(line) == 0 || line[len(line)-1] != '\n' {
+		line, complete, rErr := readLineReusable(reader, &overflow)
+		if !complete {
 			// Do not advance offset past an incomplete trailing line without newline.
 			break
 		}

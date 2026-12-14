@@ -3,6 +3,8 @@ package gateway
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,31 +12,34 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/features"
-	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/mainjspatch"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
 
-// DevUIService extracts and serves the Antigravity Language Server embedded WebView UI ZIP
-// with main.js patched cleanly in memory via internal/patcher helpers + experiments flags.
+// DevUIService locates the Antigravity Language Server embedded WebView UI ZIP offset
+// and streams assets on demand from disk without pinning 40-60MB of unpacked bytes in RAM.
 type DevUIService struct {
 	mu           sync.Mutex
+	patchMu      sync.Mutex
 	binPath      string
 	checkedSize  int64
 	checkedMtime int64
-	files        map[string][]byte
-	rawMainJS    []byte
-	patchedMain  []byte
-	patchedStamp string
+	zipStart     int64
+	zipLen       int64
+	// Optional in-memory rawMainJS used exclusively by isolated unit tests.
+	rawMainJS []byte
 }
 
-func openEmbeddedDevUIZip(f *os.File, fileSize int64) (*zip.Reader, error) {
+func openEmbeddedDevUIZip(f *os.File, fileSize int64) (*zip.Reader, int64, int64, error) {
 	sig := []byte{0x50, 0x4b, 0x05, 0x06}
-	const chunkSz = 4 << 20
+	const chunkSz = 256 << 10
 	buf := make([]byte, chunkSz+24)
 	for end := fileSize; end > 0; {
 		off := end - chunkSz
@@ -67,17 +72,18 @@ func openEmbeddedDevUIZip(f *os.File, fileSize int64) (*zip.Reader, error) {
 			dirSize := int64(eocd[12]) | int64(eocd[13])<<8 | int64(eocd[14])<<16 | int64(eocd[15])<<24
 			dirOff := int64(eocd[16]) | int64(eocd[17])<<8 | int64(eocd[18])<<16 | int64(eocd[19])<<24
 			start := endAt - dirSize - dirOff
-			if start < 0 || dirSize < 46 || dirSize > (64<<20) {
+			zipLen := endAt + 22 - start
+			if start < 0 || dirSize < 46 || dirSize > (64<<20) || zipLen <= 22 {
 				continue
 			}
-			zr, zErr := zip.NewReader(io.NewSectionReader(f, start, endAt+22-start), endAt+22-start)
+			zr, zErr := zip.NewReader(io.NewSectionReader(f, start, zipLen), zipLen)
 			if zErr != nil || len(zr.File) == 0 {
 				continue
 			}
 			for _, zf := range zr.File {
 				clean := strings.TrimPrefix(filepath.ToSlash(zf.Name), "/")
 				if clean == "index.html" || clean == "main.js" {
-					return zr, nil
+					return zr, start, zipLen, nil
 				}
 			}
 		}
@@ -86,7 +92,7 @@ func openEmbeddedDevUIZip(f *os.File, fileSize int64) (*zip.Reader, error) {
 		}
 		end = off + 22
 	}
-	return nil, os.ErrNotExist
+	return nil, 0, 0, os.ErrNotExist
 }
 
 func (dv *DevUIService) load(lsBinPath string) error {
@@ -102,9 +108,9 @@ func (dv *DevUIService) load(lsBinPath string) error {
 
 	dv.mu.Lock()
 	if dv.binPath == lsBinPath && dv.checkedSize == sz && dv.checkedMtime == mt {
-		hasFiles := dv.files != nil
+		hasZip := dv.zipLen > 0
 		dv.mu.Unlock()
-		if hasFiles {
+		if hasZip {
 			return nil
 		}
 		return os.ErrNotExist
@@ -116,53 +122,24 @@ func (dv *DevUIService) load(lsBinPath string) error {
 		return err
 	}
 	defer f.Close()
-	zr, err := openEmbeddedDevUIZip(f, sz)
+	_, zipStart, zipLen, err := openEmbeddedDevUIZip(f, sz)
 	if err != nil {
 		return err
-	}
-	files := make(map[string][]byte, len(zr.File))
-	var rawMain []byte
-	for _, zf := range zr.File {
-		rc, err := zf.Open()
-		if err != nil {
-			continue
-		}
-		data, err := io.ReadAll(io.LimitReader(rc, 16<<20))
-		_ = rc.Close()
-		if err != nil {
-			continue
-		}
-		clean := strings.TrimPrefix(filepath.ToSlash(zf.Name), "/")
-		if clean == "main.js" {
-			rawMain = data
-		}
-		files[clean] = data
 	}
 
 	dv.mu.Lock()
 	dv.binPath = lsBinPath
 	dv.checkedSize = sz
 	dv.checkedMtime = mt
-	dv.patchedStamp = ""
-	dv.rawMainJS = rawMain
-	dv.files = files
+	dv.zipStart = zipStart
+	dv.zipLen = zipLen
 	dv.mu.Unlock()
 	return nil
 }
 
-func (dv *DevUIService) getPatchedMainJS() []byte {
-	dv.mu.Lock()
-	defer dv.mu.Unlock()
-	if len(dv.rawMainJS) == 0 {
+func buildPatchedMainJSBytes(rawMain []byte, prefs map[string]any, fbCfg usage.PricingFallbackConfig) []byte {
+	if len(rawMain) == 0 {
 		return nil
-	}
-	prefs := readExperimentsConfigMap()
-	fbCfg := usage.LoadPricingFallbackConfig()
-	expBytes, _ := json.Marshal(prefs)
-	fbBytes, _ := json.Marshal(fbCfg)
-	stamp := fmt.Sprintf("%s|%d|%s|%s", dv.binPath, dv.checkedMtime, string(expBytes), string(fbBytes))
-	if dv.patchedStamp == stamp && len(dv.patchedMain) > 0 {
-		return dv.patchedMain
 	}
 	flagsMap, _ := prefs["flags"].(map[string]any)
 	flagsBytes, _ := json.Marshal(flagsMap)
@@ -171,33 +148,148 @@ func (dv *DevUIService) getPatchedMainJS() []byte {
 		";(function(){try{if(typeof window!=='undefined'){var __enDev=function(g){if(g&&typeof g==='object')g.devMode=true;return g;};if(window.__APP_CONFIG__){__enDev(window.__APP_CONFIG__);}else{try{var __ac;Object.defineProperty(window,'__APP_CONFIG__',{configurable:true,enumerable:true,get:function(){return __ac;},set:function(v){__ac=__enDev(v);}});}catch(_){}}}var s=%s,c=%s,k='jetski.developer.customFlagOverrides',f={};try{f=JSON.parse(localStorage.getItem(k)||'{}')}catch(_){}if(!f||typeof f!=='object'||Array.isArray(f))f={};for(var id in s){if(typeof s[id]==='boolean')f[id]=s[id];}if(s['enable-conversation-forking']!==false){f['enable-fork-provenance']=true;f['enable-fork-with-subagents']=true;}var leg={'enable-developer-mode':false,'enable-git-vcs-ui':false,'enable-jj-vcs-ui':false,'enable-abfs-workspace-ui':false,'google-workspace-mentions':false};for(var lk in leg){if(!(lk in f))f[lk]=leg[lk];}localStorage.setItem(k,JSON.stringify(f));try{localStorage.removeItem('jetski.developer.featureEnvironmentOverride');}catch(_){}if(typeof s['enable-context-usage-indicator']==='boolean'){localStorage.setItem('contextUsageIndicatorEnabled',s['enable-context-usage-indicator']?'true':'false');}globalThis.__SUITE_SIDEBAR_LIMIT=Number(c.sidebarChatLimit||0);globalThis.__SUITE_CONTEXT_TARGET=Number(c.contextTarget||0);}catch(_){}})();\n",
 		flagsBytes, cfgBytes,
 	)
-	s := string(dv.rawMainJS)
+	s := string(rawMain)
 	if enabled, ok := flagsMap["enable-cost-accumulator"].(bool); !ok || enabled {
 		models, _ := usage.ExportRates()
 		priceTable := make(map[string][3]float64, len(models))
 		for k, r := range models {
 			priceTable[k] = [3]float64{r.Input, r.Output, r.CacheRead}
 		}
-		famRules := make([]patcher.CostRepricerFamilyRule, 0, len(fbCfg.FamilyRules))
+		famRules := make([]mainjspatch.CostRepricerFamilyRule, 0, len(fbCfg.FamilyRules))
 		for _, ru := range fbCfg.FamilyRules {
-			famRules = append(famRules, patcher.CostRepricerFamilyRule{Match: ru.Match, Rate: ru.Rate})
+			famRules = append(famRules, mainjspatch.CostRepricerFamilyRule{Match: ru.Match, Rate: ru.Rate})
 		}
-		s, _ = patcher.PatchCostRepricerWithConfig(s, patcher.CostRepricerConfig{
+		s, _ = mainjspatch.PatchCostRepricerWithConfig(s, mainjspatch.CostRepricerConfig{
 			Models:          priceTable,
 			FallbackEnabled: fbCfg.Enabled,
 			DefaultRate:     fbCfg.DefaultRate,
 			FamilyRules:     famRules,
 		})
 	}
-	s, _ = patcher.ReplaceCostDollarIcon(s)
-	s, _ = patcher.PatchSidebarChatLimit(s)
-	s, _ = patcher.PatchContextTarget(s)
-	s, _ = patcher.PatchDefaultNoProject(s)
-	s, _ = patcher.PatchNoGoogleSignIn(s)
-	out := []byte(preamble + s)
-	dv.patchedMain = out
-	dv.patchedStamp = stamp
+	s, _ = mainjspatch.ReplaceCostDollarIcon(s)
+	s, _ = mainjspatch.PatchSidebarChatLimit(s)
+	s, _ = mainjspatch.PatchContextTarget(s)
+	s, _ = mainjspatch.PatchDefaultNoProject(s)
+	s, _ = mainjspatch.PatchNoGoogleSignIn(s)
+	out := make([]byte, len(preamble)+len(s))
+	copy(out, preamble)
+	copy(out[len(preamble):], s)
 	return out
+}
+
+func (dv *DevUIService) readZipEntryBytes(rel string, maxBytes int64) ([]byte, error) {
+	dv.mu.Lock()
+	binPath, zipStart, zipLen := dv.binPath, dv.zipStart, dv.zipLen
+	dv.mu.Unlock()
+	if binPath == "" || zipLen <= 22 {
+		return nil, os.ErrNotExist
+	}
+	f, err := os.Open(binPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	zr, err := zip.NewReader(io.NewSectionReader(f, zipStart, zipLen), zipLen)
+	if err != nil {
+		return nil, err
+	}
+	for _, zf := range zr.File {
+		if strings.TrimPrefix(filepath.ToSlash(zf.Name), "/") != rel {
+			continue
+		}
+		rc, err := zf.Open()
+		if err != nil {
+			return nil, err
+		}
+		defer rc.Close()
+		return io.ReadAll(io.LimitReader(rc, maxBytes))
+	}
+	return nil, os.ErrNotExist
+}
+
+func (dv *DevUIService) getPatchedMainJS() []byte {
+	dv.mu.Lock()
+	raw := dv.rawMainJS
+	dv.mu.Unlock()
+	if len(raw) == 0 {
+		var err error
+		raw, err = dv.readZipEntryBytes("main.js", 32<<20)
+		if err != nil || len(raw) == 0 {
+			return nil
+		}
+	}
+	prefs := readExperimentsConfigMap()
+	fbCfg := usage.LoadPricingFallbackConfig()
+	return buildPatchedMainJSBytes(raw, prefs, fbCfg)
+}
+
+func devUIMainCacheHash(binPath string, size, mtime int64, prefs map[string]any, fbCfg usage.PricingFallbackConfig) string {
+	expBytes, _ := json.Marshal(map[string]any{"flags": prefs["flags"], "config": prefs["config"]})
+	fbBytes, _ := json.Marshal(fbCfg)
+	rawRates, _ := os.ReadFile(filepath.Join(paths.ConfigDir(), "model_prices.json"))
+	h := sha256.New()
+	fmt.Fprintf(h, "%s|%d|%d|", binPath, size, mtime)
+	_, _ = h.Write(expBytes)
+	_, _ = h.Write([]byte("|"))
+	_, _ = h.Write(fbBytes)
+	_, _ = h.Write([]byte("|"))
+	_, _ = h.Write(rawRates)
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+func cleanupStaleDevUICache(cacheDir, keepName string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if name != keepName && strings.HasPrefix(name, "devui_main_") && strings.HasSuffix(name, ".js") {
+			_ = os.Remove(filepath.Join(cacheDir, name))
+		}
+	}
+}
+
+func (dv *DevUIService) ensurePatchedMainJSCacheFile() (string, error) {
+	dv.mu.Lock()
+	binPath, sz, mt := dv.binPath, dv.checkedSize, dv.checkedMtime
+	dv.mu.Unlock()
+	if binPath == "" {
+		return "", os.ErrNotExist
+	}
+	prefs := readExperimentsConfigMap()
+	fbCfg := usage.LoadPricingFallbackConfig()
+	hashKey := devUIMainCacheHash(binPath, sz, mt, prefs, fbCfg)
+	cacheDir := paths.CacheDir()
+	cacheName := "devui_main_" + hashKey + ".js"
+	cachePath := filepath.Join(cacheDir, cacheName)
+	if st, err := os.Stat(cachePath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+		return cachePath, nil
+	}
+
+	dv.patchMu.Lock()
+	defer dv.patchMu.Unlock()
+	if st, err := os.Stat(cachePath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+		return cachePath, nil
+	}
+	rawMain, err := dv.readZipEntryBytes("main.js", 32<<20)
+	if err != nil || len(rawMain) == 0 {
+		return "", os.ErrNotExist
+	}
+	patched := buildPatchedMainJSBytes(rawMain, prefs, fbCfg)
+	rawMain = nil
+	if len(patched) == 0 {
+		return "", os.ErrNotExist
+	}
+	if err := os.MkdirAll(cacheDir, 0o700); err == nil {
+		if wErr := safefs.WriteFileAtomic(cachePath, patched, 0o600); wErr == nil {
+			cleanupStaleDevUICache(cacheDir, cacheName)
+			patched = nil
+			debug.FreeOSMemory()
+			return cachePath, nil
+		}
+	}
+	return "", os.ErrNotExist
 }
 
 type experimentsConfigCache struct {
@@ -330,6 +422,13 @@ func discoverDefaultLSBinary() string {
 	return ""
 }
 
+func setDevUIHeaders(w http.ResponseWriter, rel string) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if ct := mime.TypeByExtension(filepath.Ext(rel)); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+}
+
 func (d *DaemonServer) handleDevUI(w http.ResponseWriter, r *http.Request) {
 	lsBin := discoverDefaultLSBinary()
 	if binParam := strings.TrimSpace(r.URL.Query().Get("bin")); binParam != "" {
@@ -358,25 +457,76 @@ func (d *DaemonServer) handleDevUI(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var data []byte
-	var ok bool
+
 	if rel == "main.js" {
-		data = d.devUI.getPatchedMainJS()
-		ok = len(data) > 0
-	}
-	if !ok {
 		d.devUI.mu.Lock()
-		data, ok = d.devUI.files[rel]
+		hasInMemRaw := len(d.devUI.rawMainJS) > 0
 		d.devUI.mu.Unlock()
-	}
-	if !ok {
+		if hasInMemRaw {
+			if data := d.devUI.getPatchedMainJS(); len(data) > 0 {
+				setDevUIHeaders(w, rel)
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(data)
+				return
+			}
+		}
+		if cachePath, err := d.devUI.ensurePatchedMainJSCacheFile(); err == nil {
+			if f, oErr := os.Open(cachePath); oErr == nil {
+				defer f.Close()
+				if st, sErr := f.Stat(); sErr == nil {
+					setDevUIHeaders(w, rel)
+					http.ServeContent(w, r, "main.js", st.ModTime(), f)
+					return
+				}
+			}
+		}
+		if data := d.devUI.getPatchedMainJS(); len(data) > 0 {
+			setDevUIHeaders(w, rel)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(data)
+			debug.FreeOSMemory()
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if ct := mime.TypeByExtension(filepath.Ext(rel)); ct != "" {
-		w.Header().Set("Content-Type", ct)
+
+	d.devUI.mu.Lock()
+	binPath, zipStart, zipLen := d.devUI.binPath, d.devUI.zipStart, d.devUI.zipLen
+	d.devUI.mu.Unlock()
+	if binPath == "" || zipLen <= 22 {
+		http.NotFound(w, r)
+		return
 	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	f, err := os.Open(binPath)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	zr, err := zip.NewReader(io.NewSectionReader(f, zipStart, zipLen), zipLen)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	for _, zf := range zr.File {
+		if strings.TrimPrefix(filepath.ToSlash(zf.Name), "/") != rel {
+			continue
+		}
+		rc, oErr := zf.Open()
+		if oErr != nil {
+			http.Error(w, "failed opening asset", http.StatusInternalServerError)
+			return
+		}
+		defer rc.Close()
+		setDevUIHeaders(w, rel)
+		if zf.UncompressedSize64 > 0 && zf.UncompressedSize64 <= (256<<20) {
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", zf.UncompressedSize64))
+		}
+		w.WriteHeader(http.StatusOK)
+		buf := make([]byte, 32*1024)
+		_, _ = io.CopyBuffer(w, io.LimitReader(rc, 64<<20), buf)
+		return
+	}
+	http.NotFound(w, r)
 }

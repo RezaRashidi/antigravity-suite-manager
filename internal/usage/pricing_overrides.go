@@ -54,7 +54,7 @@ func ExportRatesDetailed() (
 		defaultKeys[k] = true
 	}
 	customOnly := map[string]ModelRate{}
-	loadRatesFile(filepath.Join(paths.ConfigDir(), "model_prices.json"), customOnly)
+	loadRatesFile(filepath.Join(paths.ConfigDir(), "model_prices.json"), customOnly, false)
 	customKeys = make(map[string]bool, len(customOnly))
 	for k := range customOnly {
 		customKeys[k] = true
@@ -72,7 +72,7 @@ func readModelPricesDocMap(fp string) (map[string]any, map[string]ModelRate) {
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
 		doc = map[string]any{}
 	}
-	loadRatesFile(fp, models)
+	loadRatesFile(fp, models, false)
 	// Upgrade legacy flat model maps cleanly into wrapped {"models": ...} format without losing entries.
 	if _, hasModels := doc["models"]; !hasModels && len(models) > 0 {
 		doc = map[string]any{}

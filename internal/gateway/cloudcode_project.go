@@ -265,20 +265,27 @@ func (d *DaemonServer) handleGeminiNative(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	var bodyObj map[string]any
-	if len(rawBody) > 0 {
-		_ = json.Unmarshal(rawBody, &bodyObj)
-	}
-	reqMeta := parseCloudCodeRequest(r, bodyObj)
+	store := accounts.GetCachedStore()
+	env := parseCloudCodeEnvelopeFast(r, rawBody, store)
+	reqMeta := env.meta
 	if urlModel != "" {
 		reqMeta.Model = urlModel
+	}
+	if len(rawBody) > 0 {
+		if env.hasInner {
+			if innerSlice, ok := env.top.slice(rawBody, "request"); ok {
+				reqMeta.RawNativeBody = innerSlice
+			}
+		}
+		if len(reqMeta.RawNativeBody) == 0 {
+			reqMeta.RawNativeBody = rawBody
+		}
 	}
 
 	apiKey := strings.TrimSpace(r.Header.Get("x-goog-api-key"))
 	if apiKey == "" {
 		apiKey = strings.TrimSpace(r.URL.Query().Get("key"))
 	}
-	store := accounts.GetCachedStore()
 	var acctRef AccountRef
 	var backups []AccountRef
 	if store != nil {
