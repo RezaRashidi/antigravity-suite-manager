@@ -138,37 +138,36 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
+          cache: true
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: runtime-ts/package-lock.json
       - name: Install Gio Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
-      - name: Run Go vet, line-cap, fuzz smoke & race coverage gates
+      - name: Run Go vet, line-cap & race coverage gates
         env:
           ANTIGRAVITY_TEST: '1'
           GOFLAGS: '-mod=mod'
         run: |
+          set -euo pipefail
           wc -l $(find cmd internal -name '*.go' ! -name '*_test.go') | awk '$1 > 500 && $2 != "total" {print; err=1} END{exit err}'
           go vet ./...
           GOOS=windows GOARCH=amd64 go vet ./...
           GOOS=windows GOARCH=arm64 go vet ./...
-          go test -race -count=1 -coverprofile=cover.out ./...
-          go test -run='^$' -fuzz=FuzzIsWithinDir -fuzztime=2s ./internal/safefs
-          go test -run='^$' -fuzz=FuzzValidateSafeSymlinkTarget -fuzztime=2s ./internal/safefs
-          go test -run='^$' -fuzz=FuzzRedactProxyURLAndSSRF -fuzztime=2s ./internal/netprobe
-          go test -run='^$' -fuzz=FuzzSSEStreamAndTranslate -fuzztime=2s ./internal/gateway
-          go test -run='^$' -fuzz=FuzzShareFirewallAndUUIDs -fuzztime=2s ./internal/sharegw
+          go test -race -count=1 -coverprofile=cover.out ./... | tee test_cov.out
           TOTAL_COV="$(go tool cover -func=cover.out | awk '/^total:/ {gsub("%","",$3); print $3}')"
           echo "Total Go statement coverage: ${TOTAL_COV}%"
           awk -v cov="$TOTAL_COV" 'BEGIN { if (cov + 0 < 54.0) { print "Go coverage below 54.0% floor: " cov; exit 1 } }'
-          go test -cover ./internal/redact ./internal/errlog ./internal/sharegw ./internal/patcher ./internal/safefs | awk '
-            /internal\/redact/  { gsub("%","",$5); if ($5+0 < 90.0) { print "redact cov low: "$5; exit 1 } }
-            /internal\/errlog/  { gsub("%","",$5); if ($5+0 < 75.0) { print "errlog cov low: "$5; exit 1 } }
-            /internal\/sharegw/ { gsub("%","",$5); if ($5+0 < 75.0) { print "sharegw cov low: "$5; exit 1 } }
-            /internal\/patcher/ { gsub("%","",$5); if ($5+0 < 65.0) { print "patcher cov low: "$5; exit 1 } }
-            /internal\/safefs/  { gsub("%","",$5); if ($5+0 < 60.0) { print "safefs cov low: "$5; exit 1 } }
-          '
-          rm -f cover.out
+          awk '
+            /internal\/redact[[:space:]]/  { gsub("%","",$5); if ($5+0 < 90.0) { print "redact cov low: "$5; exit 1 } }
+            /internal\/errlog[[:space:]]/  { gsub("%","",$5); if ($5+0 < 75.0) { print "errlog cov low: "$5; exit 1 } }
+            /internal\/sharegw[[:space:]]/ { gsub("%","",$5); if ($5+0 < 75.0) { print "sharegw cov low: "$5; exit 1 } }
+            /internal\/patcher[[:space:]]/ { gsub("%","",$5); if ($5+0 < 65.0) { print "patcher cov low: "$5; exit 1 } }
+            /internal\/safefs[[:space:]]/  { gsub("%","",$5); if ($5+0 < 60.0) { print "safefs cov low: "$5; exit 1 } }
+          ' test_cov.out
+          rm -f cover.out test_cov.out
       - name: Build TypeScript UI bundles & Run Node test suite
         env:
           ANTIGRAVITY_TEST: '1'
@@ -223,9 +222,12 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
+          cache: true
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: runtime-ts/package-lock.json
       - name: Install Gio Linux arm64 dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev libvulkan-dev
       - name: Build TypeScript UI bundles
@@ -259,6 +261,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: '1.26'
+          cache: true
       - name: Run Go vet & unit tests on Windows
         shell: pwsh
         run: |
@@ -266,8 +269,29 @@ jobs:
           go vet -mod=mod ./...
           go test -mod=mod -count=1 ./internal/... ./cmd/...
 
+  fuzz-smoke:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: '1.26'
+          cache: true
+      - name: Run parallel Go fuzz smoke gates
+        env:
+          ANTIGRAVITY_TEST: '1'
+          GOFLAGS: '-mod=mod'
+        run: |
+          set -euo pipefail
+          go test -run='^$' -fuzz=FuzzIsWithinDir -fuzztime=2s ./internal/safefs
+          go test -run='^$' -fuzz=FuzzValidateSafeSymlinkTarget -fuzztime=2s ./internal/safefs
+          go test -run='^$' -fuzz=FuzzRedactProxyURLAndSSRF -fuzztime=2s ./internal/netprobe
+          go test -run='^$' -fuzz=FuzzSSEStreamAndTranslate -fuzztime=2s ./internal/gateway
+          go test -run='^$' -fuzz=FuzzShareFirewallAndUUIDs -fuzztime=2s ./internal/sharegw
+
   publish-release:
-    needs: [prepare, build-amd64-and-windows, build-linux-arm64, test-windows]
+    needs: [prepare, build-amd64-and-windows, build-linux-arm64, test-windows, fuzz-smoke]
     if: needs.prepare.outputs.should_release == 'true'
     permissions:
       contents: write

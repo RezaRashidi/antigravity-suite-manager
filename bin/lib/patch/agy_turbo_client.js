@@ -93,7 +93,7 @@ async function ensureGoDaemonRunning(routerPort = 41999, waitMs = 2500) {
     const bin = resolveTurboBinary();
     if (!bin) return { ok: false, port, error: 'antigravity-turbo binary not found' };
     try {
-        const child = spawn(bin, ['daemon', '--port', String(port)], {
+        const child = spawn(bin, ['daemon', '--port', String(port), '--auto-exit'], {
             detached: true,
             stdio: 'ignore',
             windowsHide: true,
@@ -153,10 +153,27 @@ function recordLsRuntimeInfo({ port, csrf, pid } = {}) {
     }
 }
 
+function notifyHostExit(routerPort = 41999) {
+    if (process.env.ANTIGRAVITY_TEST === '1' || process.env.NODE_TEST_CONTEXT) return;
+    const port = Number(process.env.ANTIGRAVITY_ROUTER_PORT || routerPort) || 41999;
+    try {
+        const payload = JSON.stringify({ pid: process.pid });
+        const tok = getRouterSessionToken();
+        const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) };
+        if (tok) headers['X-Agy-Session-Token'] = tok;
+        const req = http.request({ hostname: '127.0.0.1', port, path: '/api/turbo/host-exit', method: 'POST', headers, timeout: 400 });
+        req.on('error', () => {});
+        req.on('timeout', () => { try { req.destroy(); } catch (_) {} });
+        req.write(payload);
+        req.end();
+    } catch (_) {}
+}
+
 module.exports = {
     getRouterSessionToken,
     buildRendererSessionBootstrapJS,
     ensureGoDaemonRunning,
     daemonFetch,
     recordLsRuntimeInfo,
+    notifyHostExit,
 };

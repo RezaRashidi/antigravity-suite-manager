@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -114,6 +115,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 	}
 
 	disableHTTP2 := false
+	resetRetried := false
 	for attempt := 0; attempt < 3; attempt++ {
 		if r.Context().Err() != nil {
 			abortReason = r.Context().Err().Error()
@@ -123,7 +125,12 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 		reqCtx := r.Context()
 		var cancelReq context.CancelFunc
 		if !isSSE {
-			reqCtx, cancelReq = context.WithTimeout(r.Context(), 35*time.Second)
+			// Control RPCs (loadCodeAssist, fetchAvailableModels) fail fast on dead post-sleep sockets so retry recovers promptly.
+			to := 35 * time.Second
+			if !isGenRPC {
+				to = 15 * time.Second
+			}
+			reqCtx, cancelReq = context.WithTimeout(r.Context(), to)
 		}
 		upReq, err := http.NewRequestWithContext(reqCtx, r.Method, targetURL, bytes.NewReader(rawBody))
 		if err != nil {
@@ -148,7 +155,10 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			if cancelReq != nil {
 				cancelReq()
 			}
-			if !disableHTTP2 && isTransientHTTP2Err(err) {
+			isStaleNet := isTransientHTTP2Err(err) || (r.Context().Err() == nil && errors.Is(err, context.DeadlineExceeded))
+			if !resetRetried && isStaleNet {
+				resetRetried = true
+				d.resetAllProxyState()
 				disableHTTP2 = true
 				continue
 			}

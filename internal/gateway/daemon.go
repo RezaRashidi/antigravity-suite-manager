@@ -47,6 +47,9 @@ type DaemonOptions struct {
 	ShareServer    *sharegw.Server
 	UsageStore     *usage.Store
 	UpstreamOrigin string
+	AutoExit       bool
+	IdleGrace      time.Duration
+	ShutdownFn     func()
 }
 
 // UIEvent mirrors one router UI notification event streamed via /api/multi-account/events.
@@ -90,9 +93,13 @@ type DaemonServer struct {
 	lastCascade    string
 	lastCascadeAt  time.Time
 
-	evMu      sync.Mutex
-	uiEvents  []UIEvent
-	uiNextSeq atomic.Int64
+	evMu       sync.Mutex
+	uiEvents   []UIEvent
+	uiNextSeq  atomic.Int64
+	autoExit   bool
+	idleGrace  time.Duration
+	shutdownFn func()
+	hostExitCh chan struct{}
 }
 
 // readPersistedSessionToken reuses an existing router_session.json capability token across daemon restarts
@@ -161,6 +168,10 @@ func NewDaemonServer(opts DaemonOptions) *DaemonServer {
 		activeStreams:   map[string]activeStreamEntry{},
 		cascadeStreams:  map[string]map[string]struct{}{},
 		accountsLoad:    func() accounts.Snapshot { return accounts.GetCachedStore().Snapshot },
+		autoExit:        opts.AutoExit,
+		idleGrace:       opts.IdleGrace,
+		shutdownFn:      opts.ShutdownFn,
+		hostExitCh:      make(chan struct{}, 1),
 	}
 	pool := opts.Pool
 	if pool == nil {
@@ -387,5 +398,9 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 	}()
 	go func() { _ = d.server.Serve(ln) }()
 	go func() { _ = usage.LivePricingSync(ctx) }()
+	go d.StartSleepWatchdog(ctx)
+	if d.autoExit {
+		go d.StartHostLifecycleWatchdog(ctx)
+	}
 	return fmt.Sprintf("http://127.0.0.1:%d", d.port), nil
 }

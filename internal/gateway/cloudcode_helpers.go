@@ -387,11 +387,15 @@ func isTransientHTTP2Err(err error) bool {
 	}
 	low := strings.ToLower(err.Error())
 	return strings.Contains(low, "http2: response body closed") ||
+		strings.Contains(low, "timeout awaiting response headers") ||
+		strings.Contains(low, "client connection lost") ||
 		strings.Contains(low, "goaway") ||
 		strings.Contains(low, "rst_stream") ||
 		strings.Contains(low, "stream error") ||
 		strings.Contains(low, "unexpected eof") ||
 		strings.Contains(low, "connection reset") ||
+		strings.Contains(low, "broken pipe") ||
+		strings.Contains(low, "use of closed network connection") ||
 		low == "eof"
 }
 

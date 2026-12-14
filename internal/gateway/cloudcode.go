@@ -225,6 +225,19 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		lastErr = gErr
 	}
 	if lastErr != nil {
+		if isModelList {
+			if cachedGoogle := loadCachedGoogleCatalog(); len(cachedGoogle) > 20 {
+				var fallbackAcct *accounts.RawAccountRecord
+				if len(candidates) > 0 {
+					fallbackAcct = candidates[0]
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Agy-Catalog-Fallback", "cache")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(MergeCloudCodeCatalogJSONForAccount(cachedGoogle, store, fallbackAcct))
+				return
+			}
+		}
 		var errID, errAcc, errPrev string
 		errAcc = lastEmail
 		errPrev = primaryEmail

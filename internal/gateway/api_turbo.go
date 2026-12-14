@@ -48,6 +48,7 @@ func (d *DaemonServer) registerTurboRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/turbo/backups/create", d.handleTurboBackupCreate)
 	mux.HandleFunc("/api/turbo/backups/restore", d.handleTurboBackupRestore)
 	mux.HandleFunc("/api/turbo/net-probe", d.handleProxyScan)
+	mux.HandleFunc("/api/turbo/host-exit", d.handleTurboHostExit)
 }
 
 func readRTLConfigJSON() map[string]any {

@@ -6,9 +6,29 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"sync"
 
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 )
+
+var (
+	plainIconOnce sync.Once
+	plainIconImg  *image.RGBA
+	plainIconErr  error
+
+	turboIconOnce sync.Once
+	turboIconImg  *image.RGBA
+	turboIconErr  error
+)
+
+func cloneRGBA(src *image.RGBA) *image.RGBA {
+	if src == nil {
+		return nil
+	}
+	cp := image.NewRGBA(src.Rect)
+	copy(cp.Pix, src.Pix)
+	return cp
+}
 
 type pointF struct {
 	x, y float64
@@ -66,14 +86,53 @@ func scaleRGBABilinear(src image.Image, dstW, dstH int) *image.RGBA {
 	if sw <= 0 || sh <= 0 || dstW <= 0 || dstH <= 0 {
 		return dst
 	}
-	srcNRGBA := image.NewNRGBA(image.Rect(0, 0, sw, sh))
-	for y := 0; y < sh; y++ {
-		for x := 0; x < sw; x++ {
-			srcNRGBA.Set(x, y, color.NRGBAModel.Convert(src.At(sb.Min.X+x, sb.Min.Y+y)))
+	var srcNRGBA *image.NRGBA
+	if n, ok := src.(*image.NRGBA); ok && sb.Min.X == 0 && sb.Min.Y == 0 {
+		srcNRGBA = n
+	} else {
+		srcNRGBA = image.NewNRGBA(image.Rect(0, 0, sw, sh))
+		switch s := src.(type) {
+		case *image.RGBA:
+			for y := 0; y < sh; y++ {
+				srcRow := s.Pix[y*s.Stride:]
+				dstRow := srcNRGBA.Pix[y*srcNRGBA.Stride:]
+				for x := 0; x < sw; x++ {
+					si := x * 4
+					a := srcRow[si+3]
+					if a == 0 {
+						continue
+					}
+					if a == 255 {
+						dstRow[si], dstRow[si+1], dstRow[si+2], dstRow[si+3] = srcRow[si], srcRow[si+1], srcRow[si+2], 255
+						continue
+					}
+					r := uint32(srcRow[si]) * 255 / uint32(a)
+					g := uint32(srcRow[si+1]) * 255 / uint32(a)
+					b := uint32(srcRow[si+2]) * 255 / uint32(a)
+					if r > 255 {
+						r = 255
+					}
+					if g > 255 {
+						g = 255
+					}
+					if b > 255 {
+						b = 255
+					}
+					dstRow[si], dstRow[si+1], dstRow[si+2], dstRow[si+3] = uint8(r), uint8(g), uint8(b), a
+				}
+			}
+		default:
+			for y := 0; y < sh; y++ {
+				for x := 0; x < sw; x++ {
+					srcNRGBA.Set(x, y, color.NRGBAModel.Convert(src.At(sb.Min.X+x, sb.Min.Y+y)))
+				}
+			}
 		}
 	}
 
-	sample := func(x, y int) color.NRGBA {
+	pix := srcNRGBA.Pix
+	stride := srcNRGBA.Stride
+	sample := func(x, y int) (uint8, uint8, uint8, uint8) {
 		if x < 0 {
 			x = 0
 		} else if x >= sw {
@@ -84,7 +143,8 @@ func scaleRGBABilinear(src image.Image, dstW, dstH int) *image.RGBA {
 		} else if y >= sh {
 			y = sh - 1
 		}
-		return srcNRGBA.NRGBAAt(x, y)
+		off := y*stride + x*4
+		return pix[off], pix[off+1], pix[off+2], pix[off+3]
 	}
 
 	scaleX := float64(sw) / float64(dstW)
@@ -93,40 +153,40 @@ func scaleRGBABilinear(src image.Image, dstW, dstH int) *image.RGBA {
 		fy := (float64(y)+0.5)*scaleY - 0.5
 		y0 := int(math.Floor(fy))
 		wy := fy - float64(y0)
+		dstRow := dst.Pix[y*dst.Stride:]
 		for x := 0; x < dstW; x++ {
 			fx := (float64(x)+0.5)*scaleX - 0.5
 			x0 := int(math.Floor(fx))
 			wx := fx - float64(x0)
 
-			c00 := sample(x0, y0)
-			c10 := sample(x0+1, y0)
-			c01 := sample(x0, y0+1)
-			c11 := sample(x0+1, y0+1)
+			r00, g00, b00, al00 := sample(x0, y0)
+			r10, g10, b10, al10 := sample(x0+1, y0)
+			r01, g01, b01, al01 := sample(x0, y0+1)
+			r11, g11, b11, al11 := sample(x0+1, y0+1)
 
 			w00 := (1 - wx) * (1 - wy)
 			w10 := wx * (1 - wy)
 			w01 := (1 - wx) * wy
 			w11 := wx * wy
 
-			a00 := float64(c00.A) * w00
-			a10 := float64(c10.A) * w10
-			a01 := float64(c01.A) * w01
-			a11 := float64(c11.A) * w11
+			a00 := float64(al00) * w00
+			a10 := float64(al10) * w10
+			a01 := float64(al01) * w01
+			a11 := float64(al11) * w11
 			aSum := a00 + a10 + a01 + a11
+			di := x * 4
 			if aSum <= 1e-3 {
-				dst.SetRGBA(x, y, color.RGBA{})
+				dstRow[di], dstRow[di+1], dstRow[di+2], dstRow[di+3] = 0, 0, 0, 0
 				continue
 			}
-			r := (float64(c00.R)*a00 + float64(c10.R)*a10 + float64(c01.R)*a01 + float64(c11.R)*a11) / aSum
-			g := (float64(c00.G)*a00 + float64(c10.G)*a10 + float64(c01.G)*a01 + float64(c11.G)*a11) / aSum
-			b := (float64(c00.B)*a00 + float64(c10.B)*a10 + float64(c01.B)*a01 + float64(c11.B)*a11) / aSum
+			r := (float64(r00)*a00 + float64(r10)*a10 + float64(r01)*a01 + float64(r11)*a11) / aSum
+			g := (float64(g00)*a00 + float64(g10)*a10 + float64(g01)*a01 + float64(g11)*a11) / aSum
+			b := (float64(b00)*a00 + float64(b10)*a10 + float64(b01)*a01 + float64(b11)*a11) / aSum
 			outA := aSum / 255.0
-			dst.SetRGBA(x, y, color.RGBA{
-				R: uint8(math.Round(r * outA)),
-				G: uint8(math.Round(g * outA)),
-				B: uint8(math.Round(b * outA)),
-				A: uint8(math.Round(aSum)),
-			})
+			dstRow[di] = uint8(math.Round(r * outA))
+			dstRow[di+1] = uint8(math.Round(g * outA))
+			dstRow[di+2] = uint8(math.Round(b * outA))
+			dstRow[di+3] = uint8(math.Round(aSum))
 		}
 	}
 	return dst
@@ -156,37 +216,54 @@ func blendPixelFloat(img *image.RGBA, x, y int, r, g, b, a float64) {
 
 // RenderPlainIconImage decodes and scales the embedded Antigravity master icon cleanly to 256x256.
 func RenderPlainIconImage() (image.Image, error) {
-	base, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG))
-	if err != nil {
-		return nil, err
+	plainIconOnce.Do(func() {
+		base, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG))
+		if err != nil {
+			plainIconErr = err
+			return
+		}
+		plainIconImg = scaleRGBABilinear(base, 256, 256)
+	})
+	if plainIconErr != nil {
+		return nil, plainIconErr
 	}
-	return scaleRGBABilinear(base, 256, 256), nil
+	return cloneRGBA(plainIconImg), nil
 }
 
 // RenderTurboIconImage decodes the Antigravity icon and composites a crisp,
 // circle-free Material lightning bolt with a tight dark knockout contour.
 func RenderTurboIconImage() (image.Image, error) {
-	canvas, err := RenderPlainIconImage()
-	if err != nil {
-		return nil, err
+	turboIconOnce.Do(func() {
+		canvas, err := RenderPlainIconImage()
+		if err != nil {
+			turboIconErr = err
+			return
+		}
+		const sz = 256
+		rgba, ok := canvas.(*image.RGBA)
+		if !ok {
+			rgba = scaleRGBABilinear(canvas, sz, sz)
+		}
+		turboIconImg = compositeTurboBolt(rgba, sz)
+	})
+	if turboIconErr != nil {
+		return nil, turboIconErr
 	}
-	const sz = 256
-	rgba, ok := canvas.(*image.RGBA)
-	if !ok {
-		rgba = scaleRGBABilinear(canvas, sz, sz)
-	}
-	canvasImg := rgba
+	return cloneRGBA(turboIconImg), nil
+}
 
+func compositeTurboBolt(canvasImg *image.RGBA, sz int) *image.RGBA {
 	// Sleek, dynamic Google Material Flash / Thunderbolt silhouette in the lower-right,
 	// without any enclosing circle background.
+	fsz := float64(sz)
 	bolt := []pointF{
-		{0.69 * sz, 0.23 * sz},
-		{0.89 * sz, 0.23 * sz},
-		{0.73 * sz, 0.51 * sz},
-		{0.93 * sz, 0.51 * sz},
-		{0.53 * sz, 0.96 * sz},
-		{0.64 * sz, 0.62 * sz},
-		{0.46 * sz, 0.62 * sz},
+		{0.69 * fsz, 0.23 * fsz},
+		{0.89 * fsz, 0.23 * fsz},
+		{0.73 * fsz, 0.51 * fsz},
+		{0.93 * fsz, 0.51 * fsz},
+		{0.53 * fsz, 0.96 * fsz},
+		{0.64 * fsz, 0.62 * fsz},
+		{0.46 * fsz, 0.62 * fsz},
 	}
 
 	const ss = 4 // 4x4 SSAA = 16 subsamples/pixel for razor-sharp edges
@@ -194,9 +271,12 @@ func RenderTurboIconImage() (image.Image, error) {
 	const shadowOffX, shadowOffY = 2.5, 4.5
 
 	for y := 0; y < sz; y++ {
+		if float64(y) < 0.14*fsz {
+			continue
+		}
 		for x := 0; x < sz; x++ {
 			// Skip far away pixels quickly using bounding box
-			if float64(x) < 0.36*sz || float64(y) < 0.14*sz {
+			if float64(x) < 0.36*fsz {
 				continue
 			}
 
@@ -207,7 +287,7 @@ func RenderTurboIconImage() (image.Image, error) {
 					py := float64(y) + (float64(sy)+0.5)/float64(ss)
 
 					if pointInPolygon(px, py, bolt) {
-						t := math.Max(0, math.Min(1, (py-0.23*sz)/(0.73*sz)))
+						t := math.Max(0, math.Min(1, (py-0.23*fsz)/(0.73*fsz)))
 						// Crisp warm amber-gold gradient (#FFE14D -> #FF8A00) with subtle bright edge rim
 						edgeDist := distToPolygonEdge(px, py, bolt)
 						r := 255.0
@@ -257,7 +337,7 @@ func RenderTurboIconImage() (image.Image, error) {
 			}
 		}
 	}
-	return canvasImg, nil
+	return canvasImg
 }
 
 // RenderTurboIconSized returns a bilinearly scaled RGBA image of the Turbo icon at sz x sz pixels.

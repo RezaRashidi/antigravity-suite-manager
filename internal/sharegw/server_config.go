@@ -267,3 +267,23 @@ func (s *Server) RevokeServerSessions(sessionKey string) (int, ServerConfigView)
 	}
 	return count, s.GetServerConfigView()
 }
+
+// HasActiveActivity reports whether Server Mode is enabled or any non-expired, non-revoked share links exist.
+func (s *Server) HasActiveActivity() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg.Enabled {
+		return true
+	}
+	now := time.Now().UnixMilli()
+	for _, sh := range s.shares {
+		if sh.Revoked {
+			continue
+		}
+		if sh.ExpiresAt > 0 && now >= sh.ExpiresAt {
+			continue
+		}
+		return true
+	}
+	return false
+}

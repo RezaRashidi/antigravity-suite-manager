@@ -345,6 +345,7 @@ if (app) {
         app.once('will-quit', () => {
             if (_probeTimer) { clearInterval(_probeTimer); _probeTimer = null; }
             if (_scanTimer) { clearInterval(_scanTimer); _scanTimer = null; }
+            try { require('./agy_turbo_client.js').notifyHostExit(Number(process.env.ANTIGRAVITY_ROUTER_PORT || 41999) || 41999); } catch (_) {}
         });
     }
 }

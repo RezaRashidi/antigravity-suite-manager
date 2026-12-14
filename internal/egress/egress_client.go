@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
+	"golang.org/x/net/http2"
 )
 
 const maxTransportPool = 64
@@ -209,7 +210,7 @@ func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*htt
 		ForceAttemptHTTP2:     !disableHTTP2,
 		MaxIdleConns:          16,
 		MaxIdleConnsPerHost:   8,
-		IdleConnTimeout:       90 * time.Second,
+		IdleConnTimeout:       45 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -217,6 +218,10 @@ func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*htt
 	}
 	if disableHTTP2 {
 		tr.TLSNextProto = map[string]func(authority string, c *tls.Conn) http.RoundTripper{}
+	} else if h2t, err := http2.ConfigureTransports(tr); err == nil && h2t != nil {
+		// Detect half-open/stale HTTP/2 sockets quickly after OS sleep/wake or VPN reconnects.
+		h2t.ReadIdleTimeout = 15 * time.Second
+		h2t.PingTimeout = 5 * time.Second
 	}
 	if insecureTLS {
 		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
