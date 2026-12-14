@@ -300,3 +300,12 @@ test('multi-account pickRowQuotaDisplay renders Paid Pro Claude-only and Gemini+
     assert.ok(freeAccount && freeAccount.rings.length === 1, 'Free tier must render 1 Gemini ring');
     assert.deepEqual(Array.from(freeAccount.rings, (r) => r.label), ['Gemini 7d']);
 });
+
+test('auto-updater BASE badge wraps across lines and Flags & Usage pricing card uses agyFetch safely', () => {
+    const coreCss = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'ui', 'auto_updater_parts', '01_core_theme_and_api.js'), 'utf8');
+    assert.ok(coreCss.includes('.tb-badge{') && coreCss.includes('white-space:normal;') && coreCss.includes('overflow-wrap:anywhere;'), '.tb-badge must allow multi-line wrapping to avoid colliding with switches');
+    const sysTab = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'ui', 'auto_updater_parts', '06_system_tabs_and_modal.js'), 'utf8');
+    assert.ok(sysTab.includes('/api/usage/pricing') && sysTab.includes('renderPricingCard'), 'Flags & Usage tab must include Model & Fallback Pricing card');
+    assert.ok(sysTab.includes('agyFetch(getRouterBase() + \'/api/usage/pricing\''), 'Pricing card must use agyFetch');
+    assert.ok(!sysTab.includes('innerHTML'), '06_system_tabs_and_modal.js must not use innerHTML');
+});

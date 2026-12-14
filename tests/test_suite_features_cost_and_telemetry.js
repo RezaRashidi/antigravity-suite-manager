@@ -311,6 +311,9 @@ test('modular feature UI files contain zero innerHTML and single-line Thinking/S
     }
     const speedSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/03_speed_telemetry.js'), 'utf8');
     assert.ok(speedSrc.includes("'Thinking/Stall'"), 'expected concise single-line Thinking/Stall label');
-    assert.ok(speedSrc.includes('width:328px'), 'expected widened 328px telemetry popover');
+    assert.ok(speedSrc.includes('width:416px'), 'expected widened 416px single-line-friendly telemetry popover');
+    assert.ok(speedSrc.includes('Total Tokens') && speedSrc.includes('By Account') && speedSrc.includes('By Model'), 'expected rich multi-account and per-model breakdown in speed popover');
     assert.ok(speedSrc.includes('white-space:nowrap;flex-shrink:0;'), 'expected nowrap key labels');
+    const modalSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/02_usage_dashboard_modal.js'), 'utf8');
+    assert.ok(modalSrc.includes('By Account Breakdown') && modalSrc.includes('By Model Breakdown') && modalSrc.includes('Subagents / Swarm Activity'), 'expected enriched Session Audit breakdown sections');
 });

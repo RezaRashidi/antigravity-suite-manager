@@ -394,21 +394,103 @@ function openUsageDashboardModal(initialAccount = 'all', initialTab = 'overview'
         }
 
         const sm = audit.summary || {};
-        const kpis = el('div', 'display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin-bottom:14px;');
+        const accList = Array.isArray(audit.accounts) ? audit.accounts : [];
+        const modList = Array.isArray(audit.models) ? audit.models : [];
+        const subList = Array.isArray(audit.subagents) ? audit.subagents : [];
+        const subSum = audit.subagentSummary || {};
+        const totTok = Number(sm.totalTokens || 0) || ((sm.inputTokens || 0) + (sm.cacheReadTokens || 0) + (sm.outputTokens || 0));
+        const accLabelTop = accList.length > 1
+            ? `${accList.slice(0, 2).map((a) => a.displayEmail || formatUsageAccountLabel(a.email)).join(', ')}${accList.length > 2 ? ` +${accList.length - 2}` : ''}`
+            : (audit.accountDisplayEmail || formatUsageAccountLabel(audit.accountEmail) || 'Unbound');
+
+        const kpis = el('div', 'display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:8px;margin-bottom:14px;');
         for (const [lbl, val, sub] of [
+            ['Total Tokens', fmtTok(totTok), `${fmtTok(sm.inputTokens)} in · ${fmtTok(sm.cacheReadTokens)} cache · ${fmtTok(sm.outputTokens)} out${(sm.thoughtsTokens || 0) > 0 ? ` · ${fmtTok(sm.thoughtsTokens)} think` : ''}`],
             ['Context Peak', `${sm.peakContextPct || 0}%`, `${fmtTok(sm.peakContextTokens)} / ${fmtTok(sm.contextLimit)}`],
-            ['Cache & Spend', `${sm.cacheHitPct || 0}%`, `${fmtUsd(sm.sessionCostUsd)} (${sm.turns || 0} turns)`],
+            ['Cache & Spend', `${sm.cacheHitPct || 0}% · ${fmtUsd(sm.sessionCostUsd)}`, `Saved ${fmtUsd(sm.cacheSavingsUsd)} · ${sm.turns || 0} turns`],
+            ['Accounts Used', `${accList.length || (audit.accountEmail ? 1 : 0)}`, accLabelTop],
             ['Speed (Dec / E2E)', sm.decodeTokPerSec ? `${sm.decodeTokPerSec} t/s` : '-', sm.e2eTokPerSec ? `E2E ${sm.e2eTokPerSec} t/s · P50 ${fmtMs(sm.ttftMedianMs)}` : `P50 ${fmtMs(sm.ttftMedianMs)}`],
             ['File Reads', `${sm.uniqueFilesRead || 0} unique`, `${sm.repeatedReadsCount || 0} redundant reads`],
             ['Edits & Cmds', `${sm.filesEditedCount || 0} edited`, `${sm.commandsCount || 0} cmds (${sm.failedCommandsCount || 0} failed)`],
+            ['Subagents & Errors', `${subList.length} sub · ${sm.errorsCount || 0} err`, `Combined ${fmtTok(sm.combinedTokens || totTok)} · ${fmtUsd(sm.combinedCostUsd ?? sm.sessionCostUsd)}`],
         ]) {
             kpis.appendChild(el('div', 'padding:8px 10px;border-radius:8px;border:1px solid var(--border,rgba(128,128,128,0.2));background:rgba(128,128,128,0.06);', [
                 el('div', 'font-size:10px;opacity:0.65;', lbl),
                 el('div', 'font-size:14px;font-weight:700;margin:2px 0;font-variant-numeric:tabular-nums;', val),
-                el('div', 'font-size:10px;opacity:0.65;', sub),
+                el('div', 'font-size:10px;opacity:0.65;overflow-wrap:anywhere;', sub),
             ]));
         }
         modal.appendChild(kpis);
+
+        if (accList.length > 0) {
+            modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:5px;opacity:0.85;', `By Account Breakdown (${accList.length})`));
+            const accBox = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.18));border-radius:8px;overflow:hidden;margin-bottom:12px;');
+            for (const a of accList) {
+                const modTxt = Array.isArray(a.models) && a.models.length ? a.models.join(', ') : '';
+                accBox.appendChild(el('div', 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:6px 10px;border-bottom:1px solid var(--border,rgba(128,128,128,0.1));font-size:11px;font-variant-numeric:tabular-nums;', [
+                    el('div', 'min-width:0;flex:1;', [
+                        el('div', 'font-weight:600;overflow-wrap:anywhere;', `${a.displayEmail || formatUsageAccountLabel(a.email)}${a.provider ? ` (${a.provider})` : ''}`),
+                        modTxt ? el('div', 'font-size:10px;opacity:0.7;margin-top:1px;overflow-wrap:anywhere;', `Models: ${modTxt}`) : null,
+                    ]),
+                    el('div', 'text-align:right;flex-shrink:0;white-space:nowrap;', [
+                        el('div', 'font-weight:600;', `${fmtTok(a.totalTokens)} tok · ${fmtUsd(a.costUsd)}`),
+                        el('div', 'font-size:10px;opacity:0.7;', `${a.turns || 0}t/${a.steps || a.turns || 0}s · ${a.cacheHitPct || 0}% cache · ${fmtTok(a.inputTokens)} in/${fmtTok(a.cacheReadTokens)} cr/${fmtTok(a.outputTokens)} out`),
+                    ]),
+                ]));
+            }
+            modal.appendChild(accBox);
+        }
+
+        if (modList.length > 0) {
+            modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:5px;opacity:0.85;', `By Model Breakdown (${modList.length})`));
+            const modBox = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.18));border-radius:8px;overflow:hidden;margin-bottom:12px;');
+            for (const m of modList) {
+                modBox.appendChild(el('div', 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:6px 10px;border-bottom:1px solid var(--border,rgba(128,128,128,0.1));font-size:11px;font-variant-numeric:tabular-nums;', [
+                    el('div', 'min-width:0;flex:1;', [
+                        el('div', 'font-weight:600;overflow-wrap:anywhere;', m.model || 'unknown'),
+                        el('div', 'font-size:10px;opacity:0.7;margin-top:1px;', `${m.turns || 0} turns · ${m.steps || m.turns || 0} steps${m.decodeTokPerSec ? ` · ${m.decodeTokPerSec} t/s` : ''}`),
+                    ]),
+                    el('div', 'text-align:right;flex-shrink:0;white-space:nowrap;', [
+                        el('div', 'font-weight:600;', `${fmtTok(m.totalTokens)} tok · ${fmtUsd(m.costUsd)}`),
+                        el('div', 'font-size:10px;opacity:0.7;', `${m.cacheHitPct || 0}% cache · ${fmtTok(m.inputTokens)} in/${fmtTok(m.cacheReadTokens)} cr/${fmtTok(m.outputTokens)} out${(m.thoughtsTokens || 0) > 0 ? `/${fmtTok(m.thoughtsTokens)} thk` : ''}`),
+                    ]),
+                ]));
+            }
+            modal.appendChild(modBox);
+        }
+
+        if (subList.length > 0) {
+            modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:5px;opacity:0.85;', `Subagents / Swarm Activity (${subList.length} · ${fmtTok(subSum.totalTokens)} tok · ${fmtUsd(subSum.costUsd)})`));
+            const subBox = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.18));border-radius:8px;overflow:hidden;margin-bottom:12px;');
+            for (const sa of subList) {
+                subBox.appendChild(el('div', 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--border,rgba(128,128,128,0.1));font-size:11px;font-variant-numeric:tabular-nums;', [
+                    el('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;', `${sa.role || sa.subagentId?.slice(0, 8)} (${sa.state || 'done'})${sa.accountEmail ? ` · ${formatUsageAccountLabel(sa.accountEmail)}` : ''}`),
+                    el('span', 'flex-shrink:0;opacity:0.85;', `${sa.turns || 0}t · ${fmtTok(sa.tokens)} · ${sa.cacheHitPct || 0}% · ${fmtUsd(sa.costUsd)}`),
+                ]));
+            }
+            modal.appendChild(subBox);
+        }
+
+        if (Array.isArray(audit.cacheAnomalies) && audit.cacheAnomalies.length > 0) {
+            modal.appendChild(el('div', `font-size:11px;font-weight:600;margin-bottom:5px;color:${clrWarn};`, `Cache Drop Anomalies (${audit.cacheAnomalies.length})`));
+            const anomListBox = el('div', 'border:1px solid rgba(245,158,11,0.35);border-radius:8px;overflow:hidden;margin-bottom:12px;');
+            for (const a of audit.cacheAnomalies) {
+                anomListBox.appendChild(el('div', 'display:flex;justify-content:space-between;align-items:center;gap:8px;padding:5px 9px;border-bottom:1px solid var(--border,rgba(128,128,128,0.1));font-size:11px;font-variant-numeric:tabular-nums;', [
+                    el('span', '', `Step #${a.stepIndex} · ${a.cause || 'miss'}`),
+                    el('span', `color:${clrWarn};`, `${a.prevHitPct}% -> ${a.hitPct}% (-${a.dropPct}%)`),
+                ]));
+            }
+            modal.appendChild(anomListBox);
+        }
+
+        if (Array.isArray(audit.errors) && audit.errors.length > 0) {
+            modal.appendChild(el('div', `font-size:11px;font-weight:600;margin-bottom:5px;color:${clrErr};`, `Errors (${audit.errors.length})`));
+            const errBox = el('div', 'border:1px solid rgba(248,113,113,0.35);border-radius:8px;overflow:hidden;margin-bottom:12px;');
+            for (const er of audit.errors.slice(-10)) {
+                errBox.appendChild(el('div', 'padding:5px 9px;border-bottom:1px solid var(--border,rgba(128,128,128,0.1));font-size:11px;overflow-wrap:anywhere;', `Step #${er.stepIndex}: ${er.message || 'error'}`));
+            }
+            modal.appendChild(errBox);
+        }
 
         if (Array.isArray(audit.repeatedFileReads) && audit.repeatedFileReads.length > 0) {
             modal.appendChild(el('div', `font-size:11px;font-weight:600;margin-bottom:5px;color:${clrWarn};`, `Repeated File Reads (${audit.repeatedFileReads.length} files)`));
@@ -447,9 +529,11 @@ function openUsageDashboardModal(initialAccount = 'all', initialTab = 'overview'
             modal.appendChild(el('div', 'font-size:11px;font-weight:600;margin-bottom:5px;opacity:0.8;', `Turn Ledger (${audit.turns.length})`));
             const turnBox = el('div', 'border:1px solid var(--border,rgba(128,128,128,0.18));border-radius:8px;overflow:hidden;');
             for (const t of audit.turns.slice(-20).reverse()) {
+                const subTag = Array.isArray(t.modelBreakdown) && t.modelBreakdown.length > 1 ? ` [${t.modelBreakdown.length} models]` : '';
+                const accTag = t.accountEmail ? ` · ${formatUsageAccountLabel(t.accountEmail)}` : '';
                 turnBox.appendChild(el('div', 'display:flex;justify-content:space-between;gap:8px;padding:5px 9px;border-bottom:1px solid var(--border,rgba(128,128,128,0.1));font-size:11px;font-variant-numeric:tabular-nums;', [
-                    el('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', `#${t.userStepIndex ?? t.stepIndex} · ${t.model}${t.anomaly ? ' [⚠ Drop]' : ''}`),
-                    el('span', 'flex-shrink:0;opacity:0.8;', `${fmtTok((t.inputTokens || 0) + (t.cacheReadTokens || 0))} in / ${fmtTok(t.outputTokens)} out${(t.thoughtsTokens || 0) > 0 ? ` (${fmtTok(t.thoughtsTokens)} think)` : ''} · ${t.cacheHitPct}% · ${t.tokPerSec ? `${t.tokPerSec} t/s` : '-'}${t.e2eTokPerSec ? ` (${t.e2eTokPerSec} e2e)` : ''}`),
+                    el('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', `#${t.userStepIndex ?? t.stepIndex} · ${t.model}${subTag}${accTag}${t.anomaly ? ' [⚠ Drop]' : ''}`),
+                    el('span', 'flex-shrink:0;opacity:0.85;', `${fmtTok((t.inputTokens || 0) + (t.cacheReadTokens || 0))} in / ${fmtTok(t.outputTokens)} out${(t.thoughtsTokens || 0) > 0 ? ` (${fmtTok(t.thoughtsTokens)} think)` : ''} · ${t.cacheHitPct}% · ${fmtUsd(t.costUsd)} · ${t.tokPerSec ? `${t.tokPerSec} t/s` : '-'}${t.e2eTokPerSec ? ` (${t.e2eTokPerSec} e2e)` : ''}`),
                 ]));
             }
             modal.appendChild(turnBox);

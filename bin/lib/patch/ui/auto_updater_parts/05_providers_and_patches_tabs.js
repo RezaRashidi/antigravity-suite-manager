@@ -609,16 +609,16 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
             await fetchCheck(true);
         });
         const showInlineConfirm = Boolean(pendingPatchConfirm && pendingPatchConfirm.target === target && pendingPatchConfirm.patchId === p.id);
-        const rowMain = domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;flex-wrap:wrap;' }, [
-            domEl('div', { style: 'min-width:0;flex:1;' }, [
-                domEl('div', { style: 'display:flex;gap:7px;align-items:center;flex-wrap:wrap;' }, [
+        const rowMain = domEl('div', { style: 'display:flex;align-items:flex-start;justify-content:space-between;gap:12px;width:100%;flex-wrap:wrap;' }, [
+            domEl('div', { style: 'min-width:0;flex:1 1 240px;max-width:100%;' }, [
+                domEl('div', { style: 'display:flex;gap:7px;align-items:center;flex-wrap:wrap;min-width:0;max-width:100%;' }, [
                     domEl('span', { text: p.label || p.id, style: 'font-weight:600;' }),
                     domEl('span', { className: `tb-badge${(p.installed && p.outdated) ? ' warn' : ''}`, text: badgeTxt }),
                     depChip,
                 ]),
-                p.description ? domEl('div', { text: p.description, style: 'font-size:13px;color:var(--tb-muted);margin-top:2px;' }) : null,
+                p.description ? domEl('div', { text: p.description, style: 'font-size:13px;color:var(--tb-muted);margin-top:4px;overflow-wrap:anywhere;' }) : null,
             ]),
-            domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-shrink:0;' }, [updBtn, sw]),
+            domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-shrink:0;padding-top:1px;' }, [updBtn, sw]),
         ]);
         const rowChildren = showInlineConfirm ? [rowMain, buildPatchConfirmPanel(pendingPatchConfirm)] : [rowMain];
         card.appendChild(domEl('div', {

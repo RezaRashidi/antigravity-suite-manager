@@ -38,10 +38,6 @@ turbo_installed_version() {
     local out
     out=$("$bin_path" version --json 2>/dev/null || true)
     [ -z "$out" ] && return 1
-    if command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(str(d.get("version","")).lstrip("v"))' <<<"$out" 2>/dev/null || true
-        return 0
-    fi
     sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"v\{0,1\}\([^"]*\)".*/\1/p' <<<"$out" | head -n 1
 }
 

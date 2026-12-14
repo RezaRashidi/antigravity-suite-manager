@@ -183,6 +183,14 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 	groupSpeed := map[int]*groupSpeedState{}
 	steps := stepCache.steps
 	observedLastModel := ""
+	matchedRTs := matchAllTimings(steps, timings)
+	// Seed initial model from the first concrete timing/row model so early steps before model-tagging inherit cleanly instead of becoming "unknown" ($0.00).
+	for si, st := range steps {
+		if m := ResolveEffectiveTurnModel(matchedRTs[si].Model, st.RowModel, "", accMeta); m != "" && !strings.EqualFold(m, "unknown") {
+			observedLastModel = m
+			break
+		}
+	}
 	var prevHit float64
 	var hasPrevHit bool
 	var prevPromptTot int
@@ -190,7 +198,6 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 	fallbackDay := time.UnixMilli(mtimeMs).Local().Format("2006-01-02")
 	fallbackHour := time.UnixMilli(mtimeMs).Local().Format("2006-01-02T15")
 
-	matchedRTs := matchAllTimings(steps, timings)
 	for i, st := range steps {
 		rt := matchedRTs[i]
 		tsMs, tsRaw := st.TSMs, st.TSRaw

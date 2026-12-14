@@ -68,12 +68,13 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		scannedSnap[k] = v
 	}
 
+	var memTurns []TurnRecord
 	var lastMem *TurnRecord
-	for i := len(s.turns) - 1; i >= 0; i-- {
-		if cid == "" || s.turns[i].CascadeID == cid {
-			t := s.turns[i]
-			lastMem = &t
-			break
+	for _, t := range s.turns {
+		if cid == "" || t.CascadeID == cid {
+			memTurns = append(memTurns, t)
+			cp := t
+			lastMem = &cp
 		}
 	}
 	s.mu.Unlock()
@@ -192,7 +193,20 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 	}
 	ctxTarget := readContextTargetSetting()
 	ctxApplicable := provider == "" || provider == "google_oauth"
+	var buckets []ScannedBucket
+	if scanned != nil {
+		buckets = scanned.Buckets
+	}
 	subagents := resolveBrainSubagents(brainDirPath(), cid, scannedSnap, bindings)
+	bd := BuildSessionBreakdowns(turnsList, buckets, account, model, metaMap, memTurns, subagents)
+	totalTokens := inpTok + cacheTok + outTok
+	if totalTokens == 0 && bd.TotalTokens > 0 {
+		totalTokens = bd.TotalTokens
+	}
+	accDisplay := ""
+	if strings.TrimSpace(account) != "" {
+		_, accDisplay, _ = resolveSessionAccountMeta(metaMap, account)
+	}
 	if anomalies == nil {
 		anomalies = []CacheAnomaly{}
 	}
@@ -210,6 +224,7 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		"cachedTokens":            cacheTok,
 		"outputTokens":            outTok,
 		"thoughtsTokens":          thinkTok,
+		"totalTokens":             totalTokens,
 		"costUsd":                 costUSD,
 		"sessionCostUsd":          costUSD,
 		"cacheHitPct":             hitPct,
@@ -231,6 +246,7 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		"lastTurnPromptTokens":    lastPromptTok,
 		"account":                 account,
 		"accountEmail":            account,
+		"accountDisplayEmail":     accDisplay,
 		"provider":                provider,
 		"model":                   model,
 		"title":                   title,
@@ -241,6 +257,11 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		"contextTargetApplicable": ctxApplicable,
 		"cacheAnomalies":          anomalies,
 		"subagents":               subagents,
+		"subagentSummary":         bd.SubagentRollup,
+		"combinedTokens":          bd.CombinedTokens,
+		"combinedCostUsd":         bd.CombinedCostUSD,
+		"accounts":                bd.Accounts,
+		"models":                  bd.Models,
 		"turnsList":               turnsList,
 		"lastAbortReason":         lastAbort,
 	}

@@ -76,7 +76,11 @@ func m3TonalPill(gtx layout.Context, th *material.Theme, bg, fg color.NRGBA, tex
 		return lbl.Layout(gtx)
 	})
 	call := macro.Stop()
-	fillRectStroke(gtx, dims.Size, unit.Dp(999), bg, color.NRGBA{}, 0)
+	pillRadius := unit.Dp(999)
+	if dims.Size.Y > gtx.Dp(32) {
+		pillRadius = unit.Dp(12)
+	}
+	fillRectStroke(gtx, dims.Size, pillRadius, bg, color.NRGBA{}, 0)
 	call.Add(gtx.Ops)
 	return dims
 }

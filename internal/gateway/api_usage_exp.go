@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
@@ -67,17 +68,105 @@ func (d *DaemonServer) handleExperiments(w http.ResponseWriter, r *http.Request)
 	writeJSONDaemon(w, http.StatusOK, out)
 }
 
-func (d *DaemonServer) handleUsagePricing(w http.ResponseWriter, _ *http.Request) {
-	models, table := usage.ExportRates()
+func buildUsagePricingPayload() map[string]any {
+	models, table, customKeys, defaultKeys := usage.ExportRatesDetailed()
 	fb := usage.LoadPricingFallbackConfig()
-	writeJSONDaemon(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"source":    "embedded",
-		"fetchedAt": time.Now().UnixMilli(),
-		"table":     table,
-		"models":    models,
-		"fallback":  fb,
-	})
+	defCfg := usage.DefaultPricingFallbackConfig()
+	return map[string]any{
+		"ok":                 true,
+		"source":             "embedded",
+		"fetchedAt":          time.Now().UnixMilli(),
+		"table":              table,
+		"models":             models,
+		"customKeys":         customKeys,
+		"defaultKeys":        defaultKeys,
+		"fallback":           fb,
+		"factoryDefaultRate": defCfg.DefaultRate,
+	}
+}
+
+func (d *DaemonServer) handleUsagePricing(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet || r.Method == "" {
+		writeJSONDaemon(w, http.StatusOK, buildUsagePricingPayload())
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSONDaemon(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method not allowed"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	var req usage.PricingOverrideRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid pricing payload: " + err.Error()})
+		return
+	}
+
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	mutated := false
+	switch action {
+	case "reset-model":
+		if err := usage.DeleteModelPriceOverride(req.ModelID); err != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		mutated = true
+	case "set-model":
+		if req.Input == nil || req.Output == nil || req.CacheRead == nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "input, output, and cacheRead prices are required"})
+			return
+		}
+		ctxLim := 0
+		if req.ContextLimit != nil {
+			ctxLim = *req.ContextLimit
+		}
+		rate := usage.ModelRate{
+			Name:         strings.TrimSpace(req.Name),
+			Input:        *req.Input,
+			Output:       *req.Output,
+			CacheRead:    *req.CacheRead,
+			ContextLimit: ctxLim,
+		}
+		if err := usage.SaveModelPriceOverride(req.ModelID, rate); err != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		mutated = true
+	default:
+		if strings.TrimSpace(req.ModelID) != "" && req.Input != nil && req.Output != nil && req.CacheRead != nil {
+			ctxLim := 0
+			if req.ContextLimit != nil {
+				ctxLim = *req.ContextLimit
+			}
+			rate := usage.ModelRate{
+				Name:         strings.TrimSpace(req.Name),
+				Input:        *req.Input,
+				Output:       *req.Output,
+				CacheRead:    *req.CacheRead,
+				ContextLimit: ctxLim,
+			}
+			if err := usage.SaveModelPriceOverride(req.ModelID, rate); err != nil {
+				writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+				return
+			}
+			mutated = true
+		}
+	}
+
+	resetDef := action == "reset-default"
+	if resetDef || action == "set-default" || req.FallbackEnabled != nil || req.DefaultRate != nil || req.FamilyRules != nil {
+		if err := usage.SavePricingFallbackSettings(req.FallbackEnabled, req.DefaultRate, req.FamilyRules, resetDef); err != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		invalidateExperimentsConfigCache()
+		mutated = true
+	}
+
+	if !mutated {
+		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "no pricing change specified"})
+		return
+	}
+	writeJSONDaemon(w, http.StatusOK, buildUsagePricingPayload())
 }
 
 func (d *DaemonServer) handleUsageActive(w http.ResponseWriter, r *http.Request) {

@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	brainCacheVersion   = 2
+	brainCacheVersion   = 3
 	cleanTitleReadBytes = 64 * 1024
 	scanWorkers         = 4
+	maxStepCacheEntries = 16
 )
 
 type brainCacheFile struct {
@@ -255,7 +256,7 @@ func (s *Store) SyncBrain() (map[string]AccountMeta, map[string]string) {
 		s.stepCache = map[string]*transcriptStepCache{}
 	}
 	for cid, sc := range updatedSteps {
-		if _, exists := s.stepCache[cid]; !exists && len(s.stepCache) >= 128 {
+		if _, exists := s.stepCache[cid]; !exists && len(s.stepCache) >= maxStepCacheEntries {
 			for k := range s.stepCache {
 				delete(s.stepCache, k)
 				break
@@ -337,7 +338,7 @@ func (s *Store) SyncSingleBrain(cascadeID string) (map[string]AccountMeta, map[s
 			if s.stepCache == nil {
 				s.stepCache = map[string]*transcriptStepCache{}
 			}
-			if _, exists := s.stepCache[cid]; !exists && len(s.stepCache) >= 128 {
+			if _, exists := s.stepCache[cid]; !exists && len(s.stepCache) >= maxStepCacheEntries {
 				for k := range s.stepCache {
 					delete(s.stepCache, k)
 					break

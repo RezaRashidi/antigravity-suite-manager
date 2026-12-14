@@ -1,6 +1,15 @@
 let rtlRemoteFontsCache = null;
 let rtlFontsRefreshBusy = false;
 let rtlFontAutoHandles = [];
+let pricingCache = null;
+let pricingBusy = false;
+let pricingFetchPromise = null;
+let pricingSearchVal = '';
+let pricingEditModel = '';
+let pricingEditDraft = null;
+let pricingShowAdd = false;
+let pricingAddDraft = { modelId: '', name: '', input: '2', output: '12', cacheRead: '0.2' };
+let pricingDefDraft = null;
 
 function destroyRtlFontAutocompletes() {
     while (rtlFontAutoHandles.length) {
@@ -204,6 +213,265 @@ function renderFlagsAndUsageTab(turboState, nodes) {
         ]));
     }
     nodes.push(expCard);
+    renderPricingCard(nodes, fCtrl, fState);
+}
+
+function loadPricingState(force = false) {
+    if (pricingFetchPromise && !force) return pricingFetchPromise;
+    pricingFetchPromise = agyFetch(getRouterBase() + '/api/usage/pricing')
+        .then((r) => r.json())
+        .then((data) => {
+            if (data && data.ok) {
+                pricingCache = data;
+                const defRate = Array.isArray(data.fallback?.defaultRate) ? data.fallback.defaultRate : [2, 12, 0.2];
+                pricingDefDraft = {
+                    input: String(defRate[0] ?? 2),
+                    output: String(defRate[1] ?? 12),
+                    cacheRead: String(defRate[2] ?? 0.2),
+                };
+            }
+            return data;
+        })
+        .catch(() => null)
+        .finally(() => {
+            pricingFetchPromise = null;
+            renderModalBody();
+        });
+    return pricingFetchPromise;
+}
+
+async function postPricingMutation(payload, okMsg) {
+    pricingBusy = true;
+    renderModalBody();
+    try {
+        const res = await agyFetch(getRouterBase() + '/api/usage/pricing', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+        if (!res.ok || !data?.ok) {
+            showToast(data?.error || 'Failed to update model pricing', 'err');
+            return false;
+        }
+        pricingCache = data;
+        const defRate = Array.isArray(data.fallback?.defaultRate) ? data.fallback.defaultRate : [2, 12, 0.2];
+        pricingDefDraft = {
+            input: String(defRate[0] ?? 2),
+            output: String(defRate[1] ?? 12),
+            cacheRead: String(defRate[2] ?? 0.2),
+        };
+        if (okMsg) showToast(okMsg, 'ok');
+        return true;
+    } catch (e) {
+        showToast(e?.message || 'Pricing update request failed', 'err');
+        return false;
+    } finally {
+        pricingBusy = false;
+        renderModalBody();
+    }
+}
+
+function parsePriceField(raw, label) {
+    const n = Number(String(raw ?? '').replace(/^\$/, '').trim());
+    if (!Number.isFinite(n) || n < 0 || n > 10000) {
+        showToast(`Invalid ${label} price (must be 0..10000 USD/1M)`, 'err');
+        return null;
+    }
+    return n;
+}
+
+function renderPricingCard(nodes, fCtrl, fState) {
+    if (!pricingCache && !pricingFetchPromise) {
+        void loadPricingState(false);
+    }
+    const card = domEl('div', { className: 'tb-card', attrs: { 'data-pricing-card': '1' } });
+    const fbCfg = pricingCache?.fallback || { enabled: fState?.flags?.['enable-pricing-fallback'] !== false, defaultRate: [2, 12, 0.2], familyRules: [] };
+    if (!pricingDefDraft) {
+        const dr = Array.isArray(fbCfg.defaultRate) ? fbCfg.defaultRate : [2, 12, 0.2];
+        pricingDefDraft = { input: String(dr[0] ?? 2), output: String(dr[1] ?? 12), cacheRead: String(dr[2] ?? 0.2) };
+    }
+
+    const refreshBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Reload Prices', disabled: Boolean(pricingFetchPromise || pricingBusy), style: 'padding:5px 11px;font-size:12.5px;' });
+    refreshBtn.addEventListener('click', () => { void loadPricingState(true); });
+    const addBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: pricingShowAdd ? 'Close Add Model' : '+ Add Custom Model', style: 'padding:5px 11px;font-size:12.5px;' });
+    addBtn.addEventListener('click', () => { pricingShowAdd = !pricingShowAdd; renderModalBody(); });
+
+    card.appendChild(domEl('div', { className: 'tb-hdr' }, [
+        domEl('div', {}, [
+            domEl('div', { text: 'Model & Fallback Pricing (USD / 1M tokens)', style: 'font-weight:700;' }),
+            domEl('div', { text: 'Configured defaults, family fallbacks, and per-model overrides stored in model_prices.json.', style: 'font-size:12.5px;color:var(--tb-muted);margin-top:2px;' }),
+        ]),
+        domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [addBtn, refreshBtn]),
+    ]));
+
+    // Default Fallback Rate controls
+    const defIn = domEl('input', { className: 'tb-input', style: 'width:100%;', value: pricingDefDraft.input, placeholder: '2.0', attrs: { 'data-tb-focus': 'price-def-in' } });
+    const defOut = domEl('input', { className: 'tb-input', style: 'width:100%;', value: pricingDefDraft.output, placeholder: '12.0', attrs: { 'data-tb-focus': 'price-def-out' } });
+    const defCache = domEl('input', { className: 'tb-input', style: 'width:100%;', value: pricingDefDraft.cacheRead, placeholder: '0.2', attrs: { 'data-tb-focus': 'price-def-cache' } });
+    defIn.addEventListener('input', () => { pricingDefDraft.input = defIn.value; });
+    defOut.addEventListener('input', () => { pricingDefDraft.output = defOut.value; });
+    defCache.addEventListener('input', () => { pricingDefDraft.cacheRead = defCache.value; });
+
+    const saveDefBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Save Fallback', disabled: pricingBusy });
+    saveDefBtn.addEventListener('click', async () => {
+        const vi = parsePriceField(pricingDefDraft.input, 'Input'); if (vi === null) return;
+        const vo = parsePriceField(pricingDefDraft.output, 'Output'); if (vo === null) return;
+        const vc = parsePriceField(pricingDefDraft.cacheRead, 'Cache Read'); if (vc === null) return;
+        await postPricingMutation({ action: 'set-default', defaultRate: [vi, vo, vc], fallbackEnabled: Boolean(fState?.flags?.['enable-pricing-fallback'] !== false) }, `Saved fallback rate ($${vi} / $${vo} / $${vc})`);
+    });
+    const resetDefBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Reset Fallback', disabled: pricingBusy });
+    resetDefBtn.addEventListener('click', async () => {
+        await postPricingMutation({ action: 'reset-default' }, 'Reset default fallback pricing');
+    });
+
+    card.appendChild(domEl('div', { style: 'padding:10px;border:1px solid var(--tb-border);border-radius:10px;background:var(--tb-sub);display:flex;flex-direction:column;gap:8px;' }, [
+        domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;' }, [
+            domEl('span', { text: `Default Unlisted Fallback (${fState?.flags?.['enable-pricing-fallback'] === false ? 'OFF' : 'ON'})`, style: 'font-weight:600;font-size:13px;' }),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [saveDefBtn, resetDefBtn]),
+        ]),
+        domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;' }, [
+            domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Input ($/1M)' }), defIn]),
+            domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Output ($/1M)' }), defOut]),
+            domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Cache Read ($/1M)' }), defCache]),
+        ]),
+        Array.isArray(fbCfg.familyRules) && fbCfg.familyRules.length
+            ? domEl('div', { style: 'font-size:11.5px;color:var(--tb-muted);line-height:1.4;' }, [
+                domEl('span', { text: 'Family fallbacks: ' + fbCfg.familyRules.map((r) => `${(r.match || []).slice(0, 2).join('/')} ($${Array.isArray(r.rate) ? r.rate.join('/') : ''})`).join(' · ') }),
+            ])
+            : null,
+    ]));
+
+    if (pricingShowAdd) {
+        const aId = domEl('input', { className: 'tb-input', style: 'width:100%;', value: pricingAddDraft.modelId, placeholder: 'my-custom-model', attrs: { 'data-tb-focus': 'price-add-id' } });
+        const aName = domEl('input', { className: 'tb-input', style: 'width:100%;', value: pricingAddDraft.name, placeholder: 'Display Name (optional)', attrs: { 'data-tb-focus': 'price-add-name' } });
+        const aIn = domEl('input', { className: 'tb-input', style: 'width:100%;', value: pricingAddDraft.input, placeholder: '2.0', attrs: { 'data-tb-focus': 'price-add-in' } });
+        const aOut = domEl('input', { className: 'tb-input', style: 'width:100%;', value: pricingAddDraft.output, placeholder: '12.0', attrs: { 'data-tb-focus': 'price-add-out' } });
+        const aCache = domEl('input', { className: 'tb-input', style: 'width:100%;', value: pricingAddDraft.cacheRead, placeholder: '0.2', attrs: { 'data-tb-focus': 'price-add-cache' } });
+        aId.addEventListener('input', () => { pricingAddDraft.modelId = aId.value; });
+        aName.addEventListener('input', () => { pricingAddDraft.name = aName.value; });
+        aIn.addEventListener('input', () => { pricingAddDraft.input = aIn.value; });
+        aOut.addEventListener('input', () => { pricingAddDraft.output = aOut.value; });
+        aCache.addEventListener('input', () => { pricingAddDraft.cacheRead = aCache.value; });
+        const aSave = domEl('button', { className: 'tb-btn', type: 'button', text: 'Save Custom Model', disabled: pricingBusy });
+        aSave.addEventListener('click', async () => {
+            const mid = String(pricingAddDraft.modelId || '').trim().toLowerCase();
+            if (!mid) { showToast('Model ID is required', 'err'); return; }
+            const vi = parsePriceField(pricingAddDraft.input, 'Input'); if (vi === null) return;
+            const vo = parsePriceField(pricingAddDraft.output, 'Output'); if (vo === null) return;
+            const vc = parsePriceField(pricingAddDraft.cacheRead, 'Cache Read'); if (vc === null) return;
+            const ok = await postPricingMutation({
+                action: 'set-model', modelId: mid, name: pricingAddDraft.name.trim(),
+                input: vi, output: vo, cacheRead: vc,
+            }, `Saved pricing for ${mid}`);
+            if (ok) {
+                pricingShowAdd = false;
+                pricingAddDraft = { modelId: '', name: '', input: '2', output: '12', cacheRead: '0.2' };
+                renderModalBody();
+            }
+        });
+        card.appendChild(domEl('div', { style: 'padding:10px;border:1px solid var(--tb-accent);border-radius:10px;background:var(--tb-sub);display:flex;flex-direction:column;gap:8px;' }, [
+            domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;' }, [
+                domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Model ID' }), aId]),
+                domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Display Name' }), aName]),
+                domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Input ($)' }), aIn]),
+                domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Output ($)' }), aOut]),
+                domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Cache ($)' }), aCache]),
+            ]),
+            domEl('div', { style: 'display:flex;justify-content:flex-end;' }, [aSave]),
+        ]));
+    }
+
+    const searchIn = domEl('input', {
+        className: 'tb-input',
+        style: 'width:100%;',
+        value: pricingSearchVal,
+        placeholder: 'Search models by ID or name (e.g. opus, sonnet, gemini, gpt-5, orchestrator)...',
+        attrs: { 'data-tb-focus': 'price-search-in' },
+    });
+    const listBox = domEl('div', { className: 'tb-model-list', style: 'max-height:280px;' });
+    const renderPriceRows = () => {
+        listBox.replaceChildren();
+        const modelsMap = pricingCache?.models || {};
+        const customMap = pricingCache?.customKeys || {};
+        const q = String(pricingSearchVal || '').trim().toLowerCase();
+        const keys = Object.keys(modelsMap).sort((a, b) => {
+            const ac = customMap[a] ? 0 : 1;
+            const bc = customMap[b] ? 0 : 1;
+            return ac !== bc ? ac - bc : a.localeCompare(b);
+        }).filter((k) => !q || k.includes(q) || String(modelsMap[k]?.name || '').toLowerCase().includes(q));
+        if (!keys.length) {
+            listBox.appendChild(domEl('div', { text: pricingCache ? 'No models match filter.' : 'Loading model catalog...', style: 'padding:8px;color:var(--tb-muted);font-size:13px;' }));
+            return;
+        }
+        for (const k of keys.slice(0, 80)) {
+            const r = modelsMap[k] || {};
+            const isCustom = Boolean(customMap[k]);
+            const isEditing = pricingEditModel === k;
+            const row = domEl('div', { className: 'tb-model-row', style: 'flex-direction:column;align-items:stretch;cursor:default;gap:6px;', attrs: { 'data-price-model': k } });
+            const editBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: isEditing ? 'Cancel' : 'Edit', style: 'padding:3px 9px;font-size:12px;' });
+            editBtn.addEventListener('click', () => {
+                if (isEditing) { pricingEditModel = ''; pricingEditDraft = null; }
+                else {
+                    pricingEditModel = k;
+                    pricingEditDraft = { name: r.name || k, input: String(r.input ?? 0), output: String(r.output ?? 0), cacheRead: String(r.cacheRead ?? 0) };
+                }
+                renderPriceRows();
+            });
+            const resetBtn = isCustom ? domEl('button', { className: 'tb-btn warn', type: 'button', text: 'Reset', disabled: pricingBusy, style: 'padding:3px 9px;font-size:12px;' }) : null;
+            if (resetBtn) {
+                resetBtn.addEventListener('click', async () => {
+                    const ok = await postPricingMutation({ action: 'reset-model', modelId: k }, `Reset override for ${k}`);
+                    if (ok && pricingEditModel === k) { pricingEditModel = ''; pricingEditDraft = null; }
+                });
+            }
+            row.appendChild(domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;' }, [
+                domEl('div', { style: 'min-width:0;flex:1;' }, [
+                    domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
+                        domEl('span', { text: r.name || k, style: 'font-weight:600;font-size:13px;' }),
+                        domEl('span', { text: k, style: 'font-family:monospace;font-size:11.5px;color:var(--tb-muted);' }),
+                        isCustom ? domEl('span', { className: 'tb-badge sel', text: 'Custom', style: 'font-size:10.5px;padding:1px 7px;' }) : null,
+                    ]),
+                ]),
+                domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
+                    domEl('span', { text: `$${r.input ?? 0} in · $${r.output ?? 0} out · $${r.cacheRead ?? 0} cache`, style: 'font-size:12px;color:var(--tb-muted);font-variant-numeric:tabular-nums;' }),
+                    resetBtn,
+                    editBtn,
+                ]),
+            ]));
+            if (isEditing && pricingEditDraft) {
+                const eIn = domEl('input', { className: 'tb-input', style: 'width:100%;padding:5px 8px;font-size:12px;', value: pricingEditDraft.input });
+                const eOut = domEl('input', { className: 'tb-input', style: 'width:100%;padding:5px 8px;font-size:12px;', value: pricingEditDraft.output });
+                const eCache = domEl('input', { className: 'tb-input', style: 'width:100%;padding:5px 8px;font-size:12px;', value: pricingEditDraft.cacheRead });
+                eIn.addEventListener('input', () => { pricingEditDraft.input = eIn.value; });
+                eOut.addEventListener('input', () => { pricingEditDraft.output = eOut.value; });
+                eCache.addEventListener('input', () => { pricingEditDraft.cacheRead = eCache.value; });
+                const eSave = domEl('button', { className: 'tb-btn', type: 'button', text: 'Save', disabled: pricingBusy, style: 'padding:4px 10px;font-size:12px;' });
+                eSave.addEventListener('click', async () => {
+                    const vi = parsePriceField(pricingEditDraft.input, 'Input'); if (vi === null) return;
+                    const vo = parsePriceField(pricingEditDraft.output, 'Output'); if (vo === null) return;
+                    const vc = parsePriceField(pricingEditDraft.cacheRead, 'Cache Read'); if (vc === null) return;
+                    const ok = await postPricingMutation({
+                        action: 'set-model', modelId: k, name: pricingEditDraft.name || r.name || k,
+                        input: vi, output: vo, cacheRead: vc,
+                    }, `Updated ${k} pricing`);
+                    if (ok) { pricingEditModel = ''; pricingEditDraft = null; }
+                });
+                row.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr)) auto;gap:6px;align-items:end;padding-top:4px;border-top:1px dashed var(--tb-border);' }, [
+                    domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Input ($)' }), eIn]),
+                    domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Output ($)' }), eOut]),
+                    domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Cache ($)' }), eCache]),
+                    eSave,
+                ]));
+            }
+            listBox.appendChild(row);
+        }
+    };
+    searchIn.addEventListener('input', () => { pricingSearchVal = searchIn.value; renderPriceRows(); });
+    renderPriceRows();
+    card.appendChild(searchIn);
+    card.appendChild(listBox);
+    nodes.push(card);
 }
 
 function renderBackupsTab(turboState, nodes) {

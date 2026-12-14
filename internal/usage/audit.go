@@ -91,7 +91,7 @@ func (s *Store) AuditSessionDetail(cascadeID string) map[string]any {
 		if s.auditCache == nil {
 			s.auditCache = map[string]*auditDetailCache{}
 		}
-		if _, exists := s.auditCache[cid]; !exists && len(s.auditCache) >= 64 {
+		if _, exists := s.auditCache[cid]; !exists && len(s.auditCache) >= 8 {
 			for k := range s.auditCache {
 				delete(s.auditCache, k)
 				break
@@ -230,20 +230,37 @@ func (s *Store) AuditSessionDetail(cascadeID string) map[string]any {
 	for _, tl := range toolsList {
 		toolTotal += tl.Count
 	}
+	var buckets []ScannedBucket
+	if scanned != nil {
+		buckets = scanned.Buckets
+	}
+	bd := BuildSessionBreakdowns(turnRows, buckets, account, model, metaMap, memTurns, subagents)
+	totTok := bd.TotalTokens
+	if totTok == 0 {
+		totTok = inTok + crTok + outTok
+	}
+	accDisplay := ""
+	if strings.TrimSpace(account) != "" {
+		_, accDisplay, _ = resolveSessionAccountMeta(metaMap, account)
+	}
 	return map[string]any{
-		"ok": true, "cascadeId": cid, "title": title, "accountEmail": account, "isSubagent": isSub,
+		"ok": true, "cascadeId": cid, "title": title, "accountEmail": account, "accountDisplayEmail": accDisplay, "isSubagent": isSub,
 		"model": model, "displayModel": DisplayModelName(model), "createdAt": createdAt, "updatedAt": updatedAt,
 		"session": memSess,
 		"summary": map[string]any{
 			"turns": turnsCount, "steps": turnsCount, "inputTokens": inTok, "cacheReadTokens": crTok,
-			"outputTokens": outTok, "thoughtsTokens": thTok, "cacheHitPct": hitPct,
+			"outputTokens": outTok, "thoughtsTokens": thTok, "totalTokens": totTok, "cacheHitPct": hitPct,
 			"sessionCostUsd": round6(costUSD), "cacheSavingsUsd": round6(saveUSD),
+			"accountsCount": len(bd.Accounts), "modelsCount": len(bd.Models),
+			"subagentsCount": bd.SubagentRollup.Count, "subagentTokens": bd.SubagentRollup.TotalTokens, "subagentCostUsd": bd.SubagentRollup.CostUSD,
+			"combinedTokens": bd.CombinedTokens, "combinedCostUsd": bd.CombinedCostUSD,
 			"contextLimit": ctxLimit, "currentContextTokens": curCtx, "peakContextTokens": peakCtx, "peakContextPct": peakPct,
 			"decodeTokPerSec": decTPS, "e2eTokPerSec": e2eTPS, "ttftMedianMs": ttftMed, "quarantinedCount": quarCnt,
 			"toolCallsCount": toolTotal, "uniqueFilesRead": len(fileReads), "repeatedReadsCount": redundantCount,
 			"filesEditedCount": len(fileEdits), "commandsCount": cmdCount, "failedCommandsCount": failedCmds,
 			"errorsCount": len(errorsList), "anomaliesCount": len(anomalies),
 		},
+		"accounts": bd.Accounts, "models": bd.Models, "subagentSummary": bd.SubagentRollup,
 		"tools": toolsList, "skills": sortNameCounts(skillMap, 30), "projects": sortNameCounts(projMap, 30),
 		"fileReads": fileReads, "repeatedFileReads": repeatedReads, "fileEdits": fileEdits,
 		"commands": cmdOut, "errors": errorsList, "cacheAnomalies": anomalies, "turns": turnRows, "subagents": subagents,
