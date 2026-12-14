@@ -81,7 +81,15 @@ function renderCodexTab(turboState, nodes) {
         const cbIn = domEl('input', { className: 'tb-input', value: codexCbDraft, style: 'flex:1;min-width:220px;font-family:monospace;font-size:12px;', placeholder: `Paste http://localhost:${codexOAuthSession.redirectPort || 1455}/auth/callback?code=...&state=...`, attrs: { 'data-tb-focus': 'codex-cb-in' } });
         cbIn.addEventListener('input', () => { codexCbDraft = cbIn.value; });
         const cbOpenBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Open URL' });
-        cbOpenBtn.addEventListener('click', () => void postTurbo('open-url', { url: codexOAuthSession.authUrl }));
+        cbOpenBtn.addEventListener('click', async () => {
+            const r = await postTurbo('open-url', { url: codexOAuthSession.authUrl });
+            if (r?.ok) {
+                showToast('Opened sign-in page in browser', 'ok');
+                return;
+            }
+            try { window.open(codexOAuthSession.authUrl, '_blank', 'noopener,noreferrer'); } catch (_) {}
+            showToast(r?.error || 'Could not open browser URL', 'err');
+        });
         const cbCopyBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Copy Link' });
         cbCopyBtn.addEventListener('click', () => void navigator.clipboard?.writeText(codexOAuthSession.authUrl).then(() => showToast('Copied', 'ok')).catch(() => {}));
         const cbDoneBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Complete Sign-In' });

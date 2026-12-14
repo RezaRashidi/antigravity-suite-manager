@@ -3,6 +3,7 @@ package paths
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/asarutil"
@@ -79,5 +80,34 @@ func TestPathsDetectionAndVersionReading(t *testing.T) {
 	macInfo := DetectIDE(macIDE)
 	if !macInfo.Installed || macInfo.Version != "2.11.0" {
 		t.Fatalf("expected macOS IDE detection, got %+v", macInfo)
+	}
+}
+
+func TestValidateAndOpenExternalURLCommands(t *testing.T) {
+	if got, err := ValidateExternalHTTPURL(" https://github.com/RezaRashidi/antigravity-suite-manager "); err != nil || got != "https://github.com/RezaRashidi/antigravity-suite-manager" {
+		t.Fatalf("expected trimmed valid URL, got (%q, %v)", got, err)
+	}
+	for _, bad := range []string{"", "javascript:alert(1)", "file:///etc/passwd", "https://user:pass@example.com", "https://example.com/\nfoo", "not a url"} {
+		if _, err := ValidateExternalHTTPURL(bad); err == nil || !strings.Contains(err.Error(), "invalid external URL") {
+			t.Fatalf("expected %q to fail with invalid external URL, got %v", bad, err)
+		}
+	}
+
+	linBin, linArgs := browserOpenCommandArgs("linux", "https://github.com/RezaRashidi/antigravity-suite-manager")
+	if linBin != "xdg-open" || len(linArgs) != 1 || linArgs[0] != "https://github.com/RezaRashidi/antigravity-suite-manager" {
+		t.Fatalf("xdg-open must NOT receive '--' (causes exit 1 unexpected option), got %s %v", linBin, linArgs)
+	}
+	macBin, macArgs := browserOpenCommandArgs("darwin", "https://example.com")
+	if macBin != "open" || len(macArgs) != 1 || macArgs[0] != "https://example.com" {
+		t.Fatalf("unexpected darwin args: %s %v", macBin, macArgs)
+	}
+	winBin, winArgs := browserOpenCommandArgs("windows", "https://example.com")
+	if winBin != "rundll32" || len(winArgs) != 2 || winArgs[0] != "url.dll,FileProtocolHandler" {
+		t.Fatalf("unexpected windows args: %s %v", winBin, winArgs)
+	}
+
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	if err := OpenExternalURL("https://github.com/RezaRashidi/antigravity-suite-manager"); err != nil {
+		t.Fatalf("expected OpenExternalURL to pass in test mode: %v", err)
 	}
 }

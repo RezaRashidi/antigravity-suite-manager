@@ -443,9 +443,10 @@
                 const extra = acc.plan_notice_url ? [
                     domEl('div', { style: 'margin-top:4px;' }, [
                         domEl('a', {
+                            className: 'agy-flyout-verify-link',
                             style: 'color:var(--agy-blue, #1d4ed8);text-decoration:underline;font-size:10px;font-weight:600;',
                             text: 'Learn more ↗',
-                            attrs: { href: sanitizeHttpsUrl(acc.plan_notice_url), target: '_blank', rel: 'noopener noreferrer' },
+                            attrs: { href: sanitizeHttpsUrl(acc.plan_notice_url), target: '_blank', rel: 'noopener noreferrer', 'data-url': sanitizeHttpsUrl(acc.plan_notice_url) },
                         }),
                     ]),
                 ] : [];

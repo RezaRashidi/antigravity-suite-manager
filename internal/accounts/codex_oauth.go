@@ -14,11 +14,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 )
 
 const (
@@ -74,28 +74,7 @@ func randomBase64URL(numBytes int) (string, error) {
 }
 
 func openBrowserURL(rawURL string) error {
-	clean := strings.TrimSpace(rawURL)
-	u, err := url.Parse(clean)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("invalid OAuth URL: %q", rawURL)
-	}
-	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
-		return nil
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", clean)
-	case "darwin":
-		cmd = exec.Command("open", "--", clean)
-	default:
-		cmd = exec.Command("xdg-open", "--", clean)
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return paths.OpenExternalURL(rawURL)
 }
 
 func extractCodexPlanFromJWT(jwt string) string {

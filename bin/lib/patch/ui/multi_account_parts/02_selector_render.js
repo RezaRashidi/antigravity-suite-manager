@@ -237,9 +237,23 @@ function render() {
             }
             const vl = e.target.closest(".agy-flyout-verify-link");
             if (vl) {
+                e.preventDefault();
                 e.stopPropagation();
                 const u = vl.getAttribute("data-url") || vl.getAttribute("href");
-                if (u && /^https:\/\//i.test(u)) { try { window.open(u, "_blank", "noopener,noreferrer"); } catch (_) {} }
+                if (u && /^https?:\/\//i.test(u)) {
+                    try {
+                        const r = await agyFetch(apiH() + "/api/turbo/open-url", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ url: u })
+                        });
+                        if (r && r.ok) {
+                            const res = await r.json().catch(() => ({}));
+                            if (res && res.ok) return;
+                        }
+                    } catch (_) {}
+                    try { window.open(u, "_blank", "noopener,noreferrer"); } catch (_) {}
+                }
                 return;
             }
             const mc = e.target.closest(".agy-flyout-manage-custom-btn");
@@ -515,6 +529,21 @@ function render() {
             openLink.rel = 'noopener noreferrer';
             openLink.textContent = `1. Open ${providerTitle} Sign-In`;
             openLink.style.cssText = 'flex:1;text-align:center;padding:7px 10px;border-radius:7px;background:#2563eb;color:#ffffff;font-weight:600;text-decoration:none;font-size:12px;';
+            openLink.addEventListener('click', async (ev) => {
+                ev.preventDefault();
+                try {
+                    const r = await agyFetch(apiH() + '/api/turbo/open-url', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ url: initRes.authUrl })
+                    });
+                    if (r && r.ok) {
+                        const res = await r.json().catch(() => ({}));
+                        if (res && res.ok) return;
+                    }
+                } catch (_) {}
+                try { window.open(initRes.authUrl, '_blank', 'noopener,noreferrer'); } catch (_) {}
+            });
             const copyAuthBtn = document.createElement('button');
             copyAuthBtn.type = 'button';
             copyAuthBtn.textContent = 'Copy Link';

@@ -3,13 +3,11 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"unicode"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
@@ -283,24 +281,8 @@ func (d *DaemonServer) handleTurboProxy(w http.ResponseWriter, r *http.Request) 
 }
 
 func validateBrowserOpenURL(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", false
-	}
-	for _, r := range s {
-		if r <= 0x20 || r == 0x7f || unicode.IsSpace(r) {
-			return "", false
-		}
-	}
-	u, err := url.Parse(s)
-	if err != nil || u.User != nil || u.Host == "" || u.Hostname() == "" {
-		return "", false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return "", false
-	}
-	return u.String(), true
+	safeURL, err := paths.ValidateExternalHTTPURL(raw)
+	return safeURL, err == nil
 }
 
 func (d *DaemonServer) handleTurboOpenURL(w http.ResponseWriter, r *http.Request) {
@@ -317,24 +299,14 @@ func (d *DaemonServer) handleTurboOpenURL(w http.ResponseWriter, r *http.Request
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "valid http/https URL required"})
 		return
 	}
+	if err := paths.OpenExternalURL(safeURL); err != nil {
+		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "url": safeURL})
 		return
 	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", safeURL)
-	case "darwin":
-		cmd = exec.Command("open", "--", safeURL)
-	default:
-		cmd = exec.Command("xdg-open", "--", safeURL)
-	}
-	if err := cmd.Start(); err != nil {
-		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	go func() { _ = cmd.Wait() }()
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true})
 }
 

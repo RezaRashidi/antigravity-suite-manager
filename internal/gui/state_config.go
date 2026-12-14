@@ -10,9 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -353,27 +351,5 @@ func QueryErrorRecords(filter string, limit int) []ErrorRecord {
 }
 
 func openExternalURL(rawURL string) error {
-	clean := strings.TrimSpace(rawURL)
-	u, err := url.Parse(clean)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-		return fmt.Errorf("invalid external URL: %q", rawURL)
-	}
-	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
-		return nil
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", clean)
-	case "darwin":
-		cmd = exec.Command("open", "--", clean)
-	default:
-		cmd = exec.Command("xdg-open", "--", clean)
-	}
-	hideCommandWindow(cmd)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go func() { _ = cmd.Wait() }()
-	return nil
+	return paths.OpenExternalURL(rawURL)
 }
