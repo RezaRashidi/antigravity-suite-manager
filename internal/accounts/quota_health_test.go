@@ -507,6 +507,7 @@ func TestG1TierTopLevelBucketsExtrasAndIneligibleFields(t *testing.T) {
 	if err := os.WriteFile(verifyPath, vb, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	InvalidateCache()
 	verifyClient := &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			var payload string
@@ -524,6 +525,7 @@ func TestG1TierTopLevelBucketsExtrasAndIneligibleFields(t *testing.T) {
 	if err := RefreshGoogleQuota(context.Background(), verifyClient, GetCachedStore().ByID[verifyEm], true); err != nil {
 		t.Fatalf("RefreshGoogleQuota verify error: %v", err)
 	}
+	InvalidateCache()
 	vSnap := findSnapAccount(GetCachedStore().Snapshot.Accounts, verifyEm)
 	if vSnap == nil || vSnap.LicenseStatus != "verify_required" || vSnap.ActionLabel != "Verify Now" || vSnap.VerifyURL != "https://accounts.google.com/learnmore" || vSnap.LicenseMessage != "Phone verification needed" {
 		t.Fatalf("unexpected v2.40.0 IneligibleTier result: %+v", vSnap)
