@@ -168,6 +168,7 @@ type AppState struct {
 	selfUpdateBtn    widget.Clickable
 	checkReleasesBtn widget.Clickable
 	installLatestBtn widget.Clickable
+	downgradeBtn     widget.Clickable
 	forceReinstBtn   widget.Clickable
 	updateRepoBtn    widget.Clickable
 	installUrlBtn    widget.Clickable

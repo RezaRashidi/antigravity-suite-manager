@@ -86,6 +86,7 @@ func patchIdeContextCost(outDir, ver string) error {
 			src, _ = PatchContextTarget(src)
 			src, _ = PatchDefaultNoProject(src)
 			src, _ = PatchNoGoogleSignIn(src)
+			src, _ = PatchUserStatusDraftSafe(src)
 			if err := os.WriteFile(jetskiMain, []byte(src), 0o644); err != nil {
 				return err
 			}

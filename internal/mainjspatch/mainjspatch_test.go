@@ -106,3 +106,42 @@ console.log('OK');
 		t.Fatalf("v2.40.0 kdr VM execution failed: err=%v out=%s", err, string(out))
 	}
 }
+
+func TestPatchUserStatusDraftSafeAndImmerVM(t *testing.T) {
+	v241 := `var vA=Symbol("USER_STATUS_LOADED"),FA=Symbol("PENDING_PLAN_CHANGE_NUX");function Jdb(a,b){return Object.assign(Ac(I.UserStatusSchema,a),{[vA]:b.loaded,[FA]:b.pendingPlanChangeNux})}`
+	patched, cnt := PatchUserStatusDraftSafe(v241)
+	if cnt != 1 {
+		t.Fatalf("expected 1 replacement for PatchUserStatusDraftSafe, got %d\n%s", cnt, patched)
+	}
+	if outAgain, cntAgain := PatchUserStatusDraftSafe(patched); cntAgain != 0 || outAgain != patched {
+		t.Fatalf("expected idempotent PatchUserStatusDraftSafe, got cnt=%d", cntAgain)
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		return
+	}
+	patchedJSON, _ := json.Marshal(patched)
+	driver := `
+const vm = require('vm');
+const revokes = [];
+function wrapDraft(obj) {
+  const { proxy, revoke } = Proxy.revocable(obj, { get(t, k) { return t[k]; } });
+  revokes.push(revoke);
+  return proxy;
+}
+const ctx = { I: { UserStatusSchema: {} }, Ac: (_s, a) => ({ ...a }) };
+vm.runInNewContext(` + string(patchedJSON) + `, ctx);
+const nuxDraft = wrapDraft({ tierId: 'g1-pro-tier', planName: 'Google AI Pro' });
+const next = ctx.Jdb({}, { loaded: true, pendingPlanChangeNux: nuxDraft });
+revokes.forEach((fn) => fn());
+const got = next[ctx.FA];
+if (!got || got.tierId !== 'g1-pro-tier' || got.planName !== 'Google AI Pro') {
+  console.error('FAIL:', got);
+  process.exit(1);
+}
+console.log('OK');
+`
+	out, err := exec.Command("node", "-e", driver).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "OK") {
+		t.Fatalf("v2.41 Jdb VM execution failed: err=%v out=%s", err, string(out))
+	}
+}

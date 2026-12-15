@@ -10,6 +10,7 @@ import (
 
 	"gioui.org/layout"
 	"gioui.org/op"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
@@ -166,5 +167,28 @@ func TestTargetRestartBannerLifecycle(t *testing.T) {
 	st.clearTargetRestartPending("app")
 	if st.hasTargetRestartPending() {
 		t.Fatalf("expected restart banner cleared after dismiss")
+	}
+}
+
+func TestDowngradeReleaseHelpers(t *testing.T) {
+	rels := []*releaseBtn{
+		{rel: installer.Release{Version: "2.41.1"}},
+		{rel: installer.Release{Version: "2.40.0", Cached: true}},
+		{rel: installer.Release{Version: "2.39.0"}},
+	}
+	if prev := findPrevReleaseVersion(rels, "2.41.1"); prev != "2.40.0" {
+		t.Fatalf("findPrevReleaseVersion(2.41.1)=%q, want 2.40.0", prev)
+	}
+	if prev := findPrevReleaseVersion(rels, "2.40.0"); prev != "2.39.0" {
+		t.Fatalf("findPrevReleaseVersion(2.40.0)=%q, want 2.39.0", prev)
+	}
+	if lbl := classifyReleaseActionLabel("2.40.0", "2.41.1", true); lbl != "Downgrade (Cached)" {
+		t.Fatalf("unexpected downgrade label: %q", lbl)
+	}
+	if lbl := classifyReleaseActionLabel("2.41.1", "2.41.1", false); lbl != "Reinstall (Current)" {
+		t.Fatalf("unexpected current label: %q", lbl)
+	}
+	if lbl := classifyReleaseActionLabel("2.41.1", "2.40.0", false); lbl != "Upgrade" {
+		t.Fatalf("unexpected upgrade label: %q", lbl)
 	}
 }

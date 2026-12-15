@@ -9,6 +9,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget/material"
+	"github.com/Masterminds/semver/v3"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/features"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -344,11 +345,21 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 	}))
 
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		curTargetVer := appVer
+		if s.activeTarget == "ide" {
+			curTargetVer = ideVer
+		}
+		prevRelVer := findPrevReleaseVersion(rels, curTargetVer)
+		downgradeLbl := "Downgrade " + strings.ToUpper(s.activeTarget)
+		if prevRelVer != "" {
+			downgradeLbl = fmt.Sprintf("Downgrade %s -> v%s", strings.ToUpper(s.activeTarget), prevRelVer)
+		}
 		return appleCard(gtx, pal, unit.Dp(14), func(gtx layout.Context) layout.Dimensions {
 			var relChildren []layout.FlexChild
 			relChildren = append(relChildren, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return m3WrapRow(gtx, unit.Dp(6), unit.Dp(6),
 					appleButton(th, pal, &s.installLatestBtn, "Update "+strings.ToUpper(s.activeTarget)+" Latest", true).Layout,
+					appleButton(th, pal, &s.downgradeBtn, downgradeLbl, false).Layout,
 					appleButton(th, pal, &s.forceReinstBtn, "Force Reinstall", false).Layout,
 				)
 			}))
@@ -368,8 +379,8 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 				)
 			}))
 			maxRels := len(rels)
-			if maxRels > 6 {
-				maxRels = 6
+			if maxRels > 10 {
+				maxRels = 10
 			}
 			if maxRels > 0 {
 				relChildren = append(relChildren, layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout))
@@ -377,10 +388,7 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 			for i := 0; i < maxRels; i++ {
 				item := rels[i]
 				isLast := i == maxRels-1
-				tag := "Install / Rollback"
-				if item.rel.Cached {
-					tag = "Install (Cached)"
-				}
+				tag := classifyReleaseActionLabel(item.rel.Version, curTargetVer, item.rel.Cached)
 				relChildren = append(relChildren, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return m3DividerRow(gtx, pal, isLast, func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
@@ -394,4 +402,44 @@ func (s *AppState) layoutPatchesAndUpdates(gtx layout.Context, th *material.Them
 		})
 	}))
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+}
+
+func findPrevReleaseVersion(rels []*releaseBtn, curVer string) string {
+	curClean := strings.TrimPrefix(strings.TrimSpace(curVer), "v")
+	curSV, curErr := semver.NewVersion(curClean)
+	for i, rb := range rels {
+		rvClean := strings.TrimPrefix(strings.TrimSpace(rb.rel.Version), "v")
+		if rvClean == curClean && i+1 < len(rels) {
+			return rels[i+1].rel.Version
+		}
+		if curErr == nil {
+			if rv, err := semver.NewVersion(rvClean); err == nil && rv.LessThan(curSV) {
+				return rb.rel.Version
+			}
+		}
+	}
+	return ""
+}
+
+func classifyReleaseActionLabel(relVer, curVer string, cached bool) string {
+	relClean := strings.TrimPrefix(strings.TrimSpace(relVer), "v")
+	curClean := strings.TrimPrefix(strings.TrimSpace(curVer), "v")
+	label := "Install / Rollback"
+	if curClean != "" && curClean != "?" && curClean != "Unknown" {
+		if relClean == curClean {
+			label = "Reinstall (Current)"
+		} else if rv, e1 := semver.NewVersion(relClean); e1 == nil {
+			if cv, e2 := semver.NewVersion(curClean); e2 == nil {
+				if rv.LessThan(cv) {
+					label = "Downgrade"
+				} else if rv.GreaterThan(cv) {
+					label = "Upgrade"
+				}
+			}
+		}
+	}
+	if cached {
+		return label + " (Cached)"
+	}
+	return label
 }

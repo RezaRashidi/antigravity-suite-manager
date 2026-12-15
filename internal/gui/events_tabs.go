@@ -93,6 +93,9 @@ func (s *AppState) handlePatchAndUpdateEvents(gtx layout.Context) {
 	if s.installLatestBtn.Clicked(gtx) {
 		s.InstallTargetVersion(s.activeTarget, "latest", false)
 	}
+	if s.downgradeBtn.Clicked(gtx) {
+		s.InstallTargetVersion(s.activeTarget, "downgrade", false)
+	}
 	if s.forceReinstBtn.Clicked(gtx) {
 		s.InstallTargetVersion(s.activeTarget, "latest", true)
 	}

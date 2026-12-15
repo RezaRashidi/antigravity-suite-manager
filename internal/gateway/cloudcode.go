@@ -192,6 +192,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	}
 
 	var lastErr error
+	var primaryErr error
 	lastEmail := primaryEmail
 	for i, cand := range candidates {
 		if i >= 6 {
@@ -216,6 +217,9 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 			wrote, aErr := d.executeAdapterAsCloudCode(w, r, acctRef, candReq, isSSE, wd)
 			if aErr != nil {
 				lastErr = aErr
+				if i == 0 {
+					primaryErr = aErr
+				}
 				if wrote {
 					return
 				}
@@ -228,7 +232,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 				return
 			}
 			if i > 0 && !strings.EqualFold(primaryEmail, acctRef.Email) {
-				if candReq.CascadeID != "" {
+				if candReq.CascadeID != "" && shouldRebindAfterFailover(primaryErr) {
 					_ = accounts.SetChatBinding(candReq.CascadeID, acctRef.Email, candReq.Model)
 				}
 				d.EmitUIEvent(UIEvent{Type: "failover", FromAccount: primaryEmail, ToAccount: acctRef.Email, Reason: "upstream_failover", Model: candReq.Model, CascadeID: candReq.CascadeID})
@@ -254,7 +258,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		done, gErr := d.forwardGoogleRaw(w, r, cand, primaryEmail, candBody, reqPath, isModelList, isSSE, store, candReq, wd)
 		if done {
 			if i > 0 && isGen && !strings.EqualFold(primaryEmail, acctRef.Email) {
-				if candReq.CascadeID != "" {
+				if candReq.CascadeID != "" && shouldRebindAfterFailover(primaryErr) {
 					_ = accounts.SetChatBinding(candReq.CascadeID, acctRef.Email, candReq.Model)
 				}
 				d.EmitUIEvent(UIEvent{Type: "failover", FromAccount: primaryEmail, ToAccount: acctRef.Email, Reason: "upstream_failover", Model: candReq.Model, CascadeID: candReq.CascadeID})
@@ -262,6 +266,9 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 			return
 		}
 		lastErr = gErr
+		if i == 0 {
+			primaryErr = gErr
+		}
 	}
 	if lastErr != nil {
 		if isModelList {
@@ -329,6 +336,9 @@ func (d *DaemonServer) orderedAccountCandidates(store *accounts.CachedStore, pri
 			}
 		}
 		ref := rawRecordToAccountRef(rec)
+		if acc, ok := snapByID[strings.ToLower(rec.Email)]; ok {
+			ref.SwitchScore = accounts.ScoreAccountForSwitch(acc)
+		}
 		poolRefs = append(poolRefs, ref)
 		byID[ref.ID] = rec
 	}
@@ -336,7 +346,11 @@ func (d *DaemonServer) orderedAccountCandidates(store *accounts.CachedStore, pri
 		AllowPaidKeyFailover: store.Policy.AllowPaidKeyFailover,
 		Manual:               false,
 	})
-	orderedRefs := d.pool.OrderedCandidates(rawRecordToAccountRef(primary), poolRefs)
+	primaryRef := rawRecordToAccountRef(primary)
+	if pAcc, ok := snapByID[strings.ToLower(primary.Email)]; ok {
+		primaryRef.SwitchScore = accounts.ScoreAccountForSwitch(pAcc)
+	}
+	orderedRefs := d.pool.OrderedCandidates(primaryRef, poolRefs)
 	out := make([]*accounts.RawAccountRecord, 0, len(orderedRefs))
 	var demotedPrimary *accounts.RawAccountRecord
 	primaryEligible := true
@@ -356,4 +370,50 @@ func (d *DaemonServer) orderedAccountCandidates(store *accounts.CachedStore, pri
 		out = append(out, demotedPrimary)
 	}
 	return out
+}
+
+func shouldRebindAfterFailover(primaryErr error) bool {
+	var upErr *UpstreamHTTPError
+	if errors.As(primaryErr, &upErr) && (upErr.Decision.StatusCode >= 500 || upErr.Decision.StatusCode == http.StatusRequestTimeout) {
+		return false
+	}
+	return true
+}
+
+func inferAccountTierRank(rec *accounts.RawAccountRecord) int {
+	if rec == nil || rec.RawDoc == nil {
+		return 1
+	}
+	t1, _ := rec.RawDoc["tier_id"].(string)
+	t2, _ := rec.RawDoc["tier_type"].(string)
+	t3, _ := rec.RawDoc["tier"].(string)
+	combo := strings.ToLower(t1 + " " + t2 + " " + t3)
+	switch {
+	case strings.Contains(combo, "ultra"):
+		return 3
+	case strings.Contains(combo, "pro") || strings.Contains(combo, "plus") || strings.Contains(combo, "paid"):
+		return 2
+	case strings.Contains(combo, "free") || strings.Contains(combo, "starter"):
+		return 0
+	default:
+		return 1
+	}
+}
+
+func shouldRetryTransient5xx(status int) bool {
+	return status == http.StatusServiceUnavailable || status == http.StatusBadGateway || status == http.StatusGatewayTimeout
+}
+
+func waitTransientBackoff(ctx context.Context, d time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }

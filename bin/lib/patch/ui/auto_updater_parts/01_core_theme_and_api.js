@@ -200,6 +200,23 @@ let codexCbDraft = '';
 let proxyUrlDraft = null;
 const rtlFontDrafts = {};
 let customRelUrlDraft = '';
+let customRelVerDraft = '';
+const cachedReleasesByTarget = {};
+const loadingReleasesByTarget = {};
+function parseSemverParts(v) {
+    return String(v || '').trim().replace(/^v/i, '').split(/[+-]/)[0].split('.').map((n) => parseInt(n, 10) || 0);
+}
+function cmpSemverStr(a, b) {
+    const pa = parseSemverParts(a);
+    const pb = parseSemverParts(b);
+    const len = Math.max(pa.length, pb.length, 3);
+    for (let i = 0; i < len; i++) {
+        const da = pa[i] || 0;
+        const db = pb[i] || 0;
+        if (da !== db) return da < db ? -1 : 1;
+    }
+    return 0;
+}
 const utilityCustomDrafts = {};
 let scrollResetPending = false;
 let cmDelArmTimer = null;

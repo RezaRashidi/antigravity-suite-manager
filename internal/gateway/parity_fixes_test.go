@@ -350,8 +350,8 @@ func TestGatewayParityV240Fixes(t *testing.T) {
 	if _, hasTopTOS := lcaDoc["usesGcpTos"]; hasTopTOS {
 		t.Fatalf("unexpected top-level usesGcpTos in LoadCodeAssistResponse: %s", lcaRec.Body.String())
 	}
-	if lcaDoc["currentTier"] == nil || lcaDoc["paidTier"] == nil || lcaDoc["g1Tier"] == nil {
-		t.Fatalf("expected currentTier, paidTier, g1Tier in bypassed loadCodeAssist: %s", lcaRec.Body.String())
+	if lcaDoc["currentTier"] == nil || lcaDoc["paidTier"] == nil || lcaDoc["g1Tier"] != "g1-pro-tier" {
+		t.Fatalf("expected currentTier, paidTier, and string g1Tier in bypassed loadCodeAssist: %s", lcaRec.Body.String())
 	}
 
 	// 5. PlaceholderID range M1000..M1199 + catalog_resolve v2.40.0 mappings + stale list removal

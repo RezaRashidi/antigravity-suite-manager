@@ -374,6 +374,7 @@ func rawRecordToAccountRef(rec *accounts.RawAccountRecord) AccountRef {
 		APIType:          rec.APIFormat,
 		ReasoningSummary: rSummary,
 		ContextWindow:    rec.ContextWindow,
+		TierRank:         inferAccountTierRank(rec),
 	}
 	if prov == "codex_oauth" || prov == "codex" {
 		ref.Provider = "codex"

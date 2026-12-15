@@ -290,3 +290,14 @@ func PatchNoGoogleSignIn(source string) (string, int) {
 
 	return out, count
 }
+
+// PatchUserStatusDraftSafe prevents Immer from storing a revoked child proxy on userStatus[Symbol("PENDING_PLAN_CHANGE_NUX")].
+func PatchUserStatusDraftSafe(source string) (string, int) {
+	if !strings.Contains(source, "PENDING_PLAN_CHANGE_NUX") {
+		return source, 0
+	}
+	reAssign := regexp.MustCompile(`(\[` + ident + `\]:)(` + ident + `)\.pendingPlanChangeNux(\})`)
+	return replaceWindowSlice(source, "PENDING_PLAN_CHANGE_NUX", reAssign, func(g []string) string {
+		return fmt.Sprintf(`%s((_n=>_n?{tierId:_n.tierId,planName:_n.planName}:void 0)(%s.pendingPlanChangeNux))%s`, g[1], g[2], g[3])
+	}, 200, 1800)
+}

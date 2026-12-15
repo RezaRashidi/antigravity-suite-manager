@@ -49,6 +49,8 @@ type AccountRef struct {
 	ReasoningEffort  string            `json:"reasoningEffort,omitempty"`
 	ReasoningSummary string            `json:"reasoningSummary,omitempty"`
 	ContextWindow    int               `json:"contextWindow,omitempty"`
+	TierRank         int               `json:"tierRank,omitempty"`
+	SwitchScore      int               `json:"switchScore,omitempty"`
 }
 
 // ContentPart represents text, reasoning, image, or tool call/result items in canonical form.

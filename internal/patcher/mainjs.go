@@ -39,6 +39,11 @@ func PatchNoGoogleSignIn(source string) (string, int) {
 	return mainjspatch.PatchNoGoogleSignIn(source)
 }
 
+// PatchUserStatusDraftSafe prevents Immer from storing a revoked child proxy on userStatus[Symbol("PENDING_PLAN_CHANGE_NUX")].
+func PatchUserStatusDraftSafe(source string) (string, int) {
+	return mainjspatch.PatchUserStatusDraftSafe(source)
+}
+
 const (
 	forkTarget      = `.get("conversationForking")?.enabled??!1`
 	forkReplacement = `.get("conversationForking")?.enabled??/*FORK_EXP*/!0`

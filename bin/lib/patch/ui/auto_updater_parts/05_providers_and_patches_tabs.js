@@ -357,6 +357,8 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
     const checkBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Check Updates Now' });
     checkBtn.addEventListener('click', async () => {
         checkBtn.disabled = true;
+        delete cachedReleasesByTarget.app;
+        delete cachedReleasesByTarget.ide;
         await fetchCheck(true);
         checkBtn.disabled = false;
         showToast('Updated release & patch status for App & IDE', 'ok');
@@ -640,36 +642,79 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
     }
     nodes.push(card);
 
-    // Releases / Rollback + Custom URL
-    const listBox = domEl('div', { style: 'display:flex;flex-direction:column;gap:5px;' });
-    const loadRelBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Load Version History' });
-    loadRelBtn.addEventListener('click', async () => {
-        loadRelBtn.disabled = true;
+    // Releases / Downgrade + Custom Version / URL
+    const curTargetVer = String(curUpd?.currentVersion || '').trim();
+    const tgtLabel = target.toUpperCase();
+    const tgtBusy = Boolean(target === 'ide' ? ideSt.updating : appSt.updating);
+    const loadReleasesFor = async (forceReload = false) => {
+        if (loadingReleasesByTarget[target]) return;
+        if (!forceReload && Array.isArray(cachedReleasesByTarget[target])) return;
+        loadingReleasesByTarget[target] = true;
         try {
             const res = await agyFetch(getRouterBase() + `/api/turbo/releases?target=${encodeURIComponent(target)}`);
             const data = await res.json();
-            listBox.replaceChildren();
-            for (const r of (data.releases || []).slice(0, 6)) {
-                const ib = domEl('button', { className: 'tb-btn sec', type: 'button', text: `Install v${r.version}` });
-                ib.addEventListener('click', () => triggerApply('full', { version: r.version, url: r.url }));
-                listBox.appendChild(domEl('div', { className: 'tb-row' }, [
-                    domEl('span', { text: `v${r.version}${r.cached ? ' (cached)' : ''}` }),
-                    ib,
-                ]));
-            }
+            if (Array.isArray(data?.releases)) cachedReleasesByTarget[target] = data.releases;
         } catch (_) {}
-        loadRelBtn.disabled = false;
+        loadingReleasesByTarget[target] = false;
+        if (document.getElementById('turbo-auto-updater-overlay')) renderModalBody();
+    };
+    if (!Array.isArray(cachedReleasesByTarget[target]) && !loadingReleasesByTarget[target]) {
+        void loadReleasesFor(false);
+    }
+    const rels = Array.isArray(cachedReleasesByTarget[target]) ? cachedReleasesByTarget[target] : [];
+    const hasCurVer = Boolean(curTargetVer && curTargetVer !== '?' && curTargetVer !== 'Unknown');
+    const prevRel = rels.find((r) => hasCurVer && cmpSemverStr(r.version, curTargetVer) < 0) || (rels.length > 1 ? rels[1] : null);
+    const listBox = domEl('div', { style: 'display:flex;flex-direction:column;gap:5px;' });
+    if (loadingReleasesByTarget[target] && !rels.length) {
+        listBox.appendChild(domEl('div', { text: `Loading ${tgtLabel} version history...`, style: 'font-size:12.5px;color:var(--tb-muted);' }));
+    } else if (!rels.length) {
+        listBox.appendChild(domEl('div', { text: `Click Refresh Releases to list ${tgtLabel} versions for upgrade or downgrade.`, style: 'font-size:12.5px;color:var(--tb-muted);' }));
+    } else {
+        for (const r of rels.slice(0, 10)) {
+            const cmp = hasCurVer ? cmpSemverStr(r.version, curTargetVer) : 0;
+            const isCur = hasCurVer && cmp === 0;
+            const isOlder = hasCurVer && cmp < 0;
+            const btnTxt = isCur ? 'Reinstall' : (isOlder ? `Downgrade -> v${r.version}` : (hasCurVer ? `Upgrade -> v${r.version}` : `Install v${r.version}`));
+            const badge = isCur
+                ? domEl('span', { className: 'tb-badge sel', text: 'Current' })
+                : (isOlder ? domEl('span', { className: 'tb-badge warn', text: 'Downgrade' }) : null);
+            const ib = domEl('button', { className: isOlder ? 'tb-btn warn' : 'tb-btn sec', type: 'button', disabled: tgtBusy, text: btnTxt });
+            ib.addEventListener('click', () => void triggerApply('full', { target, version: r.version, url: r.url, force: false }));
+            listBox.appendChild(domEl('div', { className: 'tb-row' }, [
+                domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
+                    domEl('span', { text: `${tgtLabel} v${r.version}${r.cached ? ' (cached)' : ''}`, style: 'font-weight:600;' }),
+                    badge,
+                ]),
+                ib,
+            ]));
+        }
+    }
+    const dgQuickBtn = domEl('button', {
+        className: 'tb-btn warn',
+        type: 'button',
+        disabled: tgtBusy,
+        text: prevRel ? `Downgrade ${tgtLabel} -> v${prevRel.version}` : `Downgrade ${tgtLabel} (Prev)`,
     });
+    dgQuickBtn.addEventListener('click', () => {
+        const ver = prevRel ? prevRel.version : 'downgrade';
+        void triggerApply('full', { target, version: ver, url: prevRel?.url || '', force: false });
+    });
+    const loadRelBtn = domEl('button', { className: 'tb-btn sec', type: 'button', disabled: Boolean(loadingReleasesByTarget[target]), text: loadingReleasesByTarget[target] ? 'Loading...' : 'Refresh Releases' });
+    loadRelBtn.addEventListener('click', () => void loadReleasesFor(true));
+    const verIn = domEl('input', { className: 'tb-input', style: 'width:150px;', value: customRelVerDraft, placeholder: 'Exact version (e.g. 2.40.0)', attrs: { 'data-tb-focus': 'patch-custom-ver' } });
+    verIn.addEventListener('input', () => { customRelVerDraft = verIn.value; });
+    const verGo = domEl('button', { className: 'tb-btn sec', type: 'button', disabled: tgtBusy, text: 'Install Version' });
+    verGo.addEventListener('click', () => { if (verIn.value.trim()) void triggerApply('full', { target, version: verIn.value.trim(), force: false }); });
     const urlIn = domEl('input', { className: 'tb-input', style: 'flex:1;', value: customRelUrlDraft, placeholder: 'Custom .tar.gz / .zip / .exe release URL...', attrs: { 'data-tb-focus': 'patch-custom-url' } });
     urlIn.addEventListener('input', () => { customRelUrlDraft = urlIn.value; });
-    const urlGo = domEl('button', { className: 'tb-btn', type: 'button', text: 'Install URL' });
-    urlGo.addEventListener('click', () => { if (urlIn.value.trim()) void triggerApply('full', { url: urlIn.value.trim() }); });
+    const urlGo = domEl('button', { className: 'tb-btn', type: 'button', disabled: tgtBusy, text: 'Install URL' });
+    urlGo.addEventListener('click', () => { if (urlIn.value.trim()) void triggerApply('full', { target, url: urlIn.value.trim(), force: true }); });
     nodes.push(domEl('div', { className: 'tb-card' }, [
-        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;' }, [
-            domEl('div', { text: 'Rollback Releases & Custom URL', style: 'font-weight:700;' }),
-            loadRelBtn,
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+            domEl('div', { text: `${tgtLabel} Versions (Upgrade / Downgrade) & Custom URL`, style: 'font-weight:700;' }),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [dgQuickBtn, loadRelBtn]),
         ]),
         listBox,
-        domEl('div', { style: 'display:flex;gap:8px;' }, [urlIn, urlGo]),
+        domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [verIn, verGo, urlIn, urlGo]),
     ]));
 }

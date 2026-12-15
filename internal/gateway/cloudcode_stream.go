@@ -144,6 +144,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 	disableHTTP2 := false
 	resetRetried := false
 	origAuthRetried := false
+	transient5xxRetried := false
 	for attempt := 0; attempt < 3; attempt++ {
 		if r.Context().Err() != nil {
 			abortReason = r.Context().Err().Error()
@@ -244,6 +245,10 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			if cancelReq != nil {
 				cancelReq()
 			}
+			if !transient5xxRetried && shouldRetryTransient5xx(resp.StatusCode) && waitTransientBackoff(r.Context(), 500*time.Millisecond) {
+				transient5xxRetried = true
+				continue
+			}
 			if recoverNativeEligibilityHTTPError(w, reqPath, resp.StatusCode, errRaw, cand) || maybeWriteInsufficientScopePassThrough(w, reqPath, resp, errRaw) {
 				finishStream("")
 				return true, nil
@@ -256,7 +261,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
 					accounts.RecordAccountRateLimitDisk(cand.Email, meta.Model, accDec.Message, resetTS, "runtime_proxy", cd)
 				}
-			} else if cand != nil && cand.Email != "" {
+			} else if cand != nil && cand.Email != "" && resp.StatusCode < 500 {
 				accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
 				if accDec.Reason != "http_error" {
 					accounts.MarkAccountUnhealthyDisk(cand.Email, accDec, "runtime_proxy")
@@ -325,7 +330,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			if rErr != nil {
 				return false, rErr
 			}
-			if recBody, ok := recoverNativeLoadCodeAssistJSON(lcaRaw, cand); ok {
+			if recBody, ok := recoverNativeLoadCodeAssistJSONWithMeta(lcaRaw, cand, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding")); ok {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(resp.StatusCode)
 				_, _ = w.Write(recBody)

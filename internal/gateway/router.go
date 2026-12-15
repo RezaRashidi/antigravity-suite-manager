@@ -162,10 +162,16 @@ func (p *RouterPool) OrderedCandidates(primary AccountRef, pool []AccountRef) []
 		}
 	}
 	sort.SliceStable(rest, func(i, j int) bool {
-		// Same-provider rotation precedes cross-provider fallback.
+		// Same-provider rotation precedes cross-provider fallback; within same provider, Paid Pro/Ultra and higher quota precede Free.
 		sameI := strings.EqualFold(rest[i].Provider, primary.Provider)
 		sameJ := strings.EqualFold(rest[j].Provider, primary.Provider)
-		return sameI && !sameJ
+		if sameI != sameJ {
+			return sameI
+		}
+		if rest[i].TierRank != rest[j].TierRank {
+			return rest[i].TierRank > rest[j].TierRank
+		}
+		return rest[i].SwitchScore > rest[j].SwitchScore
 	})
 	if !p.IsHealthy(primary.ID) && len(rest) > 0 {
 		return append(rest, primary)
