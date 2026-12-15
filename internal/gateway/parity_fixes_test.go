@@ -547,6 +547,7 @@ func TestForwardNativeLSHeadersAndTurboRelaunchEndpoint(t *testing.T) {
 	req.Header.Set("X-Aicode-Account-Track", "personal")
 	req.Header.Set("X-Aicode-Request-Id", "req-99")
 	req.Header.Set("X-Goog-Api-Key", "AIza-native-key")
+	req.Header.Set("X-Goog-User-Agent", "gl-node/20.0")
 	req.Header.Set("Accept-Language", "en-US")
 	req.Header.Set("X-Agy-Session-Token", "secret-session")
 	req.Header.Set("Cookie", "sid=secret")
@@ -558,6 +559,7 @@ func TestForwardNativeLSHeadersAndTurboRelaunchEndpoint(t *testing.T) {
 	if seenHdrs.Get("X-Aicode-Account-Track") != "personal" ||
 		seenHdrs.Get("X-Aicode-Request-Id") != "req-99" ||
 		seenHdrs.Get("X-Goog-Api-Key") != "AIza-native-key" ||
+		seenHdrs.Get("X-Goog-User-Agent") != "gl-node/20.0" ||
 		seenHdrs.Get("Accept-Language") != "en-US" {
 		t.Fatalf("expected native LS headers forwarded, got %+v", seenHdrs)
 	}
@@ -578,5 +580,73 @@ func TestForwardNativeLSHeadersAndTurboRelaunchEndpoint(t *testing.T) {
 	stAfter, _ := os.ReadFile(statusPath)
 	if !strings.Contains(string(stAfter), `"restartRequired": false`) {
 		t.Fatalf("expected restartRequired reset to false, got %s", string(stAfter))
+	}
+}
+
+func TestNativeOnboardingGeoBypassAndHardBlockIsolation(t *testing.T) {
+	setupIsolatedGatewayEnv(t)
+	mode := "unsupported_location"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch mode {
+		case "unsupported_location":
+			_, _ = w.Write([]byte(`{"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_LOCATION","reasonMessage":"Your current account is not eligible for Antigravity, because it is not currently available in your location."}]}`))
+		case "client_tos":
+			_, _ = w.Write([]byte(`{"ineligibleTiers":[{"reasonCode":"GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT","reasonMessage":"Client is not eligible for Gemini Code Assist for individuals. Client does not support Google TOS."}]}`))
+		case "tos_violation":
+			_, _ = w.Write([]byte(`{"ineligibleTiers":[{"reasonCode":"TOS_VIOLATION","reasonMessage":"Account disabled"},{"reasonCode":"UNSUPPORTED_LOCATION","reasonMessage":"loc"}]}`))
+		case "validation_required":
+			_, _ = w.Write([]byte(`{"ineligibleTiers":[{"reasonCode":"VALIDATION_REQUIRED","reasonMessage":"Verify account"}]}`))
+		case "http_412_geo":
+			w.WriteHeader(http.StatusPreconditionFailed)
+			_, _ = w.Write([]byte(`{"error":{"status":"FAILED_PRECONDITION","message":"UNSUPPORTED_REGION"}}`))
+		case "http_403_tos":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"status":"PERMISSION_DENIED","message":"TOS_VIOLATION"}}`))
+		}
+	}))
+	defer up.Close()
+
+	d := NewDaemonServer(DaemonOptions{HTTPClient: up.Client(), UpstreamOrigin: up.URL})
+	doLCA := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:loadCodeAssist", strings.NewReader(`{"mode":"FULL_ELIGIBILITY_CHECK"}`))
+		req.Header.Set("Authorization", "Bearer ya29.native-test")
+		rec := httptest.NewRecorder()
+		d.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. UNSUPPORTED_LOCATION recovers to synthetic allowedTiers/currentTier on empty accounts/.
+	r1 := doLCA()
+	if r1.Code != http.StatusOK || !strings.Contains(r1.Body.String(), `"allowedTiers"`) || !strings.Contains(r1.Body.String(), `"g1-pro-tier"`) {
+		t.Fatalf("expected synthetic eligibility on UNSUPPORTED_LOCATION, got %d %s", r1.Code, r1.Body.String())
+	}
+
+	// 2. GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT also recovers cleanly.
+	mode = "client_tos"
+	r2 := doLCA()
+	if r2.Code != http.StatusOK || !strings.Contains(r2.Body.String(), `"allowedTiers"`) {
+		t.Fatalf("expected synthetic eligibility on GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT, got %d %s", r2.Code, r2.Body.String())
+	}
+
+	// 3. Hard blocks (TOS_VIOLATION, VALIDATION_REQUIRED) must NEVER be masked (fail closed).
+	for _, m := range []string{"tos_violation", "validation_required"} {
+		mode = m
+		rHard := doLCA()
+		if !strings.Contains(rHard.Body.String(), `"ineligibleTiers"`) || strings.Contains(rHard.Body.String(), `"allowedTiers"`) {
+			t.Fatalf("mode %s must not bypass hard block, got %s", m, rHard.Body.String())
+		}
+	}
+
+	// 4. HTTP 412 FAILED_PRECONDITION / UNSUPPORTED_REGION recovers even when cand == nil; HTTP 403 TOS_VIOLATION fails closed (502 error attribution).
+	mode = "http_412_geo"
+	r412 := doLCA()
+	if r412.Code != http.StatusOK || !strings.Contains(r412.Body.String(), `"allowedTiers"`) {
+		t.Fatalf("expected 412 geo recovery on cand==nil, got %d %s", r412.Code, r412.Body.String())
+	}
+	mode = "http_403_tos"
+	r403 := doLCA()
+	if r403.Code != http.StatusBadGateway || !strings.Contains(r403.Body.String(), "TOS_VIOLATION") || strings.Contains(r403.Body.String(), `"allowedTiers"`) {
+		t.Fatalf("expected TOS_VIOLATION fail-closed error, got %d %s", r403.Code, r403.Body.String())
 	}
 }

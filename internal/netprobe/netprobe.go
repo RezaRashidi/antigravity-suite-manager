@@ -64,6 +64,17 @@ var commonLocalPorts = []struct {
 	{41998, "http", "Antigravity Gateway Proxy (41998)"},
 }
 
+func isTunInterfaceName(name string) bool {
+	ln := strings.ToLower(strings.TrimSpace(name))
+	return strings.HasPrefix(ln, "tun") || strings.Contains(ln, "-tun") || strings.Contains(ln, "tun-") ||
+		strings.HasPrefix(ln, "tap") || strings.HasPrefix(ln, "kiri") ||
+		strings.Contains(ln, "throne") || strings.Contains(ln, "mihomo") ||
+		strings.Contains(ln, "singbox") || strings.Contains(ln, "xray") ||
+		strings.Contains(ln, "nekoray") || strings.Contains(ln, "wintun") ||
+		strings.Contains(ln, "utun") || strings.HasPrefix(ln, "wg") ||
+		strings.Contains(ln, "warp")
+}
+
 func detectTunInterfaces() (bool, []string) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -74,8 +85,7 @@ func detectTunInterfaces() (bool, []string) {
 		if iface.Flags&net.FlagUp == 0 {
 			continue
 		}
-		ln := strings.ToLower(iface.Name)
-		if strings.HasPrefix(ln, "tun") || strings.HasPrefix(ln, "tap") || strings.Contains(ln, "mihomo") || strings.Contains(ln, "singbox") || strings.Contains(ln, "wintun") || strings.Contains(ln, "utun") {
+		if isTunInterfaceName(iface.Name) {
 			addrs, _ := iface.Addrs()
 			if len(addrs) > 0 {
 				names = append(names, iface.Name)

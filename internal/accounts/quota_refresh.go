@@ -180,7 +180,7 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 						tosMsg = rMsg
 						tosURL = rURL
 						tosLabel = item.ValidationURLLinkText
-					case strings.Contains(item.ReasonCode, "UNSUPPORTED") || strings.Contains(item.ReasonCode, "COUNTRY") || strings.Contains(item.ReasonCode, "REGION"):
+					case isGeoIneligibleReasonCode(item.ReasonCode):
 						geoBlocked = true
 					case strings.Contains(item.ReasonCode, "SUBSCRIPTION_REQUIRED") || strings.Contains(item.ReasonCode, "NO_LICENSE"):
 						noLicense = true
@@ -258,9 +258,11 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 					planName = mTier
 				}
 			}
-		} else if mErr == nil && (mCode == http.StatusUnauthorized || mCode == http.StatusForbidden) {
+		} else if mErr == nil && (mCode == http.StatusUnauthorized || mCode == http.StatusForbidden || mCode == http.StatusPreconditionFailed) {
 			mDec := ClassifyGoogleHTTPStatus(mCode, mRaw)
-			if mDec.Reason == "tos_violation" || mDec.Reason == "verify_required" || mDec.Reason == "auth_failed" {
+			if mDec.Reason == "google_blocked" {
+				geoBlocked = true
+			} else if mDec.Reason == "tos_violation" || mDec.Reason == "verify_required" || mDec.Reason == "auth_failed" {
 				mRestriction = mDec
 			}
 		}
@@ -347,6 +349,9 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 				MarkAccountUnhealthyDisk(rec.Email, activeRestriction, "quota")
 			} else if len(modelIDs) > 0 && len(modelBuckets) > 0 && activeRestriction.Reason == "" && !preserveExistingTOS {
 				buckets = modelBuckets
+				clearAccountUnhealthySources(rec.Email)
+				status = "ok"
+			} else if geoBlocked && qDec.Reason == "google_blocked" && activeRestriction.Reason == "" && !preserveExistingTOS {
 				clearAccountUnhealthySources(rec.Email)
 				status = "ok"
 			} else if preserveExistingTOS {

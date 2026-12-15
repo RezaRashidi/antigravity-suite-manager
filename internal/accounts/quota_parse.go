@@ -458,3 +458,23 @@ func classifyLoadCodeAssistTier(lcaRaw []byte) string {
 	_, _, tt := parseLoadCodeAssistPlan(lcaRaw)
 	return tt
 }
+
+func isGeoIneligibleReasonCode(rc string) bool {
+	u := strings.ToUpper(strings.TrimSpace(rc))
+	return strings.Contains(u, "UNSUPPORTED") || strings.Contains(u, "COUNTRY") ||
+		strings.Contains(u, "REGION") || strings.Contains(u, "LOCATION") ||
+		u == "RESTRICTED_NETWORK"
+}
+
+func hasGeoIneligibleTier(info loadCodeAssistInfo) bool {
+	for _, item := range info.IneligibleTiers {
+		rc := strings.ToUpper(strings.TrimSpace(item.ReasonCode))
+		if strings.Contains(rc, "TOS_VIOLATION") || strings.Contains(rc, "TERMS_OF_SERVICE") {
+			return false
+		}
+		if isGeoIneligibleReasonCode(rc) {
+			return true
+		}
+	}
+	return false
+}

@@ -638,3 +638,52 @@ func TestArgonModelsShareGeminiQuotaFamily(t *testing.T) {
 		t.Fatalf("expected Argon mapped to gemini quota family, got %q", fam)
 	}
 }
+
+func TestGeoBlockedAccountRemainsEligibleAndWarmsUp(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	em := "geotest@example.com"
+	accPath := filepath.Join(dir, sanitizeAccountFilename(em)+".json")
+	geoDoc, _ := json.Marshal(map[string]any{
+		"email":          em,
+		"provider":       "google_oauth",
+		"license_status": "ok",
+		"token": map[string]any{
+			"access_token":  "tok-geo",
+			"refresh_token": "rt-geo",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	})
+	_ = os.WriteFile(accPath, geoDoc, 0o600)
+	InvalidateCache()
+
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_LOCATION","reasonMessage":"not available in your location"}]}`))}, nil
+			case "/v1internal:fetchAvailableModels", "/v1internal:retrieveUserQuotaSummary":
+				return &http.Response{StatusCode: 403, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"status":"FAILED_PRECONDITION","message":"UNSUPPORTED_REGION"}}`))}, nil
+			default:
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+			}
+		}),
+	}
+
+	// 1. warmUpGoogleCodeAssist sets is_bypassed=true on UNSUPPORTED_LOCATION.
+	warmUpGoogleCodeAssist(context.Background(), client, em, "tok-geo")
+	InvalidateCache()
+	afterWarm := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if afterWarm == nil || !afterWarm.IsBypassed {
+		t.Fatalf("expected is_bypassed=true after warmUpGoogleCodeAssist, got %+v", afterWarm)
+	}
+
+	// 2. RefreshGoogleQuota keeps IsBypassed=true, LicenseStatus=ok, and IsAccountEligible=true when quota returns 403 google_blocked.
+	rec := GetCachedStore().ByID[em]
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota failed: %v", err)
+	}
+	afterRefresh := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if afterRefresh == nil || !afterRefresh.IsBypassed || afterRefresh.LicenseStatus != "ok" || !IsAccountEligible(*afterRefresh) {
+		t.Fatalf("expected geo-blocked account to stay eligible and bypassed, got %+v", afterRefresh)
+	}
+}

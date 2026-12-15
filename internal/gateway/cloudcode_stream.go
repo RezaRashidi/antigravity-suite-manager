@@ -244,7 +244,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			if cancelReq != nil {
 				cancelReq()
 			}
-			if handleBypassedEligibilityRecovery(w, reqPath, resp.StatusCode, cand) || maybeWriteInsufficientScopePassThrough(w, reqPath, resp, errRaw) {
+			if recoverNativeEligibilityHTTPError(w, reqPath, resp.StatusCode, errRaw, cand) || maybeWriteInsufficientScopePassThrough(w, reqPath, resp, errRaw) {
 				finishStream("")
 				return true, nil
 			}
@@ -313,6 +313,31 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(resp.StatusCode)
 			_, _ = w.Write(merged)
+			return true, nil
+		}
+
+		if isLoadCodeAssistRPC(reqPath) && !isSSE {
+			lcaRaw, rErr := io.ReadAll(io.LimitReader(dec, 1<<20))
+			_ = dec.Close()
+			if cancelReq != nil {
+				cancelReq()
+			}
+			if rErr != nil {
+				return false, rErr
+			}
+			if recBody, ok := recoverNativeLoadCodeAssistJSON(lcaRaw, cand); ok {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(resp.StatusCode)
+				_, _ = w.Write(recBody)
+				return true, nil
+			}
+			for k, vals := range resp.Header {
+				if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") && !strings.EqualFold(k, "Transfer-Encoding") {
+					w.Header()[k] = vals
+				}
+			}
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(lcaRaw)
 			return true, nil
 		}
 

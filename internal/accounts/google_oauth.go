@@ -444,12 +444,16 @@ func warmUpGoogleCodeAssist(ctx context.Context, client *http.Client, email, acc
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	info := parseLoadCodeAssistInfo(raw)
-	if info.Project == "" && info.TierID == "" && info.PlanName == "" {
+	geoBlocked := !info.HasTier && hasGeoIneligibleTier(info)
+	if info.Project == "" && info.TierID == "" && info.PlanName == "" && !geoBlocked {
 		return
 	}
 	mutateAccountDoc(email, func(doc map[string]any) bool {
 		if info.Project != "" {
 			doc["cloudaicompanion_project"] = info.Project
+		}
+		if geoBlocked {
+			doc["is_bypassed"] = true
 		}
 		if info.TierID != "" {
 			doc["tier_id"] = info.TierID

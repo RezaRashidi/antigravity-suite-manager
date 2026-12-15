@@ -417,7 +417,7 @@ func normalizeAntigravityUA(incoming string) string {
 
 func isSafeNativeForwardHeader(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
-	if low == "" || low == "x-goog-user-agent" {
+	if low == "" {
 		return false
 	}
 	if strings.HasPrefix(low, "x-agy-") || strings.HasPrefix(low, "proxy-") {

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/tidwall/gjson"
 )
 
 func isBypassedRecord(rec *accounts.RawAccountRecord) bool {
@@ -77,6 +78,114 @@ func handleBypassedEligibilityRecovery(w http.ResponseWriter, reqPath string, st
 	return writeSyntheticEligibilityPayload(w, p, bypassedProjectFor(rec), true)
 }
 
+// recoverNativeEligibilityHTTPError recovers 403/412 geo-precondition failures on native onboarding (cand == nil)
+// and bypassed accounts without hiding TOS/verification/auth errors.
+func recoverNativeEligibilityHTTPError(w http.ResponseWriter, reqPath string, status int, errRaw []byte, rec *accounts.RawAccountRecord) bool {
+	if handleBypassedEligibilityRecovery(w, reqPath, status, rec) {
+		return true
+	}
+	if status != http.StatusForbidden && status != http.StatusPreconditionFailed {
+		return false
+	}
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	if (!isEligibilityRPCPath(p) && !strings.Contains(p, "fetchLicenses")) || strings.Contains(p, "retrieveUserQuota") {
+		return false
+	}
+	if accounts.ClassifyGoogleHTTPStatus(status, errRaw).Reason != "google_blocked" {
+		return false
+	}
+	return writeSyntheticEligibilityPayload(w, p, bypassedProjectFor(rec), true)
+}
+
+func isLoadCodeAssistRPC(reqPath string) bool {
+	p := strings.SplitN(reqPath, "?", 2)[0]
+	return strings.Contains(p, "loadCodeAssist")
+}
+
+func isBypassableLoadCodeAssistReason(code string) bool {
+	switch code {
+	case "UNSUPPORTED_LOCATION", "UNKNOWN_LOCATION", "UNSUPPORTED_REGION", "COUNTRY_NOT_SUPPORTED",
+		"RESTRICTED_NETWORK", "GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT", "UNSUPPORTED_CLIENT":
+		return true
+	default:
+		return false
+	}
+}
+
+func isHardBlockLoadCodeAssistReason(code string) bool {
+	switch {
+	case code == "", code == "VALIDATION_REQUIRED", code == "RESTRICTED_AGE",
+		code == "NON_USER_ACCOUNT", code == "DASHER_USER", code == "BYOID_USER", code == "RESTRICTED_DASHER_USER",
+		strings.Contains(code, "TOS_VIOLATION"), strings.Contains(code, "TERMS_OF_SERVICE"),
+		strings.Contains(code, "ACCOUNT_DISABLED"), strings.Contains(code, "SUSPENDED"):
+		return true
+	default:
+		return false
+	}
+}
+
+// recoverNativeLoadCodeAssistJSON synthesizes an eligible tier when loadCodeAssist returns HTTP 200
+// with empty tiers and only bypassable geo/client ineligibleTiers reasons (never masking TOS/verify blocks).
+func recoverNativeLoadCodeAssistJSON(lcaRaw []byte, rec *accounts.RawAccountRecord) ([]byte, bool) {
+	if len(lcaRaw) == 0 {
+		return nil, false
+	}
+	for _, k := range []string{"currentTier", "paidTier", "g1Tier"} {
+		if f := gjson.GetBytes(lcaRaw, k); f.Exists() && f.Type != gjson.Null {
+			return nil, false
+		}
+	}
+	if at := gjson.GetBytes(lcaRaw, "allowedTiers"); at.Exists() && at.IsArray() && len(at.Array()) > 0 {
+		return nil, false
+	}
+	ineligible := gjson.GetBytes(lcaRaw, "ineligibleTiers")
+	if !ineligible.Exists() || !ineligible.IsArray() || len(ineligible.Array()) == 0 {
+		return nil, false
+	}
+	hasBypassable := false
+	hasGeo := false
+	hasHardBlock := false
+	ineligible.ForEach(func(_, item gjson.Result) bool {
+		rc := strings.ToUpper(strings.TrimSpace(item.Get("reasonCode").String()))
+		if isBypassableLoadCodeAssistReason(rc) {
+			hasBypassable = true
+			if rc != "GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT" && rc != "UNSUPPORTED_CLIENT" {
+				hasGeo = true
+			}
+		} else if isHardBlockLoadCodeAssistReason(rc) {
+			hasHardBlock = true
+			return false
+		} else {
+			hasHardBlock = true
+			return false
+		}
+		return true
+	})
+	if !hasBypassable || hasHardBlock {
+		return nil, false
+	}
+	proj := strings.TrimSpace(gjson.GetBytes(lcaRaw, "cloudaicompanionProject").String())
+	if proj == "" {
+		proj = bypassedProjectFor(rec)
+	}
+	if hasGeo && rec != nil && rec.Email != "" {
+		accounts.MarkAccountBypassedDisk(rec.Email, true)
+	}
+	tier := map[string]any{"id": "g1-pro-tier", "name": "Google AI Pro", "description": "Google AI Pro", "usesGcpTos": true}
+	allowedTier := map[string]any{"id": "g1-pro-tier", "name": "Google AI Pro", "description": "Google AI Pro", "isDefault": true, "usesGcpTos": true}
+	out, err := json.Marshal(map[string]any{
+		"cloudaicompanionProject": proj,
+		"currentTier":             tier,
+		"paidTier":                tier,
+		"g1Tier":                  tier,
+		"allowedTiers":            []map[string]any{allowedTier},
+	})
+	if err != nil {
+		return nil, false
+	}
+	return out, true
+}
+
 func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj string, googleBypass bool) bool {
 	switch {
 	case strings.Contains(pathOnly, "retrieveUserQuotaSummary"):
@@ -105,17 +214,20 @@ func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj stri
 	case strings.Contains(pathOnly, "loadCodeAssist"):
 		if googleBypass {
 			tier := map[string]any{"id": "g1-pro-tier", "name": "Google AI Pro", "description": "Google AI Pro", "usesGcpTos": true}
+			allowedTier := map[string]any{"id": "g1-pro-tier", "name": "Google AI Pro", "description": "Google AI Pro", "isDefault": true, "usesGcpTos": true}
 			writeJSONDaemon(w, http.StatusOK, map[string]any{
 				"cloudaicompanionProject": proj,
 				"currentTier":             tier,
 				"paidTier":                tier,
 				"g1Tier":                  tier,
+				"allowedTiers":            []map[string]any{allowedTier},
 			})
 			return true
 		}
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
 			"cloudaicompanionProject": proj,
 			"currentTier":             map[string]any{"id": "custom-provider-tier", "name": "Custom Provider"},
+			"allowedTiers":            []map[string]any{{"id": "custom-provider-tier", "name": "Custom Provider", "isDefault": true}},
 		})
 		return true
 	case strings.Contains(pathOnly, "onboardUser") || strings.Contains(pathOnly, "/operations/"):

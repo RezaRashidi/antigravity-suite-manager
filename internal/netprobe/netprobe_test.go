@@ -138,3 +138,16 @@ func TestSOCKS5HProxyConfigUsesSOCKS5DialerNotHTTPProxyURL(t *testing.T) {
 		t.Fatalf("expected non-nil SOCKS5 DialContext")
 	}
 }
+
+func TestIsTunInterfaceNameDetectsModernClients(t *testing.T) {
+	for _, wantTrue := range []string{"tun0", "throne-tun", "kiri0", "xray-tun", "nekoray-tun", "mihomo0", "singbox_tun", "utun4", "wg0"} {
+		if !isTunInterfaceName(wantTrue) {
+			t.Fatalf("expected isTunInterfaceName(%q)=true", wantTrue)
+		}
+	}
+	for _, wantFalse := range []string{"eno1", "eth0", "wlan0", "docker0", "br-30b80edd99e5", "lo"} {
+		if isTunInterfaceName(wantFalse) {
+			t.Fatalf("expected isTunInterfaceName(%q)=false", wantFalse)
+		}
+	}
+}
