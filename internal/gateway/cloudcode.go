@@ -48,7 +48,7 @@ func (d *DaemonServer) getUpstreamOriginForPath(reqPath string) string {
 	if d.upstreamOrigin != "" {
 		return strings.TrimRight(d.upstreamOrigin, "/")
 	}
-	if isAiCodeRPC(reqPath) {
+	if isAiCodeRPC(reqPath) || isAiCodeGRPCPath(reqPath) {
 		return defaultAiCodeOrigin
 	}
 	return defaultCloudCodeOrigin

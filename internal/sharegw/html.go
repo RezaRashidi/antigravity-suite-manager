@@ -83,6 +83,105 @@ if (typeof AudioWorkletNode === 'undefined' && typeof window !== 'undefined') {
 }`
 }
 
+func buildServerNotificationJS() string {
+	return `
+(function(){
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  function b64uToUint8(b64u) {
+    var pad = '='.repeat((4 - b64u.length % 4) % 4);
+    var b64 = (b64u + pad).replace(/-/g, '+').replace(/_/g, '/');
+    var raw = atob(b64);
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function bufToB64u(buf) {
+    var bytes = new Uint8Array(buf);
+    var bin = '';
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  var swPromise = null;
+  function ensureSW() {
+    if (!swPromise) {
+      swPromise = navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function(){ return null; });
+    }
+    return swPromise;
+  }
+  var syncing = false;
+  function syncPushSubscription() {
+    if (syncing || !('Notification' in window) || Notification.permission !== 'granted' || !('PushManager' in window)) return;
+    syncing = true;
+    ensureSW().then(function(){
+      return Promise.all([
+        navigator.serviceWorker.ready,
+        fetch('/api/server/push/vapid-key', { credentials: 'same-origin' }).then(function(r){ return r.ok ? r.json() : null; })
+      ]);
+    }).then(function(res){
+      var reg = res[0], meta = res[1];
+      if (!reg || !reg.pushManager || !meta || !meta.publicKey) return null;
+      var appKey = b64uToUint8(meta.publicKey);
+      return reg.pushManager.getSubscription().then(function(existing){
+        if (existing) {
+          var ek = existing.options && existing.options.applicationServerKey ? bufToB64u(existing.options.applicationServerKey) : '';
+          if (!ek || ek === meta.publicKey) return existing;
+          return existing.unsubscribe().catch(function(){ return false; }).then(function(){
+            return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
+          });
+        }
+        return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
+      });
+    }).then(function(sub){
+      if (!sub || !sub.toJSON) return;
+      var j = sub.toJSON();
+      if (!j || !j.endpoint || !j.keys || !j.keys.p256dh || !j.keys.auth) return;
+      return fetch('/api/server/push/subscribe', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys })
+      });
+    }).catch(function(){}).then(function(){ syncing = false; });
+  }
+  ensureSW();
+  if ('Notification' in window) {
+    var NativeNotif = window.Notification;
+    if (typeof NativeNotif.requestPermission === 'function') {
+      var origReq = NativeNotif.requestPermission.bind(NativeNotif);
+      NativeNotif.requestPermission = function(cb) {
+        return Promise.resolve(origReq(cb)).then(function(perm){
+          if (perm === 'granted') syncPushSubscription();
+          return perm;
+        });
+      };
+    }
+    var WrappedNotif = function(title, opts) {
+      try {
+        return new NativeNotif(title, opts);
+      } catch (_) {
+        ensureSW().then(function(){ return navigator.serviceWorker.ready; }).then(function(reg){
+          if (reg && reg.showNotification) return reg.showNotification(title, opts || {});
+        }).catch(function(){});
+        return { close: function(){}, addEventListener: function(){}, removeEventListener: function(){} };
+      }
+    };
+    WrappedNotif.prototype = NativeNotif.prototype;
+    Object.defineProperty(WrappedNotif, 'permission', { get: function(){ return NativeNotif.permission; } });
+    WrappedNotif.requestPermission = NativeNotif.requestPermission;
+    try { window.Notification = WrappedNotif; } catch (_) {}
+    if (NativeNotif.permission === 'granted') syncPushSubscription();
+  }
+  if (navigator.permissions && navigator.permissions.query) {
+    navigator.permissions.query({ name: 'notifications' }).then(function(st){
+      if (st) {
+        st.onchange = function(){ if (st.state === 'granted') syncPushSubscription(); };
+      }
+    }).catch(function(){});
+  }
+  window.__agySyncPushSubscription = syncPushSubscription;
+})();`
+}
+
 func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 	tags := []string{`<script defer src="/_suite/rtl.js"></script>`}
 	if isServerSess || (entry != nil && entry.Scope == "full") {
@@ -92,7 +191,10 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 			`<script defer src="/_suite/experiments.js"></script>`,
 		}
 		if isServerSess {
-			front = append(front, `<script defer src="/_suite/auto_updater.js"></script>`)
+			front = append(front,
+				`<link rel="manifest" href="/_suite/manifest.webmanifest" />`,
+				`<script defer src="/_suite/auto_updater.js"></script>`,
+			)
 		}
 		tags = append(front, tags...)
 	}
@@ -213,8 +315,12 @@ try {
     var hTid = setInterval(function(){ attempts++; if (mountHelper() || attempts > 40) clearInterval(hTid); }, 1500);
   }
 })();`
+		extraServerJS := ""
+		if isServerSess {
+			extraServerJS = buildServerNotificationJS()
+		}
 		return "<script>(function(){\n'use strict';\nwindow.__AGY_ROUTER_HOST__ = window.location.origin;\nwindow.__AGY_SHARE_GATEWAY_CONFIG__ = " +
-			string(gwCfgJSON) + ";" + bootTokJS + buildRandomUUIDPolyfillJS() + buildTitleGuardJS("Antigravity", false) + remoteHelperJS +
+			string(gwCfgJSON) + ";" + bootTokJS + buildRandomUUIDPolyfillJS() + buildTitleGuardJS("Antigravity", false) + remoteHelperJS + extraServerJS +
 			"\n})();</script>\n" + buildSuiteAssetTags(entry, isServerSess)
 	}
 

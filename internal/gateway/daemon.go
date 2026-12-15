@@ -21,6 +21,8 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
+	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/h2c"
 )
 
 // AccessScope enforces a single typed ACL classification across daemon routes.
@@ -214,7 +216,7 @@ func isCloudCodeLSPath(p string) bool {
 	return strings.HasPrefix(p, "/v1internal:") || strings.HasPrefix(p, "/v1internal/") ||
 		strings.HasPrefix(p, "/v1alpha:") || strings.HasPrefix(p, "/v1alpha/") ||
 		strings.HasPrefix(p, "/v1beta:") || strings.HasPrefix(p, "/v1beta/") ||
-		strings.HasPrefix(p, "/gemini-native") || p == "/GetAvailableModels"
+		strings.HasPrefix(p, "/gemini-native") || isAiCodeGRPCPath(p) || p == "/GetAvailableModels"
 }
 
 func hasDevUIStaticExt(p string) bool {
@@ -389,7 +391,7 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 		_ = safefs.WriteFileAtomic(sessPath, append(rawSess, '\n'), 0o600)
 	}
 	d.server = &http.Server{
-		Handler:           d.Handler(),
+		Handler:           h2c.NewHandler(d.Handler(), &http2.Server{}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,

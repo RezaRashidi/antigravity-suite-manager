@@ -109,6 +109,11 @@ func (s *Server) ensureModeListener(scope, bindHost string, port int) {
 	}
 	s.listeners.modes[scope] = &modeListener{addr: addr, port: port, ln: ln, srv: hSrv, engine: eng}
 	s.ensurePruneLoop()
+	if scope == "server" {
+		s.mu.Lock()
+		s.ensureNotificationWatcherLocked()
+		s.mu.Unlock()
+	}
 	go func() { _ = hSrv.Serve(ln) }()
 }
 
@@ -290,6 +295,10 @@ func (s *Server) serveGatewayHTTP(w http.ResponseWriter, r *http.Request, scope 
 		http.Error(w, "asset not found", http.StatusNotFound)
 		return
 	}
+	if trimmedPath == "/sw.js" || strings.HasPrefix(trimmedPath, "/api/server/push/") {
+		http.Error(w, "forbidden route in guest share session", http.StatusForbidden)
+		return
+	}
 	if entry.Scope == "full" && s.tryHandleGatewayAPI(w, r, trimmedPath, entry, false) {
 		return
 	}
@@ -357,6 +366,14 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		http.Error(w, "asset not found", http.StatusNotFound)
+		return
+	}
+	if trimmedPath == "/sw.js" {
+		s.serveServiceWorkerJS(w, r)
+		return
+	}
+	if strings.HasPrefix(trimmedPath, "/api/server/push/") {
+		s.handleServerPushAPI(w, r, trimmedPath)
 		return
 	}
 	srvEntry := ShareEntry{Scope: "full", Interactive: true, AllowFiles: true, AllowFileWrite: true, AllowCommands: true, AllowShare: true}

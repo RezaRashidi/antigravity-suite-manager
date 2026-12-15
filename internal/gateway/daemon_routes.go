@@ -163,6 +163,10 @@ func (d *DaemonServer) buildGinHandler() http.Handler {
 			mux.ServeHTTP(c.Writer, c.Request)
 			return
 		}
+		if isAiCodeGRPCPath(reqPath) {
+			d.handleAiCodeGRPC(c.Writer, c.Request)
+			return
+		}
 		if strings.HasPrefix(reqPath, "/gemini-native/") || reqPath == "/gemini-native" {
 			d.handleGeminiNative(c.Writer, c.Request)
 			return

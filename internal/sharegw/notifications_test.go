@@ -1,0 +1,439 @@
+package sharegw
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
+	"golang.org/x/crypto/hkdf"
+	_ "modernc.org/sqlite"
+)
+
+func decryptRFC8291ForTest(t *testing.T, uaPriv *ecdh.PrivateKey, authSecret, body []byte) []byte {
+	t.Helper()
+	if len(body) < 86+17 {
+		t.Fatalf("aes128gcm body too short: %d", len(body))
+	}
+	salt := body[:16]
+	rs := binary.BigEndian.Uint32(body[16:20])
+	if rs != 4096 {
+		t.Fatalf("unexpected rs = %d, want 4096", rs)
+	}
+	idLen := int(body[20])
+	if idLen != 65 {
+		t.Fatalf("unexpected keyid length = %d, want 65", idLen)
+	}
+	asPubBytes := body[21 : 21+idLen]
+	ciphertext := body[21+idLen:]
+
+	asPub, err := ecdh.P256().NewPublicKey(asPubBytes)
+	if err != nil {
+		t.Fatalf("parse server pub: %v", err)
+	}
+	shared, err := uaPriv.ECDH(asPub)
+	if err != nil {
+		t.Fatalf("ECDH failed: %v", err)
+	}
+	prkKey := hkdf.Extract(sha256.New, shared, authSecret)
+	info := append(append([]byte("WebPush: info\x00"), uaPriv.PublicKey().Bytes()...), asPubBytes...)
+	ikm, err := hkdfExpandBytes(prkKey, info, 32)
+	if err != nil {
+		t.Fatalf("hkdf ikm: %v", err)
+	}
+	prk := hkdf.Extract(sha256.New, ikm, salt)
+	cek, err := hkdfExpandBytes(prk, []byte("Content-Encoding: aes128gcm\x00"), 16)
+	if err != nil {
+		t.Fatalf("hkdf cek: %v", err)
+	}
+	nonce, err := hkdfExpandBytes(prk, []byte("Content-Encoding: nonce\x00"), 12)
+	if err != nil {
+		t.Fatalf("hkdf nonce: %v", err)
+	}
+	block, err := aes.NewCipher(cek)
+	if err != nil {
+		t.Fatalf("aes cipher: %v", err)
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatalf("gcm: %v", err)
+	}
+	plain, err := gcm.Open(nil, nonce, ciphertext, nil)
+	if err != nil {
+		t.Fatalf("gcm decrypt: %v", err)
+	}
+	if len(plain) == 0 || plain[len(plain)-1] != 0x02 {
+		t.Fatalf("missing RFC 8291 final delimiter byte 0x02")
+	}
+	return plain[:len(plain)-1]
+}
+
+func verifyVAPIDHeaderForTest(t *testing.T, authHdr, expectedPubB64, expectedAud string) {
+	t.Helper()
+	if !strings.HasPrefix(authHdr, "vapid ") {
+		t.Fatalf("Authorization missing vapid prefix: %q", authHdr)
+	}
+	var jwtTok, keyParam string
+	for _, part := range strings.Split(strings.TrimPrefix(authHdr, "vapid "), ",") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		switch kv[0] {
+		case "t":
+			jwtTok = kv[1]
+		case "k":
+			keyParam = kv[1]
+		}
+	}
+	if keyParam != expectedPubB64 {
+		t.Fatalf("VAPID k mismatch: got %q, want %q", keyParam, expectedPubB64)
+	}
+	segs := strings.Split(jwtTok, ".")
+	if len(segs) != 3 {
+		t.Fatalf("invalid JWT segments: %q", jwtTok)
+	}
+	pubRaw, err := decodeBase64Flexible(keyParam)
+	if err != nil || len(pubRaw) != 65 {
+		t.Fatalf("invalid pub key: %v", err)
+	}
+	pub := &ecdsa.PublicKey{
+		Curve: elliptic.P256(),
+		X:     new(big.Int).SetBytes(pubRaw[1:33]),
+		Y:     new(big.Int).SetBytes(pubRaw[33:65]),
+	}
+	sigRaw, err := decodeBase64Flexible(segs[2])
+	if err != nil || len(sigRaw) != 64 {
+		t.Fatalf("invalid ES256 sig: %v", err)
+	}
+	digest := sha256.Sum256([]byte(segs[0] + "." + segs[1]))
+	r := new(big.Int).SetBytes(sigRaw[:32])
+	s := new(big.Int).SetBytes(sigRaw[32:64])
+	if !ecdsa.Verify(pub, digest[:], r, s) {
+		t.Fatal("VAPID ES256 JWT signature verification failed")
+	}
+	claimsRaw, err := decodeBase64Flexible(segs[1])
+	if err != nil {
+		t.Fatalf("decode JWT claims: %v", err)
+	}
+	var claims struct {
+		Aud string `json:"aud"`
+		Exp int64  `json:"exp"`
+	}
+	if err := json.Unmarshal(claimsRaw, &claims); err != nil {
+		t.Fatalf("unmarshal claims: %v", err)
+	}
+	if claims.Aud != expectedAud {
+		t.Fatalf("VAPID aud = %q, want %q", claims.Aud, expectedAud)
+	}
+	if claims.Exp <= time.Now().Unix() {
+		t.Fatalf("VAPID JWT expired: %d", claims.Exp)
+	}
+}
+
+func TestServerModeNotificationsAndGuestIsolation(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", t.TempDir())
+
+	if !strings.Contains(gatewayHTMLCSP, "media-src 'self' blob: data:;") {
+		t.Fatalf("gatewayHTMLCSP missing media-src directive for voice chat audio: %s", gatewayHTMLCSP)
+	}
+
+	srv := NewServer(DefaultConfig())
+	srv.pushMgr.statePath = filepath.Join(t.TempDir(), "server_push.json")
+
+	en := true
+	pw := "StrongTestPass!99"
+	dom := "portal.example.org"
+	if _, _, err := srv.UpdateServerConfig(ServerUpdateInput{
+		Enabled:  &en,
+		Password: &pw,
+		Domain:   &dom,
+	}); err != nil {
+		t.Fatalf("UpdateServerConfig: %v", err)
+	}
+
+	// Mint authenticated Server Mode session cookie
+	rawSID := "srv-sid-test-0123456789abcdef0123456789"
+	srv.mu.Lock()
+	srv.srvSessions[hashServerSessionID(rawSID)] = ServerSessionInfo{
+		ID:        hashServerSessionID(rawSID),
+		ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+	}
+	// Seed a chat guest session and a full guest session
+	chatShare := ShareEntry{Token: "chat-tok-1234", Scope: "chat", Mode: "readonly", CascadeID: "conv-123", CreatedAt: time.Now().UnixMilli(), ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
+	fullShare := ShareEntry{Token: "full-tok-1234", Scope: "full", Mode: "interactive", CreatedAt: time.Now().UnixMilli(), ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
+	srv.shares[chatShare.Token] = chatShare
+	srv.shares[fullShare.Token] = fullShare
+	srv.mu.Unlock()
+	chatSID := srv.IssueBoundedGuestSession(chatShare.Token, "")
+	fullSID := srv.IssueBoundedGuestSession(fullShare.Token, "")
+	chatCookie := chatShare.Token + ":" + chatSID
+	fullCookie := fullShare.Token + ":" + fullSID
+
+	srvGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.serveGatewayHTTP(w, r, "server")
+	}))
+	defer srvGW.Close()
+
+	guestChatGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.serveGatewayHTTP(w, r, "chat")
+	}))
+	defer guestChatGW.Close()
+
+	guestFullGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.serveGatewayHTTP(w, r, "full")
+	}))
+	defer guestFullGW.Close()
+
+	doReq := func(base, path, cookieName, cookieVal string) *http.Response {
+		req, err := http.NewRequest(http.MethodGet, base+path, nil)
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: cookieVal})
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do %s: %v", path, err)
+		}
+		return resp
+	}
+
+	// 1. Server Mode serves /sw.js, /_suite/manifest.webmanifest, and /api/server/push/vapid-key
+	swRes := doReq(srvGW.URL, "/sw.js", serverSessionCookieName, rawSID)
+	swBody, _ := io.ReadAll(swRes.Body)
+	_ = swRes.Body.Close()
+	if swRes.StatusCode != http.StatusOK || swRes.Header.Get("Service-Worker-Allowed") != "/" {
+		t.Fatalf("GET /sw.js status=%d allowed=%q", swRes.StatusCode, swRes.Header.Get("Service-Worker-Allowed"))
+	}
+	if !strings.Contains(string(swBody), "showNotification") {
+		t.Fatalf("/sw.js missing push handler")
+	}
+
+	manRes := doReq(srvGW.URL, "/_suite/manifest.webmanifest", serverSessionCookieName, rawSID)
+	manBody, _ := io.ReadAll(manRes.Body)
+	_ = manRes.Body.Close()
+	if manRes.StatusCode != http.StatusOK || !strings.Contains(string(manBody), `"display": "standalone"`) {
+		t.Fatalf("GET manifest status=%d body=%s", manRes.StatusCode, manBody)
+	}
+
+	vkRes := doReq(srvGW.URL, "/api/server/push/vapid-key", serverSessionCookieName, rawSID)
+	var vkOut struct {
+		OK        bool   `json:"ok"`
+		PublicKey string `json:"publicKey"`
+	}
+	_ = json.NewDecoder(vkRes.Body).Decode(&vkOut)
+	_ = vkRes.Body.Close()
+	if vkRes.StatusCode != http.StatusOK || !vkOut.OK || vkOut.PublicKey == "" {
+		t.Fatalf("vapid-key status=%d out=%+v", vkRes.StatusCode, vkOut)
+	}
+
+	// 2. Guest share sessions (both chat and full) are forbidden from /sw.js, manifest, and /api/server/push/*
+	for _, tc := range []struct {
+		url, cookie string
+	}{
+		{guestChatGW.URL, chatCookie},
+		{guestFullGW.URL, fullCookie},
+	} {
+		for _, p := range []string{"/sw.js", "/_suite/manifest.webmanifest", "/api/server/push/vapid-key"} {
+			r := doReq(tc.url, p, guestSessionCookieName, tc.cookie)
+			_ = r.Body.Close()
+			if r.StatusCode != http.StatusForbidden {
+				t.Fatalf("guest %s %s expected 403, got %d", tc.url, p, r.StatusCode)
+			}
+		}
+	}
+
+	// 3. Server HTML injection contains SW registration + push helper; guest HTML does not
+	srvHTML := buildGuestHTMLInjection(nil, true, true, "")
+	if !strings.Contains(srvHTML, "/sw.js") || !strings.Contains(srvHTML, "manifest.webmanifest") {
+		t.Fatalf("server HTML missing SW/manifest tags")
+	}
+	guestHTML := buildGuestHTMLInjection(&chatShare, false, true, "")
+	if strings.Contains(guestHTML, "/sw.js") || strings.Contains(guestHTML, "push/subscribe") {
+		t.Fatalf("guest HTML leaked Server Mode push scripts")
+	}
+}
+
+func TestWebPushEncryptionSSRFAndWatcher(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", t.TempDir())
+
+	stateFile := filepath.Join(t.TempDir(), "server_push.json")
+	pm := newPushManager()
+	pm.statePath = stateFile
+
+	// Generate subscriber ECDH P-256 keypair & auth secret
+	uaPriv, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("gen ua key: %v", err)
+	}
+	authSecret := make([]byte, 16)
+	_, _ = io.ReadFull(rand.Reader, authSecret)
+	uaPubB64 := base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes())
+	authB64 := base64.RawURLEncoding.EncodeToString(authSecret)
+
+	// Without EnableTestLoopback, SSRF validation must block http and loopback/private targets
+	for _, bad := range []string{
+		"http://push.example.com/sub/1",
+		"https://127.0.0.1/sub/1",
+		"https://10.0.0.1/sub/1",
+		"https://169.254.169.254/latest/meta-data",
+	} {
+		if _, err := pm.Subscribe(context.Background(), PushSubscription{
+			Endpoint: bad,
+			P256dh:   uaPubB64,
+			Auth:     authB64,
+		}); err == nil {
+			t.Fatalf("expected SSRF/scheme error for %s, got nil", bad)
+		}
+	}
+
+	// Enable loopback push mock server for cryptographic RFC 8291 verification
+	restore := netprobe.EnableTestLoopback()
+	defer restore()
+
+	var mu sync.Mutex
+	var received []PushMessage
+	returnGone := false
+
+	var pushMock *httptest.Server
+	pushMock = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gone := returnGone
+		mu.Unlock()
+		if gone {
+			w.WriteHeader(http.StatusGone)
+			return
+		}
+		if r.Header.Get("Content-Encoding") != "aes128gcm" {
+			http.Error(w, "bad encoding", http.StatusBadRequest)
+			return
+		}
+		pubKey, _, _ := pm.PublicKey()
+		verifyVAPIDHeaderForTest(t, r.Header.Get("Authorization"), pubKey, pushMock.URL)
+		rawBody, _ := io.ReadAll(r.Body)
+		plain := decryptRFC8291ForTest(t, uaPriv, authSecret, rawBody)
+		var msg PushMessage
+		if err := json.Unmarshal(plain, &msg); err != nil {
+			t.Fatalf("unmarshal decrypted push payload: %v", err)
+		}
+		mu.Lock()
+		received = append(received, msg)
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer pushMock.Close()
+	pm.httpClient = pushMock.Client()
+
+	if count, err := pm.Subscribe(context.Background(), PushSubscription{
+		Endpoint: pushMock.URL + "/push/dev-1",
+		P256dh:   uaPubB64,
+		Auth:     authB64,
+	}); err != nil || count != 1 {
+		t.Fatalf("Subscribe failed: count=%d err=%v", count, err)
+	}
+
+	// Verify file permissions are 0600 and reload preserves keys & subscriptions
+	info, err := os.Stat(stateFile)
+	if err != nil {
+		t.Fatalf("stat push state: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("push state perms = %o, want 0600", info.Mode().Perm())
+	}
+	pub1, _, _ := pm.PublicKey()
+	pm2 := newPushManager()
+	pm2.statePath = stateFile
+	pub2, cnt2, err := pm2.PublicKey()
+	if err != nil || pub1 != pub2 || cnt2 != 1 {
+		t.Fatalf("reload mismatch: pub1=%q pub2=%q cnt=%d err=%v", pub1, pub2, cnt2, err)
+	}
+
+	// Build SQLite DB and verify RUNNING -> IDLE watcher sends redacted notification once
+	dbPath := filepath.Join(t.TempDir(), "conversation_summaries.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open test sqlite: %v", err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id text PRIMARY KEY,
+		title text,
+		preview text,
+		status text,
+		not_fully_idle numeric
+	)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES ('cid-1', 'Secret sk-1234567890abcdef', 'Done checking user1@example.com', 'CASCADE_RUN_STATUS_RUNNING', 1)`); err != nil {
+		t.Fatalf("insert running: %v", err)
+	}
+
+	watcher := newConvWatcher(pm, dbPath)
+	// First poll seeds state without spamming
+	if sent, err := watcher.pollOnce(context.Background()); err != nil || sent != 0 {
+		t.Fatalf("seed poll sent=%d err=%v, want 0", sent, err)
+	}
+
+	// Advance status to IDLE cleanly and bump mtime by modifying DB
+	time.Sleep(15 * time.Millisecond)
+	if _, err := db.Exec(`UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE', not_fully_idle=0 WHERE conversation_id='cid-1'`); err != nil {
+		t.Fatalf("update idle: %v", err)
+	}
+	// Ensure mtime stamp differs even on coarse filesystems
+	now := time.Now().Add(time.Second)
+	_ = os.Chtimes(dbPath, now, now)
+
+	if sent, err := watcher.pollOnce(context.Background()); err != nil || sent != 1 {
+		t.Fatalf("transition poll sent=%d err=%v, want 1", sent, err)
+	}
+	// Immediate repeat poll with same stamp sends 0
+	if sent, err := watcher.pollOnce(context.Background()); err != nil || sent != 0 {
+		t.Fatalf("unchanged poll sent=%d err=%v, want 0", sent, err)
+	}
+
+	mu.Lock()
+	if len(received) != 1 {
+		mu.Unlock()
+		t.Fatalf("received %d push messages, want 1", len(received))
+	}
+	gotMsg := received[0]
+	mu.Unlock()
+	if strings.Contains(gotMsg.Title, "sk-1234567890abcdef") {
+		t.Fatalf("secret leaked unredacted in push title: %q", gotMsg.Title)
+	}
+	if gotMsg.URL != "/c/cid-1" {
+		t.Fatalf("unexpected push URL %q, want /c/cid-1", gotMsg.URL)
+	}
+
+	// HTTP 410 Gone prunes expired subscription automatically
+	mu.Lock()
+	returnGone = true
+	mu.Unlock()
+	sent, removed, failed := pm.SendAll(context.Background(), PushMessage{Title: "Ping", Body: "Test", URL: "/"})
+	if sent != 0 || removed != 1 || failed != 0 || pm.SubscriptionCount() != 0 {
+		t.Fatalf("410 prune mismatch: sent=%d removed=%d failed=%d count=%d", sent, removed, failed, pm.SubscriptionCount())
+	}
+	_ = bytes.Equal
+}

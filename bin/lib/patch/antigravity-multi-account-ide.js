@@ -60,7 +60,7 @@ function syncRouterProcessEnv(rPort = ROUTER_PORT) {
     process.env.ANTIGRAVITY_ROUTER_PORT = String(port);
     process.env.ANTIGRAVITY_CLOUD_CODE_ENDPOINT = ep;
     process.env.CLOUD_CODE_URL = ep;
-    process.env.AICODE_ENDPOINT_URL = ep;
+    process.env.AICODE_ENDPOINT_URL = String(ep || '').replace('://127.0.0.1:', '://localhost:');
     process.env.ANTIGRAVITY_ROUTER_ALIVE = '1';
     ensureLoopbackNoProxy();
 }

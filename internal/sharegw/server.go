@@ -137,23 +137,25 @@ func InspectGuestFrame(payload []byte, allowedConvID string, allowFiles bool) bo
 
 // Server provides the Go Share Gateway HTTP & WebSocket firewall handler.
 type Server struct {
-	mu          sync.RWMutex
-	cfg         Config
-	ports       ModePorts
-	shares      map[string]ShareEntry
-	sessions    map[string][]GuestSession
-	srvSessions map[string]ServerSessionInfo
-	history     []ShareHistoryEvent
-	lsAuth      LSAuthInfo
-	limiter     *RateLimiter
-	userLimiter *RateLimiter
-	upgrader    websocket.Upgrader
-	listeners   *listenerMgr
-	liveConns   map[*websocket.Conn]*liveWSConn
-	localRouter LocalRouterHook
-	mintFlight  singleflight.Group
-	pruneStop   chan struct{}
-	pruneOnce   sync.Once
+	mu                sync.RWMutex
+	cfg               Config
+	ports             ModePorts
+	shares            map[string]ShareEntry
+	sessions          map[string][]GuestSession
+	srvSessions       map[string]ServerSessionInfo
+	history           []ShareHistoryEvent
+	lsAuth            LSAuthInfo
+	limiter           *RateLimiter
+	userLimiter       *RateLimiter
+	upgrader          websocket.Upgrader
+	listeners         *listenerMgr
+	liveConns         map[*websocket.Conn]*liveWSConn
+	localRouter       LocalRouterHook
+	mintFlight        singleflight.Group
+	pruneStop         chan struct{}
+	pruneOnce         sync.Once
+	pushMgr           *pushManager
+	notifyOnceStarted bool
 }
 
 func checkWSOrigin(r *http.Request) bool {
@@ -203,6 +205,7 @@ func NewServer(cfg Config) *Server {
 		listeners:   newListenerMgr(),
 		liveConns:   map[*websocket.Conn]*liveWSConn{},
 		pruneStop:   make(chan struct{}),
+		pushMgr:     newPushManager(),
 	}
 	s.upgrader = websocket.Upgrader{
 		CheckOrigin:       s.allowWSUpgradeOrigin,
