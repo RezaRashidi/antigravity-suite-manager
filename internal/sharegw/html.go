@@ -155,11 +155,14 @@ try {
     history.replaceState(history.state, '', location.pathname + location.search + '#' + _hParts.join('&'));
   }
   var _scrubTries = 0;
+  var _totalTries = 0;
   var _scrubTimer = setInterval(function(){
-    _scrubTries++;
+    _totalTries++;
     var hasTok = false;
     try { hasTok = !!localStorage.getItem('agy_session_csrf_token'); } catch(_) {}
-    if (hasTok || _scrubTries >= 40) {
+    // Wait until document finishes loading main.js before counting down the scrub fallback.
+    if (!hasTok && typeof document !== 'undefined' && document.readyState === 'complete') _scrubTries++;
+    if (hasTok || _scrubTries >= 60 || _totalTries >= 480) {
       clearInterval(_scrubTimer);
       try {
         var _h = (location.hash || '').replace(/^#/, '');
@@ -169,7 +172,7 @@ try {
         }
       } catch(_) {}
     }
-  }, 200);
+  }, 250);
 } catch(_) {}`
 		}
 		remoteFlag := "false"

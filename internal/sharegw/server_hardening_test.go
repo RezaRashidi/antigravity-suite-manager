@@ -335,10 +335,10 @@ func TestServerModeLoginScopeHashScrubLargeStreamAndWSLimits(t *testing.T) {
 		}
 	}
 
-	// 2. Boot token JS clears #t= once stored
+	// 2. Boot token JS clears #t= once stored and waits for document.readyState === 'complete' before fallback scrub
 	inj := buildGuestHTMLInjection(nil, true, true, "csrf-scrub-test")
-	if !strings.Contains(inj, "_scrubTimer") || !strings.Contains(inj, "history.replaceState") {
-		t.Fatalf("expected #t= hash scrub script in Server Mode injection")
+	if !strings.Contains(inj, "_scrubTimer") || !strings.Contains(inj, "history.replaceState") || !strings.Contains(inj, "document.readyState === 'complete'") {
+		t.Fatalf("expected #t= hash scrub script with readyState guard in Server Mode injection")
 	}
 
 	// 3. Large >16MB POST streams in Server Mode without 413
