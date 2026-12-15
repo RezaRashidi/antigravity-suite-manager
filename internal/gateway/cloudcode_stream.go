@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,70 +14,6 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
-
-type sseThoughtPart struct {
-	Thought bool   `json:"thought"`
-	Text    string `json:"text"`
-}
-
-type sseThoughtCandidate struct {
-	Content struct {
-		Parts []sseThoughtPart `json:"parts"`
-	} `json:"content"`
-}
-
-type sseThoughtPayload struct {
-	Response *struct {
-		Candidates []sseThoughtCandidate `json:"candidates"`
-	} `json:"response"`
-	Candidates []sseThoughtCandidate `json:"candidates"`
-}
-
-var (
-	sseThoughtHint = []byte(`"thought"`)
-	sseDataPrefix  = []byte("data:")
-)
-
-func extractThoughtTextFromChunk(chunk []byte) string {
-	if !bytes.Contains(chunk, sseThoughtHint) {
-		return ""
-	}
-	for rem := chunk; len(rem) > 0; {
-		var line []byte
-		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
-			line = rem[:idx]
-			rem = rem[idx+1:]
-		} else {
-			line = rem
-			rem = nil
-		}
-		tr := bytes.TrimSpace(line)
-		if !bytes.HasPrefix(tr, sseDataPrefix) {
-			continue
-		}
-		payload := bytes.TrimSpace(tr[len(sseDataPrefix):])
-		if len(payload) == 0 || payload[0] != '{' {
-			continue
-		}
-		var env sseThoughtPayload
-		if json.Unmarshal(payload, &env) != nil {
-			continue
-		}
-		cands := env.Candidates
-		if env.Response != nil && len(env.Response.Candidates) > 0 {
-			cands = env.Response.Candidates
-		}
-		if len(cands) == 0 {
-			continue
-		}
-		for _, p := range cands[0].Content.Parts {
-			if p.Thought && p.Text != "" {
-				return p.Text
-			}
-		}
-	}
-	return ""
-}
 
 func (d *DaemonServer) googleRefreshHTTPClient() *http.Client {
 	if hc, ok := d.upstreamHTTPClient("https://oauth2.googleapis.com", false).(*http.Client); ok && hc != nil {
@@ -369,6 +304,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			defer sseBufPool.Put(buf)
 			var totalBytes int64
 			var tail streamTail
+			var sseScan sseErrorScanner
 			var writeErr, readErr error
 			wroteHeaders := false
 			flushHeaders := func() {
@@ -423,6 +359,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 							d.usageStore.UpdateStreamChunkByID(streamID, int64(n), 0, false)
 						}
 					}
+					sseScan.Feed(chunk, isSSE)
 					if _, wErr := w.Write(chunk); wErr != nil {
 						writeErr = wErr
 						break
@@ -457,6 +394,8 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				flushHeaders()
 			}
 
+			sseScan.Flush(isSSE)
+			sseErr := sseScan.Error()
 			wdReason := ""
 			if wd != nil {
 				wdReason = wd.Reason()
@@ -466,13 +405,19 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			if wdReason != "" {
 				logGatewayStall(r.Context(), meta.CascadeID, meta.Model, acctEmail, wdReason, d.activeStreamCount())
 			}
+			if sseErr != nil {
+				logGatewaySSEError(r.Context(), r.URL.Path, acctEmail, prevEmail, meta.Model, meta.CascadeID, resp.StatusCode, sseErr)
+				if abortReason == "" {
+					abortReason = sseErr.Summary()
+				}
+			}
 			finishStream(abortReason)
 			// served is false when upstream truncated or the watchdog cut the stream, so a
 			// partially delivered response never clears unhealthy flags or books a turn.
-			if isGenRPC && served && writeErr == nil && cand != nil && cand.Email != "" {
+			if isGenRPC && served && sseErr == nil && writeErr == nil && cand != nil && cand.Email != "" {
 				accounts.ClearAccountUnhealthyDisk(cand.Email, "")
 			}
-			if isGenRPC && d.usageStore != nil && totalBytes > 0 && served {
+			if isGenRPC && d.usageStore != nil && totalBytes > 0 && served && (sseErr == nil || promptTok > 0 || candTok > 0 || thinkTok > 0) {
 				d.usageStore.RecordTurn(usage.TurnRecord{
 					CascadeID:  meta.CascadeID,
 					Account:    acctEmail,

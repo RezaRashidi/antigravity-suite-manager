@@ -147,6 +147,43 @@ func logGatewayDialOrProxyError(ctx context.Context, reqPath, acctEmail, model, 
 	}, errlog.Options{})
 }
 
+func logGatewaySSEError(ctx context.Context, reqPath, acctEmail, prevEmail, model, cascadeID string, httpStatus int, sseErr *sseStreamError) string {
+	if sseErr == nil {
+		return ""
+	}
+	corrID := CorrelationIDFromContext(ctx)
+	if cascadeID == "" {
+		cascadeID = corrID
+	}
+	code := sseErr.Code
+	if code <= 0 {
+		code = httpStatus
+	}
+	reason := strings.TrimSpace(sseErr.Status)
+	if reason == "" {
+		reason = "sse_error"
+	}
+	msg := sseErr.Summary()
+	dlog.Warnf("corr=%s sse_error acct=%s model=%s code=%d status=%s path=%s err=%s", corrID, acctEmail, model, code, reason, reqPath, msg)
+	rec, _ := errlog.Log(errlog.Record{
+		Source:           "go_daemon",
+		Category:         "sse_error",
+		Phase:            "upstream_sse",
+		CorrID:           corrID,
+		CascadeID:        cascadeID,
+		Model:            model,
+		Account:          acctEmail,
+		RequestedAccount: prevEmail,
+		ActualAccount:    acctEmail,
+		StatusCode:       code,
+		Reason:           reason,
+		Path:             reqPath,
+		Error:            msg,
+		BodySnippet:      sseErr.Snippet,
+	}, errlog.Options{})
+	return rec.ErrorID
+}
+
 var (
 	catalogShrinkMu    sync.Mutex
 	prevPlaceholders   = map[string]string{}

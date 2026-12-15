@@ -2,17 +2,219 @@ package gateway
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 )
 
 var (
 	sseThoughtTrue  = []byte(`"thought":true`)
 	sseFunctionCall = []byte(`"functionCall"`)
 	sseTokenCount   = []byte("TokenCount")
+	sseThoughtHint  = []byte(`"thought"`)
+	sseDataPrefix   = []byte("data:")
+	sseErrorKey     = []byte(`"error"`)
 )
+
+const maxSSEErrLineBytes = 32 * 1024
+
+type sseThoughtPart struct {
+	Thought bool   `json:"thought"`
+	Text    string `json:"text"`
+}
+
+type sseThoughtCandidate struct {
+	Content struct {
+		Parts []sseThoughtPart `json:"parts"`
+	} `json:"content"`
+}
+
+type sseThoughtPayload struct {
+	Response *struct {
+		Candidates []sseThoughtCandidate `json:"candidates"`
+	} `json:"response"`
+	Candidates []sseThoughtCandidate `json:"candidates"`
+}
+
+func extractThoughtTextFromChunk(chunk []byte) string {
+	if !bytes.Contains(chunk, sseThoughtHint) {
+		return ""
+	}
+	for rem := chunk; len(rem) > 0; {
+		var line []byte
+		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
+			line = rem[:idx]
+			rem = rem[idx+1:]
+		} else {
+			line = rem
+			rem = nil
+		}
+		tr := bytes.TrimSpace(line)
+		if !bytes.HasPrefix(tr, sseDataPrefix) {
+			continue
+		}
+		payload := bytes.TrimSpace(tr[len(sseDataPrefix):])
+		if len(payload) == 0 || payload[0] != '{' {
+			continue
+		}
+		var env sseThoughtPayload
+		if json.Unmarshal(payload, &env) != nil {
+			continue
+		}
+		cands := env.Candidates
+		if env.Response != nil && len(env.Response.Candidates) > 0 {
+			cands = env.Response.Candidates
+		}
+		if len(cands) == 0 {
+			continue
+		}
+		for _, p := range cands[0].Content.Parts {
+			if p.Thought && p.Text != "" {
+				return p.Text
+			}
+		}
+	}
+	return ""
+}
+
+type sseStreamError struct {
+	Code    int
+	Status  string
+	Message string
+	Snippet string
+}
+
+func (e *sseStreamError) Summary() string {
+	if e == nil {
+		return ""
+	}
+	status := strings.TrimSpace(e.Status)
+	if status == "" {
+		status = "SSE_ERROR"
+	}
+	msg := strings.TrimSpace(e.Message)
+	if msg == "" {
+		msg = "in-stream error event"
+	}
+	if e.Code > 0 {
+		return fmt.Sprintf("SSE %s (HTTP %d): %s", status, e.Code, msg)
+	}
+	return fmt.Sprintf("SSE %s: %s", status, msg)
+}
+
+// sseErrorScanner inspects HTTP 200 SSE/JSON stream chunks line-by-line with bounded
+// memory to detect top-level in-stream {"error": ...} payloads without false positives.
+type sseErrorScanner struct {
+	lineBuf  []byte
+	skipLine bool
+	err      *sseStreamError
+}
+
+func (s *sseErrorScanner) Error() *sseStreamError {
+	if s == nil {
+		return nil
+	}
+	return s.err
+}
+
+func (s *sseErrorScanner) Feed(chunk []byte, isSSE bool) {
+	if s.err != nil || len(chunk) == 0 {
+		return
+	}
+	for len(chunk) > 0 {
+		if nl := bytes.IndexByte(chunk, '\n'); nl >= 0 {
+			if !s.skipLine {
+				if len(s.lineBuf)+nl <= maxSSEErrLineBytes {
+					s.lineBuf = append(s.lineBuf, chunk[:nl]...)
+					s.inspectLine(s.lineBuf, isSSE)
+				}
+			}
+			s.lineBuf = s.lineBuf[:0]
+			s.skipLine = false
+			chunk = chunk[nl+1:]
+			if s.err != nil {
+				return
+			}
+			continue
+		}
+		if !s.skipLine {
+			if len(s.lineBuf)+len(chunk) > maxSSEErrLineBytes {
+				s.lineBuf = s.lineBuf[:0]
+				s.skipLine = true
+			} else {
+				s.lineBuf = append(s.lineBuf, chunk...)
+			}
+		}
+		break
+	}
+}
+
+func (s *sseErrorScanner) Flush(isSSE bool) {
+	if s.err != nil || s.skipLine || len(s.lineBuf) == 0 {
+		s.lineBuf = s.lineBuf[:0]
+		s.skipLine = false
+		return
+	}
+	s.inspectLine(s.lineBuf, isSSE)
+	s.lineBuf = s.lineBuf[:0]
+	s.skipLine = false
+}
+
+func (s *sseErrorScanner) inspectLine(line []byte, isSSE bool) {
+	tr := bytes.TrimSpace(line)
+	if len(tr) < 10 || !bytes.Contains(tr, sseErrorKey) {
+		return
+	}
+	var payload []byte
+	if bytes.HasPrefix(tr, sseDataPrefix) {
+		payload = bytes.TrimSpace(tr[len(sseDataPrefix):])
+	} else if !isSSE && tr[0] == '{' {
+		payload = tr
+	} else {
+		return
+	}
+	if len(payload) < 10 || payload[0] != '{' {
+		return
+	}
+	var env struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(payload, &env) != nil {
+		return
+	}
+	rawErr := bytes.TrimSpace(env.Error)
+	if len(rawErr) == 0 || bytes.Equal(rawErr, []byte("null")) {
+		return
+	}
+	parsed := &sseStreamError{}
+	if rawErr[0] == '{' {
+		var obj struct {
+			Code    int    `json:"code"`
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		}
+		if json.Unmarshal(rawErr, &obj) == nil {
+			parsed.Code = obj.Code
+			parsed.Status = strings.TrimSpace(obj.Status)
+			parsed.Message = strings.TrimSpace(obj.Message)
+		}
+	} else if rawErr[0] == '"' {
+		var msg string
+		if json.Unmarshal(rawErr, &msg) == nil {
+			parsed.Message = strings.TrimSpace(msg)
+		}
+	}
+	snip := redact.Text(string(payload))
+	if len(snip) > 512 {
+		snip = snip[:512] + "..."
+	}
+	parsed.Snippet = snip
+	s.err = parsed
+}
 
 // streamTail keeps a rolling window of the most recent stream bytes so markers
 // that straddle two reads (TokenCount, "thought":true) stay detectable even when
