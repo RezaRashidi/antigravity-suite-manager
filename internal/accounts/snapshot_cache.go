@@ -37,6 +37,7 @@ type RawAccountRecord struct {
 	IDToken              redact.Secret
 	APIKey               redact.Secret
 	ClientID             string
+	AuthMethod           string
 	Expiry               time.Time
 	ContextWindow        int
 	ModelContextWindows  map[string]int
@@ -90,19 +91,55 @@ func computeAccountsStamp(accDir string) string {
 	return b.String()
 }
 
+// NeedsConsumerAccountTrack reports whether an account uses Antigravity's unified/consumer OAuth track
+// requiring X-Aicode-Account-Track: consumer on CloudCode requests.
+func NeedsConsumerAccountTrack(rec *RawAccountRecord) bool {
+	if rec == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(rec.AuthMethod), "consumer") {
+		return true
+	}
+	if strings.HasPrefix(strings.TrimSpace(rec.ClientID), "884354919052-") {
+		return true
+	}
+	if rec.RawDoc != nil {
+		if _, hasUnified := rec.RawDoc["unified"]; hasUnified {
+			return true
+		}
+	}
+	return false
+}
+
+func cachedStoreValid(cur *CachedStore, accDir, stamp string) bool {
+	if cur == nil || cur.AccountsAt != accDir || cur.DirStamp != stamp {
+		return false
+	}
+	ttl := 10 * time.Second
+	if len(cur.Snapshot.Accounts) == 0 {
+		ttl = 2 * time.Second
+	}
+	return time.Since(cur.LoadedAt) < ttl
+}
+
 // GetCachedStore returns an immutable account/bindings/policy snapshot in ~100ns when warm.
 func GetCachedStore() *CachedStore {
 	accDir := AccountsDir()
 	cur := liveCachePtr.Load()
 	stamp := computeAccountsStamp(accDir)
-	if cur != nil && cur.AccountsAt == accDir && cur.DirStamp == stamp && time.Since(cur.LoadedAt) < 10*time.Second {
+	if cachedStoreValid(cur, accDir, stamp) {
 		return cur
 	}
 	liveCacheMu.Lock()
 	defer liveCacheMu.Unlock()
 	cur = liveCachePtr.Load()
-	if cur != nil && cur.AccountsAt == accDir && cur.DirStamp == stamp && time.Since(cur.LoadedAt) < 10*time.Second {
+	if cachedStoreValid(cur, accDir, stamp) {
 		return cur
+	}
+	if !isTestProcess() || os.Getenv("ANTIGRAVITY_SYNC_NATIVE_IN_TEST") == "1" {
+		if imp, err := SyncNativeAccounts(); err == nil && imp > 0 {
+			stamp = computeAccountsStamp(accDir)
+		}
 	}
 	loaded := buildCachedStore(accDir, stamp)
 	liveCachePtr.Store(loaded)
@@ -280,6 +317,7 @@ func rawDocToRecord(email string, doc map[string]any) *RawAccountRecord {
 		IsBypassed:           boolVal("is_bypassed"),
 		LicenseStatus:        str("license_status"),
 		ClientID:             str("client_id"),
+		AuthMethod:           str("auth_method"),
 		RawDoc:               doc,
 	}
 	if rec.BaseURL == "" {

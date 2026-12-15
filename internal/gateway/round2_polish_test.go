@@ -234,3 +234,30 @@ func TestExperimentsConfigCacheIsolationAndInvalidation(t *testing.T) {
 		t.Fatalf("expected ThinkingCap=180s, got %v", wdCfg.ThinkingCap)
 	}
 }
+
+func TestHandleProxyConfigRejectsInvalidAndMetadataURL(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", tmp)
+	d := NewDaemonServer(DaemonOptions{SessionToken: "test-token"})
+
+	for _, badBody := range []string{
+		`{"mode":"custom","url":"file:///etc/passwd"}`,
+		`{"mode":"http","host":"169.254.169.254","port":80}`,
+		`{"mode":"custom","url":"http://metadata.google.internal:80"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/multi-account/proxy-config", strings.NewReader(badBody))
+		rec := httptest.NewRecorder()
+		d.handleProxyConfig(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request for %s, got %d: %s", badBody, rec.Code, rec.Body.String())
+		}
+	}
+
+	okReq := httptest.NewRequest(http.MethodPost, "/api/multi-account/proxy-config", strings.NewReader(`{"mode":"socks5","host":"127.0.0.1","port":1080}`))
+	okRec := httptest.NewRecorder()
+	d.handleProxyConfig(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for valid local proxy, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+}

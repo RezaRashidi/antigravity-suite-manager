@@ -118,7 +118,23 @@
                 });
                 return;
             }
-            try { if (_tok) console.log('SUITE_RELAUNCH_APP|' + _tok); } catch (_) {}
+            try {
+                if (_tok) {
+                    console.log('SUITE_RELAUNCH_APP|' + _tok);
+                    return;
+                }
+                if (typeof fetch === 'function' && window.__AGY_SHARE_GATEWAY_CONFIG__?.isServerSession) {
+                    const _rb = (typeof window !== 'undefined' && window.__AGY_ROUTER_HOST__) || window.location.origin;
+                    const _hdr = { 'Content-Type': 'application/json' };
+                    const _stk = (typeof window !== 'undefined' && (window.__AGY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN__ || window.__ANTIGRAVITY_SESSION_TOKEN)) || '';
+                    if (_stk) _hdr['X-Agy-Session-Token'] = String(_stk).trim();
+                    void fetch(_rb + '/api/turbo/relaunch', {
+                        method: 'POST',
+                        headers: _hdr,
+                        body: JSON.stringify({ target: 'app' }),
+                    }).catch(() => {});
+                }
+            } catch (_) {}
         }
 
         syncLocalStorage();

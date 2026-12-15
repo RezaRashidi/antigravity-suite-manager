@@ -9,6 +9,7 @@ import (
 	"errors"
 	"html/template"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +22,8 @@ import (
 
 const (
 	guestSessionCookieName  = "agy_share_sess"
-	serverSessionCookieName = "agy_srv_sess"
+	serverSessionCookieName = "srv_sess"
+	loginCSRFCookieName     = "agy_login_csrf"
 )
 
 type sharesDiskDoc struct {
@@ -33,16 +35,17 @@ type sharesDiskDoc struct {
 }
 
 var loginPageTmpl = template.Must(template.New("shareLogin").Parse(
-	`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>{{.Title}}</title></head>` +
-		`<body style="font-family:system-ui;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">` +
-		`<form method="POST" action="/_auth/login" style="background:#1e293b;padding:24px;border-radius:12px;width:320px">` +
-		`<h2 style="margin-top:0">{{.Title}}</h2>` +
-		`{{if .Error}}<p style="color:#f87171">{{.Error}}</p>{{end}}` +
+	`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>{{.Title}}</title></head>` +
+		`<body style="font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">` +
+		`<form method="POST" action="/_auth/login" autocomplete="off" style="background:#1e293b;padding:24px;border-radius:12px;width:320px;box-sizing:border-box">` +
+		`<h2 style="margin-top:0;font-size:18px">{{.Heading}}</h2>` +
+		`{{if .Error}}<p style="color:#f87171;font-size:13px">{{.Error}}</p>{{end}}` +
 		`<input type="hidden" name="token" value="{{.Token}}">` +
 		`<input type="hidden" name="next" value="{{.Next}}">` +
-		`{{if .ServerMode}}<input type="text" name="username" placeholder="Username" required style="width:100%;padding:8px;margin-bottom:8px;box-sizing:border-box">{{end}}` +
-		`<input type="password" name="password" placeholder="Password" required style="width:100%;padding:8px;margin-bottom:12px;box-sizing:border-box">` +
-		`<button type="submit" style="width:100%;padding:10px;background:#3b82f6;color:#fff;border:0;border-radius:6px;cursor:pointer">Unlock</button>` +
+		`<input type="hidden" name="_csrf" value="{{.CSRF}}">` +
+		`{{if .ServerMode}}<input type="text" name="username" placeholder="Username" autocomplete="username" required style="width:100%;padding:9px;margin-bottom:8px;box-sizing:border-box;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc">{{end}}` +
+		`<input type="password" name="password" placeholder="Password" autocomplete="current-password" required style="width:100%;padding:9px;margin-bottom:12px;box-sizing:border-box;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc">` +
+		`<button type="submit" style="width:100%;padding:10px;background:#3b82f6;color:#fff;border:0;border-radius:6px;cursor:pointer;font-weight:600">Continue</button>` +
 		`</form></body></html>`,
 ))
 
@@ -78,7 +81,7 @@ func (s *Server) LoadFromDisk() error {
 		s.cfg.Username = "admin"
 	}
 	if s.cfg.BindIP == "" {
-		s.cfg.BindIP = "0.0.0.0"
+		s.cfg.BindIP = "127.0.0.1"
 	}
 	if s.cfg.TTLMinutes <= 0 {
 		s.cfg.TTLMinutes = 720
@@ -102,14 +105,24 @@ func (s *Server) LoadFromDisk() error {
 		s.srvSessions = map[string]ServerSessionInfo{}
 	}
 	now := time.Now().UnixMilli()
+	migratedLegacySID := false
 	for _, ss := range doc.SrvSessions {
 		if ss.ID != "" && (ss.ExpiresAt == 0 || ss.ExpiresAt > now) {
-			s.srvSessions[ss.ID] = ss
+			sidHash := ss.ID
+			if len(sidHash) != 64 {
+				sidHash = hashServerSessionID(sidHash)
+				ss.ID = sidHash
+				migratedLegacySID = true
+			}
+			s.srvSessions[sidHash] = ss
 		}
 	}
 	_ = s.pruneExpiredUnlocked()
-	if len(s.shares) > 0 || s.cfg.Enabled {
+	if len(s.shares) > 0 {
 		s.cfg.AllowShare = true
+	}
+	if migratedLegacySID {
+		_ = s.persistUnlocked()
 	}
 	var startChat, startFull, startSrv bool
 	var srvBind string
@@ -215,6 +228,8 @@ func hashSharePassword(pw string) string {
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
 		return ""
 	}
+	scryptVerifySem <- struct{}{}
+	defer func() { <-scryptVerifySem }()
 	dk, err := scrypt.Key([]byte(pw), salt, 16384, 8, 1, 32)
 	if err != nil {
 		return ""
@@ -240,6 +255,8 @@ func verifySharePasswordHash(pw, stored string) bool {
 		if err != nil || len(want) == 0 {
 			return false
 		}
+		scryptVerifySem <- struct{}{}
+		defer func() { <-scryptVerifySem }()
 		dk, err := scrypt.Key([]byte(pw), salt, 16384, 8, 1, len(want))
 		if err != nil {
 			return false
@@ -258,6 +275,15 @@ func hashHistoryToken(tok string) string {
 	}
 	sum := sha256.Sum256([]byte("agy-hist-tok-v1:" + tok))
 	return hex.EncodeToString(sum[:16])
+}
+
+func hashServerSessionID(rawSID string) string {
+	s := strings.TrimSpace(rawSID)
+	if s == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("agy-srv-sess-v1:" + s))
+	return hex.EncodeToString(sum[:])
 }
 
 func hashServerPasswordWithSalt(pw, salt string) string {
@@ -304,4 +330,46 @@ func (s *Server) pruneExpiredUnlocked() []string {
 		}
 	}
 	return expired
+}
+
+func issueLoginCSRFToken(w http.ResponseWriter, r *http.Request, overHTTPS bool) string {
+	tok := ""
+	if r != nil {
+		if c, err := r.Cookie(loginCSRFCookieName); err == nil && c != nil && len(c.Value) >= 32 {
+			tok = c.Value
+		}
+	}
+	if tok == "" {
+		var err error
+		tok, err = randomHexToken(16)
+		if err != nil {
+			return ""
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     loginCSRFCookieName,
+		Value:    tok,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   overHTTPS,
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   900,
+	})
+	return tok
+}
+
+func verifyLoginCSRFSubmission(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if sfs == "cross-site" || sfs == "same-site" {
+		return false
+	}
+	c, err := r.Cookie(loginCSRFCookieName)
+	if err != nil || c == nil || len(c.Value) < 32 {
+		return false
+	}
+	formTok := strings.TrimSpace(r.FormValue("_csrf"))
+	return len(formTok) == len(c.Value) && subtle.ConstantTimeCompare([]byte(formTok), []byte(c.Value)) == 1
 }

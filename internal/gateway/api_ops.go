@@ -126,7 +126,8 @@ func (d *DaemonServer) handleShareControl(w http.ResponseWriter, r *http.Request
 		if !decodeJSONStrict(w, r, 64<<10, &patch, "invalid config") {
 			return
 		}
-		view, ports, err := d.shareSrv.UpdateServerConfig(patch)
+		requireCur := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Agy-Share-Scope")), "server")
+		view, ports, err := d.shareSrv.UpdateServerConfigWithAuth(patch, requireCur)
 		if err != nil {
 			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 			return

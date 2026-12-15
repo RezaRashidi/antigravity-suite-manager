@@ -4,6 +4,11 @@ package paths
 
 import "golang.org/x/sys/windows"
 
+// IsProcessAlive reports whether pid currently corresponds to a running process.
+func IsProcessAlive(pid int) bool {
+	return isLSProcessAlive(pid)
+}
+
 func isLSProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false

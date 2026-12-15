@@ -1,4 +1,8 @@
 async function openGithubRepo() {
+    if (isRemoteServerBrowser) {
+        try { window.open(GITHUB_REPO_URL, '_blank', 'noopener,noreferrer'); } catch (_) {}
+        return;
+    }
     const r = await postTurbo('open-url', { url: GITHUB_REPO_URL });
     if (r?.ok) {
         showToast('Opened GitHub repository — thank you for starring!', 'ok');
@@ -152,11 +156,13 @@ function renderControlCenterTab(info, turboState, nodes) {
         checkAllBtn.disabled = false;
         showToast('Checked App, IDE, Patches & Quotas', 'ok');
     });
-    const guiBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Open Turbo Manager' });
-    guiBtn.addEventListener('click', async () => {
-        const r = await postTurbo('open-gui', {});
-        showToast(r.ok ? 'Launched Turbo Desktop Control Center' : (r.error || 'Could not launch GUI'), r.ok ? 'ok' : 'err');
-    });
+    const guiBtn = isRemoteServerBrowser ? null : domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Open Turbo Manager' });
+    if (guiBtn) {
+        guiBtn.addEventListener('click', async () => {
+            const r = await postTurbo('open-gui', {});
+            showToast(r.ok ? 'Launched Turbo Desktop Control Center' : (r.error || 'Could not launch GUI'), r.ok ? 'ok' : 'err');
+        });
+    }
     const scBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Create Shortcuts' });
     scBtn.addEventListener('click', async () => {
         const r = await postTurbo('shortcut', {});

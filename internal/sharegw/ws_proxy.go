@@ -12,7 +12,36 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-const maxTrackedWSStreams = 128
+const (
+	maxTrackedWSStreams   = 128
+	maxServerWSConns      = 128
+	maxServerWSPerSession = 16
+	wsPongWait            = 90 * time.Second
+	wsPingPeriod          = 30 * time.Second
+	wsWriteWait           = 10 * time.Second
+)
+
+func (s *Server) canAcceptServerWS(sid string, maxPerSess, maxTotal int) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	total, perSess := 0, 0
+	for _, lc := range s.liveConns {
+		if !lc.isServer {
+			continue
+		}
+		total++
+		if sid != "" && lc.sessionID == sid {
+			perSess++
+		}
+	}
+	if maxTotal > 0 && total >= maxTotal {
+		return false
+	}
+	if maxPerSess > 0 && sid != "" && perSess >= maxPerSess {
+		return false
+	}
+	return true
+}
 
 func (s *Server) registerLiveWS(conn *websocket.Conn, entry *ShareEntry, sid, ip, ua string, isServer bool) {
 	s.mu.Lock()
@@ -101,7 +130,7 @@ func (s *Server) isShareStillValid(token string) (ShareEntry, bool) {
 	return sh, true
 }
 
-func (s *Server) isServerSessionStillValid(sid string) bool {
+func (s *Server) isServerSessionStillValid(sid, clientIP, uaHash string) bool {
 	if sid == "" {
 		return false
 	}
@@ -114,7 +143,15 @@ func (s *Server) isServerSessionStillValid(sid string) bool {
 	if !ok {
 		return false
 	}
-	return ss.ExpiresAt == 0 || time.Now().UnixMilli() < ss.ExpiresAt
+	if ss.ExpiresAt > 0 && time.Now().UnixMilli() >= ss.ExpiresAt {
+		return false
+	}
+	if s.cfg.LockFirstDevice {
+		if !matchesDeviceLock(ss.BoundIP, ss.UAHash, clientIP, uaHash, true) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) bridgeGuestWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles bool) {
@@ -126,13 +163,18 @@ func (s *Server) bridgeServerWebSocket(clientConn *websocket.Conn, r *http.Reque
 	s.bridgeWebSocket(clientConn, r, ls, srvEntry, true, true, sid)
 }
 
-func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles, isServer bool, serverSID string) {
-	upPath, upQuery, _ := rewriteShareUpstreamPath(r, ls.CSRFToken)
-	if upQuery != "" {
-		upPath += "?" + upQuery
+func dialLSWebSocket(r *http.Request, ls LSAuthInfo, upPath string) (*websocket.Conn, error) {
+	var lastErr error
+	subproto := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Protocol"))
+	var subprotos []string
+	if subproto != "" {
+		cleanProto := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(subproto)
+		for _, p := range strings.Split(cleanProto, ",") {
+			if tp := strings.TrimSpace(p); tp != "" {
+				subprotos = append(subprotos, tp)
+			}
+		}
 	}
-	var upConn *websocket.Conn
-	var err error
 	for _, sc := range getLSSchemeOrder(ls.Port) {
 		wsScheme, httpOrig := "ws", "http"
 		if sc == "https" {
@@ -141,14 +183,7 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 		dialer := websocket.Dialer{
 			TLSClientConfig:  &tls.Config{InsecureSkipVerify: true},
 			HandshakeTimeout: 8 * time.Second,
-		}
-		if subproto := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Protocol")); subproto != "" {
-			cleanProto := strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(subproto)
-			for _, p := range strings.Split(cleanProto, ",") {
-				if tp := strings.TrimSpace(p); tp != "" {
-					dialer.Subprotocols = append(dialer.Subprotocols, tp)
-				}
-			}
+			Subprotocols:     subprotos,
 		}
 		hdr := http.Header{}
 		hdr.Set("Origin", fmt.Sprintf("%s://127.0.0.1:%d", httpOrig, ls.Port))
@@ -156,10 +191,31 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 			hdr.Set("x-codeium-csrf-token", ls.CSRFToken)
 		}
 		u := fmt.Sprintf("%s://127.0.0.1:%d%s", wsScheme, ls.Port, upPath)
-		upConn, _, err = dialer.DialContext(r.Context(), u, hdr)
+		upConn, _, err := dialer.DialContext(r.Context(), u, hdr)
 		if err == nil {
 			setLSSchemeCached(ls.Port, sc)
-			break
+			return upConn, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles, isServer bool, serverSID string) {
+	upPath, upQuery, _ := rewriteShareUpstreamPath(r, ls.CSRFToken)
+	if upQuery != "" {
+		upPath += "?" + upQuery
+	}
+	upConn, err := dialLSWebSocket(r, ls, upPath)
+	if err != nil {
+		if fresh := discoverLSAuthFallback(); fresh.Port > 0 && (fresh.Port != ls.Port || fresh.CSRFToken != ls.CSRFToken) {
+			s.RegisterLS(fresh)
+			ls = fresh
+			upPath, upQuery, _ = rewriteShareUpstreamPath(r, ls.CSRFToken)
+			if upQuery != "" {
+				upPath += "?" + upQuery
+			}
+			upConn, _ = dialLSWebSocket(r, ls, upPath)
 		}
 	}
 	if upConn == nil {
@@ -167,6 +223,10 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 		return
 	}
 	clientConn.SetReadLimit(maxRPCBodyBytes)
+	_ = clientConn.SetReadDeadline(time.Now().Add(wsPongWait))
+	clientConn.SetPongHandler(func(string) error {
+		return clientConn.SetReadDeadline(time.Now().Add(wsPongWait))
+	})
 	upConn.SetReadLimit(maxBufferedUpstreamSize)
 
 	done := make(chan struct{})
@@ -184,13 +244,35 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 	writeClient := func(mt int, data []byte) error {
 		clientWriteMu.Lock()
 		defer clientWriteMu.Unlock()
+		_ = clientConn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 		return clientConn.WriteMessage(mt, data)
+	}
+	writeClientControl := func(mt int, data []byte) error {
+		clientWriteMu.Lock()
+		defer clientWriteMu.Unlock()
+		return clientConn.WriteControl(mt, data, time.Now().Add(wsWriteWait))
 	}
 	writeClientClose := func(code int, text string) {
 		clientWriteMu.Lock()
 		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, text), time.Now().Add(time.Second))
 		clientWriteMu.Unlock()
 	}
+
+	go func() {
+		ticker := time.NewTicker(wsPingPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if err := writeClientControl(websocket.PingMessage, nil); err != nil {
+					stop()
+					return
+				}
+			}
+		}
+	}()
 
 	wf := NewWSFilter(30 * time.Second)
 
@@ -257,14 +339,24 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 		}
 	}()
 
+	var srvClientIP, srvUAHash string
+	if isServer {
+		s.mu.RLock()
+		trustProxy := s.cfg.TrustProxy
+		s.mu.RUnlock()
+		srvClientIP = ResolveClientIP(r, trustProxy)
+		srvUAHash = hashUserAgent(r.Header.Get("User-Agent"))
+	}
+
 	// Client -> Upstream
 	for {
 		mt, payload, rErr := clientConn.ReadMessage()
 		if rErr != nil {
 			return
 		}
+		_ = clientConn.SetReadDeadline(time.Now().Add(wsPongWait))
 		if isServer {
-			if !s.isServerSessionStillValid(serverSID) {
+			if !s.isServerSessionStillValid(serverSID, srvClientIP, srvUAHash) {
 				writeClientClose(websocket.ClosePolicyViolation, "session expired or revoked")
 				return
 			}
@@ -385,6 +477,7 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 			}
 		}
 
+		_ = upConn.SetWriteDeadline(time.Now().Add(wsWriteWait))
 		if wErr := upConn.WriteMessage(mt, payload); wErr != nil {
 			return
 		}

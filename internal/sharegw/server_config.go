@@ -13,6 +13,7 @@ type ServerUpdateInput struct {
 	Enabled          *bool   `json:"enabled,omitempty"`
 	Username         *string `json:"username,omitempty"`
 	Password         *string `json:"password,omitempty"`
+	CurrentPassword  string  `json:"currentPassword,omitempty"`
 	Domain           *string `json:"domain,omitempty"`
 	BindIP           *string `json:"bindIp,omitempty"`
 	Port             *int    `json:"port,omitempty"`
@@ -31,7 +32,7 @@ func (s *Server) GetServerConfigView() ServerConfigView {
 	cfg := s.cfg
 	bindIP := cfg.BindIP
 	if bindIP == "" {
-		bindIP = "0.0.0.0"
+		bindIP = "127.0.0.1"
 	}
 	port := s.ports.Server
 	if port < 1024 {
@@ -130,8 +131,47 @@ func (s *Server) GetServerConfigView() ServerConfigView {
 
 // UpdateServerConfig validates, hashes password updates with scrypt, persists, and toggles server listener.
 func (s *Server) UpdateServerConfig(in ServerUpdateInput) (ServerConfigView, ModePorts, error) {
+	return s.UpdateServerConfigWithAuth(in, false)
+}
+
+// UpdateServerConfigWithAuth updates Server Mode settings and enforces currentPassword for remote sensitive changes.
+func (s *Server) UpdateServerConfigWithAuth(in ServerUpdateInput, requireCurrentPassword bool) (ServerConfigView, ModePorts, error) {
 	s.mu.Lock()
 	cfg := s.cfg
+	sensitiveChanged := false
+	credChanged := false
+	if in.Enabled != nil && *in.Enabled != cfg.Enabled {
+		sensitiveChanged = true
+	}
+	if in.Username != nil && strings.TrimSpace(*in.Username) != cfg.Username {
+		sensitiveChanged = true
+		credChanged = true
+	}
+	if in.Password != nil && *in.Password != "" {
+		sensitiveChanged = true
+		credChanged = true
+	}
+	if in.BindIP != nil && strings.TrimSpace(*in.BindIP) != "" && strings.TrimSpace(*in.BindIP) != cfg.BindIP {
+		sensitiveChanged = true
+	}
+	if in.Port != nil && *in.Port != 0 && *in.Port != cfg.Port {
+		sensitiveChanged = true
+	}
+	if in.TrustProxy != nil && *in.TrustProxy != cfg.TrustProxy {
+		sensitiveChanged = true
+	}
+	if in.StrictDomainOnly != nil && *in.StrictDomainOnly != cfg.StrictDomainOnly {
+		sensitiveChanged = true
+	}
+	if in.LockFirstDevice != nil && *in.LockFirstDevice != cfg.LockFirstDevice {
+		sensitiveChanged = true
+	}
+	if requireCurrentPassword && sensitiveChanged && cfg.PasswordSalt != "" && cfg.PasswordHash != "" {
+		if !verifyServerPasswordHash(in.CurrentPassword, cfg.PasswordSalt, cfg.PasswordHash) {
+			s.mu.Unlock()
+			return s.GetServerConfigView(), s.Ports(), errors.New("Current password is required to change security or credential settings")
+		}
+	}
 	if in.Enabled != nil {
 		cfg.Enabled = *in.Enabled
 	}
@@ -151,9 +191,9 @@ func (s *Server) UpdateServerConfig(in ServerUpdateInput) (ServerConfigView, Mod
 	}
 	if in.Password != nil && *in.Password != "" {
 		pw := *in.Password
-		if len(pw) < 8 || len(pw) > maxPasswordBytes {
+		if len(pw) < 10 || len(pw) > maxPasswordBytes {
 			s.mu.Unlock()
-			return s.GetServerConfigView(), s.Ports(), errors.New("Server password must be 8-256 characters")
+			return s.GetServerConfigView(), s.Ports(), errors.New("Server password must be 10-256 characters")
 		}
 		salt, sErr := randomHexToken(12)
 		if sErr != nil {
@@ -169,7 +209,7 @@ func (s *Server) UpdateServerConfig(in ServerUpdateInput) (ServerConfigView, Mod
 		cfg.PasswordHash = h
 	} else if cfg.Enabled && (cfg.PasswordSalt == "" || cfg.PasswordHash == "") {
 		s.mu.Unlock()
-		return s.GetServerConfigView(), s.Ports(), errors.New("Please set a password (min 8 chars) before enabling Server Mode")
+		return s.GetServerConfigView(), s.Ports(), errors.New("Please set a password (min 10 chars) before enabling Server Mode")
 	}
 	if in.Domain != nil {
 		cfg.Domain = normalizeServerDomain(*in.Domain)
@@ -210,14 +250,27 @@ func (s *Server) UpdateServerConfig(in ServerUpdateInput) (ServerConfigView, Mod
 	if in.LockFirstDevice != nil {
 		cfg.LockFirstDevice = *in.LockFirstDevice
 	}
-	if cfg.Enabled {
-		cfg.AllowShare = true
+	var revokedIDs []string
+	if credChanged || !cfg.Enabled {
+		for k := range s.srvSessions {
+			revokedIDs = append(revokedIDs, k)
+		}
+		if len(revokedIDs) > 0 {
+			s.srvSessions = map[string]ServerSessionInfo{}
+		}
 	}
 	cfg.UpdatedAt = time.Now().UnixMilli()
 	s.cfg = cfg
 	ports := s.ports
 	err := s.persistUnlocked()
 	s.mu.Unlock()
+	for _, id := range revokedIDs {
+		s.closeServerWebSockets(id)
+	}
+	if credChanged || !cfg.Enabled {
+		s.limiter.ResetAll()
+		s.userLimiter.ResetAll()
+	}
 	if err == nil {
 		if cfg.Enabled {
 			s.ensureModeListener("server", cfg.BindIP, cfg.Port)

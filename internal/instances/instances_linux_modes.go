@@ -264,7 +264,7 @@ func applySkillsMode(home, profDir, kind, mode string) error {
 func applyAccountsMode(home, profDir, mode string) error {
 	sharedCfg := filepath.Join(home, ".config", "antigravity")
 	profCfg := filepath.Join(profDir, ".config", "antigravity")
-	tokLink := filepath.Join(profDir, ".gemini", "jetski-standalone-oauth-token")
+	tokNames := []string{"jetski-standalone-oauth-token", "jetski-standalone-oauth-token-unified"}
 	if mode == "isolated" {
 		if isSymlink(profCfg) {
 			_ = os.Remove(profCfg)
@@ -273,8 +273,11 @@ func applyAccountsMode(home, profDir, mode string) error {
 			return err
 		}
 		_ = os.Chmod(profCfg, 0o700)
-		if isSymlink(tokLink) {
-			_ = os.Remove(tokLink)
+		for _, tokName := range tokNames {
+			tokLink := filepath.Join(profDir, ".gemini", tokName)
+			if isSymlink(tokLink) {
+				_ = os.Remove(tokLink)
+			}
 		}
 		return nil
 	}
@@ -284,9 +287,12 @@ func applyAccountsMode(home, profDir, mode string) error {
 	if err := forceSymlink(sharedCfg, profCfg); err != nil {
 		return err
 	}
-	sharedTok := filepath.Join(home, ".gemini", "jetski-standalone-oauth-token")
-	if _, err := os.Stat(sharedTok); err == nil {
-		_ = forceSymlink(sharedTok, tokLink)
+	for _, tokName := range tokNames {
+		sharedTok := filepath.Join(home, ".gemini", tokName)
+		tokLink := filepath.Join(profDir, ".gemini", tokName)
+		if _, err := os.Stat(sharedTok); err == nil {
+			_ = forceSymlink(sharedTok, tokLink)
+		}
 	}
 	return nil
 }

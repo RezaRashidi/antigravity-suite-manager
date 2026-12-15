@@ -83,14 +83,18 @@ if (typeof AudioWorkletNode === 'undefined' && typeof window !== 'undefined') {
 }`
 }
 
-func buildSuiteAssetTags(entry *ShareEntry) string {
+func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 	tags := []string{`<script defer src="/_suite/rtl.js"></script>`}
-	if entry != nil && entry.Scope == "full" {
-		tags = append([]string{
+	if isServerSess || (entry != nil && entry.Scope == "full") {
+		front := []string{
 			`<link rel="stylesheet" href="/_suite/multi_account.css" />`,
 			`<script defer src="/_suite/multi_account.js"></script>`,
 			`<script defer src="/_suite/experiments.js"></script>`,
-		}, tags...)
+		}
+		if isServerSess {
+			front = append(front, `<script defer src="/_suite/auto_updater.js"></script>`)
+		}
+		tags = append(front, tags...)
 	}
 	return strings.Join(tags, "\n")
 }
@@ -150,6 +154,22 @@ try {
     _hParts.push('t=' + encodeURIComponent(` + string(tokJSON) + `));
     history.replaceState(history.state, '', location.pathname + location.search + '#' + _hParts.join('&'));
   }
+  var _scrubTries = 0;
+  var _scrubTimer = setInterval(function(){
+    _scrubTries++;
+    var hasTok = false;
+    try { hasTok = !!localStorage.getItem('agy_session_csrf_token'); } catch(_) {}
+    if (hasTok || _scrubTries >= 40) {
+      clearInterval(_scrubTimer);
+      try {
+        var _h = (location.hash || '').replace(/^#/, '');
+        if (_h && /(?:^|&)t=/.test(_h)) {
+          var _clean = _h.split('&').filter(function(p){ return p && p.indexOf('t=') !== 0; }).join('&');
+          history.replaceState(history.state, '', location.pathname + location.search + (_clean ? '#' + _clean : ''));
+        }
+      } catch(_) {}
+    }
+  }, 200);
 } catch(_) {}`
 		}
 		remoteFlag := "false"
@@ -192,7 +212,7 @@ try {
 })();`
 		return "<script>(function(){\n'use strict';\nwindow.__AGY_ROUTER_HOST__ = window.location.origin;\nwindow.__AGY_SHARE_GATEWAY_CONFIG__ = " +
 			string(gwCfgJSON) + ";" + bootTokJS + buildRandomUUIDPolyfillJS() + buildTitleGuardJS("Antigravity", false) + remoteHelperJS +
-			"\n})();</script>\n" + buildSuiteAssetTags(entry)
+			"\n})();</script>\n" + buildSuiteAssetTags(entry, isServerSess)
 	}
 
 	cfgJSON, _ := json.Marshal(map[string]any{
@@ -267,5 +287,5 @@ function mountBanner() {
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountBanner);
 else mountBanner();
 window.addEventListener('popstate', enforceRoute);
-})();</script>` + "\n" + buildSuiteAssetTags(entry)
+})();</script>` + "\n" + buildSuiteAssetTags(entry, false)
 }

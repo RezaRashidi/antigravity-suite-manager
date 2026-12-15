@@ -164,8 +164,9 @@ function openShareChatModal(explicitCascadeId) {
         enabled: false,
         username: 'admin',
         password: '',
+        currentPassword: '',
         domain: '',
-        bindIp: '0.0.0.0',
+        bindIp: '127.0.0.1',
         port: 43001,
         ttlMinutes: 720,
         trustProxy: true,
@@ -268,7 +269,7 @@ function openShareChatModal(explicitCascadeId) {
             srvForm.enabled = Boolean(srvCfg.enabled);
             srvForm.username = srvCfg.username || 'admin';
             srvForm.domain = srvCfg.domain || '';
-            srvForm.bindIp = srvCfg.bindIp || '0.0.0.0';
+            srvForm.bindIp = srvCfg.bindIp || '127.0.0.1';
             srvForm.port = Number(srvCfg.port || data.ports?.server || 43001);
             srvForm.ttlMinutes = Number(srvCfg.ttlMinutes || 720);
             srvForm.trustProxy = srvCfg.trustProxy !== undefined ? Boolean(srvCfg.trustProxy) : true;

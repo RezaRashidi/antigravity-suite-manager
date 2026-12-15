@@ -133,6 +133,9 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 			req.Header.Set("Authorization", "Bearer "+accessTok)
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("User-Agent", AuthenticUserAgent())
+			if NeedsConsumerAccountTrack(rec) {
+				req.Header.Set("X-Aicode-Account-Track", "consumer")
+			}
 			resp, dErr := client.Do(req)
 			if dErr != nil {
 				return 0, nil, dErr

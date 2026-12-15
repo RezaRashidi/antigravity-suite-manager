@@ -24,10 +24,9 @@ var lsSharedTransport = &http.Transport{
 	TLSClientConfig: &tls.Config{
 		InsecureSkipVerify: true, // Loopback Language Server TLS
 	},
-	MaxIdleConns:          64,
-	MaxIdleConnsPerHost:   32,
-	IdleConnTimeout:       90 * time.Second,
-	ResponseHeaderTimeout: 30 * time.Second,
+	MaxIdleConns:        64,
+	MaxIdleConnsPerHost: 32,
+	IdleConnTimeout:     90 * time.Second,
 }
 
 var lsWSTransport = &http.Transport{
@@ -124,7 +123,7 @@ func normalizeServerDomain(raw string) string {
 	return strings.TrimRight(dom, "/")
 }
 
-// IsRequestOverHTTPS inspects TLS termination and trusted X-Forwarded-Proto headers cleanly.
+// IsRequestOverHTTPS inspects TLS termination and trusted reverse-proxy headers cleanly.
 func IsRequestOverHTTPS(r *http.Request, trustProxy bool) bool {
 	if r == nil {
 		return false
@@ -133,8 +132,14 @@ func IsRequestOverHTTPS(r *http.Request, trustProxy bool) bool {
 		return true
 	}
 	if trustProxy && IsLoopbackSocket(r.RemoteAddr) {
-		xfp := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
-		if strings.EqualFold(xfp, "https") {
+		for _, part := range nonEmptySplitComma(r.Header.Get("X-Forwarded-Proto")) {
+			if strings.EqualFold(part, "https") {
+				return true
+			}
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Scheme")), "https") ||
+			strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Ssl")), "on") ||
+			strings.EqualFold(strings.TrimSpace(r.Header.Get("Front-End-Https")), "on") {
 			return true
 		}
 	}
@@ -177,13 +182,26 @@ func nonEmptySplitComma(raw string) []string {
 	return out
 }
 
+func normalizeGatewayHost(rawHost, scheme string) string {
+	h := strings.ToLower(strings.TrimSpace(rawHost))
+	if h == "" {
+		return ""
+	}
+	if strings.EqualFold(scheme, "https") && strings.HasSuffix(h, ":443") {
+		h = strings.TrimSuffix(h, ":443")
+	} else if strings.EqualFold(scheme, "http") && strings.HasSuffix(h, ":80") {
+		h = strings.TrimSuffix(h, ":80")
+	}
+	return h
+}
+
 // IsSameOriginGatewayRequest protects Share/Server endpoints and WebSocket upgrades from CSWSH/CSRF.
 func IsSameOriginGatewayRequest(r *http.Request, cfg Config) bool {
 	if r == nil {
 		return false
 	}
 	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
-	if sfs == "cross-site" {
+	if sfs == "cross-site" || (cfg.Enabled && sfs == "same-site") {
 		return false
 	}
 	orig := strings.TrimSpace(r.Header.Get("Origin"))
@@ -197,43 +215,30 @@ func IsSameOriginGatewayRequest(r *http.Request, cfg Config) bool {
 	if err != nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) {
 		return false
 	}
-	origHost := strings.ToLower(u.Host)
-	host := strings.ToLower(strings.TrimSpace(r.Host))
+	origHost := normalizeGatewayHost(u.Host, u.Scheme)
+	host := normalizeGatewayHost(r.Host, u.Scheme)
 	overHTTPS := IsRequestOverHTTPS(r, cfg.TrustProxy)
-	cfgDom := normalizeServerDomain(cfg.Domain)
-	cfgProto := "http"
-	if strings.HasPrefix(formatDomainPublicURL(cfgDom), "https://") {
-		cfgProto = "https"
-	}
-	if host != "" && origHost == host {
+	schemeMatches := func() bool {
 		if overHTTPS {
 			return strings.EqualFold(u.Scheme, "https")
 		}
-		if cfg.Enabled && cfgDom != "" && extractHostname(origHost) == extractHostname(cfgDom) {
-			return strings.EqualFold(u.Scheme, cfgProto)
-		}
-		return strings.EqualFold(u.Scheme, "http")
+		return true
 	}
+	if host != "" && origHost == host {
+		return schemeMatches()
+	}
+	cfgDom := normalizeServerDomain(cfg.Domain)
 	if cfg.TrustProxy && IsLoopbackSocket(r.RemoteAddr) {
 		xfParts := nonEmptySplitComma(r.Header.Get("X-Forwarded-Host"))
 		if len(xfParts) > 0 {
-			xfHost := strings.ToLower(xfParts[len(xfParts)-1])
-			if xfHost == origHost && ((cfgDom != "" && extractHostname(xfHost) == extractHostname(cfgDom)) || (host != "" && xfHost == host)) {
-				if overHTTPS {
-					return strings.EqualFold(u.Scheme, "https")
-				}
-				if cfgDom != "" && extractHostname(xfHost) == extractHostname(cfgDom) {
-					return strings.EqualFold(u.Scheme, cfgProto)
-				}
-				return strings.EqualFold(u.Scheme, "http")
+			xfHost := normalizeGatewayHost(xfParts[len(xfParts)-1], u.Scheme)
+			if xfHost == origHost && ((cfgDom != "" && extractHostname(xfHost) == extractHostname(cfgDom)) || (host != "" && xfHost == host) || (cfg.Enabled && !cfg.StrictDomainOnly)) {
+				return schemeMatches()
 			}
 		}
 	}
 	if cfg.Enabled && cfgDom != "" && extractHostname(origHost) == extractHostname(cfgDom) {
-		if overHTTPS {
-			return strings.EqualFold(u.Scheme, "https")
-		}
-		return strings.EqualFold(u.Scheme, cfgProto)
+		return schemeMatches()
 	}
 	return false
 }
@@ -345,18 +350,12 @@ func effectiveAllowFiles(entry *ShareEntry) bool {
 	return entry.AllowFiles
 }
 
-func matchesDeviceLock(boundIP, boundUAHash, clientIP, uaHash string, isWS bool) bool {
+func matchesDeviceLock(boundIP, boundUAHash, clientIP, uaHash string, _ bool) bool {
 	if boundIP != "" && boundIP != clientIP {
 		return false
 	}
-	if boundUAHash != "" {
-		if isWS {
-			if uaHash != "" && boundUAHash != uaHash {
-				return false
-			}
-		} else if boundUAHash != uaHash {
-			return false
-		}
+	if boundUAHash != "" && boundUAHash != uaHash {
+		return false
 	}
 	return true
 }
@@ -372,10 +371,15 @@ func NormalizeLoginNextPath(raw string) string {
 
 const maxPasswordBytes = 256
 
+// scryptVerifySem bounds concurrent 16 MiB scrypt work to prevent OOM DoS under parallel login floods.
+var scryptVerifySem = make(chan struct{}, 4)
+
 func hashServerPasswordWithScrypt(pw, salt string) string {
 	if len(pw) > maxPasswordBytes {
 		return ""
 	}
+	scryptVerifySem <- struct{}{}
+	defer func() { <-scryptVerifySem }()
 	dk, err := scrypt.Key([]byte(pw), []byte(salt), 16384, 8, 1, 64)
 	if err != nil {
 		return ""

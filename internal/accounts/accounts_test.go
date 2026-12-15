@@ -170,6 +170,27 @@ func TestSyncNativeAccountsWindowsAndVscdb(t *testing.T) {
 		t.Fatalf("expected appnative@example.com from .gemini/antigravity/jetski-standalone-oauth-token; got %+v", snapApp.Accounts)
 	}
 
+	// 3b. Antigravity App v2.41.1+ .gemini/jetski-standalone-oauth-token-unified (with id_token_email) auto-synced by GetCachedStore
+	unifiedTok := `{"token":{"access_token":"ya29.unified-acc","token_type":"Bearer","refresh_token":"1//0cunified-ref","expiry":"2027-02-01T00:00:00Z"},"auth_method":"consumer","unified":{},"id_token_email":"unified@example.com","writer_id":"w-test"}`
+	if err := os.WriteFile(filepath.Join(tmp, ".gemini", "jetski-standalone-oauth-token-unified"), []byte(unifiedTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_SYNC_NATIVE_IN_TEST", "1")
+	InvalidateCache()
+	cs := GetCachedStore()
+	foundUnified := false
+	for _, a := range cs.Snapshot.Accounts {
+		if a.Email == "unified@example.com" {
+			foundUnified = true
+			break
+		}
+	}
+	if !foundUnified {
+		t.Fatalf("expected unified@example.com from .gemini/jetski-standalone-oauth-token-unified via GetCachedStore; got %+v", cs.Snapshot.Accounts)
+	}
+	_ = os.Remove(filepath.Join(tmp, ".gemini", "jetski-standalone-oauth-token-unified"))
+	t.Setenv("ANTIGRAVITY_SYNC_NATIVE_IN_TEST", "")
+
 	// 4. Re-login native sync must clear stale auth_failed + unhealthy_token_fp and update access_token
 	healPath := filepath.Join(tmp, ".config", "antigravity", "accounts", "revokeduser@example.com.json")
 	staleDoc := `{"email":"revokeduser@example.com","auth_method":"oauth","license_status":"auth_failed","license_message":"Logged out","tier":"Auth Required","unhealthy_token_fp":"deadfp","token":{"access_token":"ya29.old","refresh_token":"1//dead"}}`

@@ -72,6 +72,8 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 		force := r.URL.Query().Get("force") == "1"
 		em := r.URL.Query().Get("email")
 		if r.URL.Query().Get("wait") == "1" {
+			_, _ = accounts.SyncNativeAccounts()
+			accounts.InvalidateCache()
 			d.refreshNonGoogleAccounts(r.Context(), em)
 			if em != "" {
 				_, _ = accounts.RefreshAccount(em, force)
@@ -81,6 +83,8 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 			accounts.InvalidateCache()
 		} else {
 			go func(target string, f bool) {
+				_, _ = accounts.SyncNativeAccounts()
+				accounts.InvalidateCache()
 				d.refreshNonGoogleAccounts(context.Background(), target)
 				if target != "" {
 					_, _ = accounts.RefreshAccount(target, f)

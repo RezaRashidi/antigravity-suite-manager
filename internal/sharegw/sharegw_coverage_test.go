@@ -66,7 +66,8 @@ func TestGatewayCookieVerificationAndPruning(t *testing.T) {
 		t.Fatalf("expected missing server cookie rejected")
 	}
 	srv.mu.Lock()
-	srv.srvSessions["srv-live-1"] = ServerSessionInfo{ID: "srv-live-1", ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
+	srvHash := hashServerSessionID("srv-live-1")
+	srv.srvSessions[srvHash] = ServerSessionInfo{ID: srvHash, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}
 	srv.mu.Unlock()
 	if !srv.VerifyServerCookie("srv-live-1") {
 		t.Fatalf("expected valid active server cookie accepted")
@@ -278,11 +279,11 @@ func TestSecurityHostHTTPSSameOriginAndScopedRPC(t *testing.T) {
 	_ = os.MkdirAll(cfgDir, 0o700)
 	_ = os.WriteFile(filepath.Join(cfgDir, "rtl_config.json"), []byte(`{"isRTL":true}`), 0o600)
 	_ = os.WriteFile(filepath.Join(cfgDir, "experiments.json"), []byte(`{"flags":{"test":true}}`), 0o600)
-	if rtl := readRTLConfigJSON(); rtl["isRTL"] != true {
+	if rtl, _ := readRTLConfigJSON(); rtl["isRTL"] != true {
 		t.Fatalf("expected readRTLConfigJSON content, got %+v", rtl)
 	}
-	if exp := readExperimentsFlagsJSON(); exp["test"] != true {
-		t.Fatalf("expected readExperimentsFlagsJSON content, got %+v", exp)
+	if exp, _ := readExperimentsPayloadJSON(); exp["flags"] == nil || exp["flags"].(map[string]any)["test"] != true {
+		t.Fatalf("expected readExperimentsPayloadJSON content, got %+v", exp)
 	}
 	cloned := cloneRequestWithPath(reqSame, "/sub/path")
 	if cloned.URL.Path != "/sub/path" {

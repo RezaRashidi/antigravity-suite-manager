@@ -26,7 +26,7 @@ function attachShareModalForm(m) {
                 const concreteLanIps = (data.lanIps || []).filter((ip) => ip && ip !== '0.0.0.0' && ip !== '127.0.0.1');
                 const computeConnectUrls = () => {
                     const p = Number(srvForm.port || 43001);
-                    const bIp = srvForm.bindIp || '0.0.0.0';
+                    const bIp = srvForm.bindIp || '127.0.0.1';
                     const rawDom = String(srvForm.domain || '').replace(/^https?:\/\//i, '').split('/')[0].trim();
                     const list = bIp === '0.0.0.0'
                         ? (concreteLanIps.length ? concreteLanIps : ['127.0.0.1']).map((ip) => ({ ip, url: `http://${ip}:${p}` }))
@@ -77,10 +77,21 @@ function attachShareModalForm(m) {
                 card.appendChild(connectPanel);
 
                 const uInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'text', value: srvForm.username, placeholder: 'admin' });
-                uInp.addEventListener('input', () => { srvForm.username = uInp.value; });
+                const syncUser = () => { srvForm.username = uInp.value; };
+                uInp.addEventListener('input', syncUser);
+                uInp.addEventListener('change', syncUser);
                 card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [el('span', 'width:120px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Username'), uInp]));
 
-                const pInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'password', value: srvForm.password, placeholder: srvCfg?.hasPassword ? '•••••••• (blank keeps current)' : 'Min 8 characters' });
+                const isRemoteSrvSession = Boolean(window.__AGY_SHARE_GATEWAY_CONFIG__?.isServerSession);
+                let curPInp = null;
+                if (isRemoteSrvSession && srvCfg?.hasPassword) {
+                    curPInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'password', value: srvForm.currentPassword || '', placeholder: 'Required for security/credential changes' });
+                    const syncCurPw = () => { srvForm.currentPassword = curPInp.value; };
+                    curPInp.addEventListener('input', syncCurPw);
+                    curPInp.addEventListener('change', syncCurPw);
+                    card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [el('span', 'width:120px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Current Password'), curPInp]));
+                }
+                const pInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'password', value: srvForm.password, placeholder: srvCfg?.hasPassword ? '•••••••• (blank keeps current)' : 'Min 10 characters' });
                 const pwToggleBtn = el('button', `padding:5px 9px;border-radius:6px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;flex-shrink:0;`, 'Show', { type: 'button', 'aria-label': 'Toggle password visibility' });
                 pwToggleBtn.addEventListener('click', () => {
                     const reveal = pInp.type === 'password';
@@ -89,7 +100,9 @@ function attachShareModalForm(m) {
                 });
                 const kbWarn = el('div', `display:none;margin-left:128px;font-size:10.5px;color:${dark ? '#fbbf24' : '#b45309'};`, 'Non-ASCII characters detected (check keyboard layout with Show).');
                 const syncPwWarn = () => { kbWarn.style.display = /[^\x00-\x7F]/.test(pInp.value || '') ? 'block' : 'none'; };
-                pInp.addEventListener('input', () => { srvForm.password = pInp.value; syncPwWarn(); });
+                const syncPw = () => { srvForm.password = pInp.value; syncPwWarn(); };
+                pInp.addEventListener('input', syncPw);
+                pInp.addEventListener('change', syncPw);
                 syncPwWarn();
                 card.appendChild(el('div', 'display:flex;flex-direction:column;gap:3px;', [
                     el('div', 'display:flex;align-items:center;gap:6px;', [el('span', 'width:122px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Password'), pInp, pwToggleBtn]),
@@ -148,13 +161,17 @@ function attachShareModalForm(m) {
                     const clrErr = dark ? '#f87171' : '#b91c1c';
                     setBusy(true);
                     try {
+                        const rawUser = uInp.value || srvForm.username || '';
+                        const rawPass = pInp.value || srvForm.password || '';
+                        const rawCurPass = curPInp ? (curPInp.value || srvForm.currentPassword || '') : (srvForm.currentPassword || '');
                         const r = await agyShareFetch(`${getRouterBase()}/api/share/server/update`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({
                                 enabled: Boolean(nextEnabled),
-                                username: srvForm.username,
-                                ...(srvForm.password ? { password: srvForm.password } : {}),
+                                username: rawUser,
+                                ...(rawPass ? { password: rawPass } : {}),
+                                ...(rawCurPass ? { currentPassword: rawCurPass } : {}),
                                 domain: srvForm.domain,
                                 bindIp: srvForm.bindIp,
                                 port: srvForm.port,
@@ -171,6 +188,7 @@ function attachShareModalForm(m) {
                         } else {
                             srvForm.enabled = Boolean(j.server?.enabled);
                             srvForm.password = '';
+                            srvForm.currentPassword = '';
                             srvForm.initialized = false;
                             if (j.ports) formState.ports = { ...formState.ports, ...j.ports };
                             setStatus(j.server.enabled ? 'Server Mode ACTIVE.' : 'Server Mode stopped. Settings saved.', clrOk, 3000);

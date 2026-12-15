@@ -122,14 +122,15 @@ func (s *Server) VerifyGuestCookieForRequest(token, sid string, r *http.Request)
 	return s.verifyGuestSessionLocked(token, sid, entry, s.cfg, ip, uaHash, websocket.IsWebSocketUpgrade(r))
 }
 
-// VerifyServerCookie reports whether sid matches a live Server Mode login session.
-func (s *Server) VerifyServerCookie(sid string) bool {
-	if sid == "" {
+// VerifyServerCookie reports whether rawSID matches a live Server Mode login session.
+func (s *Server) VerifyServerCookie(rawSID string) bool {
+	sidHash := hashServerSessionID(rawSID)
+	if sidHash == "" {
 		return false
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	ss, ok := s.srvSessions[sid]
+	ss, ok := s.srvSessions[sidHash]
 	if !ok {
 		return false
 	}
@@ -144,53 +145,95 @@ func (s *Server) verifyServerSessionRequest(r *http.Request) (string, bool) {
 	if err != nil || c == nil || c.Value == "" {
 		return "", false
 	}
-	sid := c.Value
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	ss, ok := s.srvSessions[sid]
-	if !ok {
+	sidHash := hashServerSessionID(c.Value)
+	if sidHash == "" {
 		return "", false
 	}
 	now := time.Now().UnixMilli()
-	if ss.ExpiresAt > 0 && now >= ss.ExpiresAt {
-		delete(s.srvSessions, sid)
-		return "", false
-	}
 	ip := ResolveClientIP(r, s.cfg.TrustProxy)
 	uaHash := hashUserAgent(r.Header.Get("User-Agent"))
-	if s.cfg.LockFirstDevice {
-		if !matchesDeviceLock(ss.BoundIP, ss.UAHash, ip, uaHash, websocket.IsWebSocketUpgrade(r)) {
-			return "", false
-		}
+	isWS := websocket.IsWebSocketUpgrade(r)
+
+	s.mu.RLock()
+	ss, ok := s.srvSessions[sidHash]
+	lockDev := s.cfg.LockFirstDevice
+	s.mu.RUnlock()
+	if !ok || subtle.ConstantTimeCompare([]byte(ss.ID), []byte(sidHash)) != 1 {
+		return "", false
+	}
+	if ss.ExpiresAt > 0 && now >= ss.ExpiresAt {
+		s.mu.Lock()
+		delete(s.srvSessions, sidHash)
+		s.mu.Unlock()
+		return "", false
+	}
+	if lockDev && !matchesDeviceLock(ss.BoundIP, ss.UAHash, ip, uaHash, isWS) {
+		return "", false
+	}
+	// Fast path: skip exclusive write lock if IP hasn't changed and last-seen was updated <15s ago.
+	if ss.LastIP == ip && (now-ss.LastSeenAt) < 15000 && ss.HTTPActiveUntil > now+15000 {
+		return sidHash, true
+	}
+	s.mu.Lock()
+	ss, ok = s.srvSessions[sidHash]
+	if !ok {
+		s.mu.Unlock()
+		return "", false
+	}
+	if ss.ExpiresAt > 0 && now >= ss.ExpiresAt {
+		delete(s.srvSessions, sidHash)
+		s.mu.Unlock()
+		return "", false
 	}
 	ss.LastIP = ip
 	ss.LastSeenAt = now
 	ss.HTTPActiveUntil = now + 45*1000
-	s.srvSessions[sid] = ss
-	return sid, true
+	s.srvSessions[sidHash] = ss
+	s.mu.Unlock()
+	return sidHash, true
 }
 
 // HandleAuthLogin authenticates share/server password submissions safely via html/template & ipuser rate limiter.
 func (s *Server) HandleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	s.HandleAuthLoginScoped(w, r, "")
+}
+
+// HandleAuthLoginScoped authenticates login requests while isolating scope=="server" from guest share tokens.
+func (s *Server) HandleAuthLoginScoped(w http.ResponseWriter, r *http.Request, scope string) {
 	s.mu.RLock()
 	cfg := s.cfg
 	ls := s.lsAuth
 	s.mu.RUnlock()
 	ip := ResolveClientIP(r, cfg.TrustProxy)
-	if s.limiter.IsBlocked(ip) {
-		http.Error(w, "too many attempts", http.StatusTooManyRequests)
-		return
-	}
+	overHTTPS := IsRequestOverHTTPS(r, cfg.TrustProxy)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	if overHTTPS {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
 	if r.Method == http.MethodGet {
 		tok := r.URL.Query().Get("token")
+		if scope == "server" {
+			tok = ""
+		}
 		nxt := NormalizeLoginNextPath(r.URL.Query().Get("next"))
+		isSrv := tok == "" && cfg.Enabled
+		title, heading := "Shared Access", "Shared Access"
+		if isSrv {
+			title, heading = "Sign In", "Sign In"
+		}
+		csrfTok := issueLoginCSRFToken(w, r, overHTTPS)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = loginPageTmpl.Execute(w, map[string]any{
-			"Title":      "Antigravity Share",
+			"Title":      title,
+			"Heading":    heading,
 			"Token":      tok,
 			"Next":       nxt,
-			"ServerMode": tok == "" && cfg.Enabled,
+			"CSRF":       csrfTok,
+			"ServerMode": isSrv,
 		})
 		return
 	}
@@ -198,7 +241,13 @@ func (s *Server) HandleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !IsSameOriginGatewayRequest(r, cfg) {
+	if s.limiter.IsBlocked(ip) {
+		http.Error(w, "too many attempts", http.StatusTooManyRequests)
+		return
+	}
+	orig := strings.TrimSpace(r.Header.Get("Origin"))
+	sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+	if sfs == "cross-site" || (cfg.Enabled && sfs == "same-site") {
 		http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
 		return
 	}
@@ -207,12 +256,22 @@ func (s *Server) HandleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad form", http.StatusBadRequest)
 		return
 	}
+	originOK := IsSameOriginGatewayRequest(r, cfg)
+	if !originOK && strings.EqualFold(orig, "null") {
+		originOK = verifyLoginCSRFSubmission(r)
+	}
+	if !originOK {
+		http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
+		return
+	}
 	tok := strings.TrimSpace(r.FormValue("token"))
+	if scope == "server" {
+		tok = ""
+	}
 	nxt := NormalizeLoginNextPath(r.FormValue("next"))
-	overHTTPS := IsRequestOverHTTPS(r, cfg.TrustProxy)
 	if tok == "" {
 		if !cfg.Enabled {
-			http.Error(w, "server mode disabled", http.StatusNotFound)
+			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
 		s.handleServerAuthLogin(w, r, cfg, ip, nxt, overHTTPS)
@@ -234,9 +293,10 @@ func (s *Server) HandleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	if !exists {
 		s.mu.Unlock()
 		s.limiter.RecordFailure(ip)
+		csrfTok := issueLoginCSRFToken(w, r, overHTTPS)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
-		_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Antigravity Share", "Token": tok, "Error": "Invalid password"})
+		_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Shared Access", "Heading": "Shared Access", "Token": tok, "CSRF": csrfTok, "Error": "Invalid credentials"})
 		return
 	}
 	if !isSocketAllowedForShare(entry, r, cfg) {
@@ -267,9 +327,10 @@ func (s *Server) HandleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	passOK := verifySharePasswordHash(r.FormValue("password"), entry.PasswordHash)
 	if !passOK {
 		s.limiter.RecordFailure(ip)
+		csrfTok := issueLoginCSRFToken(w, r, overHTTPS)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
-		_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Antigravity Share", "Token": tok, "Error": "Invalid password"})
+		_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Shared Access", "Heading": "Shared Access", "Token": tok, "CSRF": csrfTok, "Error": "Invalid credentials"})
 		return
 	}
 	s.limiter.Reset(ip)
@@ -296,34 +357,42 @@ func (s *Server) HandleAuthLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleServerAuthLogin(w http.ResponseWriter, r *http.Request, cfg Config, ip, nxt string, overHTTPS bool) {
 	user := strings.TrimSpace(r.FormValue("username"))
+	userKey := "user:" + strings.ToLower(user)
 	ipUserKey := fmt.Sprintf("ipuser:%s:%s", ip, strings.ToLower(user))
-	if s.limiter.IsBlocked(ipUserKey) {
+	if s.limiter.IsBlocked(ipUserKey) || s.userLimiter.IsBlocked(userKey) {
 		http.Error(w, "too many attempts", http.StatusTooManyRequests)
 		return
 	}
 	userOK := len(user) == len(cfg.Username) && subtle.ConstantTimeCompare([]byte(user), []byte(cfg.Username)) == 1
-	passOK := verifyServerPasswordHash(r.FormValue("password"), cfg.PasswordSalt, cfg.PasswordHash)
+	rawPass := r.FormValue("password")
+	passOK := verifyServerPasswordHash(rawPass, cfg.PasswordSalt, cfg.PasswordHash)
 	if !userOK || !passOK {
 		s.limiter.RecordFailure(ip)
 		s.limiter.RecordFailure(ipUserKey)
+		s.userLimiter.RecordFailure(userKey)
+		csrfTok := issueLoginCSRFToken(w, r, overHTTPS)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusUnauthorized)
-		_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Antigravity Server", "ServerMode": true, "Next": nxt, "Error": "Invalid username or password"})
+		_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Sign In", "Heading": "Sign In", "ServerMode": true, "Next": nxt, "CSRF": csrfTok, "Error": "Invalid credentials"})
 		return
 	}
 	sid, err := randomHexToken(24)
 	if err != nil || sid == "" {
-		http.Error(w, "session generation failed", http.StatusInternalServerError)
+		http.Error(w, "session error", http.StatusInternalServerError)
 		return
 	}
+	sidHash := hashServerSessionID(sid)
 	s.limiter.Reset(ip)
 	s.limiter.Reset(ipUserKey)
+	s.userLimiter.Reset(userKey)
 	now := time.Now().UnixMilli()
 	ttl := int64(cfg.TTLMinutes)
 	if ttl <= 0 {
 		ttl = 720
 	}
-	sessKey := sessionKeyPrefix(sid)
+	sessKey := sessionKeyPrefix(sidHash)
+	uaRaw := r.Header.Get("User-Agent")
+	uaHash := hashUserAgent(uaRaw)
 	s.mu.Lock()
 	if s.srvSessions == nil {
 		s.srvSessions = map[string]ServerSessionInfo{}
@@ -331,6 +400,27 @@ func (s *Server) handleServerAuthLogin(w http.ResponseWriter, r *http.Request, c
 	for k, ss := range s.srvSessions {
 		if ss.ExpiresAt > 0 && now >= ss.ExpiresAt {
 			delete(s.srvSessions, k)
+		}
+	}
+	if s.cfg.LockFirstDevice {
+		for _, ss := range s.srvSessions {
+			if !matchesDeviceLock(ss.BoundIP, ss.UAHash, ip, uaHash, false) {
+				s.mu.Unlock()
+				csrfTok := issueLoginCSRFToken(w, r, overHTTPS)
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusForbidden)
+				_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Sign In", "Heading": "Sign In", "ServerMode": true, "Next": nxt, "CSRF": csrfTok, "Error": "Access restricted to active device"})
+				return
+			}
+		}
+	}
+	// Transparently upgrade legacy 64-char SHA-256 server hashes to salted scrypt on valid login.
+	if len(s.cfg.PasswordHash) != 128 && len(rawPass) <= maxPasswordBytes {
+		if newSalt, sErr := randomHexToken(12); sErr == nil {
+			if newHash := hashServerPasswordWithScrypt(rawPass, newSalt); newHash != "" {
+				s.cfg.PasswordSalt = newSalt
+				s.cfg.PasswordHash = newHash
+			}
 		}
 	}
 	var evictedID string
@@ -352,14 +442,13 @@ func (s *Server) handleServerAuthLogin(w http.ResponseWriter, r *http.Request, c
 			delete(s.srvSessions, oldestKey)
 		}
 	}
-	uaRaw := r.Header.Get("User-Agent")
-	s.srvSessions[sid] = ServerSessionInfo{
-		ID:         sid,
+	s.srvSessions[sidHash] = ServerSessionInfo{
+		ID:         sidHash,
 		SessionKey: sessKey,
 		Username:   user,
 		BoundIP:    ip,
 		UA:         summarizeUserAgent(uaRaw),
-		UAHash:     hashUserAgent(uaRaw),
+		UAHash:     uaHash,
 		LastIP:     ip,
 		LastSeenAt: now,
 		CreatedAt:  now,

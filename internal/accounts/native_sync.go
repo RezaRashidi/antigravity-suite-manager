@@ -57,7 +57,7 @@ func collectNativeCandidates() []nativeAccountCandidate {
 }
 
 // SyncNativeAccounts discovers natively logged-in Antigravity App & IDE accounts
-// (jetski-standalone-oauth-token, antigravity_state.pbtxt, and state.vscdb on Linux/Windows)
+// (jetski-standalone-oauth-token[-unified], antigravity_state.pbtxt, and state.vscdb on Linux/Windows)
 // and persists missing or updated credentials into the shared accounts directory.
 func SyncNativeAccounts() (int, error) {
 	if shouldSkipNativeSyncForIsolatedTest() {
@@ -298,15 +298,18 @@ func collectGeminiNamedFiles(filename string, includeRoot bool) []string {
 }
 
 func discoverNativeTokenFiles() []string {
-	files := collectGeminiNamedFiles("jetski-standalone-oauth-token", true)
-	seen := make(map[string]bool, len(files))
-	for _, f := range files {
-		seen[f] = true
-	}
-	for _, root := range nativeConfigRoots() {
-		for _, app := range []string{"antigravity", "Antigravity", "Antigravity IDE", "antigravity-ide"} {
-			appendExistingFile(&files, seen, filepath.Join(root, app, "jetski-standalone-oauth-token"))
-			appendExistingFile(&files, seen, filepath.Join(root, app, "User", "jetski-standalone-oauth-token"))
+	names := []string{"jetski-standalone-oauth-token-unified", "jetski-standalone-oauth-token"}
+	seen := map[string]bool{}
+	var files []string
+	for _, name := range names {
+		for _, f := range collectGeminiNamedFiles(name, true) {
+			appendExistingFile(&files, seen, f)
+		}
+		for _, root := range nativeConfigRoots() {
+			for _, app := range []string{"antigravity", "Antigravity", "Antigravity IDE", "antigravity-ide"} {
+				appendExistingFile(&files, seen, filepath.Join(root, app, name))
+				appendExistingFile(&files, seen, filepath.Join(root, app, "User", name))
+			}
 		}
 	}
 	return files

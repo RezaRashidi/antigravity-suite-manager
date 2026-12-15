@@ -1,7 +1,9 @@
 const gwCfg = window.__AGY_SHARE_GATEWAY_CONFIG__;
 const hostName = (typeof location !== 'undefined' && location.hostname) ? String(location.hostname).toLowerCase() : '';
 const isLoopback = !hostName || hostName === '127.0.0.1' || hostName === 'localhost' || hostName === '::1' || hostName === '[::1]';
-const isGuestOrRemote = Boolean(gwCfg?.isGuest || gwCfg?.isRemoteClient || ((location.protocol === 'http:' || location.protocol === 'https:') && !isLoopback));
+const isServerSession = Boolean(gwCfg?.isServerSession);
+const isGuestOrRemote = Boolean(gwCfg?.isGuest || (!isServerSession && (gwCfg?.isRemoteClient || ((location.protocol === 'http:' || location.protocol === 'https:') && !isLoopback))));
+const isRemoteServerBrowser = Boolean(isServerSession && (gwCfg?.isRemoteClient || !isLoopback));
 
 const getRouterBase = () => window.__AGY_ROUTER_HOST__ || 'http://127.0.0.1:41999';
 function agyFetch(url, opts) {

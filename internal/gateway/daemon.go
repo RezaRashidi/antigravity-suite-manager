@@ -392,6 +392,7 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 		Handler:           d.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	go func() {
 		<-ctx.Done()

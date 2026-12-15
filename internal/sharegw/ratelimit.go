@@ -180,6 +180,16 @@ func (l *RateLimiter) Reset(key string) {
 	l.mu.Unlock()
 }
 
+// ResetAll clears all active rate-limit buckets and lockouts (e.g., when admin updates credentials).
+func (l *RateLimiter) ResetAll() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	clear(l.buckets)
+	l.mu.Unlock()
+}
+
 func (l *RateLimiter) evictUnlocked(now time.Time) {
 	if len(l.buckets) < l.maxEntries {
 		return

@@ -23,7 +23,30 @@ var (
 	lsSchemeMu    sync.Mutex
 	lsSchemeCache = map[int]string{}
 	reHasExt      = regexp.MustCompile(`\.[a-zA-Z0-9]{2,6}$`)
+	lsProxyBufs   = &proxyBufferPool{
+		pool: sync.Pool{
+			New: func() any {
+				b := make([]byte, 32*1024)
+				return &b
+			},
+		},
+	}
 )
+
+type proxyBufferPool struct {
+	pool sync.Pool
+}
+
+func (p *proxyBufferPool) Get() []byte {
+	return *(p.pool.Get().(*[]byte))
+}
+
+func (p *proxyBufferPool) Put(b []byte) {
+	if cap(b) >= 32*1024 {
+		b = b[:32*1024]
+		p.pool.Put(&b)
+	}
+}
 
 func isTestRuntime() bool {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
@@ -43,12 +66,24 @@ func (s *Server) resolveLSAuth() LSAuthInfo {
 	cur := s.lsAuth
 	s.mu.RUnlock()
 	if cur.Port > 0 {
+		if cur.PID > 0 && !isTestRuntime() && !paths.IsProcessAlive(cur.PID) {
+			if fresh := discoverLSAuthFallback(); fresh.Port > 0 {
+				s.RegisterLS(fresh)
+				return fresh
+			}
+			s.RegisterLS(LSAuthInfo{})
+			return LSAuthInfo{}
+		}
 		return cur
 	}
 	if isTestRuntime() {
 		return cur
 	}
-	return discoverLSAuthFallback()
+	if fresh := discoverLSAuthFallback(); fresh.Port > 0 {
+		s.RegisterLS(fresh)
+		return fresh
+	}
+	return LSAuthInfo{}
 }
 
 func discoverLSAuthFallback() LSAuthInfo {
@@ -131,20 +166,23 @@ func setLSSchemeCached(port int, scheme string) {
 }
 
 func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls LSAuthInfo, entry *ShareEntry) {
+	_, _, effectivePath, _, _ := parseSharePath(r.URL.Path)
+	var dec RPCDecision
+	isRPC := isConnectRPCPath(effectivePath)
+	isGetOrHead := strings.EqualFold(r.Method, http.MethodGet) || strings.EqualFold(r.Method, http.MethodHead)
+	isWS := websocket.IsWebSocketUpgrade(r)
+	needsBodyBuffer := (entry != nil && entry.Scope != "full") || (isRPC && isGetOrHead)
 	var bodyBuf []byte
-	if r.Body != nil {
+	var hasBufferedBody bool
+	if needsBodyBuffer && r.Body != nil {
 		var err error
 		bodyBuf, err = io.ReadAll(io.LimitReader(r.Body, maxRPCBodyBytes+1))
 		if err != nil || len(bodyBuf) > maxRPCBodyBytes {
 			http.Error(w, `{"error":"Payload too large"}`, http.StatusRequestEntityTooLarge)
 			return
 		}
+		hasBufferedBody = true
 	}
-
-	_, _, effectivePath, _, _ := parseSharePath(r.URL.Path)
-	var dec RPCDecision
-	isRPC := isConnectRPCPath(effectivePath)
-	isGetOrHead := strings.EqualFold(r.Method, http.MethodGet) || strings.EqualFold(r.Method, http.MethodHead)
 	if isRPC && isGetOrHead && len(bodyBuf) > 0 {
 		http.Error(w, `{"error":"GET/HEAD must not include a request body"}`, http.StatusBadRequest)
 		return
@@ -178,7 +216,7 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 		}
 	}
 
-	upPath, upQuery, _ := rewriteShareUpstreamPath(r, ls.CSRFToken)
+	upPath, upQuery, isSPA := rewriteShareUpstreamPath(r, ls.CSRFToken)
 	s.mu.RLock()
 	cfg := s.cfg
 	s.mu.RUnlock()
@@ -189,18 +227,19 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 	if len(schemes) > 1 {
 		fallback = schemes[1]
 	}
-	isWS := websocket.IsWebSocketUpgrade(r)
 	transport := lsSharedTransport
 	if isWS {
 		transport = lsWSTransport
 	}
+	needsPlainUpstream := isSPA || !reHasExt.MatchString(upPath) || dec.FilterList || dec.FilterSummaries
 
-	var serveAttempt func(scheme, nextFallback string, rw http.ResponseWriter, origReq *http.Request)
-	serveAttempt = func(scheme, nextFallback string, rw http.ResponseWriter, origReq *http.Request) {
-		targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", scheme, ls.Port))
+	var serveAttempt func(curLS LSAuthInfo, scheme, nextFallback string, allowLSRefresh bool, rw http.ResponseWriter, origReq *http.Request)
+	serveAttempt = func(curLS LSAuthInfo, scheme, nextFallback string, allowLSRefresh bool, rw http.ResponseWriter, origReq *http.Request) {
+		targetURL, _ := url.Parse(fmt.Sprintf("%s://127.0.0.1:%d", scheme, curLS.Port))
 		gotResponse := false
 		rp := &httputil.ReverseProxy{
 			Transport:     transport,
+			BufferPool:    lsProxyBufs,
 			FlushInterval: -1, // immediate SSE / chunked flush
 			Director: func(upReq *http.Request) {
 				upReq.URL.Scheme = targetURL.Scheme
@@ -210,9 +249,12 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 				upReq.URL.RawQuery = upQuery
 				upReq.Host = targetURL.Host
 				stripHeaders := []string{
-					"Cookie", "Referer", "Accept-Encoding", "Keep-Alive",
+					"Cookie", "Referer", "Keep-Alive",
 					"X-Agy-Session-Token", "X-Turbo-Token", "X-Agy-Gateway-Internal",
 					"X-Agy-Remote-Gateway", "X-Agy-Share-Scope",
+				}
+				if needsPlainUpstream {
+					stripHeaders = append(stripHeaders, "Accept-Encoding")
 				}
 				if !isWS {
 					stripHeaders = append(stripHeaders, "Connection")
@@ -221,17 +263,19 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 					upReq.Header.Del(h)
 				}
 				upReq.Header.Set("Origin", fmt.Sprintf("%s://%s", scheme, targetURL.Host))
-				if ls.CSRFToken != "" {
+				if curLS.CSRFToken != "" {
 					if entry != nil && entry.Scope == "full" {
 						if cur := strings.TrimSpace(upReq.Header.Get("x-codeium-csrf-token")); cur == "" || cur == "guest-proxy-session" {
-							upReq.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
+							upReq.Header.Set("x-codeium-csrf-token", curLS.CSRFToken)
 						}
 					} else {
-						upReq.Header.Set("x-codeium-csrf-token", ls.CSRFToken)
+						upReq.Header.Set("x-codeium-csrf-token", curLS.CSRFToken)
 					}
 				}
-				upReq.Body = io.NopCloser(bytes.NewReader(bodyBuf))
-				upReq.ContentLength = int64(len(bodyBuf))
+				if hasBufferedBody {
+					upReq.Body = io.NopCloser(bytes.NewReader(bodyBuf))
+					upReq.ContentLength = int64(len(bodyBuf))
+				}
 			},
 			ModifyResponse: func(upRes *http.Response) error {
 				if scheme == "http" && nextFallback == "https" && upRes.StatusCode == http.StatusBadRequest {
@@ -249,7 +293,7 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 					}
 				}
 				gotResponse = true
-				setLSSchemeCached(ls.Port, scheme)
+				setLSSchemeCached(curLS.Port, scheme)
 				ct := strings.ToLower(upRes.Header.Get("Content-Type"))
 				isHTML := strings.Contains(ct, "text/html")
 				needsList := dec.FilterList
@@ -269,13 +313,13 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 				if isHTML {
 					upRes.Header.Set("X-Frame-Options", "SAMEORIGIN")
 					upRes.Header.Set("X-Content-Type-Options", "nosniff")
-					upRes.Header.Set("Referrer-Policy", "no-referrer")
+					upRes.Header.Set("Referrer-Policy", "same-origin")
 					upRes.Header.Set("Content-Security-Policy", gatewayHTMLCSP)
 					txt := sanitizeHTMLHeadForBrowser(string(payload), entry)
 					bootTok := ""
 					isSrvSess := entry == nil
 					if (isSrvSess || (entry != nil && entry.Scope == "full")) && strings.EqualFold(origReq.Method, http.MethodGet) && !reHTMLCsrf.MatchString(txt) {
-						bootTok = s.mintLSBootstrapToken(origReq.Context(), ls)
+						bootTok = s.mintLSBootstrapToken(origReq.Context(), curLS)
 					}
 					inject := buildGuestHTMLInjection(entry, isSrvSess, isRemote, bootTok)
 					if strings.Contains(txt, "</head>") {
@@ -327,9 +371,24 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 				return nil
 			},
 			ErrorHandler: func(errRW http.ResponseWriter, _ *http.Request, pErr error) {
-				if !gotResponse && nextFallback != "" && origReq.Context().Err() == nil {
-					serveAttempt(nextFallback, "", errRW, origReq.Clone(origReq.Context()))
-					return
+				if !gotResponse && origReq.Context().Err() == nil && (hasBufferedBody || isGetOrHead || origReq.ContentLength == 0) {
+					if nextFallback != "" {
+						serveAttempt(curLS, nextFallback, "", allowLSRefresh, errRW, origReq.Clone(origReq.Context()))
+						return
+					}
+					if allowLSRefresh && !isTestRuntime() {
+						if fresh := discoverLSAuthFallback(); fresh.Port > 0 && fresh.Port != curLS.Port {
+							s.RegisterLS(fresh)
+							upPath, upQuery, _ = rewriteShareUpstreamPath(origReq, fresh.CSRFToken)
+							nextSch := getLSSchemeOrder(fresh.Port)
+							fb := ""
+							if len(nextSch) > 1 {
+								fb = nextSch[1]
+							}
+							serveAttempt(fresh, nextSch[0], fb, false, errRW, origReq.Clone(origReq.Context()))
+							return
+						}
+					}
 				}
 				errRW.Header().Set("Content-Type", "application/json")
 				errRW.WriteHeader(http.StatusBadGateway)
@@ -338,5 +397,5 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 		}
 		rp.ServeHTTP(rw, origReq)
 	}
-	serveAttempt(schemes[0], fallback, w, r)
+	serveAttempt(ls, schemes[0], fallback, true, w, r)
 }

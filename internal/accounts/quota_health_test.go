@@ -749,3 +749,52 @@ func TestGeoBlockClassificationAndWarmUpHTTPBypass(t *testing.T) {
 		t.Fatalf("expected tos_violation preserved alongside bypass, got %+v", afterTOS)
 	}
 }
+
+func TestConsumerAuthMethodSendsAccountTrackHeaderForPaidTier(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	em := "consumerpro@example.com"
+	doc, _ := json.Marshal(map[string]any{
+		"email":       em,
+		"provider":    "google_oauth",
+		"auth_method": "consumer",
+		"token": map[string]any{
+			"access_token":  "tok-consumer",
+			"refresh_token": "rt-consumer",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir, sanitizeAccountFilename(em)+".json"), doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	InvalidateCache()
+
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		hasTrack := strings.EqualFold(r.Header.Get("X-Aicode-Account-Track"), "consumer")
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			if !hasTrack {
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"ineligibleTiers":[{"reasonCode":"GOOGLE_TOS_NOT_SUPPORTED_BY_CLIENT","tierId":"free-tier"}]}`))}, nil
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"currentTier":{"id":"free-tier"},"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro"},"cloudaicompanionProject":"proj-pro"}`))}, nil
+		case "/v1internal:fetchAvailableModels":
+			if !hasTrack {
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"models":{"gemini-2.5-flash":{"displayName":"Gemini 2.5 Flash"}}}`))}, nil
+			}
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"models":{"claude-opus-5-5-high":{"displayName":"Claude Opus 5.5 (High)"}}}`))}, nil
+		default:
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"buckets":[]}`))}, nil
+		}
+	})}
+
+	rec := GetCachedStore().ByID[em]
+	if !NeedsConsumerAccountTrack(rec) {
+		t.Fatalf("expected NeedsConsumerAccountTrack=true for auth_method=consumer")
+	}
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota failed: %v", err)
+	}
+	got := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if got == nil || got.Tier != "Paid Pro" || got.ModelCount != 1 {
+		t.Fatalf("expected Paid Pro with 1 paid model when X-Aicode-Account-Track=consumer is sent, got %+v", got)
+	}
+}

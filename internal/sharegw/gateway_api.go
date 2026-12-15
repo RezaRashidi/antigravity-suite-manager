@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httputil"
 	"strings"
 	"sync"
 	"time"
@@ -42,11 +41,19 @@ func isAdminOnlyGatewayRoute(p, method string) bool {
 }
 
 func (s *Server) tryHandleGatewayAPI(w http.ResponseWriter, r *http.Request, p string, entry ShareEntry, isServer bool) bool {
-	if strings.HasPrefix(p, "/auth/mint") || strings.HasPrefix(p, "/api/turbo/") || strings.HasPrefix(p, "/api/updater/") {
+	if strings.HasPrefix(p, "/auth/mint") || strings.TrimRight(p, "/") == "/api/turbo/host-exit" {
 		http.Error(w, `{"error":"Forbidden route on share gateway"}`, http.StatusForbidden)
 		return true
 	}
-	isAPI := strings.HasPrefix(p, "/api/share") || strings.HasPrefix(p, "/api/multi-account") || strings.HasPrefix(p, "/api/usage") || strings.HasPrefix(p, "/api/experiments")
+	if (strings.HasPrefix(p, "/api/turbo/") || strings.HasPrefix(p, "/api/updater/")) && !isServer {
+		http.Error(w, `{"error":"Forbidden route on share gateway"}`, http.StatusForbidden)
+		return true
+	}
+	isAPI := strings.HasPrefix(p, "/api/share") ||
+		strings.HasPrefix(p, "/api/multi-account") ||
+		strings.HasPrefix(p, "/api/usage") ||
+		strings.HasPrefix(p, "/api/experiments") ||
+		(isServer && (strings.HasPrefix(p, "/api/turbo") || strings.HasPrefix(p, "/api/updater")))
 	if !isAPI {
 		return false
 	}
@@ -80,25 +87,22 @@ func (s *Server) tryHandleGatewayAPI(w http.ResponseWriter, r *http.Request, p s
 		http.Error(w, `{"error":"local router unavailable"}`, http.StatusServiceUnavailable)
 		return true
 	}
-	rp := &httputil.ReverseProxy{
-		Director: func(req *http.Request) {
-			req.Header.Set("X-Agy-Remote-Gateway", "1")
-			req.Header.Set("X-Agy-Gateway-Internal", lr.InternalToken)
-			if isServer {
-				req.Header.Set("X-Agy-Share-Scope", "server")
-			} else {
-				req.Header.Set("X-Agy-Share-Scope", "full")
-			}
-			if isRemoteBrowserClient(r, cfg) {
-				req.Header.Set("X-Agy-Remote-Client", "1")
-			}
-			req.Host = "127.0.0.1"
-			req.Header.Del("Origin")
-			req.Header.Del("Cookie")
-		},
-		Transport: handlerRoundTripper{h: lr.Handler},
+	reqClone := r.Clone(r.Context())
+	reqClone.RequestURI = ""
+	reqClone.Host = "127.0.0.1"
+	reqClone.Header.Del("Origin")
+	reqClone.Header.Del("Cookie")
+	reqClone.Header.Set("X-Agy-Remote-Gateway", "1")
+	reqClone.Header.Set("X-Agy-Gateway-Internal", lr.InternalToken)
+	if isServer {
+		reqClone.Header.Set("X-Agy-Share-Scope", "server")
+	} else {
+		reqClone.Header.Set("X-Agy-Share-Scope", "full")
 	}
-	rp.ServeHTTP(w, r)
+	if isRemoteBrowserClient(r, cfg) {
+		reqClone.Header.Set("X-Agy-Remote-Client", "1")
+	}
+	lr.Handler.ServeHTTP(w, reqClone)
 	return true
 }
 

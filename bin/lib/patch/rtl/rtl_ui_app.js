@@ -39,6 +39,18 @@
                     console.log('REFRESH_RTL_FONTS|' + _rtlTok);
                     return true;
                 }
+                if (typeof fetch === 'function' && window.__AGY_SHARE_GATEWAY_CONFIG__?.isServerSession) {
+                    const base = (window.__AGY_ROUTER_HOST__ || window.location.origin || '').replace(/\/$/, '');
+                    void fetch(base + '/api/turbo/rtl-fonts?refresh=1')
+                        .then((r) => (r.ok ? r.json() : null))
+                        .then((d) => {
+                            if (d && d.ok !== false && d.fonts && window.__antigravityRtlController?.syncExternal) {
+                                window.__antigravityRtlController.syncExternal(null, d.fonts, d.userFontAssets);
+                            }
+                        })
+                        .catch(() => {});
+                    return true;
+                }
             } catch (_) {}
             return false;
         }
@@ -79,7 +91,20 @@
             function saveConfig(immediate) {
                 const flush = () => {
                     saveTimer = null;
-                    try { if (_rtlTok) console.log('SAVE_RTL_CONFIG|' + _rtlTok + '|' + JSON.stringify(state)); } catch (_) {}
+                    try {
+                        if (_rtlTok) {
+                            console.log('SAVE_RTL_CONFIG|' + _rtlTok + '|' + JSON.stringify(state));
+                            return;
+                        }
+                        if (typeof fetch === 'function' && window.__AGY_SHARE_GATEWAY_CONFIG__?.isServerSession) {
+                            const base = (window.__AGY_ROUTER_HOST__ || window.location.origin || '').replace(/\/$/, '');
+                            void fetch(base + '/api/turbo/rtl', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(state),
+                            }).catch(() => {});
+                        }
+                    } catch (_) {}
                 };
                 if (saveTimer) clearTimeout(saveTimer);
                 if (immediate) flush();

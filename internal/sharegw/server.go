@@ -146,6 +146,7 @@ type Server struct {
 	history     []ShareHistoryEvent
 	lsAuth      LSAuthInfo
 	limiter     *RateLimiter
+	userLimiter *RateLimiter
 	upgrader    websocket.Upgrader
 	listeners   *listenerMgr
 	liveConns   map[*websocket.Conn]*liveWSConn
@@ -183,7 +184,7 @@ func NewServer(cfg Config) *Server {
 		cfg.Username = "admin"
 	}
 	if cfg.BindIP == "" {
-		cfg.BindIP = "0.0.0.0"
+		cfg.BindIP = "127.0.0.1"
 	}
 	if cfg.Port < 1024 {
 		cfg.Port = DefaultServerPort
@@ -198,12 +199,14 @@ func NewServer(cfg Config) *Server {
 		sessions:    map[string][]GuestSession{},
 		srvSessions: map[string]ServerSessionInfo{},
 		limiter:     NewRateLimiter(1024, 5, 5*time.Minute, 15*time.Minute),
+		userLimiter: NewRateLimiter(256, 20, 10*time.Minute, 15*time.Minute),
 		listeners:   newListenerMgr(),
 		liveConns:   map[*websocket.Conn]*liveWSConn{},
 		pruneStop:   make(chan struct{}),
-		upgrader: websocket.Upgrader{
-			CheckOrigin: checkWSOrigin,
-		},
+	}
+	s.upgrader = websocket.Upgrader{
+		CheckOrigin:       s.allowWSUpgradeOrigin,
+		EnableCompression: true,
 	}
 	return s
 }
@@ -334,9 +337,10 @@ func (s *Server) serveShareRequest(w http.ResponseWriter, r *http.Request, scope
 		if !passOK {
 			s.limiter.RecordFailure(ip)
 			if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
+				csrfTok := issueLoginCSRFToken(w, r, IsRequestOverHTTPS(r, cfg.TrustProxy))
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusUnauthorized)
-				_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Antigravity Share", "Token": token})
+				_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Antigravity Share", "Token": token, "CSRF": csrfTok})
 				return
 			}
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -415,7 +419,7 @@ func (s *Server) serveShareRequest(w http.ResponseWriter, r *http.Request, scope
 			dest = "/c/" + url.PathEscape(cid)
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		http.Redirect(w, r, dest, http.StatusFound)
 		return
 	}

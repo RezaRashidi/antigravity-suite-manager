@@ -7,6 +7,11 @@ import (
 	"syscall"
 )
 
+// IsProcessAlive reports whether pid currently exists and can be signaled.
+func IsProcessAlive(pid int) bool {
+	return isLSProcessAlive(pid)
+}
+
 func isLSProcessAlive(pid int) bool {
 	if pid <= 0 {
 		return false

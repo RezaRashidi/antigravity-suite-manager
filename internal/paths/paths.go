@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -23,16 +24,19 @@ type InstallInfo struct {
 	Version    string `json:"version"`
 }
 
-// HomeDir returns REAL_HOME if set, falling back to os.UserHomeDir.
+// HomeDir returns REAL_HOME if set, falling back to os.UserHomeDir and os/user lookup.
 func HomeDir() string {
 	if rh := strings.TrimSpace(os.Getenv("REAL_HOME")); rh != "" {
 		return rh
 	}
 	h, err := os.UserHomeDir()
-	if err != nil || h == "" {
-		return os.TempDir()
+	if err == nil && strings.TrimSpace(h) != "" {
+		return h
 	}
-	return h
+	if u, uErr := user.Current(); uErr == nil && strings.TrimSpace(u.HomeDir) != "" {
+		return strings.TrimSpace(u.HomeDir)
+	}
+	return os.TempDir()
 }
 
 // ConfigDir returns the Antigravity shared config directory (~/.config/antigravity or REAL_HOME/.config/antigravity).

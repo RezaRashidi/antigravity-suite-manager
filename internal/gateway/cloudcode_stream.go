@@ -190,6 +190,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			if authHeader != "" {
 				upReq.Header.Set("Authorization", authHeader)
 			}
+			if upReq.Header.Get("X-Aicode-Account-Track") == "" && accounts.NeedsConsumerAccountTrack(cand) {
+				upReq.Header.Set("X-Aicode-Account-Track", "consumer")
+			}
 			upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
 			upReq.Header.Set("Accept-Encoding", "gzip, deflate")
 

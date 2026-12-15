@@ -82,6 +82,10 @@ function renderCodexTab(turboState, nodes) {
         cbIn.addEventListener('input', () => { codexCbDraft = cbIn.value; });
         const cbOpenBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Open URL' });
         cbOpenBtn.addEventListener('click', async () => {
+            if (isRemoteServerBrowser) {
+                try { window.open(codexOAuthSession.authUrl, '_blank', 'noopener,noreferrer'); } catch (_) {}
+                return;
+            }
             const r = await postTurbo('open-url', { url: codexOAuthSession.authUrl });
             if (r?.ok) {
                 showToast('Opened sign-in page in browser', 'ok');

@@ -105,6 +105,7 @@ func (s *Server) ensureModeListener(scope, bindHost string, port int) {
 		Handler:           eng,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	s.listeners.modes[scope] = &modeListener{addr: addr, port: port, ln: ln, srv: hSrv, engine: eng}
 	s.ensurePruneLoop()
@@ -176,9 +177,9 @@ func (s *Server) handleGatewayLogout(w http.ResponseWriter, r *http.Request, cfg
 		http.Error(w, "forbidden cross-origin request", http.StatusForbidden)
 		return
 	}
-	var srvSID, guestTok, guestSID string
+	var srvSIDHash, guestTok, guestSID string
 	if c, err := r.Cookie(serverSessionCookieName); err == nil && c != nil && c.Value != "" {
-		srvSID = c.Value
+		srvSIDHash = hashServerSessionID(c.Value)
 	}
 	if c, err := r.Cookie(guestSessionCookieName); err == nil && c != nil && c.Value != "" {
 		if tok, sid, ok := strings.Cut(c.Value, ":"); ok && tok != "" && sid != "" {
@@ -186,12 +187,12 @@ func (s *Server) handleGatewayLogout(w http.ResponseWriter, r *http.Request, cfg
 			guestSID = sid
 		}
 	}
-	if srvSID != "" || (guestTok != "" && guestSID != "") {
+	if srvSIDHash != "" || (guestTok != "" && guestSID != "") {
 		s.mu.Lock()
 		changed := false
-		if srvSID != "" {
-			if _, ok := s.srvSessions[srvSID]; ok {
-				delete(s.srvSessions, srvSID)
+		if srvSIDHash != "" {
+			if _, ok := s.srvSessions[srvSIDHash]; ok {
+				delete(s.srvSessions, srvSIDHash)
 				changed = true
 			}
 		}
@@ -213,8 +214,8 @@ func (s *Server) handleGatewayLogout(w http.ResponseWriter, r *http.Request, cfg
 			_ = s.persistUnlocked()
 		}
 		s.mu.Unlock()
-		if srvSID != "" {
-			s.closeServerWebSockets(srvSID)
+		if srvSIDHash != "" {
+			s.closeServerWebSockets(srvSIDHash)
 		}
 		if guestTok != "" && guestSID != "" {
 			s.closeGuestSessionWebSockets(guestTok, guestSID)
@@ -243,18 +244,23 @@ func (s *Server) serveGatewayHTTP(w http.ResponseWriter, r *http.Request, scope 
 	}
 	if trimmedPath == "/healthz" || trimmedPath == "/health" {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		if scope == "server" {
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "scope": scope})
 		return
 	}
 	if trimmedPath == "/_auth/login" {
-		s.HandleAuthLogin(w, r)
+		s.HandleAuthLoginScoped(w, r, scope)
 		return
 	}
 	if trimmedPath == "/_auth/logout" {
 		s.handleGatewayLogout(w, r, cfg)
 		return
 	}
-	if trimmedPath == "/s" || strings.HasPrefix(normPath, "/s/") {
+	if scope != "server" && (trimmedPath == "/s" || strings.HasPrefix(normPath, "/s/")) {
 		s.serveShareRequest(w, r, scope)
 		return
 	}
@@ -317,8 +323,13 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 	s.mu.RLock()
 	cfg := s.cfg
 	s.mu.RUnlock()
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "same-origin")
+	if IsRequestOverHTTPS(r, cfg.TrustProxy) {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
 	if !cfg.Enabled {
-		http.Error(w, "server mode disabled", http.StatusNotFound)
+		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 	sid, ok := s.verifyServerSessionRequest(r)
@@ -370,9 +381,26 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (s *Server) allowWSUpgradeOrigin(r *http.Request) bool {
+	if checkWSOrigin(r) {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	cfg := s.cfg
+	s.mu.RUnlock()
+	return IsSameOriginGatewayRequest(r, cfg)
+}
+
 func (s *Server) serveServerWebSocket(w http.ResponseWriter, r *http.Request, sid string, cfg Config) {
 	if !IsSameOriginGatewayRequest(r, cfg) {
 		http.Error(w, "forbidden ws origin", http.StatusForbidden)
+		return
+	}
+	if !s.canAcceptServerWS(sid, maxServerWSPerSession, maxServerWSConns) {
+		http.Error(w, "too many active websocket connections", http.StatusTooManyRequests)
 		return
 	}
 	ls := s.resolveLSAuth()

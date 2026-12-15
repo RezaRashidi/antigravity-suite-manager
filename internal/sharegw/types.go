@@ -37,14 +37,15 @@ type Config struct {
 	UpdatedAt        int64  `json:"updatedAt"`
 }
 
-// DefaultConfig returns fail-closed defaults (allowShare=false, trustProxy=false, allowFiles=false).
+// DefaultConfig returns fail-closed defaults tuned for Nginx reverse-proxy deployments
+// (allowShare=false, allowFiles=false, bindIp=127.0.0.1, trustProxy=true).
 func DefaultConfig() Config {
 	return Config{
 		AllowShare: false,
-		TrustProxy: false,
+		TrustProxy: true,
 		AllowFiles: false,
 		Username:   "admin",
-		BindIP:     "0.0.0.0",
+		BindIP:     "127.0.0.1",
 		Port:       DefaultServerPort,
 		TTLMinutes: 720,
 	}

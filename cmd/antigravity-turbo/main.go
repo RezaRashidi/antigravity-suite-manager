@@ -86,6 +86,7 @@ func buildRootCmd() *cobra.Command {
 		newHistoryCmd(),
 		newBenchmarkCmd(),
 		newDaemonCmd(),
+		newServerCmd(&appDirOv),
 		newAdminRPCCmd(),
 		newInstancesCmd(),
 		newDetectCmd(&appDirOv, &ideDirOv),

@@ -411,6 +411,12 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 	if mode == "direct" || mode == "tun" {
 		nextURL = ""
 	}
+	if nextURL != "" {
+		if _, vErr := validateProxyTestURL(nextURL); vErr != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": vErr.Error()})
+			return
+		}
+	}
 	cfg := map[string]any{
 		"mode":     mode,
 		"enabled":  mode != "direct" && mode != "tun",
