@@ -23,6 +23,8 @@ var (
 	binCredCached   []GoogleOAuthCred
 )
 
+const consumerGoogleClientIDPrefix = "1071006060591-"
+
 // GoogleOAuthCred holds dynamically discovered Google OAuth client credentials.
 type GoogleOAuthCred struct {
 	ClientID     string
@@ -125,9 +127,10 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 
 	const chunkSz = 4 * 1024 * 1024
 	const overlap = 256
+	const maxBinaryCredScan = 12
 	buf := make([]byte, chunkSz+overlap)
 	carry := 0
-	var cids, secs []string
+	var cids, secs, overflowSecs []string
 	seenCID, seenSec := map[string]bool{}, map[string]bool{}
 	suffixMarker := []byte(".apps.googleusercontent.com")
 	secMarker := []byte("GOCSPX-")
@@ -137,7 +140,7 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 		tot := carry + n
 		if tot > 0 {
 			window := buf[:tot]
-			for pos := 0; len(cids) < 4; {
+			for pos := 0; len(cids) < maxBinaryCredScan; {
 				idx := bytes.Index(window[pos:], suffixMarker)
 				if idx < 0 {
 					break
@@ -154,7 +157,7 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 				}
 				pos = end
 			}
-			for pos := 0; len(secs) < 4; {
+			for pos := 0; len(secs)+len(overflowSecs) < maxBinaryCredScan; {
 				idx := bytes.Index(window[pos:], secMarker)
 				if idx < 0 {
 					break
@@ -166,7 +169,7 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 				}
 				cand := string(window[start:end])
 				// In Go .rodata, 35-char GOCSPX- secrets are concatenated without NUL delimiters,
-				// so greedy scanning can spill into the adjacent string; extract the canonical 35-char prefix first.
+				// so greedy scanning can spill into the adjacent string; prioritize canonical 35-char prefixes first.
 				if len(cand) > 35 {
 					shortCand := cand[:35]
 					if reGoogleSecret.MatchString(shortCand) && !seenSec[shortCand] {
@@ -175,7 +178,7 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 					}
 					if end-start < 47 && reGoogleSecret.MatchString(cand) && !seenSec[cand] {
 						seenSec[cand] = true
-						secs = append(secs, cand)
+						overflowSecs = append(overflowSecs, cand)
 					}
 				} else if reGoogleSecret.MatchString(cand) && !seenSec[cand] {
 					seenSec[cand] = true
@@ -183,7 +186,7 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 				}
 				pos = end
 			}
-			if len(cids) >= 4 && len(secs) >= 4 {
+			if len(cids) >= maxBinaryCredScan && len(secs) >= maxBinaryCredScan {
 				break
 			}
 		}
@@ -196,6 +199,21 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 		} else {
 			carry = tot
 		}
+	}
+	secs = append(secs, overflowSecs...)
+	if len(cids) > 1 {
+		reorderedCIDs := make([]string, 0, len(cids))
+		for _, cid := range cids {
+			if strings.HasPrefix(cid, consumerGoogleClientIDPrefix) {
+				reorderedCIDs = append(reorderedCIDs, cid)
+			}
+		}
+		for _, cid := range cids {
+			if !strings.HasPrefix(cid, consumerGoogleClientIDPrefix) {
+				reorderedCIDs = append(reorderedCIDs, cid)
+			}
+		}
+		cids = reorderedCIDs
 	}
 	return pairBinaryGoogleCreds(cids, secs)
 }
@@ -240,6 +258,28 @@ func persistDiscoveredGoogleCreds(cred GoogleOAuthCred) {
 	if _, err := os.Stat(fp); err == nil {
 		return
 	}
+	writeGoogleCredsFile(accDir, fp, cred)
+}
+
+func persistVerifiedGoogleCreds(cred GoogleOAuthCred) {
+	if cred.ClientID == "" || cred.ClientSecret == "" || os.Getenv("ANTIGRAVITY_GOOGLE_CLIENT_ID") != "" {
+		return
+	}
+	accDir := AccountsDir()
+	fp := filepath.Join(accDir, "oauth_credentials.json")
+	if raw, err := os.ReadFile(fp); err == nil {
+		var cur struct {
+			ClientID     string `json:"client_id"`
+			ClientSecret string `json:"client_secret"`
+		}
+		if json.Unmarshal(raw, &cur) == nil && cur.ClientID == cred.ClientID && cur.ClientSecret == cred.ClientSecret {
+			return
+		}
+	}
+	writeGoogleCredsFile(accDir, fp, cred)
+}
+
+func writeGoogleCredsFile(accDir, fp string, cred GoogleOAuthCred) {
 	if err := os.MkdirAll(accDir, 0o700); err != nil {
 		return
 	}

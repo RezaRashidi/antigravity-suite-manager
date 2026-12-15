@@ -25,18 +25,19 @@ const (
 
 // GoogleOAuthSession tracks an active browser PKCE / callback login session.
 type GoogleOAuthSession struct {
-	SessionID   string `json:"sessionId"`
-	Status      string `json:"status"` // pending | success | error
-	AuthURL     string `json:"authUrl"`
-	RedirectURI string `json:"redirectUri"`
-	Email       string `json:"email,omitempty"`
-	Error       string `json:"error,omitempty"`
-	expectedSt  string
-	cred        GoogleOAuthCred
-	expiresAt   time.Time
-	srv         *http.Server
-	mu          sync.Mutex
-	completed   bool
+	SessionID      string `json:"sessionId"`
+	Status         string `json:"status"` // pending | success | error
+	AuthURL        string `json:"authUrl"`
+	RedirectURI    string `json:"redirectUri"`
+	Email          string `json:"email,omitempty"`
+	Error          string `json:"error,omitempty"`
+	expectedSt     string
+	cred           GoogleOAuthCred
+	candidateCreds []GoogleOAuthCred
+	expiresAt      time.Time
+	srv            *http.Server
+	mu             sync.Mutex
+	completed      bool
 }
 
 var (
@@ -134,6 +135,7 @@ func RefreshGoogleTokenSingleflight(ctx context.Context, client *http.Client, re
 		if json.Unmarshal(body, &parsed) == nil && parsed.AccessToken != "" {
 			exp := time.Now().Add(time.Duration(max(parsed.ExpiresIn, 300)) * time.Second)
 			_ = PersistUpdatedToken(rec.Email, parsed.AccessToken, "", cred.ClientID, exp)
+			persistVerifiedGoogleCreds(cred)
 			call.tok = parsed.AccessToken
 			return call.tok, nil
 		}
@@ -150,6 +152,15 @@ func StartGoogleOAuthSession(ctx context.Context, openBrowser bool) (*GoogleOAut
 		return nil, fmt.Errorf("no Google OAuth credentials found on this system")
 	}
 	cred := creds[0]
+	var sameCIDCreds []GoogleOAuthCred
+	for _, c := range creds {
+		if c.ClientID == cred.ClientID {
+			sameCIDCreds = append(sameCIDCreds, c)
+		}
+	}
+	if len(sameCIDCreds) == 0 {
+		sameCIDCreds = []GoogleOAuthCred{cred}
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -171,13 +182,14 @@ func StartGoogleOAuthSession(ctx context.Context, openBrowser bool) (*GoogleOAut
 			"https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs"},
 	}
 	sess := &GoogleOAuthSession{
-		SessionID:   sid,
-		Status:      "pending",
-		AuthURL:     googleAuthEndpoint + "?" + q.Encode(),
-		RedirectURI: redir,
-		expectedSt:  state,
-		cred:        cred,
-		expiresAt:   time.Now().Add(10 * time.Minute),
+		SessionID:      sid,
+		Status:         "pending",
+		AuthURL:        googleAuthEndpoint + "?" + q.Encode(),
+		RedirectURI:    redir,
+		expectedSt:     state,
+		cred:           cred,
+		candidateCreds: sameCIDCreds,
+		expiresAt:      time.Now().Add(10 * time.Minute),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +248,10 @@ func StartGoogleOAuthSession(ctx context.Context, openBrowser bool) (*GoogleOAut
 }
 
 func finishGoogleCallback(ctx context.Context, sess *GoogleOAuthSession, code, gotState string) string {
+	return finishGoogleCallbackWithClient(ctx, codexHTTPClientFromConfig(15*time.Second), sess, code, gotState)
+}
+
+func finishGoogleCallbackWithClient(ctx context.Context, client *http.Client, sess *GoogleOAuthSession, code, gotState string) string {
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	if sess.completed {
@@ -247,32 +263,58 @@ func finishGoogleCallback(ctx context.Context, sess *GoogleOAuthSession, code, g
 	if strings.TrimSpace(code) == "" {
 		return "missing authorization code"
 	}
-	client := codexHTTPClientFromConfig(15 * time.Second)
-	form := url.Values{
-		"code":          {strings.TrimSpace(code)},
-		"client_id":     {sess.cred.ClientID},
-		"client_secret": {sess.cred.ClientSecret},
-		"redirect_uri":  {sess.RedirectURI},
-		"grant_type":    {"authorization_code"},
+	if client == nil {
+		client = codexHTTPClientFromConfig(15 * time.Second)
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, googleTokenEndpoint, strings.NewReader(form.Encode()))
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := client.Do(req)
-	if err != nil {
-		sess.Status, sess.Error = "error", err.Error()
-		return sess.Error
+	cands := sess.candidateCreds
+	if len(cands) == 0 {
+		cands = []GoogleOAuthCred{sess.cred}
 	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-	_ = resp.Body.Close()
 	var tok struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
 		ExpiresIn    int64  `json:"expires_in"`
 		Error        string `json:"error"`
 	}
-	if json.Unmarshal(raw, &tok) != nil || tok.AccessToken == "" {
+	var winningCred GoogleOAuthCred
+	for _, cand := range cands {
+		form := url.Values{
+			"code":          {strings.TrimSpace(code)},
+			"client_id":     {cand.ClientID},
+			"client_secret": {cand.ClientSecret},
+			"redirect_uri":  {sess.RedirectURI},
+			"grant_type":    {"authorization_code"},
+		}
+		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, googleTokenEndpoint, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := client.Do(req)
+		if err != nil {
+			sess.Status, sess.Error = "error", err.Error()
+			return sess.Error
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		_ = resp.Body.Close()
+		tok = struct {
+			AccessToken  string `json:"access_token"`
+			RefreshToken string `json:"refresh_token"`
+			ExpiresIn    int64  `json:"expires_in"`
+			Error        string `json:"error"`
+		}{}
+		if json.Unmarshal(raw, &tok) == nil && tok.AccessToken != "" {
+			winningCred = cand
+			break
+		}
+		if tok.Error != "invalid_client" && tok.Error != "unauthorized_client" {
+			break
+		}
+	}
+	if tok.AccessToken == "" {
 		sess.Status, sess.Error = "error", "token exchange failed"
 		return sess.Error
+	}
+	if winningCred.ClientID != "" {
+		sess.cred = winningCred
+		persistVerifiedGoogleCreds(winningCred)
 	}
 	uReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, googleUserInfoEndpoint, nil)
 	uReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
@@ -317,6 +359,7 @@ func finishGoogleCallback(ctx context.Context, sess *GoogleOAuthSession, code, g
 		sess.Status, sess.Error = "error", err.Error()
 		return sess.Error
 	}
+	ClearRemovedNativeSuppression(email)
 	sess.completed = true
 	sess.Status = "success"
 	sess.Email = email

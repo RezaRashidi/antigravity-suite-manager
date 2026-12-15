@@ -91,7 +91,7 @@ func SyncNativeAccounts() (int, error) {
 	}
 
 	imported := 0
-	for _, c := range collectNativeCandidates() {
+	for _, c := range filterSuppressedNativeCandidates(collectNativeCandidates()) {
 		em := strings.TrimSpace(c.Email)
 		if em == "" || !strings.Contains(em, "@") {
 			continue
@@ -115,6 +115,7 @@ func SyncNativeAccounts() (int, error) {
 			wErr := writeJSONFileAtomic(dst, doc)
 			unlock()
 			if wErr == nil {
+				ClearRemovedNativeSuppression(em)
 				existing[k], existingFile[k] = doc, dst
 				imported++
 			}

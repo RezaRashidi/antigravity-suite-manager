@@ -306,7 +306,7 @@ func findAccountFiles() []string {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
-		if e.Name() == "bindings.json" || e.Name() == "account_order.json" || e.Name() == "router_policy.json" || e.Name() == "subagent_policy.json" || e.Name() == "oauth_credentials.json" {
+		if e.Name() == "bindings.json" || e.Name() == "account_order.json" || e.Name() == "router_policy.json" || e.Name() == "subagent_policy.json" || e.Name() == "oauth_credentials.json" || e.Name() == removedNativeFileName {
 			continue
 		}
 		out = append(out, filepath.Join(dir, e.Name()))

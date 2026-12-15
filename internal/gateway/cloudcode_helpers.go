@@ -414,3 +414,24 @@ func normalizeAntigravityUA(incoming string) string {
 	}
 	return accounts.AuthenticUserAgent()
 }
+
+func isInsufficientScopeBody(body []byte) bool {
+	low := strings.ToLower(string(body))
+	return strings.Contains(low, "insufficient authentication scopes") ||
+		strings.Contains(low, "insufficient_scope") ||
+		strings.Contains(low, "access_token_scope_insufficient")
+}
+
+func maybeWriteInsufficientScopePassThrough(w http.ResponseWriter, reqPath string, resp *http.Response, errRaw []byte) bool {
+	if resp == nil || resp.StatusCode != http.StatusForbidden || !isAiCodeRPC(reqPath) || !isInsufficientScopeBody(errRaw) {
+		return false
+	}
+	for k, vals := range resp.Header {
+		if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") {
+			w.Header()[k] = vals
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(errRaw)
+	return true
+}

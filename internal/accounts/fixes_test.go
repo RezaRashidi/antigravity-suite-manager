@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 )
 
 func TestCodexRefreshSingleflightAndRotatingToken(t *testing.T) {
@@ -336,5 +338,97 @@ func TestPassiveBinaryCLAndMultiPairOAuthDiscovery(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(accDir, "oauth_credentials.json")); err == nil {
 		t.Fatalf("multi-pair binary scan must not persist unverified pair to oauth_credentials.json")
+	}
+}
+
+func TestFiveClientIDPriorityAndVerifiedCredPersistence(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	accDir := filepath.Join(cfgDir, "accounts")
+	_ = os.MkdirAll(accDir, 0o700)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_ID", "")
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET", "")
+
+	binPath := filepath.Join(tmp, "mock_ls_five_cids")
+	cid0 := "30060185654-other0." + "apps.googleusercontent.com"
+	cid1 := "884354919052-other1." + "apps.googleusercontent.com"
+	cid2 := "914179992604-other2." + "apps.googleusercontent.com"
+	cid3 := "1071006060591-consumer03." + "apps.googleusercontent.com"
+	cid4 := "1098991175725-other4." + "apps.googleusercontent.com"
+	sec0 := "GOCSPX-" + "WrongSecret000000000000000000"
+	sec1 := "GOCSPX-" + "RightSecret111111111111111111"
+	sec2 := "GOCSPX-" + "OtherSecret222222222222222222"
+	sec3 := "GOCSPX-" + "OtherSecret333333333333333333"
+	rawBin := cid0 + "\x00" + cid1 + "\x00" + cid2 + "\x00" + cid3 + "\x00" + cid4 + "\x00" +
+		sec0 + "\x00" + sec1 + "\x00" + sec2 + "\x00" + sec3 + "\x00"
+	if err := os.WriteFile(binPath, []byte(rawBin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_LS_BINARY", binPath)
+
+	creds := DiscoverGoogleOAuthCreds("")
+	if len(creds) < 16 {
+		t.Fatalf("expected all 5x4 combinations discovered, got %d", len(creds))
+	}
+	if !strings.HasPrefix(creds[0].ClientID, consumerGoogleClientIDPrefix) {
+		t.Fatalf("expected consumer client_id prioritized first when preferredClientID empty, got %+v", creds[0])
+	}
+
+	// Verify RefreshGoogleTokenSingleflight persists verified pair (cid3 + sec1) after retry.
+	rec := &RawAccountRecord{
+		Email:        "persist@example.com",
+		Provider:     "google_oauth",
+		RefreshToken: redact.Secret("1//rt-valid"),
+	}
+	_ = os.WriteFile(filepath.Join(accDir, "persist@example.com.json"), []byte(`{"email":"persist@example.com","provider":"google_oauth"}`), 0o600)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		b, _ := io.ReadAll(r.Body)
+		q, _ := url.ParseQuery(string(b))
+		if q.Get("client_id") == cid3 && q.Get("client_secret") == sec1 {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"ya29.ok","expires_in":3600}`))}, nil
+		}
+		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_client"}`))}, nil
+	})}
+	tok, err := RefreshGoogleTokenSingleflight(context.Background(), client, rec, true)
+	if err != nil || tok != "ya29.ok" {
+		t.Fatalf("expected successful refresh with verified pair, got tok=%q err=%v", tok, err)
+	}
+	credRaw, err := os.ReadFile(filepath.Join(accDir, "oauth_credentials.json"))
+	if err != nil {
+		t.Fatalf("expected oauth_credentials.json persisted after verified refresh: %v", err)
+	}
+	if !strings.Contains(string(credRaw), cid3) || !strings.Contains(string(credRaw), sec1) {
+		t.Fatalf("unexpected persisted oauth_credentials.json: %s", string(credRaw))
+	}
+
+	// Verify finishGoogleCallbackWithClient tries alternate secrets on invalid_client and persists winner.
+	_ = os.Remove(filepath.Join(accDir, "oauth_credentials.json"))
+	sess := &GoogleOAuthSession{
+		expectedSt:     "st-ok",
+		RedirectURI:    "http://127.0.0.1:12345/callback",
+		cred:           GoogleOAuthCred{ClientID: cid3, ClientSecret: sec0},
+		candidateCreds: []GoogleOAuthCred{{ClientID: cid3, ClientSecret: sec0}, {ClientID: cid3, ClientSecret: sec1}},
+	}
+	cbClient := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.String(), "userinfo") {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"email":"relogin@example.com"}`))}, nil
+		}
+		b, _ := io.ReadAll(r.Body)
+		q, _ := url.ParseQuery(string(b))
+		if q.Get("client_secret") == sec1 {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"access_token":"ya29.cb","refresh_token":"1//rt-cb","expires_in":3600}`))}, nil
+		}
+		return &http.Response{StatusCode: 401, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_client"}`))}, nil
+	})}
+	if msg := finishGoogleCallbackWithClient(context.Background(), cbClient, sess, "auth-code-1", "st-ok"); msg != "" {
+		t.Fatalf("expected callback secret fallback to succeed, got error %q", msg)
+	}
+	credRaw2, _ := os.ReadFile(filepath.Join(accDir, "oauth_credentials.json"))
+	if !strings.Contains(string(credRaw2), sec1) {
+		t.Fatalf("expected callback winner secret persisted, got %s", string(credRaw2))
 	}
 }

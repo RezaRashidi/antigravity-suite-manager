@@ -281,6 +281,27 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 		if activeRestriction.Reason == "" {
 			activeRestriction = mRestriction
 		}
+		preserveExistingTOS := false
+		if activeRestriction.Reason == "" {
+			if curTOS, _, curUntil := readAccountTOSState(rec.Email); curTOS {
+				if !force && !isUnhealthyExpired(curUntil, time.Now()) {
+					preserveExistingTOS = true
+				} else {
+					pCode, pRaw, pErr := doCC("/v1internal:generateContent", buildTOSProbeBody(proj, pickTOSProbeModel(modelIDs)))
+					if pErr != nil {
+						preserveExistingTOS = true
+					} else if pCode == http.StatusForbidden {
+						if pDec := ClassifyGoogleHTTPStatus(pCode, pRaw); pDec.Reason == "tos_violation" {
+							pDec.ErrorBadge = "TOS DISABLED"
+							pDec.AppealURL = nonEmptyOr(pDec.AppealURL, "https://antigravity.google.com/appeal")
+							pDec.ActionURL = pDec.AppealURL
+							pDec.ActionLabel = nonEmptyOr(pDec.ActionLabel, "Submit Appeal")
+							activeRestriction = pDec
+						}
+					}
+				}
+			}
+		}
 		if qErr == nil && qCode == http.StatusOK {
 			qOK = true
 			buckets = ParseQuotaSummaryBuckets(qRaw)
@@ -292,6 +313,8 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 				status = activeRestriction.Reason
 				dec = activeRestriction
 				MarkAccountUnhealthyDisk(rec.Email, dec, "quota")
+			} else if preserveExistingTOS {
+				status = "tos_violation"
 			} else {
 				clearAccountUnhealthySources(rec.Email)
 				status = "ok"
@@ -322,10 +345,12 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 			} else if requiresVerify && !lcaInfo.HasTier {
 				status = "verify_required"
 				MarkAccountUnhealthyDisk(rec.Email, activeRestriction, "quota")
-			} else if len(modelIDs) > 0 && len(modelBuckets) > 0 && activeRestriction.Reason == "" {
+			} else if len(modelIDs) > 0 && len(modelBuckets) > 0 && activeRestriction.Reason == "" && !preserveExistingTOS {
 				buckets = modelBuckets
 				clearAccountUnhealthySources(rec.Email)
 				status = "ok"
+			} else if preserveExistingTOS {
+				status = "tos_violation"
 			} else {
 				dec = qDec
 				status = dec.Reason

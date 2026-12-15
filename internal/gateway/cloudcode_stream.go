@@ -141,8 +141,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 	}
+	origAuthHeader := strings.TrimSpace(r.Header.Get("Authorization"))
 	if authHeader == "" {
-		authHeader = r.Header.Get("Authorization")
+		authHeader = origAuthHeader
 	}
 
 	isGenRPC := strings.Contains(reqPath, "streamGenerateContent") || strings.Contains(reqPath, "generateContent")
@@ -172,6 +173,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 
 	disableHTTP2 := false
 	resetRetried := false
+	origAuthRetried := false
 	for attempt := 0; attempt < 3; attempt++ {
 		if r.Context().Err() != nil {
 			abortReason = r.Context().Err().Error()
@@ -233,13 +235,24 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			abortReason = err.Error()
 			return false, err
 		}
-		if resp.StatusCode == http.StatusUnauthorized && cand != nil && attempt == 0 {
-			if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true); rErr == nil && fresh != "" {
+		if resp.StatusCode == http.StatusUnauthorized && attempt <= 1 {
+			if cand != nil && attempt == 0 {
+				if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true); rErr == nil && fresh != "" && "Bearer "+fresh != authHeader {
+					_ = resp.Body.Close()
+					if cancelReq != nil {
+						cancelReq()
+					}
+					authHeader = "Bearer " + fresh
+					continue
+				}
+			}
+			if !origAuthRetried && origAuthHeader != "" && origAuthHeader != authHeader {
+				origAuthRetried = true
 				_ = resp.Body.Close()
 				if cancelReq != nil {
 					cancelReq()
 				}
-				authHeader = "Bearer " + fresh
+				authHeader = origAuthHeader
 				continue
 			}
 		}
@@ -261,7 +274,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			if cancelReq != nil {
 				cancelReq()
 			}
-			if handleBypassedEligibilityRecovery(w, reqPath, resp.StatusCode, cand) {
+			if handleBypassedEligibilityRecovery(w, reqPath, resp.StatusCode, cand) || maybeWriteInsufficientScopePassThrough(w, reqPath, resp, errRaw) {
 				finishStream("")
 				return true, nil
 			}
@@ -324,7 +337,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			}
 			saveCachedGoogleCatalog(catRaw)
 			if cand != nil && cand.Email != "" {
-				accounts.ClearAccountUnhealthyDisk(cand.Email, "")
+				accounts.ClearAccountAuthErrorDisk(cand.Email)
 			}
 			merged := MergeCloudCodeCatalogJSONForAccount(catRaw, store, cand)
 			w.Header().Set("Content-Type", "application/json")
@@ -461,6 +474,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			abortReason = wd.Reason()
 		}
 		finishStream(abortReason)
+		if isGenRPC && writeErr == nil && abortReason == "" && cand != nil && cand.Email != "" {
+			accounts.ClearAccountUnhealthyDisk(cand.Email, "")
+		}
 		if isGenRPC && d.usageStore != nil && totalBytes > 0 && writeErr == nil && abortReason == "" {
 			d.usageStore.RecordTurn(usage.TurnRecord{
 				CascadeID:  meta.CascadeID,

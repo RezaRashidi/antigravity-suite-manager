@@ -203,6 +203,7 @@ func Remove(email string) error {
 	if _, err := safeAccountFilePath(target); err != nil {
 		return err
 	}
+	var tokenFPs []string
 	for _, fp := range findAccountFiles() {
 		unlock := lockAccountPath(fp)
 		raw, err := os.ReadFile(fp)
@@ -217,6 +218,7 @@ func Remove(email string) error {
 		}
 		em, _ := doc["email"].(string)
 		if strings.EqualFold(em, target) {
+			tokenFPs = append(tokenFPs, collectTokenFPsFromDoc(doc)...)
 			_ = os.Remove(fp)
 		}
 		unlock()
@@ -292,6 +294,9 @@ func Remove(email string) error {
 			_ = writeOrderFile(filtered)
 		}
 	}
+	tokenFPs = append(tokenFPs, collectCurrentNativeFPsForEmail(target)...)
+	RecordRemovedNativeSuppression(target, tokenFPs)
+	InvalidateCache()
 	_, _, _ = postRouterJSON("/api/multi-account/remove", map[string]string{"email": target}, 2500*time.Millisecond)
 	return nil
 }

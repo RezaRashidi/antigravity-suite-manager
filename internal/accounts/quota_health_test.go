@@ -529,3 +529,90 @@ func TestG1TierTopLevelBucketsExtrasAndIneligibleFields(t *testing.T) {
 		t.Fatalf("unexpected v2.40.0 IneligibleTier result: %+v", vSnap)
 	}
 }
+
+func TestTOSViolationDoesNotFlickerOnMetadata200AndProbesOnManualRefresh(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	em := "tosflicker@example.com"
+	accPath := filepath.Join(dir, sanitizeAccountFilename(em)+".json")
+	futureUntil := time.Now().Add(4 * time.Hour).UTC().Format(time.RFC3339)
+	doc := map[string]any{
+		"email":            em,
+		"provider":         "google_oauth",
+		"license_status":   "tos_violation",
+		"license_message":  "This service has been disabled in this account for violation of Terms of Service.",
+		"error_badge":      "TOS DISABLED",
+		"reason_code":      "TOS_VIOLATION",
+		"appeal_url":       "https://antigravity.google.com/appeal",
+		"action_url":       "https://antigravity.google.com/appeal",
+		"action_label":     "Submit Appeal",
+		"unhealthy_source": "runtime_proxy",
+		"unhealthy_at":     time.Now().Add(-2 * time.Minute).UTC().Format(time.RFC3339),
+		"unhealthy_until":  futureUntil,
+		"token": map[string]any{
+			"access_token":  "live-access-tok",
+			"refresh_token": "live-refresh-tok",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	}
+	b, _ := json.Marshal(doc)
+	if err := os.WriteFile(accPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var probeCalls int
+	probeTOS := true
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"cloudaicompanionProject":"aicode-consumers","paidTier":{"id":"g1-pro-tier"}}`))}, nil
+			case "/v1internal:fetchAvailableModels":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":{"gemini-2.5-flash":{"displayName":"Gemini 2.5 Flash"}}}`))}, nil
+			case "/v1internal:retrieveUserQuotaSummary":
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"groups":[{"displayName":"Gemini","buckets":[{"window":"weekly","remainingFraction":1}]}]}`))}, nil
+			case "/v1internal:generateContent":
+				probeCalls++
+				if probeTOS {
+					return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"error":{"code":403,"message":"This service has been disabled in this account for violation of Terms of Service."}}`))}, nil
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"response":{}}`))}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
+		}),
+	}
+
+	// 1. Background refresh (force=false) must NOT clear unexpired tos_violation and should NOT invoke generateContent probe.
+	rec := GetCachedStore().ByID[em]
+	if err := RefreshGoogleQuota(context.Background(), client, rec, false); err != nil {
+		t.Fatalf("background refresh failed: %v", err)
+	}
+	if probeCalls != 0 {
+		t.Fatalf("expected 0 generation probes on background refresh, got %d", probeCalls)
+	}
+	snap1 := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if snap1 == nil || snap1.LicenseStatus != "tos_violation" {
+		t.Fatalf("expected tos_violation preserved on background refresh, got %+v", snap1)
+	}
+
+	// 2. Manual refresh (force=true) probes generateContent; while 403 TOS persists, tos_violation stays locked.
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("manual refresh failed: %v", err)
+	}
+	if probeCalls != 1 {
+		t.Fatalf("expected 1 generation probe on manual refresh, got %d", probeCalls)
+	}
+	snap2 := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if snap2 == nil || snap2.LicenseStatus != "tos_violation" {
+		t.Fatalf("expected tos_violation preserved when probe returns 403 TOS, got %+v", snap2)
+	}
+
+	// 3. When Google unbans account and manual probe returns 200, tos_violation clears cleanly.
+	probeTOS = false
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("manual unban refresh failed: %v", err)
+	}
+	snap3 := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if snap3 == nil || snap3.LicenseStatus != "ok" {
+		t.Fatalf("expected tos_violation cleared when probe succeeds, got %+v", snap3)
+	}
+}

@@ -299,3 +299,50 @@ func TestWindowsAppStorageAndCredBlobParsing(t *testing.T) {
 		t.Fatalf("expected non-Antigravity target protobuf blob to be rejected")
 	}
 }
+
+func TestRemovedAccountStaysSuppressedAcrossNativeSyncUntilNewLogin(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_SYNC_NATIVE_IN_TEST", "1")
+	t.Setenv("ANTIGRAVITY_ROUTER_PORT", "59999")
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	accDir := filepath.Join(cfgDir, "accounts")
+	gemDir := filepath.Join(tmp, ".gemini", "antigravity")
+	_ = os.MkdirAll(accDir, 0o700)
+	_ = os.MkdirAll(gemDir, 0o700)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+
+	em := "loggedout@example.com"
+	oldTok := `{"email":"loggedout@example.com","token":{"access_token":"ya29.old","refresh_token":"1//old-rt","expiry_timestamp":4102444800}}`
+	tokFile := filepath.Join(gemDir, "jetski-standalone-oauth-token")
+	if err := os.WriteFile(tokFile, []byte(oldTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if imp, err := SyncNativeAccounts(); err != nil || imp != 1 {
+		t.Fatalf("expected initial native import=1, got imp=%d err=%v", imp, err)
+	}
+	if err := Remove(em); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+	if imp, err := SyncNativeAccounts(); err != nil || imp != 0 {
+		t.Fatalf("expected removed native account to stay suppressed on SyncNativeAccounts, got imp=%d err=%v", imp, err)
+	}
+	snap := LoadSnapshot()
+	for _, a := range snap.Accounts {
+		if a.Email == em {
+			t.Fatalf("expected %s absent from LoadSnapshot after Remove, got %+v", em, snap.Accounts)
+		}
+	}
+
+	// Brand-new login with new token fingerprint should clear tombstone and re-import.
+	newTok := `{"email":"loggedout@example.com","token":{"access_token":"ya29.brandnew","refresh_token":"1//brandnew-rt","expiry_timestamp":4102531200}}`
+	if err := os.WriteFile(tokFile, []byte(newTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if imp, err := SyncNativeAccounts(); err != nil || imp != 1 {
+		t.Fatalf("expected fresh login with new token fingerprint to re-import, got imp=%d err=%v", imp, err)
+	}
+}

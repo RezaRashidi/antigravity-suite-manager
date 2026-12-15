@@ -441,3 +441,92 @@ func TestGatewayParityV240Fixes(t *testing.T) {
 		t.Fatalf("expected TLS GetAvailableModels proxy 200 + csrf-hub-tok, got code=%d csrf=%q body=%s", grpcRec.Code, gotCSRF, grpcRec.Body.String())
 	}
 }
+
+func TestTOSPersistence401HeaderFallbackAndFetchConfigScopePassThrough(t *testing.T) {
+	setupIsolatedGatewayEnv(t)
+	dir := os.Getenv("ANTIGRAVITY_ACCOUNTS_DIR")
+	_ = os.MkdirAll(dir, 0o700)
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_ID", "1071006060591-test."+"apps.googleusercontent.com")
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET", "GOCSPX-"+"testonlysecret000000000000")
+
+	em := "tosuser@example.com"
+	doc := `{"email":"tosuser@example.com","provider":"google_oauth","is_primary":true,"license_status":"tos_violation","error_badge":"TOS DISABLED","unhealthy_source":"runtime_proxy","unhealthy_until":"2099-01-01T00:00:00Z","token":{"access_token":"ya29.stale-disk","expiry":"2099-01-01T00:00:00Z"}}`
+	if err := os.WriteFile(filepath.Join(dir, em+".json"), []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	accounts.InvalidateCache()
+
+	var lcaAuths []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "fetchAvailableModels"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"models":{"gemini-2.5-flash":{"displayName":"G2.5"}}}`))
+		case strings.Contains(r.URL.Path, "loadCodeAssist"):
+			auth := r.Header.Get("Authorization")
+			lcaAuths = append(lcaAuths, auth)
+			if auth != "Bearer ya29.fresh-native-login" {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":401,"message":"Invalid credentials"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"aicode-consumers"}`))
+		case strings.Contains(r.URL.Path, "fetchConfig"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"message":"Request had insufficient authentication scopes."}}`))
+		case strings.Contains(r.URL.Path, "streamGenerateContent"):
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte("data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}]}}\n\n"))
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer up.Close()
+
+	d := NewDaemonServer(DaemonOptions{HTTPClient: up.Client(), UpstreamOrigin: up.URL})
+
+	// 1. fetchAvailableModels 200 must NOT wipe tos_violation.
+	mReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:fetchAvailableModels", strings.NewReader(`{}`))
+	mRec := httptest.NewRecorder()
+	d.Handler().ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("fetchAvailableModels code=%d body=%s", mRec.Code, mRec.Body.String())
+	}
+	accounts.InvalidateCache()
+	if snap := accounts.LoadSnapshot(); len(snap.Accounts) == 0 || snap.Accounts[0].LicenseStatus != "tos_violation" {
+		t.Fatalf("fetchAvailableModels 200 must preserve tos_violation, got %+v", snap.Accounts)
+	}
+
+	// 2. loadCodeAssist 401 when refresh unavailable falls back to incoming Authorization header and succeeds.
+	lReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:loadCodeAssist", strings.NewReader(`{}`))
+	lReq.Header.Set("Authorization", "Bearer ya29.fresh-native-login")
+	lRec := httptest.NewRecorder()
+	d.Handler().ServeHTTP(lRec, lReq)
+	if lRec.Code != http.StatusOK || len(lcaAuths) != 2 {
+		t.Fatalf("expected loadCodeAssist fallback to native Authorization -> 200 in 2 tries, got code=%d auths=%v body=%s", lRec.Code, lcaAuths, lRec.Body.String())
+	}
+
+	// 3. /v1alpha:fetchConfig 403 insufficient scopes passes through without triggering pool cooldown.
+	fReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1alpha:fetchConfig", strings.NewReader(`{}`))
+	fRec := httptest.NewRecorder()
+	d.Handler().ServeHTTP(fRec, fReq)
+	if fRec.Code != http.StatusForbidden {
+		t.Fatalf("expected fetchConfig 403 passthrough, got code=%d", fRec.Code)
+	}
+	if !d.pool.IsHealthy(strings.ToLower(em)) {
+		t.Fatalf("expected account NOT put in pool cooldown by fetchConfig 403 scope error")
+	}
+
+	// 4. Actual streamGenerateContent 200 DOES clear tos_violation.
+	sReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:streamGenerateContent", strings.NewReader(`{"model":"gemini-2.5-flash","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`))
+	sRec := httptest.NewRecorder()
+	d.Handler().ServeHTTP(sRec, sReq)
+	if sRec.Code != http.StatusOK {
+		t.Fatalf("streamGenerateContent code=%d body=%s", sRec.Code, sRec.Body.String())
+	}
+	accounts.InvalidateCache()
+	if snap := accounts.LoadSnapshot(); len(snap.Accounts) == 0 || snap.Accounts[0].LicenseStatus != "ok" {
+		t.Fatalf("expected streamGenerateContent 200 to clear tos_violation, got %+v", snap.Accounts)
+	}
+}

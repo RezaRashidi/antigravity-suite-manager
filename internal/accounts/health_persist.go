@@ -252,6 +252,63 @@ func clearAccountUnhealthySources(email string, sources ...string) bool {
 	})
 }
 
+// ClearAccountAuthErrorDisk clears only transient auth_failed state without wiping TOS/verify/license locks.
+func ClearAccountAuthErrorDisk(email string) bool {
+	return mutateAccountDoc(email, func(doc map[string]any) bool {
+		ls, _ := doc["license_status"].(string)
+		if ls != "auth_failed" {
+			return false
+		}
+		changed := clearHealthFieldsInDoc(doc)
+		doc["license_status"] = "ok"
+		return changed
+	})
+}
+
+func readAccountTOSState(email string) (bool, string, string) {
+	fp, err := safeAccountFilePath(email)
+	if err != nil {
+		return false, "", ""
+	}
+	raw, err := os.ReadFile(fp)
+	if err != nil {
+		return false, "", ""
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil {
+		return false, "", ""
+	}
+	ls, _ := doc["license_status"].(string)
+	src, _ := doc["unhealthy_source"].(string)
+	until, _ := doc["unhealthy_until"].(string)
+	return ls == "tos_violation", src, until
+}
+
+func pickTOSProbeModel(modelIDs []string) string {
+	for _, id := range modelIDs {
+		low := strings.ToLower(id)
+		if strings.Contains(low, "flash") && !strings.Contains(low, "image") {
+			return id
+		}
+	}
+	if len(modelIDs) > 0 && strings.TrimSpace(modelIDs[0]) != "" {
+		return modelIDs[0]
+	}
+	return "gemini-2.5-flash"
+}
+
+func buildTOSProbeBody(project, modelID string) []byte {
+	raw, _ := json.Marshal(map[string]any{
+		"project": project,
+		"model":   modelID,
+		"request": map[string]any{
+			"contents":         []map[string]any{{"role": "user", "parts": []map[string]any{{"text": "."}}}},
+			"generationConfig": map[string]any{"maxOutputTokens": 1},
+		},
+	})
+	return raw
+}
+
 func isUnhealthyExpired(until string, now time.Time) bool {
 	u := strings.TrimSpace(until)
 	if u == "" {
