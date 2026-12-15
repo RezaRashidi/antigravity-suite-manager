@@ -292,6 +292,37 @@ test('mountResponseCostSummary adds bar-chart cost button next to Save, hides na
     const singleText = singleBox.collectText();
     assert.ok(singleText.includes('Orchestrator · By Model Breakdown'), singleText);
     assert.ok(singleText.includes('server-side'), singleText);
+
+    // Rich Prompt Cost Details renders wall time, tool breakdown, and internal sub-steps
+    const richBox = makeMiniNode('div');
+    features.buildTurnCostPopoverContent(richBox, {
+        model: 'Gemini 4 Hydrogen High',
+        provider: 'google_oauth',
+        accountEmail: 'user1@example.com',
+        steps: 2,
+        promptWallMs: 24300,
+        aiSumMs: 16900,
+        toolExecMs: 7400,
+        toolsCount: 3,
+        toolBreakdown: [{ name: 'read_file', count: 2 }, { name: 'run_command', count: 1 }],
+        inputTokens: 12000,
+        cacheReadTokens: 288000,
+        outputTokens: 1500,
+        thoughtsTokens: 1300,
+        cacheHitPct: 96,
+        tokPerSec: 259.9,
+        e2eTokPerSec: 146.8,
+        rateQuality: 'ok',
+        costUsd: 0.042,
+        subSteps: [
+            { stepIndex: 1, model: 'Gemini 4 Hydrogen High', inputTokens: 6000, cacheReadTokens: 140000, outputTokens: 500, thoughtsTokens: 600, cacheHitPct: 95.9, durationMs: 7000, tokPerSec: 210.5, tools: ['read_file'], costUsd: 0.018 },
+            { stepIndex: 2, model: 'Gemini 4 Hydrogen High', inputTokens: 6000, cacheReadTokens: 148000, outputTokens: 1000, thoughtsTokens: 700, cacheHitPct: 96.1, durationMs: 9900, tokPerSec: 260.2, tools: ['read_file', 'run_command'], costUsd: 0.024 },
+        ],
+    }, usagePayload);
+    const richText = richBox.collectText();
+    assert.ok(richText.includes('Prompt Wall Time') && richText.includes('24.30s'), richText);
+    assert.ok(richText.includes('Tools Executed (3)') && richText.includes('read_file ×2') && richText.includes('run_command ×1'), richText);
+    assert.ok(richText.includes('Internal Steps (2)') && richText.includes('210.5t/s'), richText);
 });
 
 test('modular feature UI files contain zero innerHTML and single-line Thinking/Stall styling', () => {

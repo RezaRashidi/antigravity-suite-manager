@@ -107,16 +107,23 @@
         const cacheRead = Number(turn.cacheReadTokens || 0);
         const outTok = Number(turn.outputTokens || 0);
         const thinkTok = Number(turn.thoughtsTokens || 0);
-        const steps = Number(turn.steps || 0) || (Array.isArray(turn.modelBreakdown) ? turn.modelBreakdown.reduce((acc, m) => acc + Number(m.steps || 0), 0) : 0) || 1;
+        const steps = Number(turn.steps || 0) || (Array.isArray(turn.subSteps) ? turn.subSteps.length : 0) || (Array.isArray(turn.modelBreakdown) ? turn.modelBreakdown.reduce((acc, m) => acc + Number(m.steps || 0), 0) : 0) || 1;
+        const toolsCount = Number(turn.toolsCount || 0);
         const hitPct = Number(turn.cacheHitPct || 0);
         const costUsd = Number(turn.costUsd || 0);
         const savingsUsd = Number(turn.savingsUsd || 0);
         const cumUsd = Number(turn.cumulativeCostUsd || sessionData?.sessionCostUsd || 0);
         const dispModel = (turn.model && String(turn.model).toLowerCase() !== 'unknown') ? String(turn.model) : (sessionData?.model || 'Unknown');
+        const acctLabel = formatUsageAccountLabel(turn.accountEmail || sessionData?.accountEmail);
+        const provLabel = String(turn.provider || sessionData?.provider || '');
+        const clrWarn = dark ? '#fbbf24' : '#b45309';
 
+        const hdrMeta = [fmtUsd(costUsd), `${steps} ${steps === 1 ? 'req' : 'reqs'}`];
+        if (toolsCount > 0) hdrMeta.push(`${toolsCount} ${toolsCount === 1 ? 'tool' : 'tools'}`);
+        if (turn.promptWallMs > 0) hdrMeta.push(fmtMs(turn.promptWallMs));
         container.appendChild(el('div', `display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid ${clrBorder};`, [
             el('span', 'font-weight:600;font-size:12px;white-space:nowrap;', 'Prompt Cost Details'),
-            el('span', `font-variant-numeric:tabular-nums;font-weight:700;font-size:12px;color:${clrAccent};white-space:nowrap;`, `${fmtUsd(costUsd)} · ${steps} ${steps === 1 ? 'req' : 'reqs'}`),
+            el('span', `font-variant-numeric:tabular-nums;font-weight:700;font-size:11.5px;color:${clrAccent};white-space:nowrap;`, hdrMeta.join(' · ')),
         ]));
 
         const addRow = (label, value, bold, valColor) => {
@@ -127,20 +134,58 @@
         };
 
         addRow('Model', dispModel, false, '');
+        if (acctLabel || provLabel) {
+            addRow('Account / Provider', provLabel ? `${acctLabel || 'Default'} (${provLabel})` : acctLabel, false, '');
+        }
+        const wallMs = Number(turn.promptWallMs || turn.durationMs || 0);
+        const aiMs = Number(turn.aiSumMs || turn.durationMs || 0);
+        const toolMs = Number(turn.toolExecMs || Math.max(0, wallMs - aiMs));
+        if (wallMs > 0) {
+            const timeParts = [fmtMs(wallMs)];
+            if (aiMs > 0 && toolMs >= 100) timeParts.push(`(AI ${fmtMs(aiMs)} · Tools ${fmtMs(toolMs)})`);
+            addRow('Prompt Wall Time', timeParts.join(' '), false, '');
+        }
+        const streamBits = [];
+        if (turn.ttftMs > 0) streamBits.push(`TTFT ${fmtMs(turn.ttftMs)}`);
+        if (turn.genMs > 0) streamBits.push(`Stream ${fmtMs(turn.genMs)}`);
+        if (turn.toolWaitMs > 0) streamBits.push(`Pauses ${fmtMs(turn.toolWaitMs)}`);
+        if (streamBits.length > 0) addRow('Timing Breakdown', streamBits.join(' · '), false, '');
+        const spdBits = [];
+        if (turn.tokPerSec > 0) spdBits.push(`${turn.tokPerSec} t/s decode`);
+        if (turn.e2eTokPerSec > 0) spdBits.push(`${turn.tokPerSec > 0 ? '' : '~'}${turn.e2eTokPerSec} e2e`);
+        if (spdBits.length > 0) {
+            const qSuffix = turn.rateQuality && turn.rateQuality !== 'ok' ? ` (${turn.rateQuality})` : '';
+            addRow('Speed (Dec / E2E)', spdBits.join(' · ') + qSuffix, false, '');
+        }
+
         addRow('Input (uncached)', `${fmtTok(uncachedIn)} tok`, false, '');
+        const cStatus = String(turn.cacheStatus || (cacheRead > 0 ? 'hit' : 'miss'));
         addRow(
             'Cache Read',
             cacheRead > 0
-                ? `${fmtTok(cacheRead)} (${hitPct}%${savingsUsd > 0 ? `, saved ${fmtUsd(savingsUsd)}` : ''})`
-                : `0 (${hitPct}%)`,
+                ? `${fmtTok(cacheRead)} (${hitPct}%${savingsUsd > 0 ? ` · saved ${fmtUsd(savingsUsd)}` : ''} · ${cStatus})`
+                : `0 (${hitPct}% · ${cStatus})`,
             false,
-            cacheRead > 0 ? clrAccent : ''
+            cacheRead > 0 ? clrAccent : (turn.anomaly ? clrWarn : '')
         );
+        if (turn.anomaly) addRow('Cache Status', 'Drop detected vs previous turn', true, clrWarn);
         addRow('Total Input', `${fmtTok(totalIn)} tok`, false, '');
         addRow('Output', `${fmtTok(outTok)}${thinkTok > 0 ? ` (+${fmtTok(thinkTok)} think)` : ''} tok`, false, '');
         addRow('Turn Cost', fmtUsd(costUsd), true, clrAccent);
         if (cumUsd > 0) {
             addRow('Session Total', fmtUsd(cumUsd), false, '');
+        }
+
+        const toolList = Array.isArray(turn.toolBreakdown) ? turn.toolBreakdown : [];
+        if (toolList.length > 0) {
+            const tSec = el('div', `margin-top:7px;padding-top:6px;border-top:1px solid ${clrBorder};`);
+            tSec.appendChild(el('div', `font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:${clrMuted};margin-bottom:4px;`, `Tools Executed (${toolsCount})`));
+            const chips = el('div', 'display:flex;flex-wrap:wrap;gap:4px;');
+            for (const tb of toolList) {
+                chips.appendChild(el('span', `padding:2px 6px;border-radius:5px;border:1px solid ${clrBorder};background:rgba(128,128,128,0.12);font-size:10.5px;font-family:monospace;white-space:nowrap;`, `${tb.name} ×${tb.count}`));
+            }
+            tSec.appendChild(chips);
+            container.appendChild(tSec);
         }
 
         const rawBreakdown = Array.isArray(turn.modelBreakdown) && turn.modelBreakdown.length > 0
@@ -176,17 +221,50 @@
             container.appendChild(sec);
         }
 
-        const perfBits = [];
-        if (turn.tokPerSec > 0) perfBits.push(`${turn.tokPerSec} t/s`);
-        else if (turn.e2eTokPerSec > 0) perfBits.push(`~${turn.e2eTokPerSec} t/s`);
-        if (turn.ttftMs > 0) perfBits.push(`TTFT ${fmtMs(turn.ttftMs)}`);
-        if (turn.durationMs > 0) perfBits.push(`Dur ${fmtMs(turn.durationMs)}`);
-        const acctLabel = formatUsageAccountLabel(turn.accountEmail || sessionData?.accountEmail);
-        if (perfBits.length > 0 || acctLabel) {
-            const foot = el('div', `margin-top:7px;padding-top:6px;border-top:1px solid ${clrBorder};font-size:10.5px;color:${clrMuted};display:flex;flex-direction:column;gap:2px;`);
-            if (perfBits.length > 0) foot.appendChild(el('div', 'font-variant-numeric:tabular-nums;', perfBits.join(' · ')));
-            if (acctLabel) foot.appendChild(el('div', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', `Account: ${acctLabel}`));
-            container.appendChild(foot);
+        const subSteps = Array.isArray(turn.subSteps) ? turn.subSteps : [];
+        if (subSteps.length > 0) {
+            const stSec = el('div', `margin-top:7px;padding-top:6px;border-top:1px solid ${clrBorder};`);
+            const isOpen = typeof opts?.subStepsOpen === 'boolean' ? opts.subStepsOpen : (subSteps.length <= 6);
+            const hdrBtn = el('button', `display:flex;width:100%;justify-content:space-between;align-items:center;background:none;border:none;padding:0;margin-bottom:${isOpen ? '5px' : '0'};color:${clrMuted};cursor:pointer;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;`, [
+                el('span', '', `Internal Steps (${subSteps.length})`),
+                el('span', '', isOpen ? 'Hide ▲' : 'Show ▼'),
+            ], { type: 'button' });
+            const bodyList = el('div', `display:${isOpen ? 'flex' : 'none'};flex-direction:column;gap:5px;`);
+            for (let i = 0; i < subSteps.length; i++) {
+                const ss = subSteps[i];
+                const sIn = Number(ss.inputTokens || 0) + Number(ss.cacheReadTokens || 0);
+                const sOut = Number(ss.outputTokens || 0);
+                const sThk = Number(ss.thoughtsTokens || 0);
+                const sSpd = ss.tokPerSec > 0 ? `${ss.tokPerSec}t/s` : (ss.e2eTokPerSec > 0 ? `~${ss.e2eTokPerSec}e2e` : '');
+                const sDur = ss.durationMs > 0 ? fmtMs(ss.durationMs) : (ss.streamMs > 0 ? fmtMs(ss.streamMs) : '');
+                const sTime = ss.tsMs > 0 ? new Date(ss.tsMs).toLocaleTimeString([], { hour12: false }) : '';
+                const sTools = Array.isArray(ss.tools) && ss.tools.length > 0 ? ss.tools.join(', ') : '';
+                const card = el('div', `padding:5px 7px;border-radius:6px;border:1px solid ${clrBorder};background:rgba(128,128,128,0.06);font-size:10.5px;line-height:1.35;`);
+                const topBits = [`#${i + 1}`, sTime, ss.model || dispModel, sDur, sSpd].filter(Boolean);
+                card.appendChild(el('div', 'display:flex;justify-content:space-between;gap:6px;font-weight:600;', [
+                    el('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', topBits.join(' · ')),
+                    el('span', `color:${clrAccent};font-variant-numeric:tabular-nums;white-space:nowrap;`, fmtUsd(ss.costUsd || 0)),
+                ]));
+                const tokStr = `${fmtTok(sIn)} in (${ss.cacheHitPct || 0}% cache) · ${fmtTok(sOut)} out${sThk > 0 ? ` (+${fmtTok(sThk)} think)` : ''}${ss.ttftMs > 0 ? ` · TTFT ${fmtMs(ss.ttftMs)}` : ''}`;
+                card.appendChild(el('div', `color:${clrMuted};font-variant-numeric:tabular-nums;`, tokStr));
+                if (sTools) {
+                    card.appendChild(el('div', `color:${clrMuted};font-family:monospace;font-size:10px;overflow-wrap:anywhere;`, `Tools: ${sTools}`));
+                }
+                bodyList.appendChild(card);
+            }
+            hdrBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (typeof opts?.onToggleSubSteps === 'function') {
+                    opts.onToggleSubSteps(!isOpen);
+                } else {
+                    const next = bodyList.style.display === 'none';
+                    bodyList.style.display = next ? 'flex' : 'none';
+                    hdrBtn.lastChild.textContent = next ? 'Hide ▲' : 'Show ▼';
+                }
+            });
+            stSec.appendChild(hdrBtn);
+            stSec.appendChild(bodyList);
+            container.appendChild(stSec);
         }
 
         if (typeof opts?.onOpenAudit === 'function') {
@@ -243,7 +321,9 @@
             const steps = Number(turn.steps || 1);
             const modCnt = Array.isArray(turn.modelBreakdown) ? turn.modelBreakdown.length : 1;
             const modSuffix = modCnt > 1 ? ` · ${modCnt} models` : '';
-            btn.setAttribute('title', `Prompt Cost: ${fmtUsd(turn.costUsd)} (${fmtTok(totIn)} in / ${fmtTok(turn.outputTokens)} out · ${steps} ${steps === 1 ? 'req' : 'reqs'}${modSuffix})`);
+            const wallSuffix = turn.promptWallMs > 0 ? ` · ${fmtMs(turn.promptWallMs)}` : '';
+            const toolSuffix = turn.toolsCount > 0 ? ` · ${turn.toolsCount} tools` : '';
+            btn.setAttribute('title', `Prompt Cost: ${fmtUsd(turn.costUsd)} (${fmtTok(totIn)} in / ${fmtTok(turn.outputTokens)} out · ${steps} ${steps === 1 ? 'step' : 'steps'}${toolSuffix}${wallSuffix}${modSuffix})`);
         }
 
         function syncNativeDuplicate(toolbar, enabled) {
@@ -282,6 +362,12 @@
             const turn = resolveTurnForToolbar(activeToolbar, latestUsage?.turnsList || [], document);
             const openDashFn = root.__antigravitySuiteFeatures?.openUsageDashboardModal;
             buildTurnCostPopoverContent(activePop, turn, latestUsage, {
+                subStepsOpen: activePop._subStepsOpen,
+                onToggleSubSteps: (nextOpen) => {
+                    if (!activePop) return;
+                    activePop._subStepsOpen = nextOpen;
+                    renderActivePop();
+                },
                 onOpenAudit: typeof openDashFn === 'function'
                     ? () => {
                         const acct = latestUsage?.accountEmail || 'all';
@@ -328,7 +414,7 @@
                         closePop();
                         activeBtn = costBtn;
                         activeToolbar = toolbar;
-                        activePop = el('div', 'position:fixed;z-index:999999;width:336px;max-width:calc(100vw - 16px);padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.24)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;', null, { className: 'suite-turn-cost-popover' });
+                        activePop = el('div', 'position:fixed;z-index:999999;width:392px;max-width:calc(100vw - 16px);max-height:min(500px,calc(100vh - 28px));overflow-y:auto;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.24)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;', null, { className: 'suite-turn-cost-popover' });
                         document.body.appendChild(activePop);
                         renderActivePop();
                         await ensureUsageForPop(costBtn);

@@ -101,12 +101,40 @@ type TurnModelBreakdown struct {
 	SavingsUSD      float64 `json:"savingsUsd,omitempty"`
 }
 
+// TurnSubStep describes one internal model/tool step inside a single user prompt turn.
+type TurnSubStep struct {
+	StepIndex       int      `json:"stepIndex"`
+	TSMs            int64    `json:"tsMs,omitempty"`
+	Model           string   `json:"model"`
+	AccountEmail    string   `json:"accountEmail,omitempty"`
+	Provider        string   `json:"provider,omitempty"`
+	InputTokens     int      `json:"inputTokens"`
+	CacheReadTokens int      `json:"cacheReadTokens"`
+	OutputTokens    int      `json:"outputTokens"`
+	ThoughtsTokens  int      `json:"thoughtsTokens,omitempty"`
+	CacheHitPct     float64  `json:"cacheHitPct"`
+	CacheStatus     string   `json:"cacheStatus"`
+	TTFTMs          int64    `json:"ttftMs,omitempty"`
+	StreamMs        int64    `json:"streamMs,omitempty"`
+	DurationMs      int64    `json:"durationMs,omitempty"`
+	PauseMs         int64    `json:"pauseMs,omitempty"`
+	TokPerSec       float64  `json:"tokPerSec"`
+	E2ETokPerSec    float64  `json:"e2eTokPerSec,omitempty"`
+	RateQuality     string   `json:"rateQuality,omitempty"`
+	Tools           []string `json:"tools,omitempty"`
+	CostUSD         float64  `json:"costUsd"`
+	SavingsUSD      float64  `json:"savingsUsd,omitempty"`
+}
+
 // ScannedTurn holds per-turn speed and token telemetry for telemetry popovers and session audit.
 type ScannedTurn struct {
 	StepIndex         int                  `json:"stepIndex"`
 	UserStepIndex     int                  `json:"userStepIndex"`
 	TSMs              int64                `json:"tsMs,omitempty"`
+	StartedAtMs       int64                `json:"startedAtMs,omitempty"`
+	EndedAtMs         int64                `json:"endedAtMs,omitempty"`
 	AccountEmail      string               `json:"accountEmail,omitempty"`
+	Provider          string               `json:"provider,omitempty"`
 	Model             string               `json:"model"`
 	Steps             int                  `json:"steps,omitempty"`
 	InputTokens       int                  `json:"inputTokens"`
@@ -121,12 +149,18 @@ type ScannedTurn struct {
 	GenMs             int64                `json:"genMs,omitempty"`
 	ToolWaitMs        int64                `json:"toolWaitMs,omitempty"`
 	DurationMs        int64                `json:"durationMs,omitempty"`
+	PromptWallMs      int64                `json:"promptWallMs,omitempty"`
+	AISumMs           int64                `json:"aiSumMs,omitempty"`
+	ToolExecMs        int64                `json:"toolExecMs,omitempty"`
+	ToolsCount        int                  `json:"toolsCount,omitempty"`
+	ToolBreakdown     []NameCount          `json:"toolBreakdown,omitempty"`
 	RateQuality       string               `json:"rateQuality,omitempty"`
 	CostUSD           float64              `json:"costUsd"`
 	SavingsUSD        float64              `json:"savingsUsd"`
 	CumulativeCostUSD float64              `json:"cumulativeCostUsd,omitempty"`
 	Anomaly           bool                 `json:"anomaly,omitempty"`
 	ModelBreakdown    []TurnModelBreakdown `json:"modelBreakdown,omitempty"`
+	SubSteps          []TurnSubStep        `json:"subSteps,omitempty"`
 }
 
 // NameCount ranks a tool, skill, or project frequency.

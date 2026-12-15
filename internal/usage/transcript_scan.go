@@ -134,10 +134,11 @@ func scanTranscriptFileWithMem(cid, tPath, boundEmail string, mtimeMs, size, rtS
 }
 
 type groupSpeedState struct {
-	qualOut   int
-	qualGenMs int64
-	e2eOut    int
-	e2eMs     int64
+	qualOut     int
+	qualGenMs   int64
+	e2eOut      int
+	e2eMs       int64
+	anyBuffered bool
 }
 
 func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, size, rtSize int64, metaMap map[string]AccountMeta, subCIDs []string, memTimings []RouterTimingRecord, prevStep *transcriptStepCache) (*ScannedSession, *transcriptStepCache, []RouterTimingRecord) {
@@ -311,13 +312,33 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 		}
 
 		var vIdx int
+		effStreamMs := effectiveStreamDurationMs(rt)
+		effTotMs := effectiveTotalDurationMs(rt)
+		stepStarted := rt.StartedAt
+		if stepStarted <= 0 && tsMs > 0 {
+			stepStarted = tsMs - effTotMs
+		}
+		stepEnded := rt.EndedAt
+		if stepEnded <= 0 {
+			stepEnded = tsMs
+		}
+		subStep := buildTurnSubStep(stepIdx, tsMs, dispModel, turnAcc, turnAccMeta.Provider, inp, cr, out, think, hitPct, cacheStatus, rt, st.Tools, turnCost, turnSave)
 		if existingIdx, exists := visibleIdxMap[groupKey]; exists {
 			vIdx = existingIdx
 			vt := &sess.Turns[vIdx]
 			vt.StepIndex = stepIdx
 			vt.TSMs = effMs
+			if stepStarted > 0 && (vt.StartedAtMs == 0 || stepStarted < vt.StartedAtMs) {
+				vt.StartedAtMs = stepStarted
+			}
+			if stepEnded > vt.EndedAtMs {
+				vt.EndedAtMs = stepEnded
+			}
 			if turnAcc != "" && turnAcc != "unbound" {
 				vt.AccountEmail = turnAcc
+			}
+			if turnAccMeta.Provider != "" {
+				vt.Provider = turnAccMeta.Provider
 			}
 			if dispModel != "" && dispModel != "unknown" {
 				if !strings.Contains(strings.ToLower(vt.Model), "orchestrator") || strings.Contains(strings.ToLower(dispModel), "orchestrator") {
@@ -331,12 +352,10 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 			if rt.TTFTMs > 0 {
 				vt.TTFTMs = rt.TTFTMs
 			}
-			vt.GenMs += rt.GenMs
+			vt.GenMs += effStreamMs
 			vt.ToolWaitMs += rt.StallMs
-			vt.DurationMs += rt.TotalMs
-			if rt.RateQuality != "" {
-				vt.RateQuality = rt.RateQuality
-			}
+			vt.DurationMs += effTotMs
+			vt.AISumMs += effTotMs
 			vt.CostUSD += turnCost
 			vt.SavingsUSD += turnSave
 			if isAnomaly {
@@ -353,15 +372,20 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 			} else {
 				vt.CacheStatus = "miss"
 			}
+			vt.SubSteps = append(vt.SubSteps, subStep)
+			appendPromptToolCalls(vt, st.Tools)
 		} else {
 			vIdx = len(sess.Turns)
 			visibleIdxMap[groupKey] = vIdx
 			groupSpeed[vIdx] = &groupSpeedState{}
-			sess.Turns = append(sess.Turns, ScannedTurn{
+			nt := ScannedTurn{
 				StepIndex:       stepIdx,
 				UserStepIndex:   uStep,
 				TSMs:            effMs,
+				StartedAtMs:     stepStarted,
+				EndedAtMs:       stepEnded,
 				AccountEmail:    turnAcc,
+				Provider:        turnAccMeta.Provider,
 				Model:           dispModel,
 				InputTokens:     inp,
 				CacheReadTokens: cr,
@@ -369,65 +393,50 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 				ThoughtsTokens:  think,
 				CacheHitPct:     hitPct,
 				CacheStatus:     cacheStatus,
-				TokPerSec:       rt.TokPerSec,
-				E2ETokPerSec:    rt.E2ETokPerSec,
+				TokPerSec:       subStep.TokPerSec,
+				E2ETokPerSec:    subStep.E2ETokPerSec,
 				TTFTMs:          rt.TTFTMs,
-				GenMs:           rt.GenMs,
+				GenMs:           effStreamMs,
 				ToolWaitMs:      rt.StallMs,
-				DurationMs:      rt.TotalMs,
-				RateQuality:     rt.RateQuality,
+				DurationMs:      effTotMs,
+				AISumMs:         effTotMs,
+				RateQuality:     subStep.RateQuality,
 				CostUSD:         turnCost,
 				SavingsUSD:      turnSave,
 				Anomaly:         isAnomaly,
-			})
+				SubSteps:        []TurnSubStep{subStep},
+			}
+			appendPromptToolCalls(&nt, st.Tools)
+			sess.Turns = append(sess.Turns, nt)
 		}
 
 		gs := groupSpeed[vIdx]
-		rtTotMs := rt.TotalMs
-		if rtTotMs == 0 && (rt.GenMs > 0 || rt.TTFTMs > 0) {
-			rtTotMs = rt.GenMs + rt.TTFTMs
-		}
 		decTok := out + think
-		if isQualifiedDecodeTiming(rt) {
-			gs.qualOut += decTok
-			gs.qualGenMs += rt.GenMs
-			b.TimedOut += decTok
-			b.DecodeMs += rt.GenMs
-			if rtTotMs > rt.GenMs {
-				b.E2EMs += rtTotMs
-			} else {
-				b.E2EMs += rt.GenMs
-			}
-		} else if rt.TokPerSec > 0 && rt.GenMs > 0 && rt.RateQuality != "buffered" && rt.RateQuality != "outlier" {
-			gs.qualOut += decTok
-			gs.qualGenMs += rt.GenMs
+		rtDecTok := timingDecodeTokens(rt)
+		if rtDecTok <= 0 {
+			rtDecTok = decTok
 		}
-		if rtTotMs >= 150 && out >= 3 {
-			if float64(out)/(float64(rtTotMs)/1000.0) <= maxPlausibleTPS {
-				gs.e2eOut += out
-				gs.e2eMs += rtTotMs
+		if isQualifiedDecodeTiming(rt) {
+			gs.qualOut += rtDecTok
+			gs.qualGenMs += effStreamMs
+			b.TimedOut += rtDecTok
+			b.DecodeMs += effStreamMs
+			if effTotMs > effStreamMs {
+				b.E2EMs += effTotMs
+			} else {
+				b.E2EMs += effStreamMs
+			}
+		} else if isBufferedTimingRecord(rt) {
+			gs.anyBuffered = true
+		}
+		if effTotMs >= 150 && rtDecTok >= 3 {
+			if float64(rtDecTok)/(float64(effTotMs)/1000.0) <= maxPlausibleTPS {
+				gs.e2eOut += rtDecTok
+				gs.e2eMs += effTotMs
 			}
 		}
 		vt := &sess.Turns[vIdx]
 		addStepToTurnBreakdown(vt, dispModel, inp, cr, out, think, turnCost, turnSave)
-		if gs.qualGenMs >= minQualifiedMs && gs.qualOut >= minQualifiedTok {
-			if cand := float64(gs.qualOut) / (float64(gs.qualGenMs) / 1000.0); cand <= maxPlausibleTPS {
-				vt.TokPerSec = round1(cand)
-			}
-		} else if vt.RateQuality != "buffered" && vt.GenMs >= minQualifiedMs && vt.OutputTokens+vt.ThoughtsTokens >= minQualifiedTok {
-			if cand := float64(vt.OutputTokens+vt.ThoughtsTokens) / (float64(vt.GenMs) / 1000.0); cand <= maxPlausibleTPS {
-				vt.TokPerSec = round1(cand)
-			}
-		}
-		if gs.e2eMs >= 150 && gs.e2eOut >= 3 {
-			if cand := float64(gs.e2eOut) / (float64(gs.e2eMs) / 1000.0); cand <= maxPlausibleTPS {
-				vt.E2ETokPerSec = round1(cand)
-			}
-		} else if vt.DurationMs >= 150 && vt.OutputTokens >= 3 {
-			if cand := float64(vt.OutputTokens) / (float64(vt.DurationMs) / 1000.0); cand <= maxPlausibleTPS {
-				vt.E2ETokPerSec = round1(cand)
-			}
-		}
 
 		sess.TotalInput += inp
 		sess.TotalCache += cr
@@ -441,6 +450,7 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 	if sess.LastModel == "" {
 		sess.LastModel = ResolveEffectiveTurnModel("", "", "", accMeta)
 	}
+	finalizePromptMetrics(sess.Turns, groupSpeed, stepCache.userBounds, stepCache.extraTools)
 	finalizeTurnBreakdowns(sess.Turns)
 	sess.TurnsCount = len(sess.Turns)
 	if len(sess.Turns) > 200 {

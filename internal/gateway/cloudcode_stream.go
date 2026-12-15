@@ -413,7 +413,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 							wd.RecordActivity(!isHeartbeat)
 						}
 					}
-					if isGenRPC && d.usageStore != nil {
+					if !isHeartbeat && isGenRPC && d.usageStore != nil {
 						if isThink {
 							d.usageStore.UpdateStreamChunkByID(streamID, 0, int64(n), true)
 						} else {

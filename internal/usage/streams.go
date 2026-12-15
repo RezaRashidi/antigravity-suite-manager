@@ -82,10 +82,12 @@ func (s *Store) UpdateStreamChunkByID(streamID string, outBytes, thinkBytes int6
 	}
 	if st.LastChunkMs > 0 {
 		gap := now - st.LastChunkMs
-		if gap > 2500 {
-			st.StallMs += gap - 2500
-		} else if gap > 0 {
+		if gap > 0 {
+			// Always accumulate full elapsed chunk gap into ActiveGenMs (never drop 2500ms per pause).
 			st.ActiveGenMs += gap
+			if gap > 2500 {
+				st.StallMs += gap - 2500
+			}
 		}
 	}
 	st.LastChunkMs = now
@@ -196,11 +198,10 @@ func (s *Store) recordEndedStreamTimings(cid, account, provider, model string, n
 	}
 	if lastChunkMs > 0 && now > lastChunkMs {
 		tail := now - lastChunkMs
+		activeGenMs += tail
 		if tail > 2500 {
 			stallMs += tail - 2500
-			tail = 2500
 		}
-		activeGenMs += tail
 	}
 	totalMs := now - startMs
 	if totalMs < 0 {
@@ -215,11 +216,13 @@ func (s *Store) recordEndedStreamTimings(cid, account, provider, model string, n
 		ttftMs = ttftBase - startMs
 	}
 	genMs := activeGenMs
-	if genMs < minQualifiedMs {
+	if ttftBase > startMs && (now-ttftBase) > genMs {
+		genMs = now - ttftBase
+	} else if genMs < minQualifiedMs {
 		if ttftBase > startMs {
-			genMs = (now - ttftBase) - stallMs
+			genMs = now - ttftBase
 		} else {
-			genMs = totalMs - ttftMs - stallMs
+			genMs = totalMs - ttftMs
 		}
 	}
 	if genMs < 0 {
@@ -228,11 +231,12 @@ func (s *Store) recordEndedStreamTimings(cid, account, provider, model string, n
 	var tps, e2eTps float64
 	rateQuality := "short"
 	decodeTok := outTok + thinkTok
-	// Detect server-side buffered bursts: long pre-chunk wait (thinking/buffering) followed by sub-900ms wire flush.
-	isBufferedBurst := genMs < 900 && ttftMs > genMs*3
+	// Detect server-side buffered bursts: long pre-chunk wait (e.g. Pre-TTFT thinking) followed by brief wire flush.
 	if genMs >= minQualifiedMs && decodeTok >= minQualifiedTok {
 		cand := float64(decodeTok) / (float64(genMs) / 1000.0)
-		if isBufferedBurst && cand > 220.0 {
+		isShortBurst := genMs < 900 && ttftMs > genMs*3 && cand > 220.0
+		isPreTTFTBuffered := thinkTok > 0 && ttftMs > 2000 && float64(ttftMs) > float64(genMs)*1.5 && genMs < 3500 && cand > 320.0
+		if isShortBurst || isPreTTFTBuffered {
 			rateQuality = "buffered"
 		} else if cand <= maxPlausibleTPS {
 			tps = float64(int(cand*10+0.5)) / 10.0
@@ -241,8 +245,8 @@ func (s *Store) recordEndedStreamTimings(cid, account, provider, model string, n
 			rateQuality = "outlier"
 		}
 	}
-	if totalMs >= 150 && outTok >= 3 {
-		candE2E := float64(outTok) / (float64(totalMs) / 1000.0)
+	if totalMs >= 150 && decodeTok >= 3 {
+		candE2E := float64(decodeTok) / (float64(totalMs) / 1000.0)
 		if candE2E <= maxPlausibleTPS {
 			e2eTps = float64(int(candE2E*10+0.5)) / 10.0
 			if tps == 0 && rateQuality == "short" {

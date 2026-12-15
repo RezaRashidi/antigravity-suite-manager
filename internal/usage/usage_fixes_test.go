@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -428,5 +429,93 @@ func TestSpeedTelemetryIncludesThinkingAndFiltersBufferedBursts(t *testing.T) {
 	}
 	if rts[1].RateQuality != "buffered" || rts[1].TokPerSec != 0 || rts[1].E2ETokPerSec <= 0 {
 		t.Fatalf("expected buffered burst quarantined with E2E fallback, got tps=%v e2e=%v qual=%q", rts[1].TokPerSec, rts[1].E2ETokPerSec, rts[1].RateQuality)
+	}
+}
+
+func TestPauseAccountingNoLost2500MsAndPreTTFTBufferRepair(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, "cfg"))
+	brainRoot := filepath.Join(tmp, ".gemini", "antigravity", "brain")
+	cid := "cid-pause-pre-ttft"
+	logsDir := filepath.Join(brainRoot, cid, ".system_generated", "logs")
+	_ = os.MkdirAll(logsDir, 0o755)
+
+	st := NewStore()
+	sid := st.BeginStreamWithID(cid, "user1@example.com", "google_oauth", "gemini-4-neon-high")
+	st.mu.Lock()
+	// Simulate 4 thinking pauses (each 3800ms > 2500ms) inside a real stream without dropping 2500ms per pause.
+	s := st.activeStreams[sid]
+	now := time.Now().UnixMilli()
+	s.StartMs = now - 22000
+	s.FirstTokMs = now - 16000
+	s.FirstAnswerMs = now - 15000
+	s.LastChunkMs = now - 4000
+	s.ActiveGenMs = 12000
+	s.StallMs = 4 * (3800 - 2500)
+	st.mu.Unlock()
+
+	st.EndStreamByID(sid, cid, "user1@example.com", "google_oauth", "gemini-4-neon-high", 5000, 4000, 669, 1893, "")
+	// Pre-TTFT buffered stream: 4682ms TTFT, 2225ms stream, 312 out + 598 think -> 409 t/s must quarantine as "buffered".
+	st.recordEndedStreamTimings(cid, "user1@example.com", "google_oauth", "gemini-4-hydrogen-high",
+		now+5000, now+5000-6907, now+5000-2225, now+5000-1200, now+5000, 2225, 0, 5000, 4000, 312, 598, "")
+
+	rts := readRouterTimings(logsDir)
+	if len(rts) != 2 {
+		t.Fatalf("expected 2 timings, got %d", len(rts))
+	}
+	if rts[0].GenMs < 15000 || rts[0].TokPerSec > 200 || rts[0].TokPerSec < 140 {
+		t.Fatalf("expected ~160 t/s across 16s stream (never 4510 t/s), got genMs=%d tps=%v", rts[0].GenMs, rts[0].TokPerSec)
+	}
+	if rts[1].RateQuality != "buffered" || rts[1].TokPerSec != 0 || rts[1].E2ETokPerSec < 120 {
+		t.Fatalf("expected Pre-TTFT thought burst quarantined as buffered with E2E ~131.8, got %+v", rts[1])
+	}
+
+	// Verify legacy router_timings repair + pair guard + multi-step tool/wall/substep extraction.
+	histRT := RouterTimingRecord{
+		StartedAt: 1000, EndedAt: 23145, TS: 23145,
+		Model: "gemini-4-neon-high", OutputTokens: 669, ThoughtsTokens: 1893,
+		TTFTMs: 6188, GenMs: 568, TotalMs: 22145, StallMs: 5389, TokPerSec: 4510.6,
+	}
+	if eff := effectiveStreamDurationMs(histRT); eff != 22145-6188 {
+		t.Fatalf("expected repaired stream duration %d, got %d", 22145-6188, eff)
+	}
+	if _, ok := timingPairScore(timingStepCandidate{RowModel: "gemini-4-hydrogen", RowOut: 500}, histRT); ok {
+		t.Fatalf("expected timingPairScore to reject cross-family model mismatch")
+	}
+	if _, ok := timingPairScore(timingStepCandidate{RowModel: "gemini-4-neon-high", RowOut: 20}, histRT); ok {
+		t.Fatalf("expected timingPairScore to reject extreme output token mismatch")
+	}
+
+	// Build multi-step transcript with 2 planner steps + tools + 1 timing record -> verify SubSteps, ToolsCount, PromptWallMs.
+	tPath := filepath.Join(logsDir, "transcript.jsonl")
+	trLines := strings.Join([]string{
+		`{"type":"user_input","step_index":0,"created_at":"2026-12-15T10:00:00Z","user_input":"check speed"}`,
+		`{"type":"planner_response","step_index":1,"created_at":"2026-12-15T10:00:08Z","model":"gemini-4-hydrogen-high","input_tokens":1000,"cache_read_tokens":20000,"output_tokens":300,"thoughts_tokens":400,"tool_calls":[{"name":"read_file"}]}`,
+		`{"type":"planner_response","step_index":2,"created_at":"2026-12-15T10:00:24Z","model":"gemini-4-hydrogen-high","input_tokens":1200,"cache_read_tokens":25000,"output_tokens":500,"thoughts_tokens":300,"tool_calls":[{"name":"run_command"},{"name":"read_file"}]}`,
+	}, "\n") + "\n"
+	_ = os.WriteFile(tPath, []byte(trLines), 0o644)
+	u0 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
+	s1End := u0 + 8000
+	s1Start := s1End - 7000
+	_ = os.WriteFile(filepath.Join(logsDir, "router_timings.jsonl"), []byte(
+		fmt.Sprintf(`{"startedAt":%d,"endedAt":%d,"ts":%d,"model":"gemini-4-hydrogen-high","outputTokens":300,"thoughtsTokens":400,"ttftMs":3000,"genMs":4000,"totalMs":7000,"tokPerSec":175.0,"rateQuality":"ok"}`, s1Start, s1End, s1End)+"\n",
+	), 0o600)
+	fi, _ := os.Stat(tPath)
+	sess := scanTranscriptFile(cid, tPath, "user1@example.com", fi.ModTime().UnixMilli(), fi.Size(), 0, map[string]AccountMeta{}, nil)
+	if sess == nil || len(sess.Turns) != 1 {
+		t.Fatalf("expected 1 grouped turn, got %+v", sess)
+	}
+	turn := sess.Turns[0]
+	if turn.ToolsCount != 3 || len(turn.ToolBreakdown) != 2 || len(turn.SubSteps) != 2 {
+		t.Fatalf("expected 3 tools, 2 tool types, 2 subSteps; got tools=%d bd=%+v sub=%d", turn.ToolsCount, turn.ToolBreakdown, len(turn.SubSteps))
+	}
+	if turn.PromptWallMs < 20000 {
+		t.Fatalf("expected PromptWallMs >= 20000ms from user_input->last step, got %d", turn.PromptWallMs)
+	}
+	// Crucial: Step 1 (700 tokens / 4s = 175 t/s) must NOT divide all 1500 tokens across both steps by 4s (=375 t/s)!
+	if turn.TokPerSec != 175.0 {
+		t.Fatalf("expected step-matched TokPerSec=175.0 (never dividing unmatched steps), got %v", turn.TokPerSec)
 	}
 }

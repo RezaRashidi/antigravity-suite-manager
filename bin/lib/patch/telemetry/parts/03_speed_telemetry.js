@@ -161,9 +161,10 @@ function mountSpeedTelemetry(isEnabledFn) {
         ]));
         const rows = [
             ['TTFT (latest / P50)', `${fmtMs(d.ttftMs)}${d.ttftMedianMs ? ` / P50 ${fmtMs(d.ttftMedianMs)}` : ''}`],
-            ['Last Turn Dur.', d.lastTurnDurationMs ? `${(d.lastTurnDurationMs / 1000).toFixed(1)}s` : '-'],
-            ['Decode (Out+Think) / ~E2E', decSpeed ? `${decSpeed} t/s${d.e2eTokPerSec ? ` · ~${d.e2eTokPerSec} e2e` : ''}` : (d.e2eTokPerSec ? `~${d.e2eTokPerSec} e2e (buffered)` : '-'), '', 'Buffered bursts excluded from decode t/s and labeled ~E2E'],
-            d.stallMs > 0 ? ['Thinking/Stall', `${fmtMs(d.stallMs)} excluded`, '', 'Thinking/stall gaps excluded from decode speed'] : null,
+            ['Last Prompt Dur.', d.lastTurnPromptWallMs ? `${(d.lastTurnPromptWallMs / 1000).toFixed(1)}s (AI ${((d.lastTurnDurationMs || 0) / 1000).toFixed(1)}s${d.lastTurnToolExecMs > 0 ? ` · Tools ${(d.lastTurnToolExecMs / 1000).toFixed(1)}s` : ''}${d.lastTurnToolsCount > 0 ? ` · ${d.lastTurnToolsCount} tools` : ''})` : (d.lastTurnDurationMs ? `${(d.lastTurnDurationMs / 1000).toFixed(1)}s` : '-')],
+            ['Stream Decode (Out+Think)', decSpeed ? `${decSpeed} t/s` : '-', '', 'Post-TTFT generation rate including thinking tokens (buffered bursts excluded)'],
+            ['Wall E2E (w/ TTFT)', d.e2eTokPerSec ? `${d.tokPerSec ? d.e2eTokPerSec : '~' + d.e2eTokPerSec} t/s${d.lastTurnRateQuality === 'buffered' ? ' (buffered)' : ''}` : '-', '', 'End-to-end throughput across total request duration including TTFT'],
+            d.stallMs > 0 ? ['Thinking/Stall', `${fmtMs(d.stallMs)} pause (kept)`, '', 'In-stream server thinking pauses >2.5s kept inside stream duration'] : null,
             d.watchdogExtendedMs > 0 ? ['Watchdog Mode', `Adaptive ${Math.round(d.watchdogExtendedMs / 1000)}s (cache kept)`, '', 'Same-account adaptive watchdog preserves prompt cache'] : null,
             d.quarantinedCount > 0 ? ['Filtered Samples', `${d.quarantinedCount} short/outlier excluded`] : null,
             ['Session Cache Hit', `${d.cacheHitPct || 0}% (saved ${fmtUsd(d.cacheSavingsUsd)})`],
@@ -550,9 +551,9 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             }
             const dispModel = (t.model && String(t.model).toLowerCase() !== 'unknown') ? t.model : 'model';
             const speedBadge = t.tokPerSec > 0
-                ? `${t.tokPerSec} t/s`
-                : (t.e2eTokPerSec > 0 ? `~${t.e2eTokPerSec} t/s` : null);
-            const sig = `${dispModel}|${t.outputTokens}|${t.thoughtsTokens || 0}|${t.cacheHitPct}|${t.tokPerSec}|${t.e2eTokPerSec || 0}|${t.genMs || 0}|${t.toolWaitMs || 0}|${t.anomaly ? 1 : 0}`;
+                ? `${t.tokPerSec} t/s${t.e2eTokPerSec > 0 ? ` (${t.e2eTokPerSec} e2e)` : ''}`
+                : (t.e2eTokPerSec > 0 ? `~${t.e2eTokPerSec} t/s${t.rateQuality === 'buffered' ? ' (buffered e2e)' : ' e2e'}` : null);
+            const sig = `${dispModel}|${t.outputTokens}|${t.thoughtsTokens || 0}|${t.cacheHitPct}|${t.tokPerSec}|${t.e2eTokPerSec || 0}|${t.rateQuality || ''}|${t.genMs || 0}|${t.ttftMs || 0}|${t.promptWallMs || 0}|${t.toolsCount || 0}|${t.steps || 0}|${t.anomaly ? 1 : 0}`;
             if (n.dataset.suiteTurnMeta === sig) continue;
             ensureScrollerBaseline();
             n.dataset.suiteTurnMeta = sig;
@@ -574,10 +575,13 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             ].filter(Boolean);
             badge.textContent = parts.join(' · ');
             const tipParts = [];
-            if (t.genMs > 0) tipParts.push(`Decode: ${(t.genMs / 1000).toFixed(1)}s`);
+            if (t.tokPerSec > 0) tipParts.push(`Stream Decode: ${t.tokPerSec} t/s (${(Number(t.genMs || 0) / 1000).toFixed(1)}s)`);
+            if (t.e2eTokPerSec > 0) tipParts.push(`Wall E2E: ${t.e2eTokPerSec} t/s (${(Number(t.durationMs || 0) / 1000).toFixed(1)}s)`);
             if (t.ttftMs > 0) tipParts.push(`TTFT: ${(t.ttftMs / 1000).toFixed(2)}s`);
-            if (t.e2eTokPerSec > 0) tipParts.push(`E2E: ${t.e2eTokPerSec} t/s`);
-            if (t.toolWaitMs > 0) tipParts.push(`Excluded tool wait: ${(t.toolWaitMs / 1000).toFixed(1)}s`);
+            if (t.steps > 1) tipParts.push(`Steps: ${t.steps}`);
+            if (t.toolsCount > 0) tipParts.push(`Tools: ${t.toolsCount}`);
+            if (t.promptWallMs > 0) tipParts.push(`Prompt Total: ${(t.promptWallMs / 1000).toFixed(1)}s`);
+            if (t.toolWaitMs > 0) tipParts.push(`Server pauses (>2.5s): ${(t.toolWaitMs / 1000).toFixed(1)}s`);
             if (t.rateQuality && t.rateQuality !== 'ok') tipParts.push(`Sample: ${t.rateQuality}`);
             badge.title = tipParts.join(' | ');
         }

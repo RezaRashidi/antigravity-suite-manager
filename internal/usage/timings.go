@@ -88,9 +88,36 @@ type timingStepCandidate struct {
 	RowOut    int
 	RowThink  int
 	RowModel  string
+	Tools     []string
+}
+
+func timingModelFamilyKey(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(DisplayModelName(raw)))
+	for _, fam := range []string{"hydrogen", "neon", "savant", "sol", "astra", "luna", "opus", "sonnet", "haiku", "gemini-2.5", "gemini-3", "gpt-5", "codex"} {
+		if strings.Contains(s, fam) {
+			return fam
+		}
+	}
+	return s
 }
 
 func timingPairScore(step timingStepCandidate, rt RouterTimingRecord) (float64, bool) {
+	if step.RowModel != "" && rt.Model != "" {
+		fStep := timingModelFamilyKey(step.RowModel)
+		fRT := timingModelFamilyKey(rt.Model)
+		if fStep != "" && fRT != "" && fStep != fRT {
+			return 0, false
+		}
+	}
+	if step.RowOut > 0 && rt.OutputTokens > 0 {
+		lo, hi := step.RowOut, rt.OutputTokens
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		if hi > lo*2+40 {
+			return 0, false
+		}
+	}
 	rtTs := effectiveTimingTS(rt)
 	diff := 0.0
 	if step.TSMs > 0 && rtTs > 0 {
@@ -184,15 +211,61 @@ func timingDecodeTokens(rt RouterTimingRecord) int {
 	return tok
 }
 
+// effectiveStreamDurationMs recovers the true post-TTFT stream duration when historical
+// records dropped 2.5s gaps or subtracted server thinking pauses as stallMs.
+func effectiveStreamDurationMs(rt RouterTimingRecord) int64 {
+	gen := rt.GenMs
+	if rt.TotalMs > rt.TTFTMs && rt.TTFTMs > 0 {
+		wallStream := rt.TotalMs - rt.TTFTMs
+		if rt.StallMs > 0 || (wallStream-gen) >= 2000 {
+			return wallStream
+		}
+	} else if rt.StallMs > 0 && rt.TotalMs > rt.TTFTMs {
+		return rt.TotalMs - rt.TTFTMs
+	}
+	return gen
+}
+
+func effectiveTotalDurationMs(rt RouterTimingRecord) int64 {
+	if rt.TotalMs > 0 {
+		return rt.TotalMs
+	}
+	eff := effectiveStreamDurationMs(rt)
+	if eff > 0 || rt.TTFTMs > 0 {
+		return eff + rt.TTFTMs
+	}
+	return 0
+}
+
+func isBufferedTimingRecord(rt RouterTimingRecord) bool {
+	if rt.RateQuality == "buffered" {
+		return true
+	}
+	effMs := effectiveStreamDurationMs(rt)
+	decTok := timingDecodeTokens(rt)
+	if effMs <= 0 || decTok <= 0 {
+		return false
+	}
+	cand := float64(decTok) / (float64(effMs) / 1000.0)
+	if effMs < 900 && rt.TTFTMs > effMs*3 && cand > 220.0 {
+		return true
+	}
+	if rt.ThoughtsTokens > 0 && rt.TTFTMs > 2000 && float64(rt.TTFTMs) > float64(effMs)*1.5 && effMs < 3500 && cand > 320.0 {
+		return true
+	}
+	return false
+}
+
 func isQualifiedDecodeTiming(rt RouterTimingRecord) bool {
-	if rt.RateQuality == "buffered" || rt.RateQuality == "outlier" || rt.RateQuality == "short" {
+	if rt.RateQuality == "outlier" || rt.RateQuality == "short" || isBufferedTimingRecord(rt) {
 		return false
 	}
 	decTok := timingDecodeTokens(rt)
-	if rt.GenMs < minQualifiedMs || decTok < minQualifiedTok {
+	effMs := effectiveStreamDurationMs(rt)
+	if effMs < minQualifiedMs || decTok < minQualifiedTok {
 		return false
 	}
-	return (float64(decTok) / (float64(rt.GenMs) / 1000.0)) <= maxPlausibleTPS
+	return (float64(decTok) / (float64(effMs) / 1000.0)) <= maxPlausibleTPS
 }
 
 func accumulateSessionTimings(sess *ScannedSession, timings []RouterTimingRecord) {
@@ -203,19 +276,17 @@ func accumulateSessionTimings(sess *ScannedSession, timings []RouterTimingRecord
 		if rt.TTFTMs > 0 {
 			sess.TTFTs = append(sess.TTFTs, rt.TTFTMs)
 		}
-		tot := rt.TotalMs
-		if tot == 0 && (rt.GenMs > 0 || rt.TTFTMs > 0) {
-			tot = rt.GenMs + rt.TTFTMs
-		}
+		effMs := effectiveStreamDurationMs(rt)
+		tot := effectiveTotalDurationMs(rt)
 		if isQualifiedDecodeTiming(rt) {
 			sess.TimedOut += timingDecodeTokens(rt)
-			sess.DecodeMs += rt.GenMs
-			if tot > rt.GenMs {
+			sess.DecodeMs += effMs
+			if tot > effMs {
 				sess.E2EMs += tot
 			} else {
-				sess.E2EMs += rt.GenMs
+				sess.E2EMs += effMs
 			}
-		} else if rt.GenMs > 0 {
+		} else if effMs > 0 {
 			sess.QuarantinedCnt++
 		}
 		if rt.AbortReason != "" {

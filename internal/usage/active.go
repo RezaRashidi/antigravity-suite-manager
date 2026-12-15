@@ -87,6 +87,9 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 	quarantinedCnt, ctxTok, ctxLimit := 0, 0, 1048576
 	account, provider, model, title := "", "google_oauth", "", cid
 	lastCacheStatus, lastCacheHitPct, lastCacheReadTok, lastPromptTok := "unknown", 0.0, 0, 0
+	var lastPromptWallMs, lastToolExecMs int64
+	var lastToolsCount int
+	var lastRateQuality string
 	var anomalies []CacheAnomaly
 	var turnsList []ScannedTurn
 	var ttfts []int64
@@ -141,6 +144,10 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 			}
 			ttftMs = lt.TTFTMs
 			lastDurMs = lt.DurationMs
+			lastPromptWallMs = lt.PromptWallMs
+			lastToolExecMs = lt.ToolExecMs
+			lastToolsCount = lt.ToolsCount
+			lastRateQuality = lt.RateQuality
 			stallMs = lt.ToolWaitMs
 			lastCacheStatus = lt.CacheStatus
 			lastCacheHitPct = lt.CacheHitPct
@@ -248,6 +255,10 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		"ttftMs":                  ttftMs,
 		"ttftMedianMs":            ttftP50,
 		"lastTurnDurationMs":      lastDurMs,
+		"lastTurnPromptWallMs":    lastPromptWallMs,
+		"lastTurnToolExecMs":      lastToolExecMs,
+		"lastTurnToolsCount":      lastToolsCount,
+		"lastTurnRateQuality":     lastRateQuality,
 		"durationMs":              lastDurMs,
 		"stallMs":                 stallMs,
 		"quarantinedCount":        quarantinedCnt,
@@ -274,7 +285,7 @@ func (s *Store) ActiveCascade(cascadeID string) map[string]any {
 		"combinedCostUsd":         bd.CombinedCostUSD,
 		"accounts":                bd.Accounts,
 		"models":                  bd.Models,
-		"turnsList":               turnsList,
+		"turnsList":               trimTurnsSubStepsForActive(turnsList, 35),
 		"lastAbortReason":         lastAbort,
 	}
 	if live != nil {

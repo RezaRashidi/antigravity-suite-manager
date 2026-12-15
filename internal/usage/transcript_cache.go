@@ -37,6 +37,8 @@ type transcriptStepCache struct {
 	seenSteps     map[string]bool
 	lastUserStep  int
 	nextUserStep  int
+	userBounds    map[int][2]int64
+	extraTools    map[int][]string
 	tools         map[string]int
 	skills        map[string]int
 	projects      map[string]int
@@ -109,6 +111,18 @@ func cloneStepCache(c *transcriptStepCache) *transcriptStepCache {
 	cp.tools = cloneStringIntMap(c.tools)
 	cp.skills = cloneStringIntMap(c.skills)
 	cp.projects = cloneStringIntMap(c.projects)
+	if len(c.userBounds) > 0 {
+		cp.userBounds = make(map[int][2]int64, len(c.userBounds))
+		for k, v := range c.userBounds {
+			cp.userBounds[k] = v
+		}
+	}
+	if len(c.extraTools) > 0 {
+		cp.extraTools = make(map[int][]string, len(c.extraTools))
+		for k, v := range c.extraTools {
+			cp.extraTools[k] = append([]string(nil), v...)
+		}
+	}
 	return &cp
 }
 
@@ -124,6 +138,8 @@ func readTranscriptStepsIncremental(prev *transcriptStepCache, tPath string, mti
 			tPath:        tPath,
 			seenSteps:    map[string]bool{},
 			lastUserStep: -1,
+			userBounds:   map[int][2]int64{},
+			extraTools:   map[int][]string{},
 			tools:        map[string]int{},
 			skills:       map[string]int{},
 			projects:     map[string]int{},
@@ -177,6 +193,7 @@ func readTranscriptStepsIncremental(prev *transcriptStepCache, tPath string, mti
 						c.lastUserStep = c.nextUserStep
 						c.nextUserStep++
 					}
+					trackStepCacheRowPromptMeta(c, &row, true, false)
 					if c.title == "" {
 						rawTxt := string(row.UserInput)
 						if rawTxt == "" {
@@ -215,7 +232,9 @@ func readTranscriptStepsIncremental(prev *transcriptStepCache, tPath string, mti
 					hasCr := row.CacheReadTokens != nil
 					hasOut := row.OutputTokens != nil
 					hasTh := row.ThoughtsTokens != nil || row.ReasoningTokens != nil
+					hasCand := false
 					if hasIn || hasCr || hasOut || hasTh || (rowType == "planner_response" && hasTimings) {
+						hasCand = true
 						sk := "u:" + strconv.Itoa(len(c.seenSteps)+1)
 						if hasStepIdx {
 							sk = "s:" + strconv.Itoa(stepIdx)
@@ -255,9 +274,13 @@ func readTranscriptStepsIncremental(prev *transcriptStepCache, tPath string, mti
 								RowOut:    rowOut,
 								RowThink:  rowThink,
 								RowModel:  strings.TrimSpace(row.Model),
+								Tools:     extractStepToolNames(&row),
 							})
 						}
 					}
+					trackStepCacheRowPromptMeta(c, &row, false, hasCand)
+				} else {
+					trackStepCacheRowPromptMeta(c, &row, false, false)
 				}
 			}
 		}
