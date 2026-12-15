@@ -218,6 +218,8 @@ describe('Prompt Input Typing Performance & Isolation', () => {
         const cssCode = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'ui', 'styles.css'), 'utf8')
             .replace(/\/\*[\s\S]*?\*\//g, '');
         assert.ok(!/:has\(/i.test(cssCode), 'styles.css must NOT contain :has() selectors');
+        assert.ok(!/(^|[^\w-])\.agy-toast(?![\w-])/m.test(cssCode), 'styles.css must NOT style native .agy-toast (blocks clicks on notification permission dialog)');
+        assert.ok(cssCode.includes('#antigravity-account-toast') && cssCode.includes('.agy-suite-toast'), 'styles.css must scope toast styles to suite toast selectors');
 
         const mountCode = fs.readFileSync(path.join(ROOT, 'bin', 'lib', 'patch', 'ui', 'mount.js'), 'utf8');
         assert.ok(!mountCode.includes('el.getBoundingClientRect().height > 0'));

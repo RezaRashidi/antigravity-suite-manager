@@ -551,4 +551,18 @@ func TestServerModeLoginSameOriginBehindReverseProxyVariants(t *testing.T) {
 	if rrExit.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for /api/turbo/host-exit on remote server gateway, got %d", rrExit.Code)
 	}
+
+	// 9. Embedded /_suite/multi_account.css must never style native .agy-toast (blocks clicks on toast-permission)
+	cssRR := httptest.NewRecorder()
+	cssReq := httptest.NewRequest(http.MethodGet, "/_suite/multi_account.css", nil)
+	if !srv.ServeSuiteAsset(cssRR, cssReq, ShareEntry{}, true) || cssRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /_suite/multi_account.css, got %d", cssRR.Code)
+	}
+	cssBody := cssRR.Body.String()
+	if strings.Contains(cssBody, ".agy-toast ") || strings.Contains(cssBody, ".agy-toast{") {
+		t.Fatalf("multi_account.css must not match native .agy-toast class")
+	}
+	if !strings.Contains(cssBody, "#antigravity-account-toast") || !strings.Contains(cssBody, ".agy-suite-toast") {
+		t.Fatalf("multi_account.css missing scoped suite toast selectors")
+	}
 }

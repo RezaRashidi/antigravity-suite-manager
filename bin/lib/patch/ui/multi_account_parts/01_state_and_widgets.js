@@ -154,13 +154,14 @@ function showPromptSwitchNotice(email, viaFailover = false) {
     }
 }
 function toast(msg, durationMs = 2400, copyErrId = '') {
-    let t = document.getElementById("antigravity-account-toast") || Object.assign(document.createElement("div"), { id: "antigravity-account-toast", className: "agy-toast" });
+    let t = document.getElementById("antigravity-account-toast") || Object.assign(document.createElement("div"), { id: "antigravity-account-toast", className: "agy-suite-toast" });
     if (!t.parentElement && typeof document.body?.appendChild === 'function') document.body.appendChild(t);
     t.textContent = msg;
     t._agyCopyErrId = String(copyErrId || '');
     if (t.style) {
         t.style.opacity = "1";
         t.style.cursor = t._agyCopyErrId ? "pointer" : "";
+        t.style.pointerEvents = t._agyCopyErrId ? "auto" : "";
     }
     if (!t._agyCopyBound && typeof t.addEventListener === 'function') {
         t._agyCopyBound = true;

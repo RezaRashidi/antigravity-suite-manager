@@ -210,7 +210,7 @@ try {
             const target = mutations[i].target;
             if (!target) continue;
             const el = target.nodeType === 1 ? target : target.parentElement;
-            if (el?.closest?.('textarea, input, [contenteditable], .monaco-editor, [data-lexical-editor], [data-testid*="input"], [role="textbox"], .agy-toast, .agy-usage-flyout, .agy-acc-dropdown, #antigravity-account-pill')) {
+            if (el?.closest?.('textarea, input, [contenteditable], .monaco-editor, [data-lexical-editor], [data-testid*="input"], [role="textbox"], .agy-suite-toast, #antigravity-account-toast, .agy-usage-flyout, .agy-acc-dropdown, #antigravity-account-pill')) {
                 continue;
             }
             isRelevant = true;

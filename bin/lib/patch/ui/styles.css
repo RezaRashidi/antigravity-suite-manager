@@ -610,7 +610,8 @@ body.dark .agy-status-badge-sm.tone-err,
     background: var(--agy-dropdown-hover);
     color: var(--agy-dropdown-text);
 }
-.agy-toast {
+#antigravity-account-toast,
+.agy-suite-toast {
     position: fixed;
     bottom: 92px;
     left: 50%;
