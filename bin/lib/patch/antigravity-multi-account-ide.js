@@ -62,6 +62,12 @@ function syncRouterProcessEnv(rPort = ROUTER_PORT) {
     process.env.CLOUD_CODE_URL = ep;
     process.env.AICODE_ENDPOINT_URL = String(ep || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
     process.env.ANTIGRAVITY_ROUTER_ALIVE = '1';
+    try {
+        const caBundle = path.join(process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity'), 'local_ca_bundle.pem');
+        if (!process.env.SSL_CERT_FILE && fs.existsSync(caBundle)) {
+            process.env.SSL_CERT_FILE = caBundle;
+        }
+    } catch (_) {}
     ensureLoopbackNoProxy();
 }
 

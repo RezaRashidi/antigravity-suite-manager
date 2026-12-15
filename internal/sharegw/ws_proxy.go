@@ -155,12 +155,22 @@ func (s *Server) isServerSessionStillValid(sid, clientIP, uaHash string) bool {
 }
 
 func (s *Server) bridgeGuestWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles bool) {
-	s.bridgeWebSocket(clientConn, r, ls, entry, allowFiles, false, "")
+	upConn, ls, err := s.dialLSWebSocketWithFallback(r, ls)
+	if err != nil || upConn == nil {
+		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "upstream unavailable"), time.Now().Add(time.Second))
+		return
+	}
+	s.bridgeWebSocketWithUpstream(clientConn, upConn, r, ls, entry, allowFiles, false, "")
 }
 
 func (s *Server) bridgeServerWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, sid string) {
+	upConn, ls, err := s.dialLSWebSocketWithFallback(r, ls)
+	if err != nil || upConn == nil {
+		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "upstream unavailable"), time.Now().Add(time.Second))
+		return
+	}
 	srvEntry := ShareEntry{Scope: "full", Interactive: true, AllowFiles: true, AllowFileWrite: true, AllowCommands: true, AllowShare: true}
-	s.bridgeWebSocket(clientConn, r, ls, srvEntry, true, true, sid)
+	s.bridgeWebSocketWithUpstream(clientConn, upConn, r, ls, srvEntry, true, true, sid)
 }
 
 func dialLSWebSocket(r *http.Request, ls LSAuthInfo, upPath string) (*websocket.Conn, error) {
@@ -201,23 +211,7 @@ func dialLSWebSocket(r *http.Request, ls LSAuthInfo, upPath string) (*websocket.
 	return nil, lastErr
 }
 
-func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles, isServer bool, serverSID string) {
-	upPath, upQuery, _ := rewriteShareUpstreamPath(r, ls.CSRFToken)
-	if upQuery != "" {
-		upPath += "?" + upQuery
-	}
-	upConn, err := dialLSWebSocket(r, ls, upPath)
-	if err != nil {
-		if fresh := discoverLSAuthFallback(); fresh.Port > 0 && (fresh.Port != ls.Port || fresh.CSRFToken != ls.CSRFToken) {
-			s.RegisterLS(fresh)
-			ls = fresh
-			upPath, upQuery, _ = rewriteShareUpstreamPath(r, ls.CSRFToken)
-			if upQuery != "" {
-				upPath += "?" + upQuery
-			}
-			upConn, _ = dialLSWebSocket(r, ls, upPath)
-		}
-	}
+func (s *Server) bridgeWebSocketWithUpstream(clientConn, upConn *websocket.Conn, r *http.Request, ls LSAuthInfo, entry ShareEntry, allowFiles, isServer bool, serverSID string) {
 	if upConn == nil {
 		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "upstream unavailable"), time.Now().Add(time.Second))
 		return
@@ -240,7 +234,7 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 	}
 	defer stop()
 
-	var clientWriteMu sync.Mutex
+	var clientWriteMu, upWriteMu sync.Mutex
 	writeClient := func(mt int, data []byte) error {
 		clientWriteMu.Lock()
 		defer clientWriteMu.Unlock()
@@ -256,6 +250,17 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 		clientWriteMu.Lock()
 		_ = clientConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, text), time.Now().Add(time.Second))
 		clientWriteMu.Unlock()
+	}
+	writeUpstream := func(mt int, data []byte) error {
+		upWriteMu.Lock()
+		defer upWriteMu.Unlock()
+		_ = upConn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+		return upConn.WriteMessage(mt, data)
+	}
+	writeUpstreamClose := func(code int, text string) {
+		upWriteMu.Lock()
+		_ = upConn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, text), time.Now().Add(time.Second))
+		upWriteMu.Unlock()
 	}
 
 	go func() {
@@ -287,6 +292,7 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 		for {
 			mt, payload, rErr := upConn.ReadMessage()
 			if rErr != nil {
+				forwardWSCloseFromErr(rErr, writeClientClose)
 				return
 			}
 			if !isServer && entry.Scope != "full" {
@@ -352,6 +358,7 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 	for {
 		mt, payload, rErr := clientConn.ReadMessage()
 		if rErr != nil {
+			forwardWSCloseFromErr(rErr, writeUpstreamClose)
 			return
 		}
 		_ = clientConn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -477,8 +484,7 @@ func (s *Server) bridgeWebSocket(clientConn *websocket.Conn, r *http.Request, ls
 			}
 		}
 
-		_ = upConn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-		if wErr := upConn.WriteMessage(mt, payload); wErr != nil {
+		if wErr := writeUpstream(mt, payload); wErr != nil {
 			return
 		}
 		select {

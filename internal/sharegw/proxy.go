@@ -314,10 +314,14 @@ func (s *Server) proxyToLSWithShare(w http.ResponseWriter, r *http.Request, ls L
 					upRes.Header.Set("X-Frame-Options", "SAMEORIGIN")
 					upRes.Header.Set("X-Content-Type-Options", "nosniff")
 					upRes.Header.Set("Referrer-Policy", "same-origin")
-					upRes.Header.Set("Content-Security-Policy", gatewayHTMLCSP)
+					isSrvSess := entry == nil
+					csp := gatewayHTMLCSP
+					if isSrvSess {
+						csp = serverHTMLCSP
+					}
+					upRes.Header.Set("Content-Security-Policy", csp)
 					txt := sanitizeHTMLHeadForBrowser(string(payload), entry)
 					bootTok := ""
-					isSrvSess := entry == nil
 					if (isSrvSess || (entry != nil && entry.Scope == "full")) && strings.EqualFold(origReq.Method, http.MethodGet) && !reHTMLCsrf.MatchString(txt) {
 						bootTok = s.mintLSBootstrapToken(origReq.Context(), curLS)
 					}

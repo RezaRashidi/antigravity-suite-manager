@@ -165,6 +165,12 @@ function applyRouterEnv(env, target, fsModule = fs) {
     if (shouldOverrideEndpoint(out.AICODE_ENDPOINT_URL, AICODE_GOOGLE_RE)) {
         out.AICODE_ENDPOINT_URL = String(target.endpoint || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
     }
+    try {
+        const caBundle = path.join(out.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.config', 'antigravity'), 'local_ca_bundle.pem');
+        if (!out.SSL_CERT_FILE && fsModule && typeof fsModule.existsSync === 'function' && fsModule.existsSync(caBundle)) {
+            out.SSL_CERT_FILE = caBundle;
+        }
+    } catch (_) {}
     ensureLoopbackNoProxy(out);
     injectGoProxyIfConfigured(out, fsModule);
     return out;

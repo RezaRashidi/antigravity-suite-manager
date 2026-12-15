@@ -11,7 +11,7 @@ import (
 )
 
 func isAiCodeGRPCPath(p string) bool {
-	return strings.HasPrefix(p, "/google.gca.aicode.")
+	return strings.HasPrefix(p, "/google.gca.aicode.") || strings.HasPrefix(p, "/google.cloud.businessaicode.")
 }
 
 func resolveActiveGoogleAccount(store *accounts.CachedStore) *accounts.RawAccountRecord {

@@ -425,8 +425,14 @@ func (s *Server) serveServerWebSocket(w http.ResponseWriter, r *http.Request, si
 		http.Error(w, "Language Server is not running", http.StatusServiceUnavailable)
 		return
 	}
-	conn, err := s.upgrader.Upgrade(w, r, nil)
+	upConn, ls, dialErr := s.dialLSWebSocketWithFallback(r, ls)
+	if dialErr != nil || upConn == nil {
+		http.Error(w, "Language Server websocket unavailable", http.StatusBadGateway)
+		return
+	}
+	conn, err := s.upgrader.Upgrade(w, r, negotiatedSubprotocolHeader(r, upConn))
 	if err != nil {
+		_ = upConn.Close()
 		return
 	}
 	defer func() {
@@ -436,5 +442,6 @@ func (s *Server) serveServerWebSocket(w http.ResponseWriter, r *http.Request, si
 	ip := ResolveClientIP(r, cfg.TrustProxy)
 	ua := summarizeUserAgent(r.Header.Get("User-Agent"))
 	s.registerLiveWS(conn, nil, sid, ip, ua, true)
-	s.bridgeServerWebSocket(conn, r, ls, sid)
+	srvEntry := ShareEntry{Scope: "full", Interactive: true, AllowFiles: true, AllowFileWrite: true, AllowCommands: true, AllowShare: true}
+	s.bridgeWebSocketWithUpstream(conn, upConn, r, ls, srvEntry, true, true, sid)
 }

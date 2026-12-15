@@ -3,10 +3,13 @@ package gateway
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -150,17 +153,22 @@ func TestAiCodeGRPCBidiStreamAndTrailers(t *testing.T) {
 
 func TestDualStackTLSMuxForVoiceChat(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "antigravity")
+	t.Setenv("HOME", home)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("SSL_CERT_FILE", "")
 
 	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/google.gca.aicode.v1alpha.PredictionService/BidiGenerateContent" {
-			http.Error(w, "unexpected path", http.StatusNotFound)
+		if r.URL.Path != "/google.gca.aicode.v1alpha.PredictionService/BidiGenerateContent" &&
+			r.URL.Path != "/google.cloud.businessaicode.v1beta.ManagementService/FetchConfig" {
+			http.Error(w, "unexpected path: "+r.URL.Path, http.StatusNotFound)
 			return
 		}
 		w.Header().Set("Content-Type", "application/grpc")
 		w.Header().Set("Trailer", "Grpc-Status")
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, "TLS_OK")
+		_, _ = io.WriteString(w, "TLS_OK:"+r.URL.Path)
 		w.Header().Set("Grpc-Status", "0")
 	}))
 	up.EnableHTTP2 = true
@@ -179,6 +187,26 @@ func TestDualStackTLSMuxForVoiceChat(t *testing.T) {
 		t.Fatalf("DaemonServer.Start: %v", err)
 	}
 
+	// Verify persistent loopback CA & combined bundle permissions
+	caPath := filepath.Join(cfgDir, "local_ca.pem")
+	keyPath := filepath.Join(cfgDir, "local_ca_key.pem")
+	bundlePath := filepath.Join(cfgDir, "local_ca_bundle.pem")
+	keyInfo, err := os.Stat(keyPath)
+	if err != nil || keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("local_ca_key.pem invalid perms: err=%v info=%v", err, keyInfo)
+	}
+	if _, err := os.Stat(caPath); err != nil {
+		t.Fatalf("local_ca.pem missing: %v", err)
+	}
+	bundleBytes, err := os.ReadFile(bundlePath)
+	if err != nil {
+		t.Fatalf("read local_ca_bundle.pem: %v", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(bundleBytes) {
+		t.Fatalf("failed parsing CAs from local_ca_bundle.pem")
+	}
+
 	// 1. Plaintext HTTP/1.1 health check works on baseURL (http://127.0.0.1:<port>)
 	hResp, err := http.Get(baseURL + "/health")
 	if err != nil {
@@ -189,29 +217,39 @@ func TestDualStackTLSMuxForVoiceChat(t *testing.T) {
 		t.Fatalf("plain /health status=%d, want 200", hResp.StatusCode)
 	}
 
-	// 2. TLS HTTP/2 ALPN "h2" gRPC works on the exact SAME port via https://localhost:<port>
+	// 2. Strict TLS verification (InsecureSkipVerify=false) via local_ca_bundle.pem works
+	// for both google.gca.aicode.* (live transcriber) and google.cloud.businessaicode.*
 	tlsBase := strings.Replace(baseURL, "http://127.0.0.1:", "https://localhost:", 1)
 	tlsH2Client := &http.Client{
 		Transport: &http2.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+			TLSClientConfig: &tls.Config{
+				RootCAs:            pool,
+				InsecureSkipVerify: false,
+			},
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tlsBase+"/google.gca.aicode.v1alpha.PredictionService/BidiGenerateContent", strings.NewReader("frame"))
-	if err != nil {
-		t.Fatalf("NewRequest TLS: %v", err)
-	}
-	req.Header.Set("Content-Type", "application/grpc")
+	for _, rpcPath := range []string{
+		"/google.gca.aicode.v1alpha.PredictionService/BidiGenerateContent",
+		"/google.cloud.businessaicode.v1beta.ManagementService/FetchConfig",
+	} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, tlsBase+rpcPath, strings.NewReader("frame"))
+		if err != nil {
+			t.Fatalf("NewRequest TLS %s: %v", rpcPath, err)
+		}
+		req.Header.Set("Content-Type", "application/grpc")
 
-	gResp, err := tlsH2Client.Do(req)
-	if err != nil {
-		t.Fatalf("TLS HTTP/2 gRPC over dual-stack port failed: %v", err)
-	}
-	defer gResp.Body.Close()
-	body, _ := io.ReadAll(gResp.Body)
-	if gResp.StatusCode != http.StatusOK || gResp.ProtoMajor != 2 || string(body) != "TLS_OK" {
-		t.Fatalf("unexpected TLS gRPC response status=%d proto=%d body=%q", gResp.StatusCode, gResp.ProtoMajor, body)
-	}
-	if got := gResp.Trailer.Get("Grpc-Status"); got != "0" {
-		t.Fatalf("TLS Trailer Grpc-Status = %q, want 0", got)
+		gResp, err := tlsH2Client.Do(req)
+		if err != nil {
+			t.Fatalf("strict TLS HTTP/2 gRPC failed for %s: %v", rpcPath, err)
+		}
+		body, _ := io.ReadAll(gResp.Body)
+		_ = gResp.Body.Close()
+		want := "TLS_OK:" + rpcPath
+		if gResp.StatusCode != http.StatusOK || gResp.ProtoMajor != 2 || string(body) != want {
+			t.Fatalf("unexpected TLS gRPC response for %s: status=%d proto=%d body=%q", rpcPath, gResp.StatusCode, gResp.ProtoMajor, body)
+		}
+		if got := gResp.Trailer.Get("Grpc-Status"); got != "0" {
+			t.Fatalf("TLS Trailer Grpc-Status = %q for %s, want 0", got, rpcPath)
+		}
 	}
 }

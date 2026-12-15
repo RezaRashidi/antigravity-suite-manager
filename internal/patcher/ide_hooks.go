@@ -247,6 +247,8 @@ for arg in "$@"; do
 done
 if [[ $HAS_ENDPOINT -eq 0 && $PROXY_ALIVE -eq 1 ]]; then ARGS+=("--cloud_code_endpoint=${PROXY_ENDPOINT}"); fi
 if [[ $PROXY_ALIVE -eq 1 && -z "${AICODE_ENDPOINT_URL:-}" ]]; then export AICODE_ENDPOINT_URL="${PROXY_ENDPOINT/http:\/\/127.0.0.1:/https:\/\/localhost:}"; fi
+CA_BUNDLE="${ANTIGRAVITY_CONFIG_DIR:-${HOME}/.config/antigravity}/local_ca_bundle.pem"
+if [[ $PROXY_ALIVE -eq 1 && -z "${SSL_CERT_FILE:-}" && -f "$CA_BUNDLE" ]]; then export SSL_CERT_FILE="$CA_BUNDLE"; fi
 exec "$BIN" "${ARGS[@]}"
 `, binName)
 			if err := os.WriteFile(lsScript, []byte(wrapper), 0o755); err != nil {
