@@ -14,6 +14,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"image/png"
 	"io"
 	"math/big"
 	"net/http"
@@ -233,8 +234,23 @@ func TestServerModeNotificationsAndGuestIsolation(t *testing.T) {
 	manRes := doReq(srvGW.URL, "/_suite/manifest.webmanifest", serverSessionCookieName, rawSID)
 	manBody, _ := io.ReadAll(manRes.Body)
 	_ = manRes.Body.Close()
-	if manRes.StatusCode != http.StatusOK || !strings.Contains(string(manBody), `"display": "standalone"`) {
-		t.Fatalf("GET manifest status=%d body=%s", manRes.StatusCode, manBody)
+	if manRes.StatusCode != http.StatusOK || !strings.Contains(string(manBody), `"display": "standalone"`) ||
+		!strings.Contains(string(manBody), `"192x192"`) || !strings.Contains(string(manBody), `"512x512"`) {
+		t.Fatalf("GET manifest missing WebAPK fields: status=%d body=%s", manRes.StatusCode, manBody)
+	}
+	for _, ic := range []struct {
+		path string
+		dim  int
+	}{
+		{"/_suite/icon-192.png", 192},
+		{"/_suite/icon-512.png", 512},
+	} {
+		icRes := doReq(srvGW.URL, ic.path, serverSessionCookieName, rawSID)
+		cfg, err := png.DecodeConfig(icRes.Body)
+		_ = icRes.Body.Close()
+		if icRes.StatusCode != http.StatusOK || err != nil || cfg.Width != ic.dim || cfg.Height != ic.dim {
+			t.Fatalf("icon %s invalid: status=%d err=%v cfg=%+v", ic.path, icRes.StatusCode, err, cfg)
+		}
 	}
 
 	vkRes := doReq(srvGW.URL, "/api/server/push/vapid-key", serverSessionCookieName, rawSID)
@@ -255,7 +271,7 @@ func TestServerModeNotificationsAndGuestIsolation(t *testing.T) {
 		{guestChatGW.URL, chatCookie},
 		{guestFullGW.URL, fullCookie},
 	} {
-		for _, p := range []string{"/sw.js", "/_suite/manifest.webmanifest", "/api/server/push/vapid-key"} {
+		for _, p := range []string{"/sw.js", "/_suite/manifest.webmanifest", "/_suite/icon-192.png", "/_suite/icon-512.png", "/api/server/push/vapid-key"} {
 			r := doReq(tc.url, p, guestSessionCookieName, tc.cookie)
 			_ = r.Body.Close()
 			if r.StatusCode != http.StatusForbidden {

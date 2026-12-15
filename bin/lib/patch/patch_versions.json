@@ -340,7 +340,7 @@
       "label": "LAN Chat Share & Server",
       "description": "Lets you share read-only or interactive chats over LAN/Nginx links with a built-in guest WebSocket security firewall.",
       "dataLabel": "LAN share links & server config (shares.json)",
-      "version": "2.0.7",
+      "version": "2.0.8",
       "platforms": ["linux", "windows"],
       "testedVersions": { "app": "2.39.0", "ide": "2.10.0" },
       "targets": ["app", "ide"],

@@ -246,6 +246,22 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 		s.serveWebManifest(w, r)
 		return true
 
+	case "/_suite/icon-192.png":
+		if !isServer {
+			http.Error(w, `{"error":"Forbidden outside server mode"}`, http.StatusForbidden)
+			return true
+		}
+		s.servePWAIcon(w, r, 192)
+		return true
+
+	case "/_suite/icon-512.png":
+		if !isServer {
+			http.Error(w, `{"error":"Forbidden outside server mode"}`, http.StatusForbidden)
+			return true
+		}
+		s.servePWAIcon(w, r, 512)
+		return true
+
 	case "/_suite/multi_account.css":
 		return serveCachedSuiteBytes(w, r, p, "static", "text/css; charset=utf-8", "no-cache", func() ([]byte, bool) {
 			css, _ := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/styles.css")

@@ -192,7 +192,11 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 		}
 		if isServerSess {
 			front = append(front,
-				`<link rel="manifest" href="/_suite/manifest.webmanifest" />`,
+				`<meta name="mobile-web-app-capable" content="yes" />`,
+				`<meta name="apple-mobile-web-app-capable" content="yes" />`,
+				`<meta name="theme-color" content="#0f172a" />`,
+				`<link rel="apple-touch-icon" href="/_suite/icon-192.png" />`,
+				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
 				`<script defer src="/_suite/auto_updater.js"></script>`,
 			)
 		}
