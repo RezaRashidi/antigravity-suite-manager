@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -56,7 +58,8 @@ func (c *cliAdminOps) TurboExecutable() string {
 
 func (c *cliAdminOps) runJSONRPC(ctx context.Context, op string, reqPayload any, out any) error {
 	exe := paths.ResolveTurboExecutablePath()
-	if exe == "" {
+	lowBase := strings.ToLower(filepath.Base(exe))
+	if exe == "" || strings.HasSuffix(lowBase, ".test") || strings.HasSuffix(lowBase, ".test.exe") {
 		return fmt.Errorf("antigravity-turbo binary not installed")
 	}
 	if ctx == nil {

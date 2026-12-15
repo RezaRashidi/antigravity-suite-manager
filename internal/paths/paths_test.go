@@ -183,3 +183,18 @@ func TestDiscoverLSRuntimeAndCandidateLSBinaries(t *testing.T) {
 		t.Fatalf("expected custom, app, and ide LS binaries in %v", cands)
 	}
 }
+
+func TestResolveTurboExecutableNeverReturnsTestBinary(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("ANTIGRAVITY_TURBO_BIN", "")
+	got := ResolveTurboExecutablePath()
+	low := strings.ToLower(filepath.Base(got))
+	if strings.HasSuffix(low, ".test") || strings.HasSuffix(low, ".test.exe") {
+		t.Fatalf("ResolveTurboExecutablePath must NEVER return a go test binary (%q)", got)
+	}
+	for _, sample := range []string{"/tmp/gateway.test", `C:\temp\gateway.test.exe`, "C:/temp/turbo.test.exe"} {
+		if !isGoTestBinary(sample) {
+			t.Fatalf("expected isGoTestBinary(%q) = true", sample)
+		}
+	}
+}

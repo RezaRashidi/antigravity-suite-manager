@@ -347,25 +347,9 @@ jobs:
       - name: Run Go vet & unit tests on Windows
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
           $env:ANTIGRAVITY_TEST = "1"
-          $gotmp = Join-Path $env:RUNNER_TEMP "gotmp"
-          New-Item -ItemType Directory -Force -Path $gotmp | Out-Null
-          $env:GOTMPDIR = $gotmp
           go vet -mod=mod ./...
-          go test -mod=mod -work -count=1 ./internal/... ./cmd/...
-          for ($i = 1; $i -le 5; $i++) {
-            try {
-              Remove-Item -LiteralPath $gotmp -Recurse -Force -ErrorAction Stop
-              break
-            } catch {
-              if ($i -eq 5) {
-                Get-Process | Where-Object { $_.ProcessName -match 'gateway|antigravity|MsMpEng' } | Format-Table Id, ProcessName, StartTime -AutoSize
-                throw
-              }
-              Start-Sleep -Seconds 2
-            }
-          }
+          go test -mod=mod -count=1 ./internal/... ./cmd/...
 
   fuzz-smoke:
     needs: prepare

@@ -28,6 +28,11 @@ func DefaultDaemonExecutablePath() string {
 	return filepath.Join(ConfigDir(), "bin", name)
 }
 
+func isGoTestBinary(p string) bool {
+	b := strings.ToLower(filepath.Base(strings.TrimSpace(p)))
+	return strings.HasSuffix(b, ".test") || strings.HasSuffix(b, ".test.exe")
+}
+
 func resolveNamedExecutable(envVar, binName string, preferSelf bool) string {
 	if envPath := strings.TrimSpace(os.Getenv(envVar)); envPath != "" {
 		if st, err := os.Stat(envPath); err == nil && !st.IsDir() {
@@ -46,7 +51,7 @@ func resolveNamedExecutable(envVar, binName string, preferSelf bool) string {
 		if st, err := os.Stat(sibling); err == nil && !st.IsDir() {
 			return sibling
 		}
-		if preferSelf {
+		if preferSelf && !isGoTestBinary(selfPath) {
 			if st, err := os.Stat(selfPath); err == nil && !st.IsDir() && strings.Contains(strings.ToLower(filepath.Base(selfPath)), "turbo") {
 				return selfPath
 			}
@@ -66,7 +71,7 @@ func resolveNamedExecutable(envVar, binName string, preferSelf bool) string {
 			}
 		}
 	}
-	if preferSelf && selfPath != "" {
+	if preferSelf && selfPath != "" && !isGoTestBinary(selfPath) {
 		if st, err := os.Stat(selfPath); err == nil && !st.IsDir() {
 			return selfPath
 		}

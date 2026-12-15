@@ -258,5 +258,17 @@ func CleanExecutablePath(p string) string {
 // ResolveExecutablePath resolves the real on-disk executable path before self-replacement,
 // stripping Linux " (deleted)" suffixes and falling back to known Turbo install paths.
 func ResolveExecutablePath() string {
-	return paths.ResolveTurboExecutablePath()
+	if p := paths.ResolveTurboExecutablePath(); p != "" {
+		return p
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		p := CleanExecutablePath(exe)
+		if resolved, rErr := filepath.EvalSymlinks(p); rErr == nil && resolved != "" {
+			p = CleanExecutablePath(resolved)
+		}
+		if st, sErr := os.Stat(p); sErr == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
 }
