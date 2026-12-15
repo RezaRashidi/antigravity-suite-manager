@@ -415,6 +415,39 @@ func normalizeAntigravityUA(incoming string) string {
 	return accounts.AuthenticUserAgent()
 }
 
+func isSafeNativeForwardHeader(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" || low == "x-goog-user-agent" {
+		return false
+	}
+	if strings.HasPrefix(low, "x-agy-") || strings.HasPrefix(low, "proxy-") {
+		return false
+	}
+	return strings.HasPrefix(low, "x-goog-") ||
+		strings.HasPrefix(low, "x-aicode-") ||
+		strings.HasPrefix(low, "x-client-") ||
+		strings.HasPrefix(low, "x-cloudaicompanion-") ||
+		strings.HasPrefix(low, "x-vertex-ai-") ||
+		low == "accept" ||
+		low == "accept-language"
+}
+
+func copySafeNativeLSHeaders(dst, src http.Header) {
+	if dst == nil || src == nil {
+		return
+	}
+	for k, vals := range src {
+		if !isSafeNativeForwardHeader(k) {
+			continue
+		}
+		for _, v := range vals {
+			if tr := strings.TrimSpace(v); tr != "" {
+				dst.Add(k, tr)
+			}
+		}
+	}
+}
+
 func isInsufficientScopeBody(body []byte) bool {
 	low := strings.ToLower(string(body))
 	return strings.Contains(low, "insufficient authentication scopes") ||

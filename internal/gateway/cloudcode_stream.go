@@ -80,36 +80,6 @@ func extractThoughtTextFromChunk(chunk []byte) string {
 	return ""
 }
 
-func copySafeNativeLSHeaders(dst, src http.Header) {
-	if dst == nil || src == nil {
-		return
-	}
-	for _, key := range []string{
-		"X-Goog-Api-Client",
-		"X-Goog-Request-Reason",
-		"X-Cloudaicompanion-Trace-Id",
-		"X-Client-Protocol",
-		"X-Goog-User-Project",
-		"X-Vertex-AI-LLM-Shared-Request-Type",
-	} {
-		for _, v := range src.Values(key) {
-			if tr := strings.TrimSpace(v); tr != "" {
-				dst.Add(key, tr)
-			}
-		}
-	}
-	for k, vals := range src {
-		if !strings.HasPrefix(strings.ToLower(k), "x-goog-ext-") {
-			continue
-		}
-		for _, v := range vals {
-			if tr := strings.TrimSpace(v); tr != "" {
-				dst.Add(k, tr)
-			}
-		}
-	}
-}
-
 func (d *DaemonServer) googleRefreshHTTPClient() *http.Client {
 	if hc, ok := d.upstreamHTTPClient("https://oauth2.googleapis.com", false).(*http.Client); ok && hc != nil {
 		return hc

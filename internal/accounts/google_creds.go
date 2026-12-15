@@ -16,7 +16,7 @@ import (
 
 var (
 	reGoogleSecret   = regexp.MustCompile(`GOCSPX-[a-zA-Z0-9_\-]{20,40}`)
-	reGoogleClientID = regexp.MustCompile(`\d{8,16}-[a-z0-9]+\.apps\.googleusercontent\.com`)
+	reGoogleClientID = regexp.MustCompile(`^\d{8,16}-[a-z0-9]+\.apps\.googleusercontent\.com$`)
 
 	binCredCacheMu  sync.Mutex
 	binCredCacheSig string
@@ -147,8 +147,19 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 				}
 				end := pos + idx + len(suffixMarker)
 				start := pos + idx - 1
-				for start >= 0 && ((window[start] >= '0' && window[start] <= '9') || (window[start] >= 'a' && window[start] <= 'z') || window[start] == '-') {
+				// Client IDs are "<8-16 digits>-<lowercase alnum>.apps.googleusercontent.com".
+				// Walk [a-z0-9] up to '-', then digits only, so concatenated preceding .rodata text
+				// (e.g. "at a time30060185654-..." or "divide it1071006060591-...") is never prefixed.
+				for start >= 0 && ((window[start] >= '0' && window[start] <= '9') || (window[start] >= 'a' && window[start] <= 'z')) {
 					start--
+				}
+				if start >= 0 && window[start] == '-' {
+					start--
+					for start >= 0 && window[start] >= '0' && window[start] <= '9' {
+						start--
+					}
+				} else {
+					start = pos + idx - 1
 				}
 				cand := string(window[start+1 : end])
 				if reGoogleClientID.MatchString(cand) && !seenCID[cand] {
@@ -184,7 +195,7 @@ func scanBinaryGoogleCreds(binPath string) []GoogleOAuthCred {
 					seenSec[cand] = true
 					secs = append(secs, cand)
 				}
-				pos = end
+				pos = start + len(secMarker)
 			}
 			if len(cids) >= maxBinaryCredScan && len(secs) >= maxBinaryCredScan {
 				break

@@ -178,6 +178,7 @@ func StartGoogleOAuthSession(ctx context.Context, openBrowser bool) (*GoogleOAut
 		"prompt":        {"consent select_account"},
 		"state":         {state},
 		"scope": {"openid profile email https://www.googleapis.com/auth/cloud-platform " +
+			"https://www.googleapis.com/auth/aicode " +
 			"https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile " +
 			"https://www.googleapis.com/auth/cclog https://www.googleapis.com/auth/experimentsandconfigs"},
 	}
@@ -359,6 +360,7 @@ func finishGoogleCallbackWithClient(ctx context.Context, client *http.Client, se
 		sess.Status, sess.Error = "error", err.Error()
 		return sess.Error
 	}
+	warmUpGoogleCodeAssist(ctx, client, email, tok.AccessToken)
 	ClearRemovedNativeSuppression(email)
 	sess.completed = true
 	sess.Status = "success"
@@ -417,4 +419,48 @@ func CompleteGoogleOAuthSession(ctx context.Context, sessionID, callbackInput st
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 	return sess.Email, nil
+}
+
+func warmUpGoogleCodeAssist(ctx context.Context, client *http.Client, email, accessToken string) {
+	if client == nil || strings.TrimSpace(accessToken) == "" {
+		return
+	}
+	wCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(wCtx, http.MethodPost, cloudCodeDailyBase+"/v1internal:loadCodeAssist", strings.NewReader(string(loadCodeAssistRequestBody())))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", AuthenticUserAgent())
+	resp, err := client.Do(req)
+	if err != nil || resp == nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	info := parseLoadCodeAssistInfo(raw)
+	if info.Project == "" && info.TierID == "" && info.PlanName == "" {
+		return
+	}
+	mutateAccountDoc(email, func(doc map[string]any) bool {
+		if info.Project != "" {
+			doc["cloudaicompanion_project"] = info.Project
+		}
+		if info.TierID != "" {
+			doc["tier_id"] = info.TierID
+		}
+		if info.PlanName != "" {
+			doc["plan"] = info.PlanName
+		}
+		if info.TierType != "" {
+			doc["tier_type"] = info.TierType
+			doc["tier"] = info.TierType
+		}
+		return true
+	})
 }

@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patchstatus"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -32,6 +34,7 @@ func (d *DaemonServer) registerTurboRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/turbo/proxy", d.handleTurboProxy)
 	mux.HandleFunc("/api/turbo/open-url", d.handleTurboOpenURL)
 	mux.HandleFunc("/api/turbo/open-gui", d.handleTurboOpenGUI)
+	mux.HandleFunc("/api/turbo/relaunch", d.handleTurboRelaunch)
 	mux.HandleFunc("/api/turbo/logs", d.handleTurboLogs)
 	mux.HandleFunc("/api/turbo/errors", d.handleTurboErrors)
 	mux.HandleFunc("/api/turbo/patch-single", d.handleTurboPatchSingle)
@@ -327,6 +330,45 @@ func (d *DaemonServer) handleTurboOpenGUI(w http.ResponseWriter, _ *http.Request
 	}
 	go func() { _ = cmd.Wait() }()
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (d *DaemonServer) handleTurboRelaunch(w http.ResponseWriter, r *http.Request) {
+	m, ok := decodeBodyMap(w, r)
+	if !ok {
+		return
+	}
+	target := "app"
+	if strings.EqualFold(strField(m, "target"), "ide") {
+		target = "ide"
+	}
+	installDir := strField(m, "installDir")
+	statusPath := filepath.Join(paths.CacheDir(), "updater_status_"+target+".json")
+	if raw, err := os.ReadFile(statusPath); err == nil {
+		var st map[string]any
+		if json.Unmarshal(raw, &st) == nil && st != nil {
+			st["restartRequired"] = false
+			if nextRaw, mErr := json.MarshalIndent(st, "", "  "); mErr == nil {
+				_ = safefs.WriteFileAtomic(statusPath, append(nextRaw, '\n'), 0o600)
+			}
+		}
+	}
+	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
+		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "target": target, "dryTest": true})
+		return
+	}
+	exe := paths.DetectApp(installDir).Executable
+	if target == "ide" {
+		exe = paths.DetectIDE(installDir).Executable
+	}
+	if strings.TrimSpace(exe) == "" {
+		writeJSONDaemon(w, http.StatusNotFound, map[string]any{"ok": false, "error": strings.ToUpper(target) + " executable not found"})
+		return
+	}
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		_ = proc.RestartTarget(target, installDir, nil)
+	}()
+	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "target": target, "restarting": true})
 }
 
 func (d *DaemonServer) handleTurboLogs(w http.ResponseWriter, r *http.Request) {

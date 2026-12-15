@@ -432,3 +432,59 @@ func TestFiveClientIDPriorityAndVerifiedCredPersistence(t *testing.T) {
 		t.Fatalf("expected callback winner secret persisted, got %s", string(credRaw2))
 	}
 }
+
+func TestRodataConcatenatedClientIDExtractionAndOAuthScope(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("HOME", tmp)
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	accDir := filepath.Join(cfgDir, "accounts")
+	_ = os.MkdirAll(accDir, 0o700)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_ID", "")
+	t.Setenv("ANTIGRAVITY_GOOGLE_CLIENT_SECRET", "")
+
+	cid0 := "30060185654-alpha001." + "apps.googleusercontent.com"
+	cid1 := "884354919052-beta0002." + "apps.googleusercontent.com"
+	cid2 := "1071006060591-cons0003." + "apps.googleusercontent.com"
+	sec0 := "GOCSPX-" + "CleanSecretA0000000000000000"
+	sec1 := "GOCSPX-" + "CleanSecretB1111111111111111"
+
+	// Mimic v2.41.1 Go .rodata concatenation with lowercase words immediately preceding the digits.
+	rawBin := "ontent at a time" + cid0 + "Skipping" +
+		"the Go runtime" + cid1 + "Keyring" +
+		"sn't divide it" + cid2 + "go panic" +
+		sec0 + "NEXT" + sec1 + "\x00"
+	binPath := filepath.Join(tmp, "mock_ls_concat")
+	if err := os.WriteFile(binPath, []byte(rawBin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_LS_BINARY", binPath)
+
+	creds := DiscoverGoogleOAuthCreds("")
+	if len(creds) < 6 {
+		t.Fatalf("expected all 3 clean CIDs x 2 secrets extracted despite .rodata concatenation, got %+v", creds)
+	}
+	if creds[0].ClientID != cid2 {
+		t.Fatalf("expected clean consumer CID %q prioritized first, got %q", cid2, creds[0].ClientID)
+	}
+	for _, c := range creds {
+		if !reGoogleClientID.MatchString(c.ClientID) {
+			t.Fatalf("unexpected dirty ClientID extracted: %q", c.ClientID)
+		}
+	}
+
+	sess, err := StartGoogleOAuthSession(context.Background(), false)
+	if err != nil {
+		t.Fatalf("StartGoogleOAuthSession failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if sess != nil && sess.srv != nil {
+			_ = sess.srv.Close()
+		}
+	})
+	if !strings.Contains(sess.AuthURL, "https%3A%2F%2Fwww.googleapis.com%2Fauth%2Faicode") {
+		t.Fatalf("expected https://www.googleapis.com/auth/aicode scope in AuthURL, got %s", sess.AuthURL)
+	}
+}

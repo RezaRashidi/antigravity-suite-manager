@@ -530,3 +530,53 @@ func TestTOSPersistence401HeaderFallbackAndFetchConfigScopePassThrough(t *testin
 		t.Fatalf("expected streamGenerateContent 200 to clear tos_violation, got %+v", snap.Accounts)
 	}
 }
+
+func TestForwardNativeLSHeadersAndTurboRelaunchEndpoint(t *testing.T) {
+	setupIsolatedGatewayEnv(t)
+	var seenHdrs http.Header
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenHdrs = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"cloudaicompanionProject":"aicode-consumers"}`))
+	}))
+	defer up.Close()
+
+	d := NewDaemonServer(DaemonOptions{HTTPClient: up.Client(), UpstreamOrigin: up.URL})
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:41999/v1internal:loadCodeAssist", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer ya29.native-onboard")
+	req.Header.Set("X-Aicode-Account-Track", "personal")
+	req.Header.Set("X-Aicode-Request-Id", "req-99")
+	req.Header.Set("X-Goog-Api-Key", "AIza-native-key")
+	req.Header.Set("Accept-Language", "en-US")
+	req.Header.Set("X-Agy-Session-Token", "secret-session")
+	req.Header.Set("Cookie", "sid=secret")
+	rec := httptest.NewRecorder()
+	d.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("loadCodeAssist failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if seenHdrs.Get("X-Aicode-Account-Track") != "personal" ||
+		seenHdrs.Get("X-Aicode-Request-Id") != "req-99" ||
+		seenHdrs.Get("X-Goog-Api-Key") != "AIza-native-key" ||
+		seenHdrs.Get("Accept-Language") != "en-US" {
+		t.Fatalf("expected native LS headers forwarded, got %+v", seenHdrs)
+	}
+	if seenHdrs.Get("X-Agy-Session-Token") != "" || seenHdrs.Get("Cookie") != "" {
+		t.Fatalf("expected local auth headers stripped, got %+v", seenHdrs)
+	}
+
+	// Test /api/turbo/relaunch resets restartRequired in status file and returns ok in test mode.
+	cacheDir := os.Getenv("ANTIGRAVITY_CACHE_DIR")
+	_ = os.MkdirAll(cacheDir, 0o700)
+	statusPath := filepath.Join(cacheDir, "updater_status_app.json")
+	_ = os.WriteFile(statusPath, []byte(`{"updating":false,"stage":"done","restartRequired":true}`), 0o600)
+
+	rRec := doDaemonReq(t, d.Handler(), http.MethodPost, "/api/turbo/relaunch", d.SessionToken(), map[string]any{"target": "app"}, nil)
+	if rRec.Code != http.StatusOK || !strings.Contains(rRec.Body.String(), `"ok":true`) {
+		t.Fatalf("expected /api/turbo/relaunch 200 ok, got %d %s", rRec.Code, rRec.Body.String())
+	}
+	stAfter, _ := os.ReadFile(statusPath)
+	if !strings.Contains(string(stAfter), `"restartRequired": false`) {
+		t.Fatalf("expected restartRequired reset to false, got %s", string(stAfter))
+	}
+}

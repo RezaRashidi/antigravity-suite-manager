@@ -616,3 +616,25 @@ func TestTOSViolationDoesNotFlickerOnMetadata200AndProbesOnManualRefresh(t *test
 		t.Fatalf("expected tos_violation cleared when probe succeeds, got %+v", snap3)
 	}
 }
+
+func TestArgonModelsShareGeminiQuotaFamily(t *testing.T) {
+	raw := []byte(`{
+		"models": {
+			"gemini-4-hydrogen-high": {"displayName": "Gemini 4 Hydrogen (High)", "quotaInfo": {"remainingFraction": 0.90, "resetTime": "2026-12-20T00:00:00Z"}},
+			"gemini-pro-orchestrator-argon": {"displayName": "Orchestrator (Argon)", "quotaInfo": {"remainingFraction": 0.40, "resetTime": "2026-12-20T00:00:00Z"}},
+			"claude-sonnet-5-5-high": {"displayName": "Claude Sonnet 5.5 (High)", "quotaInfo": {"remainingFraction": 0.80, "resetTime": "2026-12-20T00:00:00Z"}}
+		}
+	}`)
+	_, _, _, buckets := classifyCloudCodeModels(raw)
+	if len(buckets) != 2 {
+		t.Fatalf("expected only gemini and claude buckets (no synthetic argon bucket), got %+v", buckets)
+	}
+	for _, b := range buckets {
+		if b.Family == "argon" {
+			t.Fatalf("unexpected synthetic argon quota bucket: %+v", buckets)
+		}
+	}
+	if fam := inferBucketFamilyFromText("Gemini 4 Argon"); fam != "gemini" {
+		t.Fatalf("expected Argon mapped to gemini quota family, got %q", fam)
+	}
+}

@@ -190,3 +190,74 @@ test('share_parts renderActiveShareRow builds Pure-DOM cards, handles revoke, an
     assert.equal(shareCountsEvents, 1);
     assert.equal(statusMsg.textContent, 'Share link revoked immediately.');
 });
+
+test('flyout omits duplicate Gemini 4 Argon group and auto_updater shows Restart APP Now banner', async () => {
+    const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+        url: 'http://127.0.0.1:41999/',
+    });
+    const { window } = dom;
+    const { document } = window;
+
+    // 1. Flyout removes synthetic Gemini 4 Argon section when Gemini Models exists.
+    const flySrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8');
+    const domEl = (tag, opts = {}, children = []) => {
+        const el = document.createElement(tag);
+        if (opts.className) el.className = opts.className;
+        if (opts.style) el.setAttribute('style', opts.style);
+        if (opts.text !== undefined) el.textContent = String(opts.text);
+        if (opts.attrs) for (const [k, v] of Object.entries(opts.attrs)) el.setAttribute(k, String(v));
+        for (const ch of (Array.isArray(children) ? children : [])) if (ch) el.appendChild(ch);
+        return el;
+    };
+    const flyCtx = vm.createContext({
+        window, document, domEl,
+        clearChildren: (el) => { el.textContent = ''; },
+        normalizeEmail: (e) => String(e || ''),
+        getAccountLabelByEmail: (e) => String(e || ''),
+        getAccountDisplayEmail: (a) => a?.email || '',
+        escapeHtml: (s) => String(s || ''),
+        sanitizeHttpsUrl: (u) => u,
+        formatCount: (n) => String(n || 0),
+        fmtResetTime: () => '',
+        fmtRemaining: () => '1h',
+        calcPct: (f) => Math.round((f ?? 1) * 100),
+    });
+    vm.runInContext(flySrc, flyCtx);
+    const flyEl = document.createElement('div');
+    document.body.appendChild(flyEl);
+    window.__antigravityShowFlyout(flyEl, {
+        email: 'user1@example.com',
+        license_status: 'ok',
+        tier: 'Paid Pro',
+        quotas: [
+            { family: 'gemini', window: 'weekly', fraction: 0.9, label: 'Weekly Limit Remaining' },
+            { family: 'argon', window: 'weekly', fraction: 0.9, label: 'Weekly Limit' },
+            { family: 'claude', window: 'weekly', fraction: 1.0, label: 'Weekly Limit Remaining' },
+        ],
+    }, null, null);
+    assert.ok(flyEl.textContent.includes('Gemini Models'), 'expected Gemini Models group rendered');
+    assert.ok(!flyEl.textContent.includes('Gemini 4 Argon'), 'expected duplicate Gemini 4 Argon group omitted');
+
+    // 2. auto_updater renders Restart APP Now banner after update and Dismiss clears it.
+    const updSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/01_core_theme_and_api.js'), 'utf8');
+    const updCtx = vm.createContext({
+        window, document, console, localStorage: { getItem: () => null, setItem: () => {} },
+        location: { href: 'app://local', protocol: 'app:', hostname: '' },
+        setTimeout, clearTimeout, setInterval, clearInterval,
+        domEl: (tag, opts = {}, children = []) => domEl(tag, opts, children),
+        getOrMountButton: () => null,
+        renderModalBody: () => {},
+        showToast: () => {},
+        postTurbo: async () => ({ ok: true }),
+    });
+    vm.runInContext(updSrc, updCtx);
+    updCtx.markTargetRestartRequired('app', { message: 'Update complete', updatedAt: new Date(Date.now() + 5000).toISOString() });
+    assert.equal(updCtx.isTargetRestartRequired('app'), true);
+    const banner = updCtx.renderRestartBannerCard('app', { message: 'Update complete' });
+    assert.ok(banner.textContent.includes('Restart APP Now'), 'expected Restart APP Now button in banner');
+    const dismissBtn = Array.from(banner.querySelectorAll('button')).find((b) => b.textContent === 'Dismiss');
+    assert.ok(dismissBtn);
+    dismissBtn.click();
+    assert.equal(updCtx.isTargetRestartRequired('app'), false);
+});
+

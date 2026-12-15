@@ -398,6 +398,7 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
     for (const tk of ['app', 'ide']) {
         const tst = getTargetStatus(tk);
         if (tst?.updating) nodes.push(renderProgressBannerCard(tk, tst));
+        else if (isTargetRestartRequired(tk)) nodes.push(renderRestartBannerCard(tk, tst));
     }
 
     // Connected Segmented Target Control clearly separated from Patch Actions
@@ -561,6 +562,7 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
                 const res = await postTurbo('patch-single', { target, patchId: p.id, action: 'update', remoteNewer: Boolean(p.remoteNewer) });
                 delete busyPatchMap[key];
                 if (res?.ok && res.patches && lastTurboState) lastTurboState.patches = res.patches;
+                if (res?.ok) markTargetRestartRequired(target, { message: `Updated ${p.label} on ${target.toUpperCase()} — restart required.` });
                 showToast(res?.ok ? `✓ Updated ${p.label} to v${p.latestVersion}` : (res?.error || 'Update failed'), res?.ok ? 'ok' : 'err');
                 await fetchCheck(true);
             });
@@ -613,6 +615,7 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
             const res = await postTurbo('patch-single', { target, patchId: p.id, action: p.installed ? 'unpatch' : 'patch' });
             delete busyPatchMap[key];
             if (res?.ok && res.patches && lastTurboState) lastTurboState.patches = res.patches;
+            if (res?.ok) markTargetRestartRequired(target, { message: `${p.installed ? 'Unpatched' : 'Patched'} ${p.label} on ${target.toUpperCase()} — restart required.` });
             showToast(res?.ok ? `${p.installed ? 'Unpatched' : 'Patched'} ${p.label}` : (res?.error || 'Failed'), res?.ok ? 'ok' : 'err');
             await fetchCheck(true);
         });

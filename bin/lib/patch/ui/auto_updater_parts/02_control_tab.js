@@ -252,6 +252,7 @@ function renderControlCenterTab(info, turboState, nodes) {
     for (const tk of ['app', 'ide']) {
         const tst = getTargetStatus(tk);
         if (tst?.updating) nodes.push(renderProgressBannerCard(tk, tst));
+        else if (isTargetRestartRequired(tk)) nodes.push(renderRestartBannerCard(tk, tst));
     }
 
     // 2nd Card: Today's Usage & Tokens (clean M3 3-KPI strip + Open Full Usage flow)

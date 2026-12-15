@@ -144,3 +144,27 @@ func TestLaunchInstanceAndDetectIDEExecutable(t *testing.T) {
 		t.Fatalf("expected non-http URL rejected, got %v", err)
 	}
 }
+
+func TestTargetRestartBannerLifecycle(t *testing.T) {
+	st := newShellAppState(nil, "", "")
+	if st.hasTargetRestartPending() {
+		t.Fatalf("expected no restart banner pending initially")
+	}
+	st.setTargetRestartPending("app", "Updated APP to v2.41.1")
+	if !st.hasTargetRestartPending() {
+		t.Fatalf("expected restart banner pending after setTargetRestartPending")
+	}
+	for _, dark := range []bool{false, true} {
+		th, pal := NewAppleTheme(dark)
+		var ops op.Ops
+		gtx := layout.Context{Ops: &ops, Constraints: layout.Constraints{Max: image.Pt(920, 400)}}
+		dims := st.layoutTargetRestartBanners(gtx, th, pal)
+		if dims.Size.X <= 0 || dims.Size.Y <= 0 {
+			t.Fatalf("expected non-empty restart banner dims (dark=%v), got %+v", dark, dims.Size)
+		}
+	}
+	st.clearTargetRestartPending("app")
+	if st.hasTargetRestartPending() {
+		t.Fatalf("expected restart banner cleared after dismiss")
+	}
+}

@@ -243,29 +243,31 @@ func (s *AppState) layoutMain(gtx layout.Context, th *material.Theme, pal AppleP
 							guiPct := s.guiUpdatePct
 							guiStage := s.guiUpdateStage
 							s.mu.Unlock()
-							if !sc.UpdateAvailable && !guiUpd {
+							hasTargetRestart := s.hasTargetRestartPending()
+							if !sc.UpdateAvailable && !guiUpd && !hasTargetRestart {
 								return content(gtx)
 							}
-							latV := fallbackDash(sc.LatestVersion)
-							reason := sc.Reason
-							if reason == "" {
-								reason = fmt.Sprintf("Antigravity Turbo GUI is outdated (installed v%s -> v%s available).", version.Current(), latV)
-							}
-							hdrText := fmt.Sprintf("GUI Outdated — Update Available (v%s -> v%s)", version.Current(), latV)
-							hdrColor := pal.Amber
-							cardBg, cardBorder := pal.WarnBg, pal.Amber
-							if guiUpd {
-								hdrText = fmt.Sprintf("Updating Antigravity Turbo GUI (%d%%)", guiPct)
-								if strings.TrimSpace(guiStage) != "" {
-									reason = guiStage
-								} else {
-									reason = "Downloading updated release binary..."
+							var shellStack []layout.FlexChild
+							if sc.UpdateAvailable || guiUpd {
+								latV := fallbackDash(sc.LatestVersion)
+								reason := sc.Reason
+								if reason == "" {
+									reason = fmt.Sprintf("Antigravity Turbo GUI is outdated (installed v%s -> v%s available).", version.Current(), latV)
 								}
-								hdrColor = pal.Accent
-								cardBg, cardBorder = pal.CardAlt, pal.Accent
-							}
-							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+								hdrText := fmt.Sprintf("GUI Outdated — Update Available (v%s -> v%s)", version.Current(), latV)
+								hdrColor := pal.Amber
+								cardBg, cardBorder := pal.WarnBg, pal.Amber
+								if guiUpd {
+									hdrText = fmt.Sprintf("Updating Antigravity Turbo GUI (%d%%)", guiPct)
+									if strings.TrimSpace(guiStage) != "" {
+										reason = guiStage
+									} else {
+										reason = "Downloading updated release binary..."
+									}
+									hdrColor = pal.Accent
+									cardBg, cardBorder = pal.CardAlt, pal.Accent
+								}
+								shellStack = append(shellStack, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 									return layout.Inset{Bottom: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 										macro := op.Record(gtx.Ops)
 										dims := layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -328,9 +330,15 @@ func (s *AppState) layoutMain(gtx layout.Context, th *material.Theme, pal AppleP
 										call.Add(gtx.Ops)
 										return dims
 									})
-								}),
-								layout.Rigid(content),
-							)
+								}))
+							}
+							if hasTargetRestart {
+								shellStack = append(shellStack, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									return s.layoutTargetRestartBanners(gtx, th, pal)
+								}))
+							}
+							shellStack = append(shellStack, layout.Rigid(content))
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx, shellStack...)
 						})
 					})
 				}),

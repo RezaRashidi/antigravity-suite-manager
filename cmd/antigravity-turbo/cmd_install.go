@@ -277,18 +277,19 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 				}
 			}
 			statusFile := filepath.Join(paths.CacheDir(), fmt.Sprintf("updater_status_%s.json", t))
-			writeStatus := func(updating bool, stage, msg, errMsg string, pct int) {
+			writeStatus := func(updating bool, stage, msg, errMsg string, pct int, restartRequired bool) {
 				if mkErr := os.MkdirAll(filepath.Dir(statusFile), 0o700); mkErr != nil {
 					fmt.Fprintf(os.Stderr, "warning: create status dir: %v\n", mkErr)
 					return
 				}
 				raw, mErr := json.MarshalIndent(map[string]any{
-					"updating":  updating,
-					"stage":     stage,
-					"message":   msg,
-					"progress":  pct,
-					"error":     errMsg,
-					"updatedAt": time.Now().UTC().Format(time.RFC3339),
+					"updating":        updating,
+					"stage":           stage,
+					"message":         msg,
+					"progress":        pct,
+					"error":           errMsg,
+					"restartRequired": restartRequired,
+					"updatedAt":       time.Now().UTC().Format(time.RFC3339),
 				}, "", "  ")
 				if mErr != nil {
 					return
@@ -301,7 +302,7 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 			waitHostIfNeeded := func() {
 				if duPid > 0 && !waitedPid {
 					waitedPid = true
-					writeStatus(true, "waiting", "Waiting for running "+strings.ToUpper(t)+" process to close...", "", 70)
+					writeStatus(true, "waiting", "Waiting for running "+strings.ToUpper(t)+" process to close...", "", 70, false)
 					if !proc.WaitExit(int32(duPid), 20*time.Second) {
 						fmt.Fprintf(os.Stderr, "warning: process %d still running after 20s wait\n", duPid)
 					}
@@ -311,51 +312,51 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 			defer cancel()
 
 			if duMode != "patches" {
-				writeStatus(true, "downloading", "Resolving "+strings.ToUpper(t)+" release...", "", 15)
+				writeStatus(true, "downloading", "Resolving "+strings.ToUpper(t)+" release...", "", 15, false)
 				targetArg := duURL
 				if targetArg == "" {
 					if err := validateCLIInstallVersion(duVer); err != nil {
-						writeStatus(false, "error", "", err.Error(), 0)
+						writeStatus(false, "error", "", err.Error(), 0, false)
 						return err
 					}
 					targetArg = duVer
 				}
 				rel, err := installer.ResolveTarget(ctx, t, targetArg, paths.ReadInstalledVersion(t, duDir))
 				if err != nil {
-					writeStatus(false, "error", "", err.Error(), 0)
+					writeStatus(false, "error", "", err.Error(), 0, false)
 					return err
 				}
 				arch, err := installer.Download(ctx, rel, true, func(ph string, pct int, msg string) {
 					scaled := 15 + (pct * 55 / 100)
-					writeStatus(true, ph, msg, "", scaled)
+					writeStatus(true, ph, msg, "", scaled, false)
 				})
 				if err != nil {
-					writeStatus(false, "error", "", err.Error(), 0)
+					writeStatus(false, "error", "", err.Error(), 0, false)
 					return err
 				}
 				waitHostIfNeeded()
-				writeStatus(true, "installing", "Extracting/installing "+rel.Version+"...", "", 72)
+				writeStatus(true, "installing", "Extracting/installing "+rel.Version+"...", "", 72, false)
 				if err := installer.InstallPackage(ctx, t, arch, duDir, func(ph string, pct int, msg string) {
 					scaled := 72 + (pct * 13 / 100)
-					writeStatus(true, ph, msg, "", scaled)
+					writeStatus(true, ph, msg, "", scaled, false)
 				}); err != nil {
-					writeStatus(false, "error", "", err.Error(), 0)
+					writeStatus(false, "error", "", err.Error(), 0, false)
 					return err
 				}
 			}
 
 			if duMode == "patches" && !duForce {
-				writeStatus(true, "checking", "Checking installed "+strings.ToUpper(t)+" patches...", "", 25)
+				writeStatus(true, "checking", "Checking installed "+strings.ToUpper(t)+" patches...", "", 25, false)
 				remReg, regErr := updater.FetchRemotePatchRegistry(ctx)
 				if regErr != nil {
 					fmt.Fprintf(os.Stderr, "warning: fetch remote patch registry: %v\n", regErr)
 				}
 				_, patched, out, miss, _, _ := patcher.SummarizeTargetPatches(patcher.InspectTargetWithRemote(t, duDir, remReg))
 				if patched > 0 && out == 0 && miss == 0 {
-					writeStatus(false, "done", fmt.Sprintf("All %s patches are already applied & up to date", strings.ToUpper(t)), "", 100)
+					writeStatus(false, "done", fmt.Sprintf("All %s patches are already applied & up to date", strings.ToUpper(t)), "", 100, false)
 					if duExec != "" {
 						if rErr := proc.Relaunch(0, duExec, nil); rErr != nil {
-							writeStatus(false, "error", "", fmt.Sprintf("relaunch failed: %v", rErr), 100)
+							writeStatus(false, "error", "", fmt.Sprintf("relaunch failed: %v", rErr), 100, false)
 							return rErr
 						}
 					}
@@ -364,7 +365,7 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 			}
 
 			waitHostIfNeeded()
-			writeStatus(true, "patching", "Applying Antigravity Turbo patches...", "", 85)
+			writeStatus(true, "patching", "Applying Antigravity Turbo patches...", "", 85, false)
 			var pErr error
 			if t == "ide" {
 				_, pErr = patcher.PatchIDE(duDir, nil, true)
@@ -372,13 +373,13 @@ func newDetachedUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 				_, pErr = patcher.PatchApp(duDir, nil, true)
 			}
 			if pErr != nil {
-				writeStatus(false, "error", "", pErr.Error(), 0)
+				writeStatus(false, "error", "", pErr.Error(), 0, false)
 				return pErr
 			}
-			writeStatus(false, "done", "Update and patches complete", "", 100)
+			writeStatus(false, "done", "Update and patches complete — restart "+strings.ToUpper(t)+" to load changes", "", 100, duExec == "")
 			if duExec != "" {
 				if rErr := proc.Relaunch(0, duExec, nil); rErr != nil {
-					writeStatus(false, "error", "", fmt.Sprintf("relaunch failed: %v", rErr), 100)
+					writeStatus(false, "error", "", fmt.Sprintf("relaunch failed: %v", rErr), 100, false)
 					return rErr
 				}
 			}

@@ -474,7 +474,7 @@
             appendRlAlert();
             if (codexBuckets.length) nodes.push(buildGroupEl('ChatGPT Codex Limits', codexBuckets, false));
             if (gemini.length) nodes.push(buildGroupEl('Gemini Models', gemini, codexBuckets.length > 0));
-            if (argon.length) nodes.push(buildGroupEl('Gemini 4 Argon', argon, true));
+            if (argon.length && !gemini.length) nodes.push(buildGroupEl('Gemini 4 Argon', argon, true));
             if (claude.length) nodes.push(buildGroupEl('Claude and GPT models', claude, true));
             if (claudeExhausted) {
                 nodes.push(domEl('div', {

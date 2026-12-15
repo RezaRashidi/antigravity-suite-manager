@@ -92,32 +92,40 @@ type AppState struct {
 	githubBtn     widget.Clickable
 
 	// Control Center & Per-Instance widgets
-	guiUpdateBtn     widget.Clickable
-	appKpiUpdateBtn  widget.Clickable
-	ideKpiUpdateBtn  widget.Clickable
-	ccGithubBtn      widget.Clickable
-	checkAllUpdBtn   widget.Clickable
-	updAllPatchesBtn widget.Clickable
-	openUsageTabBtn  widget.Clickable
-	todayUsageRefBtn widget.Clickable
-	instBtns         []*instanceRowBtn
-	instLaunchBtn    widget.Clickable
-	instToggleHist   widget.Clickable
-	instToggleSkills widget.Clickable
-	instToggleAccts  widget.Clickable
-	instToggleKey    widget.Clickable
-	instRelocateBtn  widget.Clickable
-	instShortcutBtn  widget.Clickable
-	instDeleteBtn    widget.Clickable
-	instUpdateBtn    widget.Clickable
-	instCreateBtn    widget.Clickable
-	instHistSelBtn   widget.Clickable
-	instTypeSelBtn   widget.Clickable
-	instNewHist      string
-	instNewType      string
-	applyDirBtn      widget.Clickable
-	detectRelocBtn   widget.Clickable
-	shortcutBtn      widget.Clickable
+	guiUpdateBtn         widget.Clickable
+	restartAppPending    bool
+	restartIdePending    bool
+	restartAppMsg        string
+	restartIdeMsg        string
+	restartAppBtn        widget.Clickable
+	restartIdeBtn        widget.Clickable
+	dismissRestartAppBtn widget.Clickable
+	dismissRestartIdeBtn widget.Clickable
+	appKpiUpdateBtn      widget.Clickable
+	ideKpiUpdateBtn      widget.Clickable
+	ccGithubBtn          widget.Clickable
+	checkAllUpdBtn       widget.Clickable
+	updAllPatchesBtn     widget.Clickable
+	openUsageTabBtn      widget.Clickable
+	todayUsageRefBtn     widget.Clickable
+	instBtns             []*instanceRowBtn
+	instLaunchBtn        widget.Clickable
+	instToggleHist       widget.Clickable
+	instToggleSkills     widget.Clickable
+	instToggleAccts      widget.Clickable
+	instToggleKey        widget.Clickable
+	instRelocateBtn      widget.Clickable
+	instShortcutBtn      widget.Clickable
+	instDeleteBtn        widget.Clickable
+	instUpdateBtn        widget.Clickable
+	instCreateBtn        widget.Clickable
+	instHistSelBtn       widget.Clickable
+	instTypeSelBtn       widget.Clickable
+	instNewHist          string
+	instNewType          string
+	applyDirBtn          widget.Clickable
+	detectRelocBtn       widget.Clickable
+	shortcutBtn          widget.Clickable
 
 	// Accounts & Quotas widgets
 	accRows          []*accountRowBtns

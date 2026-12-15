@@ -15,6 +15,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/installer"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patcher"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/shortcut"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/updater"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/version"
@@ -126,6 +127,9 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 			if err != nil {
 				return "", fmt.Errorf("App patch failed: %w", err)
 			}
+			if len(applied) > 0 {
+				s.setTargetRestartPending("app", fmt.Sprintf("App updated (%d patches) — restart Antigravity App to load changes.", len(applied)))
+			}
 			msgs = append(msgs, fmt.Sprintf("App (%d patches)", len(applied)))
 		}
 	}
@@ -149,6 +153,9 @@ func (s *AppState) syncOrApplyPatches(scope string, force bool) (string, error) 
 				return "", fmt.Errorf("IDE checksum sync failed: %w", csErr)
 			}
 			msgs = append(msgs, fmt.Sprintf("IDE (%d patches, %s)", len(applied), checksums.FormatSyncSummary(u, tot)))
+			if len(applied) > 0 {
+				s.setTargetRestartPending("ide", fmt.Sprintf("IDE updated (%d patches) — restart Antigravity IDE to load changes.", len(applied)))
+			}
 		}
 	}
 	if len(msgs) == 0 && len(upToDate) > 0 {
@@ -354,6 +361,60 @@ func (s *AppState) InstallTargetVersion(target, verOrURL string, forceDownload b
 		if _, sErr := shortcut.Apply(shortcut.Options{Desktop: true, Menu: true, TurboExe: preferredShortcutTurboExe(), AppDir: appOv, IDEDir: ideOv}); sErr != nil {
 			return "", fmt.Errorf("installed %s v%s, but shortcut failed: %w", strings.ToUpper(target), rel.Version, sErr)
 		}
-		return fmt.Sprintf("Installed & patched %s v%s", strings.ToUpper(target), rel.Version), nil
+		doneMsg := fmt.Sprintf("Installed & patched %s v%s", strings.ToUpper(target), rel.Version)
+		s.setTargetRestartPending(target, doneMsg+" — restart to use the updated version.")
+		return doneMsg, nil
+	})
+}
+
+func (s *AppState) setTargetRestartPending(target, msg string) {
+	s.mu.Lock()
+	if strings.EqualFold(target, "ide") {
+		s.restartIdePending = true
+		s.restartIdeMsg = msg
+	} else {
+		s.restartAppPending = true
+		s.restartAppMsg = msg
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *AppState) clearTargetRestartPending(target string) {
+	s.mu.Lock()
+	if strings.EqualFold(target, "ide") {
+		s.restartIdePending = false
+		s.restartIdeMsg = ""
+	} else {
+		s.restartAppPending = false
+		s.restartAppMsg = ""
+	}
+	s.mu.Unlock()
+	s.invalidate()
+}
+
+func (s *AppState) hasTargetRestartPending() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.restartAppPending || s.restartIdePending
+}
+
+// RestartTargetAppOrIDE closes any running Antigravity App or IDE instance and launches the updated binary.
+func (s *AppState) RestartTargetAppOrIDE(target string) {
+	t := "app"
+	if strings.EqualFold(target, "ide") {
+		t = "ide"
+	}
+	s.clearTargetRestartPending(t)
+	s.runAsync("Restarting Antigravity "+strings.ToUpper(t), func() (string, error) {
+		_, _, appOv, ideOv := s.getInstallDirs()
+		ov := appOv
+		if t == "ide" {
+			ov = ideOv
+		}
+		if err := proc.RestartTarget(t, ov, nil); err != nil {
+			return "", err
+		}
+		return "Restarted Antigravity " + strings.ToUpper(t), nil
 	})
 }

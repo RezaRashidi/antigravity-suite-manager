@@ -59,6 +59,18 @@ func (s *AppState) handleNavAndUsageEvents(gtx layout.Context) {
 	if s.guiUpdateBtn.Clicked(gtx) {
 		s.UpdateAndRestartGUI()
 	}
+	if s.restartAppBtn.Clicked(gtx) {
+		s.RestartTargetAppOrIDE("app")
+	}
+	if s.restartIdeBtn.Clicked(gtx) {
+		s.RestartTargetAppOrIDE("ide")
+	}
+	if s.dismissRestartAppBtn.Clicked(gtx) {
+		s.clearTargetRestartPending("app")
+	}
+	if s.dismissRestartIdeBtn.Clicked(gtx) {
+		s.clearTargetRestartPending("ide")
+	}
 	if s.appKpiUpdateBtn.Clicked(gtx) {
 		s.InstallTargetVersion("app", "latest", false)
 	}

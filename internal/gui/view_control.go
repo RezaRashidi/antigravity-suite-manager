@@ -334,3 +334,74 @@ func (s *AppState) layoutTodayUsageCard(gtx layout.Context, th *material.Theme, 
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, cardRows...)
 	})
 }
+
+func (s *AppState) layoutTargetRestartBanners(gtx layout.Context, th *material.Theme, pal ApplePalette) layout.Dimensions {
+	s.mu.Lock()
+	appPend, idePend := s.restartAppPending, s.restartIdePending
+	appMsg, ideMsg := s.restartAppMsg, s.restartIdeMsg
+	s.mu.Unlock()
+	type item struct {
+		title   string
+		msg     string
+		btnLbl  string
+		btn     *widget.Clickable
+		dismiss *widget.Clickable
+	}
+	var items []item
+	if appPend {
+		items = append(items, item{
+			title:   "Antigravity App Updated — Restart Required",
+			msg:     fallbackDash(appMsg),
+			btnLbl:  "↻ Restart App Now",
+			btn:     &s.restartAppBtn,
+			dismiss: &s.dismissRestartAppBtn,
+		})
+	}
+	if idePend {
+		items = append(items, item{
+			title:   "Antigravity IDE Updated — Restart Required",
+			msg:     fallbackDash(ideMsg),
+			btnLbl:  "↻ Restart IDE Now",
+			btn:     &s.restartIdeBtn,
+			dismiss: &s.dismissRestartIdeBtn,
+		})
+	}
+	if len(items) == 0 {
+		return layout.Dimensions{}
+	}
+	var rows []layout.FlexChild
+	for _, it := range items {
+		cur := it
+		rows = append(rows, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				macro := op.Record(gtx.Ops)
+				dims := layout.UniformInset(unit.Dp(12)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints.Min.X = gtx.Constraints.Max.X
+					return m3WrapRow(gtx, unit.Dp(8), unit.Dp(8),
+						func(gtx layout.Context) layout.Dimensions {
+							return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									h := m3BodyBold(th, pal, cur.title)
+									h.Color = pal.Amber
+									return h.Layout(gtx)
+								}),
+								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+									sub := m3Sub(th, pal, cur.msg)
+									sub.Color = pal.Text
+									return layout.Inset{Top: unit.Dp(2)}.Layout(gtx, sub.Layout)
+								}),
+							)
+						},
+						appleButton(th, pal, cur.dismiss, "Dismiss", false).Layout,
+						appleButton(th, pal, cur.btn, cur.btnLbl, true).Layout,
+					)
+				})
+				call := macro.Stop()
+				fillRectStroke(gtx, dims.Size, unit.Dp(12), pal.WarnBg, pal.Amber, 1.2)
+				call.Add(gtx.Ops)
+				return dims
+			})
+		}))
+	}
+	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+}

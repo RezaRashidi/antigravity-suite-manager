@@ -49,6 +49,9 @@ let lastInfo = null;
 let lastTurboState = null;
 let lastAccState = null;
 let lastTargetStatuses = { app: null, ide: null };
+const turboUiBootMs = Date.now();
+let pendingRestartTargets = { app: false, ide: false };
+let dismissedRestartAt = { app: '', ide: '' };
 let activeTab = 'control';
 let pollTimer = null;
 let fastStatusTimer = null;
@@ -510,7 +513,11 @@ function getOrMountButton() {
 function computeBadgeSignature() {
     const info = lastInfo;
     const upds = lastTurboState?.updaters;
-    const pendingRestart = Boolean(window.__antigravityFlagsController?.getState?.()?.pendingRestart);
+    const pendingRestart = Boolean(
+        window.__antigravityFlagsController?.getState?.()?.pendingRestart ||
+        isTargetRestartRequired('app') ||
+        isTargetRestartRequired('ide')
+    );
     const appUpd = Boolean(info?.updateAvailable || upds?.app?.updateAvailable);
     const ideUpd = Boolean(upds?.ide?.updateAvailable);
     const patchUpd = Boolean(info?.patchUpdateAvailable || upds?.app?.patchUpdateAvailable || upds?.ide?.patchUpdateAvailable);
@@ -601,6 +608,85 @@ function renderProgressBannerCard(targetKey, st) {
     ]);
 }
 
+function isTargetRestartRequired(targetKey) {
+    const k = targetKey === 'ide' ? 'ide' : 'app';
+    if (pendingRestartTargets[k]) return true;
+    const st = getTargetStatus(k);
+    if (!st || st.updating || !st.restartRequired || st.error) return false;
+    const updAt = String(st.updatedAt || '');
+    const updMs = updAt ? Date.parse(updAt) : 0;
+    if (updMs > 0 && updMs <= turboUiBootMs) return false;
+    if (updAt && dismissedRestartAt[k] === updAt) return false;
+    return true;
+}
+
+function markTargetRestartRequired(targetKey, st) {
+    const k = targetKey === 'ide' ? 'ide' : 'app';
+    pendingRestartTargets[k] = true;
+    dismissedRestartAt[k] = '';
+    if (st && typeof st === 'object') {
+        lastTargetStatuses[k] = { ...(lastTargetStatuses[k] || {}), ...st, updating: false, restartRequired: true };
+    }
+    updateButtonVisual();
+}
+
+function dismissTargetRestartRequired(targetKey) {
+    const k = targetKey === 'ide' ? 'ide' : 'app';
+    pendingRestartTargets[k] = false;
+    const st = getTargetStatus(k);
+    dismissedRestartAt[k] = String(st?.updatedAt || 'manual');
+    updateButtonVisual();
+}
+
+async function triggerTargetRestart(targetKey) {
+    const k = targetKey === 'ide' ? 'ide' : 'app';
+    const hostTarget = detectTarget();
+    dismissTargetRestartRequired(k);
+    if (k === hostTarget && window.antigravityMultiAccount?.relaunchApp) {
+        try {
+            showToast(`Restarting Antigravity ${k.toUpperCase()}...`, 'info');
+            await window.antigravityMultiAccount.relaunchApp();
+            return;
+        } catch (_) {}
+    }
+    if (k === hostTarget && window.__antigravityFlagsController?.relaunch) {
+        try {
+            window.__antigravityFlagsController.relaunch();
+            return;
+        } catch (_) {}
+    }
+    const r = await postTurbo('relaunch', { target: k });
+    showToast(r?.ok ? `Restarting Antigravity ${k.toUpperCase()}...` : (r?.error || `Could not restart ${k.toUpperCase()}`), r?.ok ? 'ok' : 'err');
+    renderModalBody();
+}
+
+function renderRestartBannerCard(targetKey, st) {
+    const k = targetKey === 'ide' ? 'ide' : 'app';
+    const label = k === 'ide' ? 'Antigravity IDE' : 'Antigravity App';
+    const restartBtn = domEl('button', { className: 'tb-btn warn', type: 'button', text: `↻ Restart ${k.toUpperCase()} Now` });
+    restartBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        restartBtn.disabled = true;
+        restartBtn.textContent = 'Restarting...';
+        void triggerTargetRestart(k);
+    });
+    const dismissBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Dismiss' });
+    dismissBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dismissTargetRestartRequired(k);
+        renderModalBody();
+    });
+    return domEl('div', { className: 'tb-card', style: 'border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.10);' }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
+            domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', { text: `${label} updated — restart required`, style: 'font-weight:700;color:var(--tb-amber);' }),
+                domEl('div', { text: st?.message || `Update or patches finished for ${label}. Restart to load changes.`, style: 'font-size:12.5px;color:var(--tb-fg);margin-top:2px;' }),
+            ]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [dismissBtn, restartBtn]),
+        ]),
+    ]);
+}
+
 async function fetchCheck(force) {
     try {
         const target = getViewTarget();
@@ -678,11 +764,19 @@ async function fetchStatusOnly() {
             }
         }));
         const anyUpdating = Boolean(lastTargetStatuses.app?.updating || lastTargetStatuses.ide?.updating);
-        const finishedNow = (prevAppUpd && !lastTargetStatuses.app?.updating) || (prevIdeUpd && !lastTargetStatuses.ide?.updating);
+        const appDoneNow = Boolean(prevAppUpd && !lastTargetStatuses.app?.updating);
+        const ideDoneNow = Boolean(prevIdeUpd && !lastTargetStatuses.ide?.updating);
+        const finishedNow = appDoneNow || ideDoneNow;
+        if (appDoneNow && !lastTargetStatuses.app?.error && (lastTargetStatuses.app?.restartRequired || lastTargetStatuses.app?.stage === 'done')) {
+            if (lastTargetStatuses.app?.restartRequired !== false) markTargetRestartRequired('app', lastTargetStatuses.app);
+        }
+        if (ideDoneNow && !lastTargetStatuses.ide?.error && (lastTargetStatuses.ide?.restartRequired || lastTargetStatuses.ide?.stage === 'done')) {
+            if (lastTargetStatuses.ide?.restartRequired !== false) markTargetRestartRequired('ide', lastTargetStatuses.ide);
+        }
         updateButtonVisual();
         renderModalBody({ fromPoll: !finishedNow });
         if (finishedNow) {
-            const doneSt = !lastTargetStatuses.app?.updating && prevAppUpd ? lastTargetStatuses.app : lastTargetStatuses.ide;
+            const doneSt = appDoneNow ? lastTargetStatuses.app : lastTargetStatuses.ide;
             if (doneSt?.error) showToast(doneSt.error, 'err');
             else if (doneSt?.message) showToast(doneSt.message, 'ok');
             void fetchCheck(true);
