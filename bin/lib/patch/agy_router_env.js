@@ -163,7 +163,7 @@ function applyRouterEnv(env, target, fsModule = fs) {
         out.CLOUD_CODE_URL = target.endpoint;
     }
     if (shouldOverrideEndpoint(out.AICODE_ENDPOINT_URL, AICODE_GOOGLE_RE)) {
-        out.AICODE_ENDPOINT_URL = String(target.endpoint || '').replace('://127.0.0.1:', '://localhost:');
+        out.AICODE_ENDPOINT_URL = String(target.endpoint || '').replace(/^http:\/\/127\.0\.0\.1:/, 'https://localhost:');
     }
     ensureLoopbackNoProxy(out);
     injectGoProxyIfConfigured(out, fsModule);

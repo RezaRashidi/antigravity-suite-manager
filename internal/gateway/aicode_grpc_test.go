@@ -147,3 +147,71 @@ func TestAiCodeGRPCBidiStreamAndTrailers(t *testing.T) {
 		t.Fatalf("Trailer Grpc-Message = %q, want ok", got)
 	}
 }
+
+func TestDualStackTLSMuxForVoiceChat(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", t.TempDir())
+
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/google.gca.aicode.v1alpha.PredictionService/BidiGenerateContent" {
+			http.Error(w, "unexpected path", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/grpc")
+		w.Header().Set("Trailer", "Grpc-Status")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "TLS_OK")
+		w.Header().Set("Grpc-Status", "0")
+	}))
+	up.EnableHTTP2 = true
+	up.StartTLS()
+	defer up.Close()
+
+	d := NewDaemonServer(DaemonOptions{
+		HTTPClient:     up.Client(),
+		UpstreamOrigin: up.URL,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	baseURL, err := d.Start(ctx)
+	if err != nil {
+		t.Fatalf("DaemonServer.Start: %v", err)
+	}
+
+	// 1. Plaintext HTTP/1.1 health check works on baseURL (http://127.0.0.1:<port>)
+	hResp, err := http.Get(baseURL + "/health")
+	if err != nil {
+		t.Fatalf("plain HTTP /health failed: %v", err)
+	}
+	_ = hResp.Body.Close()
+	if hResp.StatusCode != http.StatusOK {
+		t.Fatalf("plain /health status=%d, want 200", hResp.StatusCode)
+	}
+
+	// 2. TLS HTTP/2 ALPN "h2" gRPC works on the exact SAME port via https://localhost:<port>
+	tlsBase := strings.Replace(baseURL, "http://127.0.0.1:", "https://localhost:", 1)
+	tlsH2Client := &http.Client{
+		Transport: &http2.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tlsBase+"/google.gca.aicode.v1alpha.PredictionService/BidiGenerateContent", strings.NewReader("frame"))
+	if err != nil {
+		t.Fatalf("NewRequest TLS: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/grpc")
+
+	gResp, err := tlsH2Client.Do(req)
+	if err != nil {
+		t.Fatalf("TLS HTTP/2 gRPC over dual-stack port failed: %v", err)
+	}
+	defer gResp.Body.Close()
+	body, _ := io.ReadAll(gResp.Body)
+	if gResp.StatusCode != http.StatusOK || gResp.ProtoMajor != 2 || string(body) != "TLS_OK" {
+		t.Fatalf("unexpected TLS gRPC response status=%d proto=%d body=%q", gResp.StatusCode, gResp.ProtoMajor, body)
+	}
+	if got := gResp.Trailer.Get("Grpc-Status"); got != "0" {
+		t.Fatalf("TLS Trailer Grpc-Status = %q, want 0", got)
+	}
+}

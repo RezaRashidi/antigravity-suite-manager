@@ -390,11 +390,19 @@ func (d *DaemonServer) Start(ctx context.Context) (string, error) {
 	}); mErr == nil {
 		_ = safefs.WriteFileAtomic(sessPath, append(rawSess, '\n'), 0o600)
 	}
+	muxLn, tlsCfg, tlsErr := wrapDualStackTLSListener(ln)
+	if tlsErr == nil {
+		ln = muxLn
+	}
 	d.server = &http.Server{
 		Handler:           h2c.NewHandler(d.Handler(), &http2.Server{}),
+		TLSConfig:         tlsCfg,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    64 << 10,
+	}
+	if tlsCfg != nil {
+		_ = http2.ConfigureServer(d.server, &http2.Server{})
 	}
 	go func() {
 		<-ctx.Done()

@@ -246,7 +246,7 @@ for arg in "$@"; do
     fi
 done
 if [[ $HAS_ENDPOINT -eq 0 && $PROXY_ALIVE -eq 1 ]]; then ARGS+=("--cloud_code_endpoint=${PROXY_ENDPOINT}"); fi
-if [[ $PROXY_ALIVE -eq 1 && -z "${AICODE_ENDPOINT_URL:-}" ]]; then export AICODE_ENDPOINT_URL="${PROXY_ENDPOINT/127.0.0.1/localhost}"; fi
+if [[ $PROXY_ALIVE -eq 1 && -z "${AICODE_ENDPOINT_URL:-}" ]]; then export AICODE_ENDPOINT_URL="${PROXY_ENDPOINT/http:\/\/127.0.0.1:/https:\/\/localhost:}"; fi
 exec "$BIN" "${ARGS[@]}"
 `, binName)
 			if err := os.WriteFile(lsScript, []byte(wrapper), 0o755); err != nil {
