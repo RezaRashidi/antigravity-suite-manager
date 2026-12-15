@@ -2,17 +2,13 @@ package gui
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"gioui.org/io/clipboard"
 	"gioui.org/layout"
-	"gioui.org/op"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/backups"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/checksums"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
@@ -379,35 +375,8 @@ func (s *AppState) handleRtlBackupNetworkEvents(gtx layout.Context) {
 		})
 	}
 
-	// Errors & Traffic
-	if s.errSearchBtn.Clicked(gtx) {
-		s.runAsync("Searching error logs", func() (string, error) { return "", nil })
-	}
-	if s.errRefreshBtn.Clicked(gtx) {
-		s.runAsync("Refreshing error logs", func() (string, error) { return "Refreshed error logs", nil })
-	}
-	if s.errClearBtn.Clicked(gtx) {
-		s.errSearchIn.SetText("")
-		s.mu.Lock()
-		s.lastErrQuery = ""
-		s.mu.Unlock()
-		s.runAsync("Clearing log filter", func() (string, error) { return "", nil })
-	}
-	if s.errAutoBool.Update(gtx) {
-		s.lastErrPoll = time.Now()
-	}
-	if s.errAutoBool.Value && s.section == secErrors {
-		if time.Since(s.lastErrPoll) >= 5*time.Second {
-			s.lastErrPoll = time.Now()
-			if s.errPollBusy.CompareAndSwap(false, true) {
-				go func() {
-					defer s.errPollBusy.Store(false)
-					s.RefreshErrorsOnly()
-				}()
-			}
-		}
-		gtx.Execute(op.InvalidateCmd{At: s.lastErrPoll.Add(5 * time.Second)})
-	}
+	// Errors & Traffic (handled cleanly in events_errors.go)
+	s.handleErrorTabEvents(gtx)
 }
 
 func (s *AppState) handleDynamicWidgetEvents(gtx layout.Context) {
@@ -462,17 +431,6 @@ func (s *AppState) handleDynamicWidgetEvents(gtx layout.Context) {
 				}
 				return "Selected proxy " + redacted, nil
 			})
-			s.mu.Lock()
-			break
-		}
-	}
-	for i := range s.errCopyBtns {
-		if i < len(s.errors) && s.errCopyBtns[i].Clicked(gtx) {
-			raw, _ := json.MarshalIndent(s.errors[i], "", "  ")
-			gtx.Execute(clipboard.WriteCmd{Type: "text/plain", Data: io.NopCloser(strings.NewReader(string(raw)))})
-			errID := s.errors[i].ErrorID
-			s.mu.Unlock()
-			s.setToast("success", "Copied "+errID+" to clipboard", "", false)
 			s.mu.Lock()
 			break
 		}

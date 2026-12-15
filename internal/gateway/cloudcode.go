@@ -131,6 +131,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		clientTarget = "ide"
 	}
 	primaryRec, primaryEmail := store.ResolveAccountForCascade(reqMeta.CascadeID, clientTarget)
+	isBgUtility := isUtilityBackgroundRequest(r, reqMeta)
 	primaryRec, subModelOverride := resolveSubagentOrBackgroundRoute(r, store, reqMeta, primaryRec)
 	if subModelOverride != "" {
 		reqMeta.Model = subModelOverride
@@ -141,7 +142,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	if handleEligibilitySyntheticRPC(w, reqPath, primaryRec) {
 		return
 	}
-	if reqMeta.CascadeID != "" && primaryEmail != "" && isGen {
+	if reqMeta.CascadeID != "" && primaryEmail != "" && isGen && !isBgUtility {
 		_ = accounts.SetChatBinding(reqMeta.CascadeID, primaryEmail, reqMeta.Model)
 	}
 
@@ -159,7 +160,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	}
 	r = r.WithContext(streamCtx)
 
-	candidates := d.orderedAccountCandidates(store, primaryRec)
+	candidates := d.orderedAccountCandidatesForModel(store, primaryRec, reqMeta.Model)
 	if len(candidates) == 0 {
 		candBody := rewriteCloudCodeRequestBodyFast(rawBody, &env, nil, store, subModelOverride, isGen)
 		done, gErr := d.forwardGoogleRaw(w, r, nil, primaryEmail, candBody, reqPath, isModelList, isSSE, store, reqMeta, wd)
@@ -194,15 +195,16 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	var lastErr error
 	var primaryErr error
 	lastEmail := primaryEmail
+	primaryTierRank := inferAccountTierRank(primaryRec)
 	for i, cand := range candidates {
-		if i >= 6 {
+		if i >= 12 {
 			break
 		}
 		acctRef := rawRecordToAccountRef(cand)
 		lastEmail = acctRef.Email
 		if acctRef.Provider != "google_oauth" && isGen {
 			candReq := ensureFullReq()
-			resolvedMod, resolvedEff := ResolveRequestedModelForAccount(candReq.Model, cand)
+			resolvedMod, resolvedEff := ResolveRequestedModelForAccountWithStore(candReq.Model, cand, store)
 			if resolvedMod != "" {
 				candReq.Model = resolvedMod
 			}
@@ -232,9 +234,11 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 				return
 			}
 			if i > 0 && !strings.EqualFold(primaryEmail, acctRef.Email) {
-				if candReq.CascadeID != "" && shouldRebindAfterFailover(primaryErr) {
+				rebind := shouldRebindTierSafe(primaryErr, primaryTierRank, acctRef.TierRank)
+				if !isBgUtility && candReq.CascadeID != "" && rebind {
 					_ = accounts.SetChatBinding(candReq.CascadeID, acctRef.Email, candReq.Model)
 				}
+				logGatewayRoutingDecision(r.Context(), candReq.CascadeID, candReq.Model, primaryEmail, acctRef.Email, i+1, rebind, primaryTierRank, acctRef.TierRank)
 				d.EmitUIEvent(UIEvent{Type: "failover", FromAccount: primaryEmail, ToAccount: acctRef.Email, Reason: "upstream_failover", Model: candReq.Model, CascadeID: candReq.CascadeID})
 			}
 			return
@@ -247,7 +251,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 			return
 		}
 		candReq := reqMeta
-		resolvedMod, resolvedEff := ResolveRequestedModelForAccount(candReq.Model, cand)
+		resolvedMod, resolvedEff := ResolveRequestedModelForAccountWithStore(candReq.Model, cand, store)
 		if resolvedMod != "" {
 			candReq.Model = resolvedMod
 		}
@@ -258,9 +262,11 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		done, gErr := d.forwardGoogleRaw(w, r, cand, primaryEmail, candBody, reqPath, isModelList, isSSE, store, candReq, wd)
 		if done {
 			if i > 0 && isGen && !strings.EqualFold(primaryEmail, acctRef.Email) {
-				if candReq.CascadeID != "" && shouldRebindAfterFailover(primaryErr) {
+				rebind := shouldRebindTierSafe(primaryErr, primaryTierRank, acctRef.TierRank)
+				if !isBgUtility && candReq.CascadeID != "" && rebind {
 					_ = accounts.SetChatBinding(candReq.CascadeID, acctRef.Email, candReq.Model)
 				}
+				logGatewayRoutingDecision(r.Context(), candReq.CascadeID, candReq.Model, primaryEmail, acctRef.Email, i+1, rebind, primaryTierRank, acctRef.TierRank)
 				d.EmitUIEvent(UIEvent{Type: "failover", FromAccount: primaryEmail, ToAccount: acctRef.Email, Reason: "upstream_failover", Model: candReq.Model, CascadeID: candReq.CascadeID})
 			}
 			return
@@ -304,6 +310,10 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 }
 
 func (d *DaemonServer) orderedAccountCandidates(store *accounts.CachedStore, primary *accounts.RawAccountRecord) []*accounts.RawAccountRecord {
+	return d.orderedAccountCandidatesForModel(store, primary, "")
+}
+
+func (d *DaemonServer) orderedAccountCandidatesForModel(store *accounts.CachedStore, primary *accounts.RawAccountRecord, model string) []*accounts.RawAccountRecord {
 	if store == nil {
 		return nil
 	}
@@ -334,10 +344,14 @@ func (d *DaemonServer) orderedAccountCandidates(store *accounts.CachedStore, pri
 			if acc, ok := snapByID[strings.ToLower(rec.Email)]; ok && !accounts.IsAccountEligible(acc) {
 				continue
 			}
+			// Never route a Paid-only model to an account whose discovered catalog lacks it.
+			if (rec.Provider == "" || rec.Provider == "google_oauth") && !accountSupportsModel(rec, model) {
+				continue
+			}
 		}
 		ref := rawRecordToAccountRef(rec)
 		if acc, ok := snapByID[strings.ToLower(rec.Email)]; ok {
-			ref.SwitchScore = accounts.ScoreAccountForSwitch(acc)
+			ref.SwitchScore = accounts.ScoreAccountForModel(acc, model)
 		}
 		poolRefs = append(poolRefs, ref)
 		byID[ref.ID] = rec
@@ -348,7 +362,7 @@ func (d *DaemonServer) orderedAccountCandidates(store *accounts.CachedStore, pri
 	})
 	primaryRef := rawRecordToAccountRef(primary)
 	if pAcc, ok := snapByID[strings.ToLower(primary.Email)]; ok {
-		primaryRef.SwitchScore = accounts.ScoreAccountForSwitch(pAcc)
+		primaryRef.SwitchScore = accounts.ScoreAccountForModel(pAcc, model)
 	}
 	orderedRefs := d.pool.OrderedCandidates(primaryRef, poolRefs)
 	out := make([]*accounts.RawAccountRecord, 0, len(orderedRefs))
@@ -375,6 +389,17 @@ func (d *DaemonServer) orderedAccountCandidates(store *accounts.CachedStore, pri
 func shouldRebindAfterFailover(primaryErr error) bool {
 	var upErr *UpstreamHTTPError
 	if errors.As(primaryErr, &upErr) && (upErr.Decision.StatusCode >= 500 || upErr.Decision.StatusCode == http.StatusRequestTimeout) {
+		return false
+	}
+	return true
+}
+
+// shouldRebindTierSafe keeps Paid chats anchored to Paid accounts on transient failovers to Free accounts.
+func shouldRebindTierSafe(primaryErr error, fromTierRank, toTierRank int) bool {
+	if !shouldRebindAfterFailover(primaryErr) {
+		return false
+	}
+	if fromTierRank >= 2 && toTierRank < 2 {
 		return false
 	}
 	return true

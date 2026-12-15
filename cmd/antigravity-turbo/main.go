@@ -76,6 +76,7 @@ func buildRootCmd() *cobra.Command {
 		newRelaunchCmd(),
 		newDetachedUpdateCmd(&appDirOv, &ideDirOv),
 		newLogsCmd(),
+		newDiagnosticsCmd(),
 		newFeaturesCmd(),
 		newBackupsCmd(),
 		newAccountsCmd(),

@@ -91,21 +91,25 @@ func newNetProbeCmd() *cobra.Command {
 }
 
 func newLogsCmd() *cobra.Command {
-	var logErrID, logTarget string
+	var logErrID, logTarget, logCat string
 	var logLimit int
-	var logJSON, logLS bool
+	var logJSON, logLS, logDaemon bool
 	cmd := &cobra.Command{
 		Use:   "logs",
-		Short: "Query Error IDs, structured errors (200MB/7d), and App/IDE language_server logs",
+		Short: "Query Error IDs, structured errors (200MB/7d), daemon log, and App/IDE language_server logs",
 		Run: func(cmd *cobra.Command, args []string) {
-			if logLS || logTarget != "" {
-				lines := errlog.ReadTailAppLogs(logTarget, logErrID, logLimit)
+			if logDaemon || logLS || logTarget != "" {
+				tgt := logTarget
+				if logDaemon {
+					tgt = "daemon"
+				}
+				lines := errlog.ReadTailAppLogs(tgt, logErrID, logLimit)
 				if logJSON {
 					printJSON(lines)
 					return
 				}
 				if len(lines) == 0 {
-					fmt.Println("No matching App/IDE log entries found.")
+					fmt.Println("No matching log entries found.")
 					return
 				}
 				for _, sec := range lines {
@@ -113,7 +117,11 @@ func newLogsCmd() *cobra.Command {
 				}
 				return
 			}
-			recs := gui.QueryErrorRecords(logErrID, logLimit)
+			recs := errlog.ReadRecentFiltered(errlog.QueryOptions{
+				Search:   logErrID,
+				Category: logCat,
+				Limit:    logLimit,
+			})
 			if logJSON {
 				printJSON(recs)
 				return
@@ -127,15 +135,17 @@ func newLogsCmd() *cobra.Command {
 				if r.RequestedAccount != "" && r.ActualAccount != "" && r.RequestedAccount != r.ActualAccount {
 					acct = r.RequestedAccount + " -> " + r.ActualAccount
 				}
-				fmt.Printf("%s | HTTP %d | %s | [%s] | %s\n", r.ErrorID, r.StatusCode, r.Model, acct, r.Error)
+				fmt.Printf("%s | %s | HTTP %d | %s | [%s] | %s\n", r.ErrorID, r.Category, r.StatusCode, r.Model, acct, r.Error)
 			}
 		},
 	}
 	cmd.Flags().StringVar(&logErrID, "error-id", "", "Filter by Error ID (ERR-YYYYMMDD-XXXXXX) or search term")
+	cmd.Flags().StringVar(&logCat, "category", "", "Filter by structured category (e.g. routing_decision, oauth_flow, stall, http_error)")
 	cmd.Flags().IntVar(&logLimit, "limit", 30, "Maximum entries or lines to display")
 	cmd.Flags().BoolVar(&logJSON, "json", false, "Output JSON")
 	cmd.Flags().BoolVar(&logLS, "ls", false, "Include App/IDE language_server.log and main.log")
-	cmd.Flags().StringVar(&logTarget, "target", "", "Filter App/IDE logs by target (app|ide)")
+	cmd.Flags().BoolVar(&logDaemon, "daemon", false, "Read Turbo daemon rotating daemon.log tail")
+	cmd.Flags().StringVar(&logTarget, "target", "", "Filter App/IDE logs by target (app|ide|daemon)")
 	return cmd
 }
 

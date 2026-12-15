@@ -153,11 +153,22 @@ function showPromptSwitchNotice(email, viaFailover = false) {
         positionAbovePromptInput(chip, 12);
     }
 }
-function toast(msg, durationMs = 2400) {
+function toast(msg, durationMs = 2400, copyErrId = '') {
     let t = document.getElementById("antigravity-account-toast") || Object.assign(document.createElement("div"), { id: "antigravity-account-toast", className: "agy-toast" });
     if (!t.parentElement && typeof document.body?.appendChild === 'function') document.body.appendChild(t);
     t.textContent = msg;
-    if (t.style) t.style.opacity = "1";
+    t._agyCopyErrId = String(copyErrId || '');
+    if (t.style) {
+        t.style.opacity = "1";
+        t.style.cursor = t._agyCopyErrId ? "pointer" : "";
+    }
+    if (!t._agyCopyBound && typeof t.addEventListener === 'function') {
+        t._agyCopyBound = true;
+        t.addEventListener('click', () => {
+            if (!t._agyCopyErrId) return;
+            try { navigator.clipboard?.writeText(t._agyCopyErrId); t.textContent = `Copied ${t._agyCopyErrId}`; } catch (_) {}
+        });
+    }
     const chipEl = document.getElementById('agy-switch-chip');
     positionAbovePromptInput(t, chipEl ? 48 : 12);
     if (t._agyTimer) clearTimeout(t._agyTimer);

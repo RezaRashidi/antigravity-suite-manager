@@ -387,20 +387,19 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 		if rtTotMs == 0 && (rt.GenMs > 0 || rt.TTFTMs > 0) {
 			rtTotMs = rt.GenMs + rt.TTFTMs
 		}
-		if rt.GenMs >= minQualifiedMs && out >= minQualifiedTok {
-			if float64(out)/(float64(rt.GenMs)/1000.0) <= maxPlausibleTPS {
-				gs.qualOut += out
-				gs.qualGenMs += rt.GenMs
-				b.TimedOut += out
-				b.DecodeMs += rt.GenMs
-				if rtTotMs > rt.GenMs {
-					b.E2EMs += rtTotMs
-				} else {
-					b.E2EMs += rt.GenMs
-				}
+		decTok := out + think
+		if isQualifiedDecodeTiming(rt) {
+			gs.qualOut += decTok
+			gs.qualGenMs += rt.GenMs
+			b.TimedOut += decTok
+			b.DecodeMs += rt.GenMs
+			if rtTotMs > rt.GenMs {
+				b.E2EMs += rtTotMs
+			} else {
+				b.E2EMs += rt.GenMs
 			}
-		} else if rt.TokPerSec > 0 && rt.GenMs > 0 {
-			gs.qualOut += out
+		} else if rt.TokPerSec > 0 && rt.GenMs > 0 && rt.RateQuality != "buffered" && rt.RateQuality != "outlier" {
+			gs.qualOut += decTok
 			gs.qualGenMs += rt.GenMs
 		}
 		if rtTotMs >= 150 && out >= 3 {
@@ -415,8 +414,8 @@ func scanTranscriptFileWithMemCached(cid, tPath, boundEmail string, mtimeMs, siz
 			if cand := float64(gs.qualOut) / (float64(gs.qualGenMs) / 1000.0); cand <= maxPlausibleTPS {
 				vt.TokPerSec = round1(cand)
 			}
-		} else if vt.GenMs >= minQualifiedMs && vt.OutputTokens >= minQualifiedTok {
-			if cand := float64(vt.OutputTokens) / (float64(vt.GenMs) / 1000.0); cand <= maxPlausibleTPS {
+		} else if vt.RateQuality != "buffered" && vt.GenMs >= minQualifiedMs && vt.OutputTokens+vt.ThoughtsTokens >= minQualifiedTok {
+			if cand := float64(vt.OutputTokens+vt.ThoughtsTokens) / (float64(vt.GenMs) / 1000.0); cand <= maxPlausibleTPS {
 				vt.TokPerSec = round1(cand)
 			}
 		}

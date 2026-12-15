@@ -66,11 +66,12 @@ func (s *Store) Dashboard(rangeStr, accountFilter, fromStr, toStr string) map[st
 		}
 		var bTimedOut int
 		var bDecodeMs, bE2EMs int64
-		if t.DurationMs >= minQualifiedMs && t.OutputTok >= minQualifiedTok {
-			es.TimedOut += t.OutputTok
+		decTok := t.OutputTok + t.ThoughtTok
+		if t.DurationMs >= minQualifiedMs && decTok >= minQualifiedTok {
+			es.TimedOut += decTok
 			es.DecodeMs += t.DurationMs
 			es.E2EMs += t.DurationMs
-			bTimedOut = t.OutputTok
+			bTimedOut = decTok
 			bDecodeMs = t.DurationMs
 			bE2EMs = t.DurationMs
 		}

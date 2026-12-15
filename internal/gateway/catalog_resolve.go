@@ -81,6 +81,12 @@ func parsePlaceholderNum(raw string) (int, bool) {
 // ResolveRequestedModelForAccount converts Antigravity placeholder/UI model names into concrete
 // upstream model IDs plus reasoning effort tailored to the active account's provider catalog.
 func ResolveRequestedModelForAccount(rawModel string, rec *accounts.RawAccountRecord) (string, string) {
+	return ResolveRequestedModelForAccountWithStore(rawModel, rec, nil)
+}
+
+// ResolveRequestedModelForAccountWithStore resolves placeholder model IDs using the same
+// cross-account custom_endpoint slot offset assigned during catalog merge.
+func ResolveRequestedModelForAccountWithStore(rawModel string, rec *accounts.RawAccountRecord, cs *accounts.CachedStore) (string, string) {
 	clean := strings.TrimSpace(strings.TrimPrefix(rawModel, "models/"))
 	if rec == nil {
 		return clean, ""
@@ -94,9 +100,14 @@ func ResolveRequestedModelForAccount(rawModel string, rec *accounts.RawAccountRe
 			return base, eff
 		}
 		if pNum, ok := parsePlaceholderNum(clean); ok && pNum >= 1250 && pNum <= 1449 {
-			idx := pNum - 1250
+			offset := customEndpointSlotOffset(cs, rec)
+			idx := pNum - (1250 + offset)
 			if idx >= 0 && idx < len(entries) {
 				return entries[idx].ID, eff
+			}
+			// Fallback when single-account offset=0 was used before store lookup
+			if rawIdx := pNum - 1250; rawIdx >= 0 && rawIdx < len(entries) {
+				return entries[rawIdx].ID, eff
 			}
 			return entries[0].ID, eff
 		}

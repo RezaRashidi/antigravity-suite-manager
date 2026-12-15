@@ -661,14 +661,48 @@ function renderNetworkTab(turboState, nodes) {
 }
 
 function renderErrorsTab(nodes) {
-    const searchIn = domEl('input', { className: 'tb-input', style: 'flex:1;', value: errSearchQuery, placeholder: 'Filter by Error ID (ERR-YYYYMMDD-...) or account/model...', attrs: { 'data-tb-focus': 'errors-search' } });
+    const searchIn = domEl('input', { className: 'tb-input', style: 'flex:1;min-width:200px;', value: errSearchQuery, placeholder: 'Filter by Error ID (ERR-...), Corr ID (CORR-...), Cascade ID, or account/model...', attrs: { 'data-tb-focus': 'errors-search' } });
     searchIn.addEventListener('input', () => { errSearchQuery = searchIn.value; });
+    const catSelect = domEl('select', { className: 'tb-input', style: 'max-width:210px;' }, [
+        ['no_spam', 'Hide Spam (No security_block)'],
+        ['all', 'All Categories'],
+        ['http_error', 'http_error'],
+        ['routing_decision', 'routing_decision'],
+        ['catalog_shrink', 'catalog_shrink'],
+        ['stall', 'stall (Watchdog)'],
+        ['proxy_error', 'proxy_error'],
+        ['oauth_flow', 'oauth_flow'],
+        ['eligibility_diag', 'eligibility_diag'],
+        ['gateway_error', 'gateway_error'],
+        ['patch_error', 'patch_error'],
+        ['updater_error', 'updater_error'],
+        ['startup', 'startup'],
+        ['security_block', 'security_block'],
+    ].map(([val, lbl]) => {
+        const opt = domEl('option', { value: val, text: lbl });
+        if (errCategoryFilter === val) opt.selected = true;
+        return opt;
+    }));
+    catSelect.addEventListener('change', () => { errCategoryFilter = catSelect.value; void fetchErrors(false); });
     const findBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Search' });
     findBtn.addEventListener('click', () => { errSearchQuery = searchIn.value.trim(); void fetchErrors(false); });
     const clrBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Clear' });
-    clrBtn.addEventListener('click', () => { errSearchQuery = ''; void fetchErrors(false); });
+    clrBtn.addEventListener('click', () => { errSearchQuery = ''; errCategoryFilter = 'no_spam'; void fetchErrors(false); });
     const refBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Refresh' });
     refBtn.addEventListener('click', () => { void fetchErrors(true); });
+    const daemonLogBtn = domEl('button', { className: errIncludeDaemon ? 'tb-btn' : 'tb-btn sec', type: 'button', text: errIncludeDaemon ? 'Log: Daemon' : 'Log: App/IDE' });
+    daemonLogBtn.addEventListener('click', () => { errIncludeDaemon = !errIncludeDaemon; void fetchErrors(false); });
+    const isVerbose = String(lastTurboState?.daemonLogLevel || 'info').toLowerCase() === 'debug';
+    const verboseBtn = domEl('button', { className: isVerbose ? 'tb-btn' : 'tb-btn sec', type: 'button', text: isVerbose ? 'Verbose Daemon Log: ON' : 'Verbose Daemon Log: OFF' });
+    verboseBtn.addEventListener('click', async () => {
+        verboseBtn.disabled = true;
+        const r = await postTurbo('cli-action', { action: 'verbose-log', level: isVerbose ? 'info' : 'debug' });
+        verboseBtn.disabled = false;
+        showToast(r.ok ? `Daemon log level: ${r.level}` : (r.error || 'Failed updating log level'), r.ok ? 'ok' : 'err');
+        await fetchCheck(false);
+    });
+    const exportBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: diagBundleBusy ? 'Exporting Bundle...' : 'Export Diagnostics Bundle', disabled: diagBundleBusy });
+    exportBtn.addEventListener('click', () => { diagBundleConfirm = !diagBundleConfirm; renderModalBody(); });
     const autoBtn = domEl('button', { className: errAutoEnabled ? 'tb-btn' : 'tb-btn sec', type: 'button', text: errAutoEnabled ? 'Auto 5s: ON' : 'Auto 5s: OFF' });
     autoBtn.addEventListener('click', () => {
         errAutoEnabled = !errAutoEnabled;
@@ -682,9 +716,55 @@ function renderErrorsTab(nodes) {
     });
     searchIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { errSearchQuery = searchIn.value.trim(); void fetchErrors(false); } });
 
-    const listCard = domEl('div', { className: 'tb-card' }, [
-        domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [searchIn, findBtn, clrBtn, refBtn, autoBtn]),
-    ]);
+    const listChildren = [
+        domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [searchIn, catSelect, findBtn, clrBtn, refBtn, autoBtn]),
+        domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [daemonLogBtn, verboseBtn, exportBtn]),
+    ];
+    if (diagBundleConfirm) {
+        const confirmGoBtn = domEl('button', { className: 'tb-btn', type: 'button', text: diagBundleBusy ? 'Packaging...' : 'Confirm Privacy & Export ZIP', disabled: diagBundleBusy });
+        confirmGoBtn.addEventListener('click', async () => {
+            diagBundleBusy = true;
+            renderModalBody();
+            try {
+                const data = await postTurbo('diagnostics-bundle', {});
+                diagBundleConfirm = false;
+                if (data?.ok) {
+                    diagBundleResult = data;
+                    showToast(`Diagnostics zip saved (${Math.round((data.sizeBytes || 0) / 1024)} KB)`, 'ok', 4500);
+                } else {
+                    const errTxt = data?.error || 'Bundle export failed';
+                    diagBundleResult = { error: errTxt };
+                    showToast(errTxt, 'err', 6000);
+                }
+            } catch (e) {
+                const errTxt = `Bundle export failed: ${e?.message || 'network'}`;
+                diagBundleResult = { error: errTxt };
+                showToast(errTxt, 'err', 6000);
+            } finally {
+                diagBundleBusy = false;
+                renderModalBody();
+            }
+        });
+        const cancelExpBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Cancel' });
+        cancelExpBtn.addEventListener('click', () => { diagBundleConfirm = false; renderModalBody(); });
+        listChildren.push(domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:6px;' }, [
+            domEl('div', { text: 'Privacy Check: Includes 7d redacted errors, daemon/App/IDE log tails, net-probe, and masked accounts (zero OAuth tokens or raw emails).', style: 'font-size:12.5px;color:var(--tb-muted);' }),
+            domEl('div', { style: 'display:flex;gap:6px;' }, [confirmGoBtn, cancelExpBtn]),
+        ]));
+    }
+    if (diagBundleResult?.path) {
+        const copyPathBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Copy ZIP Path' });
+        copyPathBtn.addEventListener('click', () => {
+            try { navigator.clipboard?.writeText(diagBundleResult.path); showToast('Copied diagnostics bundle path', 'ok', 2500); } catch (_) {}
+        });
+        listChildren.push(domEl('div', { className: 'tb-row', style: 'justify-content:space-between;gap:8px;flex-wrap:wrap;' }, [
+            domEl('span', { text: `Saved: ${diagBundleResult.path} (${diagBundleResult.errorCount || 0} errors, ${Math.round((diagBundleResult.sizeBytes || 0) / 1024)} KB)`, style: 'font-size:12.5px;overflow-wrap:anywhere;' }),
+            copyPathBtn,
+        ]));
+    } else if (diagBundleResult?.error) {
+        listChildren.push(domEl('div', { className: 'tb-row', style: 'color:var(--tb-red);font-size:12.5px;overflow-wrap:anywhere;', text: diagBundleResult.error }));
+    }
+    const listCard = domEl('div', { className: 'tb-card' }, listChildren);
     if (!errResults.length) {
         listCard.appendChild(domEl('div', { text: 'No matching errors found. Click ↻ Refresh to reload latest logs.', style: 'color:var(--tb-muted);font-size:13px;' }));
     } else {
@@ -696,16 +776,30 @@ function renderErrorsTab(nodes) {
             copyBtn.addEventListener('click', () => {
                 try { navigator.clipboard?.writeText(JSON.stringify(er, null, 2)); showToast(`Copied ${er.errorId || 'error entry'}`, 'ok', 2500); } catch (_) {}
             });
-            const catBadge = er.category === 'empty_model_output' ? 'EMPTY OUTPUT' : (er.statusCode === 403 ? '403 VERIFY' : `HTTP ${er.statusCode ?? '-'}`);
+            const errIdBadge = domEl('button', {
+                type: 'button',
+                text: er.errorId || 'ERR-LEGACY',
+                style: 'background:none;border:none;padding:0;cursor:pointer;font-weight:700;color:var(--tb-red);font-family:monospace;font-size:14px;text-decoration:underline;',
+                attrs: { title: 'Click to copy Error ID' },
+            });
+            errIdBadge.addEventListener('click', () => {
+                const idVal = er.errorId || '';
+                if (idVal) try { navigator.clipboard?.writeText(idVal); showToast(`Copied Error ID ${idVal}`, 'ok', 2200); } catch (_) {}
+            });
+            const catBadge = er.category === 'empty_model_output' ? 'EMPTY OUTPUT' : (er.statusCode === 403 ? '403 VERIFY' : (er.statusCode ? `HTTP ${er.statusCode}` : (er.category || 'EVENT')));
+            const metaBadges = [
+                errIdBadge,
+                domEl('span', { className: 'tb-badge', text: catBadge, style: 'color:var(--tb-red);' }),
+                er.category ? domEl('span', { className: 'tb-badge', text: er.category }) : null,
+                er.repeated > 1 ? domEl('span', { className: 'tb-badge', text: `×${er.repeated}` }) : null,
+                er.corrId ? domEl('span', { className: 'tb-badge', text: er.corrId }) : null,
+                domEl('span', { className: 'tb-badge', text: er.model || 'unknown' }),
+                domEl('span', { text: er.localTime || er.ts || '', style: 'font-size:13px;color:var(--tb-red);' }),
+            ];
             listCard.appendChild(domEl('div', { className: 'tb-row', style: 'align-items:flex-start;background:rgba(242,139,130,0.12);border-color:rgba(242,139,130,0.55);' }, [
                 domEl('div', { style: 'display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;' }, [
-                    domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
-                        domEl('span', { text: er.errorId || 'ERR-LEGACY', style: 'font-weight:700;color:var(--tb-red);font-family:monospace;font-size:14px;' }),
-                        domEl('span', { className: 'tb-badge', text: catBadge, style: 'color:var(--tb-red);' }),
-                        domEl('span', { className: 'tb-badge', text: er.model || 'unknown' }),
-                        domEl('span', { text: er.localTime || er.ts || '', style: 'font-size:13px;color:var(--tb-red);' }),
-                    ]),
-                    domEl('div', { text: `[${chainTxt}] ${er.error || ''}`, style: 'font-size:14px;color:var(--tb-red);word-break:break-word;' }),
+                    domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, metaBadges),
+                    domEl('div', { text: `[${chainTxt}] ${er.error || ''}`, style: 'font-size:14px;color:var(--tb-red);overflow-wrap:anywhere;' }),
                 ]),
                 copyBtn,
             ]));
@@ -714,7 +808,7 @@ function renderErrorsTab(nodes) {
     nodes.push(listCard);
     if (errLogTail) {
         nodes.push(domEl('div', { className: 'tb-card' }, [
-            domEl('div', { text: 'Live Logs Tail', style: 'font-weight:700;' }),
+            domEl('div', { text: errIncludeDaemon ? 'Live Daemon Log Tail' : 'Live Logs Tail', style: 'font-weight:700;' }),
             domEl('pre', { className: 'tb-pre', text: errLogTail }),
         ]));
     }
@@ -743,6 +837,12 @@ function computeModalPollSig(isDark) {
         errResults?.length || 0,
         errResults?.[0]?.errorId || '',
         errLogTail?.length || 0,
+        errCategoryFilter,
+        errIncludeDaemon ? '1' : '0',
+        diagBundleConfirm ? '1' : '0',
+        diagBundleBusy ? '1' : '0',
+        diagBundleResult?.path || '',
+        lastTurboState?.daemonLogLevel || '',
         lastShareSummary?.total || 0,
         lastShareSummary?.serverEnabled ? '1' : '0',
         (lastTurboState?.patches?.app || []).map((p) => `${p.id}:${p.installed}:${p.outdated}`).join(','),

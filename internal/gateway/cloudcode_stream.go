@@ -144,353 +144,350 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 	disableHTTP2 := false
 	resetRetried := false
 	origAuthRetried := false
-	transient5xxRetried := false
-	for attempt := 0; attempt < 3; attempt++ {
+	transient5xxTries := 0
+	for attempt := 0; attempt < 4; attempt++ {
 		if r.Context().Err() != nil {
 			abortReason = r.Context().Err().Error()
 			return true, r.Context().Err()
 		}
-		client := d.upstreamHTTPClientMode(targetURL, false, disableHTTP2)
-		reqCtx := r.Context()
-		var cancelReq context.CancelFunc
-		if !isSSE {
-			// Control RPCs (loadCodeAssist, fetchAvailableModels) fail fast on dead post-sleep sockets so retry recovers promptly.
-			to := 35 * time.Second
-			if !isGenRPC {
-				to = 15 * time.Second
-			}
-			reqCtx, cancelReq = context.WithTimeout(r.Context(), to)
-		}
-		var bodyReader io.Reader
-		if reqBody.Len() > 0 {
-			bodyReader = reqBody.Reader()
-		}
-		upReq, err := http.NewRequestWithContext(reqCtx, r.Method, targetURL, bodyReader)
-		if err != nil {
-			if cancelReq != nil {
-				cancelReq()
-			}
-			abortReason = err.Error()
-			return true, err
-		}
-		if reqBody.Len() > 0 {
-			upReq.ContentLength = reqBody.Len()
-			upReq.GetBody = func() (io.ReadCloser, error) {
-				return io.NopCloser(reqBody.Reader()), nil
-			}
-		}
-		upReq.Header.Set("Content-Type", r.Header.Get("Content-Type"))
-		if upReq.Header.Get("Content-Type") == "" {
-			upReq.Header.Set("Content-Type", "application/json")
-		}
-		copySafeNativeLSHeaders(upReq.Header, r.Header)
-		if authHeader != "" {
-			upReq.Header.Set("Authorization", authHeader)
-		}
-		upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
-		upReq.Header.Set("Accept-Encoding", "gzip, deflate")
-
-		resp, err := client.Do(upReq)
-		if err != nil {
-			if cancelReq != nil {
-				cancelReq()
-			}
-			isStaleNet := isTransientHTTP2Err(err) || (r.Context().Err() == nil && errors.Is(err, context.DeadlineExceeded))
-			if !resetRetried && isStaleNet {
-				resetRetried = true
-				d.resetAllProxyState()
-				disableHTTP2 = true
-				continue
-			}
-			d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
-			abortReason = err.Error()
-			return false, err
-		}
-		if resp.StatusCode == http.StatusUnauthorized && attempt <= 1 {
-			if cand != nil && attempt == 0 {
-				if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true); rErr == nil && fresh != "" && "Bearer "+fresh != authHeader {
-					_ = resp.Body.Close()
-					if cancelReq != nil {
-						cancelReq()
-					}
-					authHeader = "Bearer " + fresh
-					continue
+		retry, done, aErr := func() (retry bool, done bool, err error) {
+			client := d.upstreamHTTPClientMode(targetURL, false, disableHTTP2)
+			reqCtx := r.Context()
+			var cancelReq context.CancelFunc
+			if !isSSE {
+				// Control RPCs (loadCodeAssist, fetchAvailableModels) fail fast on dead post-sleep sockets so retry recovers promptly.
+				to := 35 * time.Second
+				if !isGenRPC {
+					to = 15 * time.Second
 				}
+				reqCtx, cancelReq = context.WithTimeout(r.Context(), to)
 			}
-			if !origAuthRetried && origAuthHeader != "" && origAuthHeader != authHeader {
-				origAuthRetried = true
-				_ = resp.Body.Close()
+			defer func() {
 				if cancelReq != nil {
 					cancelReq()
 				}
-				authHeader = origAuthHeader
-				continue
+			}()
+			var bodyReader io.Reader
+			if reqBody.Len() > 0 {
+				bodyReader = reqBody.Reader()
 			}
-		}
-		dec, dErr := OpenDecodedBody(resp)
-		if dErr != nil {
-			if cancelReq != nil {
-				cancelReq()
+			upReq, err := http.NewRequestWithContext(reqCtx, r.Method, targetURL, bodyReader)
+			if err != nil {
+				abortReason = err.Error()
+				return false, true, err
 			}
-			if !disableHTTP2 && isTransientHTTP2Err(dErr) {
-				disableHTTP2 = true
-				continue
-			}
-			abortReason = dErr.Error()
-			return false, dErr
-		}
-		if resp.StatusCode >= 400 {
-			errRaw, _ := io.ReadAll(io.LimitReader(dec, 64*1024))
-			_ = dec.Close()
-			if cancelReq != nil {
-				cancelReq()
-			}
-			if !transient5xxRetried && shouldRetryTransient5xx(resp.StatusCode) && waitTransientBackoff(r.Context(), 500*time.Millisecond) {
-				transient5xxRetried = true
-				continue
-			}
-			if recoverNativeEligibilityHTTPError(w, reqPath, resp.StatusCode, errRaw, cand) || maybeWriteInsufficientScopePassThrough(w, reqPath, resp, errRaw) {
-				finishStream("")
-				return true, nil
-			}
-			decision := classifyHTTPStatus(resp.StatusCode, errRaw)
-			if resp.StatusCode == http.StatusTooManyRequests {
-				resetTS, cd := parse429ResetInfo(errRaw, decision.Cooldown)
-				decision.Cooldown = cd
-				if cand != nil && cand.Email != "" {
-					accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
-					accounts.RecordAccountRateLimitDisk(cand.Email, meta.Model, accDec.Message, resetTS, "runtime_proxy", cd)
-				}
-			} else if cand != nil && cand.Email != "" && resp.StatusCode < 500 {
-				accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
-				if accDec.Reason != "http_error" {
-					accounts.MarkAccountUnhealthyDisk(cand.Email, accDec, "runtime_proxy")
+			if reqBody.Len() > 0 {
+				upReq.ContentLength = reqBody.Len()
+				upReq.GetBody = func() (io.ReadCloser, error) {
+					return io.NopCloser(reqBody.Reader()), nil
 				}
 			}
-			logRec, _ := errlog.Log(errlog.Record{
-				Category:   "http_error",
-				StatusCode: resp.StatusCode,
-				Model:      meta.Model,
-				Account:    acctEmail,
-				CascadeID:  meta.CascadeID,
-				Path:       r.URL.Path,
-				Error:      decision.Message,
-			}, errlog.Options{})
-			if decision.Retryable {
-				d.pool.MarkCooldown(strings.ToLower(acctEmail), decision.Cooldown)
-				abortReason = decision.Message
-				return false, &UpstreamHTTPError{Decision: decision, ErrorID: logRec.ErrorID, Account: acctEmail, PrevAccount: prevEmail}
+			upReq.Header.Set("Content-Type", r.Header.Get("Content-Type"))
+			if upReq.Header.Get("Content-Type") == "" {
+				upReq.Header.Set("Content-Type", "application/json")
 			}
-			attr := formatErrorAttribution(acctEmail, prevEmail, logRec.ErrorID)
-			errBody := injectErrorAttributionJSON(errRaw, attr)
-			for k, vals := range resp.Header {
-				if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") {
-					w.Header()[k] = vals
-				}
+			copySafeNativeLSHeaders(upReq.Header, r.Header)
+			if authHeader != "" {
+				upReq.Header.Set("Authorization", authHeader)
 			}
-			if logRec.ErrorID != "" {
-				w.Header().Set("X-Antigravity-Error-Id", logRec.ErrorID)
-			}
-			w.WriteHeader(resp.StatusCode)
-			_, _ = w.Write(errBody)
-			finishStream(decision.Message)
-			return true, nil
-		}
+			upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
+			upReq.Header.Set("Accept-Encoding", "gzip, deflate")
 
-		if isModelList {
-			catRaw, rErr := io.ReadAll(io.LimitReader(dec, 8<<20))
-			_ = dec.Close()
-			if cancelReq != nil {
-				cancelReq()
-			}
-			if rErr != nil {
-				if !disableHTTP2 && isTransientHTTP2Err(rErr) {
+			resp, err := client.Do(upReq)
+			if err != nil {
+				isStaleNet := isTransientHTTP2Err(err) || (r.Context().Err() == nil && errors.Is(err, context.DeadlineExceeded))
+				if !resetRetried && isStaleNet {
+					resetRetried = true
+					d.resetAllProxyState()
 					disableHTTP2 = true
-					continue
+					return true, false, nil
 				}
-				return false, rErr
+				logGatewayDialOrProxyError(r.Context(), r.URL.Path, acctEmail, meta.Model, meta.CascadeID, err)
+				d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+				abortReason = err.Error()
+				return false, false, err
 			}
-			saveCachedGoogleCatalog(catRaw)
-			if cand != nil && cand.Email != "" {
-				accounts.ClearAccountAuthErrorDisk(cand.Email)
+			if resp.StatusCode == http.StatusUnauthorized && attempt <= 1 {
+				if cand != nil && attempt == 0 {
+					if fresh, rErr := accounts.RefreshGoogleTokenSingleflight(r.Context(), d.googleRefreshHTTPClient(), cand, true); rErr == nil && fresh != "" && "Bearer "+fresh != authHeader {
+						_ = resp.Body.Close()
+						authHeader = "Bearer " + fresh
+						return true, false, nil
+					}
+				}
+				if !origAuthRetried && origAuthHeader != "" && origAuthHeader != authHeader {
+					origAuthRetried = true
+					_ = resp.Body.Close()
+					authHeader = origAuthHeader
+					return true, false, nil
+				}
 			}
-			merged := MergeCloudCodeCatalogJSONForAccount(catRaw, store, cand)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(resp.StatusCode)
-			_, _ = w.Write(merged)
-			return true, nil
-		}
+			dec, dErr := OpenDecodedBody(resp)
+			if dErr != nil {
+				_ = resp.Body.Close()
+				if !disableHTTP2 && isTransientHTTP2Err(dErr) {
+					disableHTTP2 = true
+					return true, false, nil
+				}
+				abortReason = dErr.Error()
+				return false, false, dErr
+			}
+			defer func() {
+				if dec != nil {
+					_ = dec.Close()
+				}
+			}()
+			if resp.StatusCode >= 400 {
+				errRaw, _ := io.ReadAll(io.LimitReader(dec, 64*1024))
+				if transient5xxTries < 2 && shouldRetryTransient5xx(resp.StatusCode) {
+					delay := 400 * time.Millisecond
+					if transient5xxTries == 1 {
+						delay = 1000 * time.Millisecond
+					}
+					if waitTransientBackoff(r.Context(), delay) {
+						transient5xxTries++
+						return true, false, nil
+					}
+				}
+				if recoverNativeEligibilityHTTPError(w, reqPath, resp.StatusCode, errRaw, cand) || maybeWriteInsufficientScopePassThrough(w, reqPath, resp, errRaw) {
+					finishStream("")
+					return false, true, nil
+				}
+				decision := classifyHTTPStatus(resp.StatusCode, errRaw)
+				if resp.StatusCode == http.StatusTooManyRequests {
+					resetTS, cd := parse429ResetInfo(errRaw, decision.Cooldown)
+					cappedCD := capRuntime429Cooldown(store, acctEmail, cd)
+					decision.Cooldown = cappedCD
+					if cand != nil && cand.Email != "" {
+						accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
+						accounts.RecordAccountRateLimitDisk(cand.Email, meta.Model, accDec.Message, resetTS, "runtime_proxy", cappedCD)
+					}
+				} else if resp.StatusCode == http.StatusServiceUnavailable {
+					decision.Cooldown = 3 * time.Second
+				} else if cand != nil && cand.Email != "" && resp.StatusCode < 500 {
+					accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
+					if accDec.Reason != "http_error" && !isFreeTierPaidModelLicenseMismatch(cand, meta.Model, accDec.Reason) {
+						accounts.MarkAccountUnhealthyDisk(cand.Email, accDec, "runtime_proxy")
+					}
+				}
+				corrID := CorrelationIDFromContext(r.Context())
+				casID := meta.CascadeID
+				if casID == "" {
+					casID = corrID
+				}
+				logRec, _ := errlog.Log(errlog.Record{
+					Category:         "http_error",
+					Phase:            "upstream_http",
+					CorrID:           corrID,
+					StatusCode:       resp.StatusCode,
+					Model:            meta.Model,
+					Account:          acctEmail,
+					RequestedAccount: prevEmail,
+					ActualAccount:    acctEmail,
+					CascadeID:        casID,
+					Path:             r.URL.Path,
+					Error:            decision.Message,
+				}, errlog.Options{})
+				if decision.Retryable {
+					d.pool.MarkCooldown(strings.ToLower(acctEmail), decision.Cooldown)
+					abortReason = decision.Message
+					return false, false, &UpstreamHTTPError{Decision: decision, ErrorID: logRec.ErrorID, Account: acctEmail, PrevAccount: prevEmail}
+				}
+				attr := formatErrorAttribution(acctEmail, prevEmail, logRec.ErrorID)
+				errBody := injectErrorAttributionJSON(errRaw, attr)
+				for k, vals := range resp.Header {
+					if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") {
+						w.Header()[k] = vals
+					}
+				}
+				if logRec.ErrorID != "" {
+					w.Header().Set("X-Antigravity-Error-Id", logRec.ErrorID)
+				}
+				w.WriteHeader(resp.StatusCode)
+				_, _ = w.Write(errBody)
+				finishStream(decision.Message)
+				return false, true, nil
+			}
 
-		if isLoadCodeAssistRPC(reqPath) && !isSSE {
-			lcaRaw, rErr := io.ReadAll(io.LimitReader(dec, 1<<20))
-			_ = dec.Close()
-			if cancelReq != nil {
-				cancelReq()
-			}
-			if rErr != nil {
-				return false, rErr
-			}
-			if recBody, ok := recoverNativeLoadCodeAssistJSONWithMeta(lcaRaw, cand, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding")); ok {
+			if isModelList {
+				catRaw, rErr := io.ReadAll(io.LimitReader(dec, 8<<20))
+				if rErr != nil {
+					if !disableHTTP2 && isTransientHTTP2Err(rErr) {
+						disableHTTP2 = true
+						return true, false, nil
+					}
+					return false, false, rErr
+				}
+				saveCachedGoogleCatalog(catRaw)
+				if cand != nil && cand.Email != "" {
+					accounts.ClearAccountAuthErrorDisk(cand.Email)
+				}
+				merged := MergeCloudCodeCatalogJSONForAccount(catRaw, store, cand)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(resp.StatusCode)
-				_, _ = w.Write(recBody)
-				return true, nil
+				_, _ = w.Write(merged)
+				return false, true, nil
 			}
-			for k, vals := range resp.Header {
-				if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") && !strings.EqualFold(k, "Transfer-Encoding") {
-					w.Header()[k] = vals
-				}
-			}
-			w.WriteHeader(resp.StatusCode)
-			_, _ = w.Write(lcaRaw)
-			return true, nil
-		}
 
-		if isExperimentConfigRPC(reqPath) && !isSSE {
-			expRaw, rErr := io.ReadAll(io.LimitReader(dec, 4<<20))
-			_ = dec.Close()
-			if cancelReq != nil {
-				cancelReq()
+			if isLoadCodeAssistRPC(reqPath) && !isSSE {
+				lcaRaw, rErr := io.ReadAll(io.LimitReader(dec, 1<<20))
+				if rErr != nil {
+					return false, false, rErr
+				}
+				if recBody, ok := recoverNativeLoadCodeAssistJSONWithMeta(lcaRaw, cand, resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Encoding")); ok {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(resp.StatusCode)
+					_, _ = w.Write(recBody)
+					return false, true, nil
+				}
+				for k, vals := range resp.Header {
+					if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") && !strings.EqualFold(k, "Transfer-Encoding") {
+						w.Header()[k] = vals
+					}
+				}
+				w.WriteHeader(resp.StatusCode)
+				_, _ = w.Write(lcaRaw)
+				return false, true, nil
 			}
-			if rErr != nil {
-				return false, rErr
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(resp.StatusCode)
-			_, _ = w.Write(injectExperimentsOverrides(expRaw, reqPath))
-			return true, nil
-		}
 
-		fl, _ := w.(http.Flusher)
-		buf := sseBufPool.Get().([]byte)
-		var totalBytes int64
-		var tailBuf [4096]byte
-		tailLen := 0
-		var writeErr, readErr error
-		wroteHeaders := false
-		flushHeaders := func() {
-			if wroteHeaders {
-				return
-			}
-			for k, vals := range resp.Header {
-				if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") && !strings.EqualFold(k, "Transfer-Encoding") {
-					w.Header()[k] = vals
+			if isExperimentConfigRPC(reqPath) && !isSSE {
+				expRaw, rErr := io.ReadAll(io.LimitReader(dec, 4<<20))
+				if rErr != nil {
+					return false, false, rErr
 				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(resp.StatusCode)
+				_, _ = w.Write(injectExperimentsOverrides(expRaw, reqPath))
+				return false, true, nil
 			}
-			if isSSE {
-				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-				w.Header().Set("Cache-Control", "no-cache")
-			}
-			w.WriteHeader(resp.StatusCode)
-			wroteHeaders = true
-		}
 
-		for {
-			n, rErr := dec.Read(buf)
-			if n > 0 {
-				flushHeaders()
-				totalBytes += int64(n)
-				chunk := buf[:n]
-				if len(chunk) >= len(tailBuf) {
-					copy(tailBuf[:], chunk[len(chunk)-len(tailBuf):])
-					tailLen = len(tailBuf)
-				} else if tailLen+len(chunk) <= len(tailBuf) {
-					copy(tailBuf[tailLen:], chunk)
-					tailLen += len(chunk)
-				} else {
-					keep := len(tailBuf) - len(chunk)
-					copy(tailBuf[:keep], tailBuf[tailLen-keep:tailLen])
-					copy(tailBuf[keep:], chunk)
-					tailLen = len(tailBuf)
+			fl, _ := w.(http.Flusher)
+			buf := sseBufPool.Get().([]byte)
+			defer sseBufPool.Put(buf)
+			var totalBytes int64
+			var tail streamTail
+			var writeErr, readErr error
+			wroteHeaders := false
+			flushHeaders := func() {
+				if wroteHeaders {
+					return
 				}
-				tailSlice := tailBuf[:tailLen]
-				if bytes.Contains(tailSlice, []byte("TokenCount")) {
-					extractGoogleUsageTail(tailSlice, &promptTok, &cacheTok, &candTok, &thinkTok)
+				for k, vals := range resp.Header {
+					if !strings.EqualFold(k, "Content-Encoding") && !strings.EqualFold(k, "Content-Length") && !strings.EqualFold(k, "Transfer-Encoding") {
+						w.Header()[k] = vals
+					}
 				}
-				isThink := bytes.Contains(chunk, []byte(`"thought":true`))
-				trimmedChunk := bytes.TrimSpace(chunk)
-				isHeartbeat := len(trimmedChunk) == 0 || (bytes.HasPrefix(trimmedChunk, []byte(":")) && !bytes.Contains(trimmedChunk, []byte("data:")))
-				if wd != nil {
-					if isThink && !bytes.Contains(chunk, []byte(`"functionCall"`)) {
-						if tTxt := extractThoughtTextFromChunk(chunk); tTxt != "" {
-							wd.RecordThinking(tTxt)
+				if isSSE {
+					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+					w.Header().Set("Cache-Control", "no-cache")
+				}
+				w.WriteHeader(resp.StatusCode)
+				wroteHeaders = true
+			}
+
+			for {
+				n, rErr := dec.Read(buf)
+				if n > 0 {
+					flushHeaders()
+					totalBytes += int64(n)
+					chunk := buf[:n]
+					prevTail := tail.window()
+					tailSlice := tail.push(chunk)
+					if bytes.Contains(tailSlice, sseTokenCount) {
+						extractGoogleUsageTail(tailSlice, &promptTok, &cacheTok, &candTok, &thinkTok)
+					}
+					// A read boundary can split "thought":true, so a marker found only in the
+					// rolling tail (not in this chunk) still belongs to this chunk's bytes.
+					isThink := bytes.Contains(chunk, sseThoughtTrue) || markerStraddles(prevTail, chunk, sseThoughtTrue)
+					hasFuncCall := bytes.Contains(chunk, sseFunctionCall) || markerStraddles(prevTail, chunk, sseFunctionCall)
+					trimmedChunk := bytes.TrimSpace(chunk)
+					isHeartbeat := len(trimmedChunk) == 0 || (bytes.HasPrefix(trimmedChunk, []byte(":")) && !bytes.Contains(trimmedChunk, []byte("data:")))
+					if wd != nil {
+						if isThink && !hasFuncCall {
+							if tTxt := extractThoughtTextFromChunk(chunk); tTxt != "" {
+								wd.RecordThinking(tTxt)
+							} else {
+								wd.RecordActivity(false)
+							}
 						} else {
-							wd.RecordActivity(false)
+							wd.RecordActivity(!isHeartbeat)
 						}
-					} else {
-						wd.RecordActivity(!isHeartbeat)
+					}
+					if isGenRPC && d.usageStore != nil {
+						if isThink {
+							d.usageStore.UpdateStreamChunkByID(streamID, 0, int64(n), true)
+						} else {
+							d.usageStore.UpdateStreamChunkByID(streamID, int64(n), 0, false)
+						}
+					}
+					if _, wErr := w.Write(chunk); wErr != nil {
+						writeErr = wErr
+						break
+					}
+					if fl != nil {
+						fl.Flush()
 					}
 				}
-				if isGenRPC && d.usageStore != nil {
-					if isThink {
-						d.usageStore.UpdateStreamChunkByID(streamID, 0, int64(n), true)
-					} else {
-						d.usageStore.UpdateStreamChunkByID(streamID, int64(n), 0, false)
+				if rErr != nil {
+					if rErr != io.EOF {
+						readErr = rErr
 					}
-				}
-				if _, wErr := w.Write(chunk); wErr != nil {
-					writeErr = wErr
 					break
 				}
-				if fl != nil {
-					fl.Flush()
-				}
 			}
-			if rErr != nil {
-				if rErr != io.EOF {
-					readErr = rErr
-				}
-				break
-			}
-		}
-		sseBufPool.Put(buf)
-		_ = dec.Close()
-		if cancelReq != nil {
-			cancelReq()
-		}
 
-		if !wroteHeaders {
-			if wd != nil && wd.Reason() != "" {
-				abortReason = wd.Reason()
-				d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
-				finishStream(abortReason)
-				return false, fmt.Errorf("%s", abortReason)
+			if !wroteHeaders {
+				if wd != nil && wd.Reason() != "" {
+					abortReason = wd.Reason()
+					logGatewayStall(r.Context(), meta.CascadeID, meta.Model, acctEmail, abortReason, d.activeStreamCount())
+					d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+					finishStream(abortReason)
+					return false, false, fmt.Errorf("%s", abortReason)
+				}
+				if readErr != nil {
+					abortReason = readErr.Error()
+					logGatewayDialOrProxyError(r.Context(), r.URL.Path, acctEmail, meta.Model, meta.CascadeID, readErr)
+					d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
+					finishStream(abortReason)
+					return false, false, readErr
+				}
+				flushHeaders()
 			}
-			if readErr != nil {
-				abortReason = readErr.Error()
-				d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
-				finishStream(abortReason)
-				return false, readErr
-			}
-			flushHeaders()
-		}
 
-		if writeErr != nil {
-			abortReason = writeErr.Error()
-		} else if readErr != nil {
-			abortReason = readErr.Error()
+			wdReason := ""
+			if wd != nil {
+				wdReason = wd.Reason()
+			}
+			var served bool
+			abortReason, served = streamOutcome(writeErr, readErr, wdReason)
+			if wdReason != "" {
+				logGatewayStall(r.Context(), meta.CascadeID, meta.Model, acctEmail, wdReason, d.activeStreamCount())
+			}
+			finishStream(abortReason)
+			// served is false when upstream truncated or the watchdog cut the stream, so a
+			// partially delivered response never clears unhealthy flags or books a turn.
+			if isGenRPC && served && writeErr == nil && cand != nil && cand.Email != "" {
+				accounts.ClearAccountUnhealthyDisk(cand.Email, "")
+			}
+			if isGenRPC && d.usageStore != nil && totalBytes > 0 && served {
+				d.usageStore.RecordTurn(usage.TurnRecord{
+					CascadeID:  meta.CascadeID,
+					Account:    acctEmail,
+					Provider:   "google_oauth",
+					Model:      meta.Model,
+					PromptTok:  promptTok,
+					CachedTok:  cacheTok,
+					OutputTok:  candTok,
+					ThoughtTok: thinkTok,
+					DurationMs: time.Since(start).Milliseconds(),
+				})
+			}
+			return false, true, nil
+		}()
+		if retry {
+			continue
 		}
-		if wd != nil && wd.Reason() != "" {
-			abortReason = wd.Reason()
-		}
-		finishStream(abortReason)
-		if isGenRPC && writeErr == nil && abortReason == "" && cand != nil && cand.Email != "" {
-			accounts.ClearAccountUnhealthyDisk(cand.Email, "")
-		}
-		if isGenRPC && d.usageStore != nil && totalBytes > 0 && writeErr == nil && abortReason == "" {
-			d.usageStore.RecordTurn(usage.TurnRecord{
-				CascadeID:  meta.CascadeID,
-				Account:    acctEmail,
-				Provider:   "google_oauth",
-				Model:      meta.Model,
-				PromptTok:  promptTok,
-				CachedTok:  cacheTok,
-				OutputTok:  candTok,
-				ThoughtTok: thinkTok,
-				DurationMs: time.Since(start).Milliseconds(),
-			})
-		}
-		return true, nil
+		return done, aErr
 	}
 	abortReason = "google auth retry exhausted"
 	finishStream(abortReason)

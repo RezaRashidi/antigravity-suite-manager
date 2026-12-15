@@ -120,6 +120,14 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 					appleButton(th, pal, &s.errSearchBtn, "Search", true).Layout,
 					appleButton(th, pal, &s.errClearBtn, "Clear", false).Layout,
 					appleButton(th, pal, &s.errRefreshBtn, "↻ Refresh", false).Layout,
+					appleButton(th, pal, &s.errCatBtn, s.currentErrCategorySpec().label, false).Layout,
+					appleButton(th, pal, &s.errDiagExportBtn, "Export Diagnostics ZIP", false).Layout,
+					func(gtx layout.Context) layout.Dimensions {
+						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+							layout.Rigid(m3Sub(th, pal, "Daemon Log ").Layout),
+							layout.Rigid(material.Switch(th, &s.errDaemonLogBool, "Daemon Log").Layout),
+						)
+					},
 					func(gtx layout.Context) layout.Dimensions {
 						return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 							layout.Rigid(m3Sub(th, pal, "Auto 5s ").Layout),
@@ -142,6 +150,32 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 			)
 		})
 	}))
+	if s.errDiagConfirmOpen {
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return appleCard(gtx, pal, unit.Dp(12), func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+					layout.Rigid(m3Sub(th, pal, "Privacy Check: ZIP includes last 7d redacted errors, daemon/App/IDE log tails, net-probe, and masked accounts (zero OAuth/API tokens).").Layout),
+					layout.Rigid(layout.Spacer{Height: unit.Dp(8)}.Layout),
+					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+						return m3WrapRow(gtx, unit.Dp(8), unit.Dp(8),
+							appleButton(th, pal, &s.errDiagConfirmBtn, "Confirm & Export ZIP", true).Layout,
+							appleButton(th, pal, &s.errDiagCancelBtn, "Cancel", false).Layout,
+						)
+					}),
+				)
+			})
+		}))
+	}
+	if s.errDiagResultPath != "" {
+		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return appleCard(gtx, pal, unit.Dp(10), func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+					layout.Flexed(1, m3Sub(th, pal, "Saved Diagnostics ZIP: "+s.errDiagResultPath).Layout),
+					layout.Rigid(appleButton(th, pal, &s.errDiagCopyBtn, "Copy ZIP Path", false).Layout),
+				)
+			})
+		}))
+	}
 	if len(s.errors) > 0 {
 		maxErrs := len(s.errors)
 		if maxErrs > 12 {
@@ -175,7 +209,15 @@ func (s *AppState) layoutErrorsAndTraffic(gtx layout.Context, th *material.Theme
 									errKey := fmt.Sprintf("err:%d:%s", idx, r.ErrorID)
 									return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 										layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-											head := withSel(m3BodyBold(th, pal, fmt.Sprintf("%s • HTTP %d • %s • %s", fallbackDash(r.ErrorID), r.StatusCode, r.Model, r.LocalTime)), pal, s.sel(errKey+":h"))
+											rep := ""
+											if r.Repeated > 1 {
+												rep = fmt.Sprintf(" • ×%d", r.Repeated)
+											}
+											corr := ""
+											if r.CorrID != "" {
+												corr = " • " + r.CorrID
+											}
+											head := withSel(m3BodyBold(th, pal, fmt.Sprintf("%s • %s • HTTP %d • %s%s%s • %s", fallbackDash(r.ErrorID), fallbackDash(r.Category), r.StatusCode, r.Model, rep, corr, r.LocalTime)), pal, s.sel(errKey+":h"))
 											head.Color = pal.Red
 											return head.Layout(gtx)
 										}),

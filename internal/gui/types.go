@@ -13,6 +13,9 @@ type ErrorRecord struct {
 	TS               string `json:"ts"`
 	LocalTime        string `json:"localTime"`
 	Category         string `json:"category"`
+	Phase            string `json:"phase,omitempty"`
+	CorrID           string `json:"corrId,omitempty"`
+	Repeated         int    `json:"repeated,omitempty"`
 	Model            string `json:"model"`
 	CascadeID        string `json:"cascadeId"`
 	Account          string `json:"account"`

@@ -363,6 +363,15 @@ func rawDocToRecord(email string, doc map[string]any) *RawAccountRecord {
 			}
 		}
 	}
+	for _, mKey := range []string{"available_model_ids", "available_models"} {
+		if arr, ok := doc[mKey].([]any); ok && len(arr) > 0 {
+			for _, item := range arr {
+				if s, _ := item.(string); strings.TrimSpace(s) != "" {
+					rec.AvailableModels = append(rec.AvailableModels, strings.TrimSpace(s))
+				}
+			}
+		}
+	}
 	if ch, ok := doc["custom_headers"].(map[string]any); ok && len(ch) > 0 {
 		rec.CustomHeaders = make(map[string]string, len(ch))
 		for k, v := range ch {

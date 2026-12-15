@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 )
 
 const (
@@ -290,6 +292,7 @@ func finishGoogleCallbackWithClient(ctx context.Context, client *http.Client, se
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		resp, err := client.Do(req)
 		if err != nil {
+			_, _ = errlog.Log(errlog.Record{Source: "go_daemon", Category: "oauth_flow", Phase: "oauth_exchange", Reason: "token_http_transport", Error: err.Error()}, errlog.Options{})
 			sess.Status, sess.Error = "error", err.Error()
 			return sess.Error
 		}
@@ -310,6 +313,7 @@ func finishGoogleCallbackWithClient(ctx context.Context, client *http.Client, se
 		}
 	}
 	if tok.AccessToken == "" {
+		_, _ = errlog.Log(errlog.Record{Source: "go_daemon", Category: "oauth_flow", Phase: "oauth_exchange", Reason: tok.Error, Error: "token exchange failed"}, errlog.Options{})
 		sess.Status, sess.Error = "error", "token exchange failed"
 		return sess.Error
 	}
@@ -439,10 +443,17 @@ func warmUpGoogleCodeAssist(ctx context.Context, client *http.Client, email, acc
 		return
 	}
 	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if resp.StatusCode != http.StatusOK {
+		// Geo/precondition blocks arrive as 403/412, so the 200-only path below would
+		// never persist the bypass at login time and the account gets dropped on refresh.
+		dec := ClassifyGoogleHTTPStatus(resp.StatusCode, raw)
+		if dec.Reason == "google_blocked" {
+			mutateAccountDoc(email, applyGeoBypassInDoc)
+		}
+		_, _ = errlog.Log(errlog.Record{Source: "go_daemon", Category: "oauth_flow", Phase: "oauth_warmup", StatusCode: resp.StatusCode, Account: email, Reason: dec.Reason, Path: "/v1internal:loadCodeAssist", Error: "warmup HTTP non-200"}, errlog.Options{})
 		return
 	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	info := parseLoadCodeAssistInfo(raw)
 	geoBlocked := !info.HasTier && hasGeoIneligibleTier(info)
 	if info.Project == "" && info.TierID == "" && info.PlanName == "" && !geoBlocked {
@@ -453,7 +464,7 @@ func warmUpGoogleCodeAssist(ctx context.Context, client *http.Client, email, acc
 			doc["cloudaicompanion_project"] = info.Project
 		}
 		if geoBlocked {
-			doc["is_bypassed"] = true
+			applyGeoBypassInDoc(doc)
 		}
 		if info.TierID != "" {
 			doc["tier_id"] = info.TierID

@@ -60,6 +60,8 @@ func (s *AppState) collectRefreshSnapshot() *refreshSnapshot {
 	if s.isDirectHeadlessUI() && errQ == "" {
 		errQ = s.errSearchIn.Text()
 	}
+	catMode := s.currentErrCategorySpec().key
+	incDaemon := s.errDaemonLogBool.Value
 	s.mu.Unlock()
 
 	appInfo := paths.DetectApp(appOv)
@@ -74,8 +76,8 @@ func (s *AppState) collectRefreshSnapshot() *refreshSnapshot {
 	rtl := readRtlConfigFile()
 	accSnap := accounts.LoadSnapshot()
 	bkList, _ := backups.List()
-	errs := readErrorRecords(errQ, 40)
-	tail := readTurboLogsTail(errQ)
+	errs := readErrorRecordsFiltered(errQ, catMode, 40)
+	tail := readTurboLogsTailFiltered(errQ, incDaemon)
 	expMap := readExperimentsFlagsFile()
 	daemon41999 := isLocalPortOpen(41999)
 
@@ -220,9 +222,11 @@ func (s *AppState) getProxyURL() string {
 func (s *AppState) RefreshErrorsOnly() {
 	s.mu.Lock()
 	errQ := s.lastErrQuery
+	catMode := s.currentErrCategorySpec().key
+	incDaemon := s.errDaemonLogBool.Value
 	s.mu.Unlock()
-	errs := readErrorRecords(errQ, 40)
-	tail := readTurboLogsTail(errQ)
+	errs := readErrorRecordsFiltered(errQ, catMode, 40)
+	tail := readTurboLogsTailFiltered(errQ, incDaemon)
 	s.postUI(func() {
 		s.mu.Lock()
 		s.errors = errs

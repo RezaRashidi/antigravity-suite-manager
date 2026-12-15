@@ -110,7 +110,7 @@ async function pollRouterEvents() {
                         const errSuffix = ev.errorId ? ` (${ev.errorId})` : '';
                         const toDisp = getAccountLabelByEmail(ev.toAccount) || ev.toAccount;
                         showPromptSwitchNotice(ev.toAccount, true);
-                        toast(`Switched to ${toDisp} (${why})${errSuffix}`, 5200);
+                        toast(`Switched to ${toDisp} (${why})${errSuffix}${ev.errorId ? ' • click to copy' : ''}`, 5200, ev.errorId || '');
                     }
                     if (!state.active_default || state.active_default.toLowerCase() === String(ev.fromAccount).toLowerCase()) {
                         state.active_default = ev.toAccount;
@@ -124,7 +124,7 @@ async function pollRouterEvents() {
                     const fromDisp = ev.requestedAccount ? (getAccountLabelByEmail(ev.requestedAccount) || ev.requestedAccount) : '';
                     const fromPart = (fromDisp && ev.requestedAccount !== ev.account) ? ` [failover from ${fromDisp}]` : '';
                     const idPart = ev.errorId ? ` • ${ev.errorId}` : '';
-                    toast(`Quota 429 on ${acc}${fromPart}${idPart}`, 6000);
+                    toast(`Quota 429 on ${acc}${fromPart}${idPart}${ev.errorId ? ' • click to copy' : ''}`, 6000, ev.errorId || '');
                 }
             }
             if (failoverTarget) {

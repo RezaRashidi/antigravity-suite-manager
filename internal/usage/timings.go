@@ -176,6 +176,25 @@ func matchAllTimings(steps []timingStepCandidate, timings []RouterTimingRecord) 
 	return assigned
 }
 
+func timingDecodeTokens(rt RouterTimingRecord) int {
+	tok := rt.OutputTokens + rt.ThoughtsTokens
+	if tok <= 0 {
+		return rt.OutputTokens
+	}
+	return tok
+}
+
+func isQualifiedDecodeTiming(rt RouterTimingRecord) bool {
+	if rt.RateQuality == "buffered" || rt.RateQuality == "outlier" || rt.RateQuality == "short" {
+		return false
+	}
+	decTok := timingDecodeTokens(rt)
+	if rt.GenMs < minQualifiedMs || decTok < minQualifiedTok {
+		return false
+	}
+	return (float64(decTok) / (float64(rt.GenMs) / 1000.0)) <= maxPlausibleTPS
+}
+
 func accumulateSessionTimings(sess *ScannedSession, timings []RouterTimingRecord) {
 	if sess == nil {
 		return
@@ -188,8 +207,8 @@ func accumulateSessionTimings(sess *ScannedSession, timings []RouterTimingRecord
 		if tot == 0 && (rt.GenMs > 0 || rt.TTFTMs > 0) {
 			tot = rt.GenMs + rt.TTFTMs
 		}
-		if rt.GenMs >= minQualifiedMs && rt.OutputTokens >= minQualifiedTok && (float64(rt.OutputTokens)/(float64(rt.GenMs)/1000.0)) <= maxPlausibleTPS {
-			sess.TimedOut += rt.OutputTokens
+		if isQualifiedDecodeTiming(rt) {
+			sess.TimedOut += timingDecodeTokens(rt)
 			sess.DecodeMs += rt.GenMs
 			if tot > rt.GenMs {
 				sess.E2EMs += tot

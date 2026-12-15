@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/diagbundle"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/patchstatus"
@@ -37,6 +39,7 @@ func (d *DaemonServer) registerTurboRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/turbo/relaunch", d.handleTurboRelaunch)
 	mux.HandleFunc("/api/turbo/logs", d.handleTurboLogs)
 	mux.HandleFunc("/api/turbo/errors", d.handleTurboErrors)
+	mux.HandleFunc("/api/turbo/diagnostics-bundle", d.handleTurboDiagnosticsBundle)
 	mux.HandleFunc("/api/turbo/patch-single", d.handleTurboPatchSingle)
 	mux.HandleFunc("/api/turbo/cli-action", d.handleTurboCLIAction)
 	mux.HandleFunc("/api/turbo/patch", d.handleTurboPatch)
@@ -108,6 +111,8 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 		"usageSummary":    usage7d,
 		"todayUsage":      todayUsage,
 		"backupManifest":  bkManifest,
+		"daemonLogLevel":  dlog.GetLevel(),
+		"daemonLogFile":   dlog.ActiveFilePath(),
 	})
 }
 
@@ -201,6 +206,14 @@ func (d *DaemonServer) handleTurboSelfUpdate(w http.ResponseWriter, r *http.Requ
 	}
 	res, err := d.admin().ApplySelfUpdate(r.Context())
 	if err != nil {
+		_, _ = errlog.Log(errlog.Record{
+			Source:   "go_daemon",
+			Category: "updater_error",
+			Phase:    "updater",
+			CorrID:   CorrelationIDFromContext(r.Context()),
+			Path:     r.URL.Path,
+			Error:    err.Error(),
+		}, errlog.Options{})
 		writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -395,10 +408,73 @@ func (d *DaemonServer) handleTurboErrors(w http.ResponseWriter, r *http.Request)
 	if searchQ == "" {
 		searchQ = q.Get("q")
 	}
-	recs := errlog.ReadRecent(idQ, searchQ, "", "", 50)
+	catQ := strings.TrimSpace(q.Get("category"))
+	casQ := strings.TrimSpace(q.Get("cascadeId"))
+	corrQ := strings.TrimSpace(q.Get("corrId"))
+	var exclCats []string
+	if rawExcl := strings.TrimSpace(q.Get("excludeCategory")); rawExcl != "" {
+		for _, part := range strings.Split(rawExcl, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				exclCats = append(exclCats, p)
+			}
+		}
+	}
+	recs := errlog.ReadRecentFiltered(errlog.QueryOptions{
+		ErrorID:           idQ,
+		CascadeID:         casQ,
+		CorrID:            corrQ,
+		Search:            searchQ,
+		Model:             strings.TrimSpace(q.Get("model")),
+		Category:          catQ,
+		ExcludeCategories: exclCats,
+		Limit:             50,
+	})
 	var logText string
 	if idQ != "" {
-		logText = strings.Join(errlog.ReadTailAppLogs("", idQ, 40), "\n\n")
+		logText = strings.Join(errlog.ReadTailAppLogs("all", idQ, 40), "\n\n")
 	}
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "errors": recs, "logText": logText})
+}
+
+func (d *DaemonServer) handleTurboDiagnosticsBundle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSONDaemon(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "POST required"})
+		return
+	}
+	var body struct {
+		OutPath string `json:"outPath"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&body)
+	}
+	outPath := strings.TrimSpace(body.OutPath)
+	if outPath != "" {
+		validPath, vErr := diagbundle.ValidateAPIDestination(outPath)
+		if vErr != nil {
+			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": vErr.Error()})
+			return
+		}
+		outPath = validPath
+	}
+	proxyCfg := readSanitizedProxyMap()
+	mode, _ := proxyCfg["mode"].(string)
+	pURL, _ := proxyCfg["url"].(string)
+	res, err := diagbundle.Create(diagbundle.Options{
+		OutPath:   outPath,
+		ProxyMode: mode,
+		ProxyURL:  pURL,
+	})
+	if err != nil {
+		writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSONDaemon(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"path":       res.Path,
+		"sizeBytes":  res.SizeBytes,
+		"files":      res.Files,
+		"errorCount": res.ErrorCount,
+		"createdAt":  res.CreatedAt,
+		"bundle":     res,
+	})
 }

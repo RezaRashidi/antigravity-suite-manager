@@ -127,6 +127,37 @@ func makeCustomUIKey(id string) string {
 }
 
 func buildProviderCatalogDoc(rec *accounts.RawAccountRecord) map[string]any {
+	return buildProviderCatalogDocForStore(rec, nil)
+}
+
+func customEndpointSlotOffset(cs *accounts.CachedStore, target *accounts.RawAccountRecord) int {
+	if cs == nil || target == nil {
+		return 0
+	}
+	var customRecs []*accounts.RawAccountRecord
+	for _, r := range cs.Ordered {
+		if r != nil && r.Provider == "custom_endpoint" {
+			customRecs = append(customRecs, r)
+		}
+	}
+	if len(customRecs) <= 1 {
+		return 0
+	}
+	// Canonical alphabetical email order keeps placeholders invariant when users reorder accounts.
+	sort.Slice(customRecs, func(i, j int) bool {
+		return strings.ToLower(customRecs[i].Email) < strings.ToLower(customRecs[j].Email)
+	})
+	offset := 0
+	for _, r := range customRecs {
+		if strings.EqualFold(r.Email, target.Email) {
+			return offset
+		}
+		offset += len(customEndpointCatalogEntries(r))
+	}
+	return 0
+}
+
+func buildProviderCatalogDocForStore(rec *accounts.RawAccountRecord, cs *accounts.CachedStore) map[string]any {
 	if rec == nil {
 		return nil
 	}
@@ -271,12 +302,14 @@ func buildProviderCatalogDoc(rec *accounts.RawAccountRecord) map[string]any {
 		}
 	case "custom_endpoint":
 		entries := customEndpointCatalogEntries(rec)
+		offset := customEndpointSlotOffset(cs, rec)
 		for idx, sp := range entries {
-			if idx >= 200 {
+			slot := offset + idx
+			if slot >= 200 {
 				break
 			}
 			uiKey := makeCustomUIKey(sp.ID)
-			ph := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", 1250+idx)
+			ph := fmt.Sprintf("MODEL_PLACEHOLDER_M%d", 1250+slot)
 			models[uiKey] = map[string]any{
 				"displayName":        sp.DisplayName,
 				"model":              ph,

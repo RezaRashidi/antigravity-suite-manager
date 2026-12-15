@@ -69,12 +69,37 @@ func ClassifyGoogleHTTPStatus(status int, body []byte) HealthDecision {
 		return HealthDecision{Reason: "verify_required", ReasonCode: nonEmptyOr(reasonStr, "VALIDATION_REQUIRED"), ErrorBadge: "VERIFY", Message: nonEmptyOr(msg, "Verification required"), VerifyURL: nonEmptyOr(vURL, "https://accounts.google.com/ServiceLogin"), Cooldown: 30 * time.Minute, Retryable: true}
 	case strings.Contains(low, "subscription_required") || strings.Contains(low, "no_license") || (status == http.StatusForbidden && strings.Contains(low, "license")):
 		return HealthDecision{Reason: "no_license", ReasonCode: nonEmptyOr(reasonStr, "NO_LICENSE"), ErrorBadge: "NO_PLAN", Message: nonEmptyOr(msg, "No active plan/license"), ActionURL: vURL, Cooldown: 30 * time.Minute, Retryable: true}
-	case strings.Contains(low, "failed_precondition") || strings.Contains(low, "unsupported_region") || strings.Contains(low, "country_not_supported"):
+	case isGeoBlockedBody(low):
 		return HealthDecision{Reason: "google_blocked", ReasonCode: nonEmptyOr(reasonStr, "REGION_BLOCKED"), ErrorBadge: "REGION", Message: nonEmptyOr(msg, "Region or precondition blocked"), Cooldown: 30 * time.Minute, Retryable: true}
 	case status >= 500:
 		return HealthDecision{Reason: "server_error", ReasonCode: "UPSTREAM_5XX", Message: nonEmptyOr(msg, "Upstream error"), Cooldown: 20 * time.Second, Retryable: true}
 	}
 	return HealthDecision{Reason: "http_error", ReasonCode: reasonStr, Message: msg}
+}
+
+// geoBlockedMarkers are the CloudCode/language_server region-block reason codes.
+// They arrive as 403/412 on loadCodeAssist, fetchAvailableModels and retrieveUserQuotaSummary,
+// so they must classify as google_blocked for bypass/eligibility recovery to trigger.
+var geoBlockedMarkers = []string{
+	"failed_precondition",
+	"unsupported_region",
+	"country_not_supported",
+	"unsupported_location",
+	"unknown_location",
+	"location_not_supported",
+	"region_not_supported",
+	"restricted_network",
+	"geo_blocked",
+	"geo_restricted",
+}
+
+func isGeoBlockedBody(low string) bool {
+	for _, m := range geoBlockedMarkers {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
 }
 
 func nonEmptyOr(v, fb string) string {
@@ -160,6 +185,33 @@ func clearHealthFieldsInDoc(doc map[string]any) bool {
 	return changed
 }
 
+// applyGeoBypassInDoc marks a region-blocked account as bypassed and clears a stale
+// google_blocked health state so IsAccountEligible keeps it. It never clears a
+// TOS/verification/auth/license restriction (those keep precedence) and it must run
+// inside a mutateAccountDoc callback because lockAccountPath is not reentrant.
+func applyGeoBypassInDoc(doc map[string]any) bool {
+	if doc == nil {
+		return false
+	}
+	changed := false
+	if bp, _ := doc["is_bypassed"].(bool); !bp {
+		doc["is_bypassed"] = true
+		changed = true
+	}
+	ls, _ := doc["license_status"].(string)
+	switch strings.ToLower(strings.TrimSpace(ls)) {
+	case "", "ok", "google_blocked":
+		if clearHealthFieldsInDoc(doc) {
+			changed = true
+		}
+		if cur, _ := doc["license_status"].(string); cur != "ok" {
+			doc["license_status"] = "ok"
+			changed = true
+		}
+	}
+	return changed
+}
+
 // MarkAccountUnhealthyDisk persists health/verification status to the account JSON atomically.
 func MarkAccountUnhealthyDisk(email string, d HealthDecision, source string) {
 	mutateAccountDoc(email, func(doc map[string]any) bool {
@@ -204,10 +256,14 @@ func RecordAccountRateLimitDisk(email, model, msg, resetTS, source string, coold
 	if cooldown <= 0 {
 		cooldown = 60 * time.Second
 	}
-	expMs := time.Now().Add(cooldown).UnixMilli()
+	now := time.Now()
+	expMs := now.Add(cooldown).UnixMilli()
 	if resetTS != "" {
-		if t, err := time.Parse(time.RFC3339, resetTS); err == nil && t.After(time.Now()) {
-			expMs = t.UnixMilli()
+		if t, err := time.Parse(time.RFC3339, resetTS); err == nil && t.After(now) {
+			// Reset timestamp may shorten cooldown, but never stretch beyond the caller's cap.
+			if tMs := t.UnixMilli(); tMs < expMs {
+				expMs = tMs
+			}
 		}
 	}
 	mutateAccountDoc(email, func(doc map[string]any) bool {
@@ -333,70 +389,4 @@ func MarkAccountBypassedDisk(email string, bypassed bool) {
 		doc["is_bypassed"] = bypassed
 		return true
 	})
-}
-
-// IsAccountEligible reports whether a stores Account snapshot is healthy and not exhausted/locked.
-func IsAccountEligible(a Account) bool {
-	now := time.Now()
-	if a.RateLimitError != nil && (a.RateLimitError.ExpiresAtMs == 0 || now.UnixMilli() < a.RateLimitError.ExpiresAtMs) {
-		return false
-	}
-	if !isUnhealthyExpired(a.UnhealthyUntil, now) {
-		switch a.LicenseStatus {
-		case "verify_required", "auth_failed", "no_license", "exhausted", "tos_violation", "google_blocked":
-			return false
-		}
-	}
-	return HasRemainingQuota(a)
-}
-
-// HasRemainingQuota checks whether at least one quota bucket still has remaining capacity (or no buckets tracked yet).
-func HasRemainingQuota(a Account) bool {
-	if len(a.Quotas) == 0 {
-		return true
-	}
-	for _, q := range a.Quotas {
-		if q.Percent > 0 || q.Fraction > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// ScoreAccountForSwitch ranks healthy accounts for SmartSwitch / failover (higher = better).
-func ScoreAccountForSwitch(a Account) int {
-	if !IsAccountEligible(a) {
-		return -1
-	}
-	score := 0
-	tt := strings.ToLower(strings.TrimSpace(a.TierType + " " + a.Tier))
-	switch {
-	case strings.Contains(tt, "paid") || strings.Contains(tt, "pro") || strings.Contains(tt, "ultra"):
-		score += 400
-	case strings.Contains(tt, "codex"):
-		score += 300
-	case a.Provider == "google_oauth" || a.Provider == "":
-		score += 200
-	default:
-		score += 100
-	}
-	if a.IsPrimary {
-		score += 25
-	}
-	if len(a.Quotas) > 0 {
-		minPct := 100
-		for _, q := range a.Quotas {
-			pct := q.Percent
-			if pct == 0 && q.Fraction > 0 {
-				pct = int(q.Fraction * 100)
-			}
-			if pct < minPct {
-				minPct = pct
-			}
-		}
-		score += minPct
-	} else {
-		score += 50
-	}
-	return score
 }

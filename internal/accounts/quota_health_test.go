@@ -687,3 +687,63 @@ func TestGeoBlockedAccountRemainsEligibleAndWarmsUp(t *testing.T) {
 		t.Fatalf("expected geo-blocked account to stay eligible and bypassed, got %+v", afterRefresh)
 	}
 }
+
+func TestGeoBlockClassificationAndWarmUpHTTPBypass(t *testing.T) {
+	// Every geo reason code language_server emits must classify as google_blocked,
+	// while TOS/verification keep precedence over region markers.
+	for _, body := range []string{
+		`{"error":{"status":"FAILED_PRECONDITION","message":"UNSUPPORTED_LOCATION"}}`,
+		`{"error":{"status":"UNKNOWN_LOCATION"}}`,
+		`{"error":{"status":"UNKNOWN_LOCATION"}}`,
+		`{"error":{"message":"RESTRICTED_NETWORK"}}`,
+		`{"error":{"message":"country_not_supported"}}`,
+		`{"error":{"message":"location_not_supported"}}`,
+	} {
+		if dec := ClassifyGoogleHTTPStatus(http.StatusForbidden, []byte(body)); dec.Reason != "google_blocked" {
+			t.Fatalf("expected google_blocked for %s, got %+v", body, dec)
+		}
+	}
+	if dec := ClassifyGoogleHTTPStatus(http.StatusForbidden, []byte(`{"error":{"message":"UNSUPPORTED_LOCATION tos_violation"}}`)); dec.Reason != "tos_violation" {
+		t.Fatalf("expected tos_violation precedence over geo markers, got %+v", dec)
+	}
+
+	dir := setupTempAccountsDir(t)
+	em := "geologin@example.com"
+	doc, _ := json.Marshal(map[string]any{
+		"email":    em,
+		"provider": "google_oauth",
+		"token": map[string]any{
+			"access_token":  "tok-geo",
+			"refresh_token": "rt-geo",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir, sanitizeAccountFilename(em)+".json"), doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	InvalidateCache()
+
+	// A 403 UNSUPPORTED_LOCATION at login must persist the bypass, not return early.
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 403, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"status":"FAILED_PRECONDITION","message":"UNSUPPORTED_LOCATION"}}`))}, nil
+	})}
+	warmUpGoogleCodeAssist(context.Background(), client, em, "tok-geo")
+	InvalidateCache()
+	afterWarm := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if afterWarm == nil || !afterWarm.IsBypassed || afterWarm.LicenseStatus != "ok" {
+		t.Fatalf("expected 403 geo warm-up to set bypass + ok license, got %+v", afterWarm)
+	}
+
+	// A TOS restriction stored earlier must survive a later geo bypass.
+	mutateAccountDoc(em, func(d map[string]any) bool {
+		d["license_status"] = "tos_violation"
+		d["reason_code"] = "TOS_VIOLATION"
+		return true
+	})
+	mutateAccountDoc(em, applyGeoBypassInDoc)
+	InvalidateCache()
+	afterTOS := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if afterTOS == nil || afterTOS.LicenseStatus != "tos_violation" || !afterTOS.IsBypassed {
+		t.Fatalf("expected tos_violation preserved alongside bypass, got %+v", afterTOS)
+	}
+}

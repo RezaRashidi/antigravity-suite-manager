@@ -260,8 +260,18 @@ func (d *DaemonServer) executeAdapterAsCloudCode(w http.ResponseWriter, r *http.
 				wd.RecordActivity(c.Text != "" || len(c.ToolCalls) > 0)
 			}
 		}
-		if d.usageStore != nil && (c.Text != "" || c.Thinking != "") {
-			d.usageStore.UpdateStreamChunkByID(streamID, int64(len(c.Text)), int64(len(c.Thinking)), c.Thinking != "" && c.Text == "")
+		if d.usageStore != nil && (c.Text != "" || c.Thinking != "" || len(c.ToolCalls) > 0) {
+			outB := int64(len(c.Text))
+			if outB == 0 && len(c.ToolCalls) > 0 {
+				for _, tc := range c.ToolCalls {
+					outB += int64(len(tc.Name) + len(tc.ArgsJSON))
+				}
+				if outB == 0 {
+					outB = 1
+				}
+			}
+			isThinkOnly := c.Thinking != "" && c.Text == "" && len(c.ToolCalls) == 0
+			d.usageStore.UpdateStreamChunkByID(streamID, outB, int64(len(c.Thinking)), isThinkOnly)
 		}
 		if !isSSE {
 			if c.Thinking != "" {

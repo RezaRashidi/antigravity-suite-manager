@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 )
@@ -36,6 +37,10 @@ func (d *DaemonServer) aclMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		r := c.Request
 		w := c.Writer
+		corrID := CorrelationIDFromRequest(r)
+		r = r.WithContext(WithCorrelationID(r.Context(), corrID))
+		c.Request = r
+		w.Header().Set("X-Antigravity-Corr-Id", corrID)
 		if hasTraversalOrUnsafePath(r) {
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden: invalid path"})
 			return
@@ -52,7 +57,8 @@ func (d *DaemonServer) aclMiddleware() gin.HandlerFunc {
 		if orig != "" && validLocalOrigin {
 			w.Header().Set("Access-Control-Allow-Origin", orig)
 			w.Header().Set("Vary", "Origin")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Agy-Session-Token, x-api-key, X-Antigravity-Account")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Agy-Session-Token, x-api-key, X-Antigravity-Account, X-Antigravity-Corr-Id, X-Agy-Test-Corr")
+			w.Header().Set("Access-Control-Expose-Headers", "X-Antigravity-Error-Id, X-Antigravity-Corr-Id")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions && scope != ScopeChatGuest {
@@ -77,14 +83,18 @@ func (d *DaemonServer) aclMiddleware() gin.HandlerFunc {
 			rec, _ := errlog.Log(errlog.Record{
 				Source:     "go_daemon",
 				Category:   "security_block",
+				Phase:      "security",
+				CorrID:     corrID,
 				StatusCode: http.StatusForbidden,
 				Reason:     "forbidden_origin_or_token",
 				Path:       r.URL.Path,
 				Error:      "forbidden: invalid capability token or origin",
 			}, errlog.Options{})
+			dlog.Debugf("corr=%s security_block path=%s errorId=%s", corrID, r.URL.Path, rec.ErrorID)
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
 				"error":   "forbidden: invalid capability token or origin",
 				"errorId": rec.ErrorID,
+				"corrId":  corrID,
 			})
 			return
 		}

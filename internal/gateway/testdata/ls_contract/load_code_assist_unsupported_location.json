@@ -1,0 +1,10 @@
+{
+  "ineligibleTiers": [
+    {
+      "reasonCode": "UNSUPPORTED_LOCATION",
+      "reasonMessage": "Service unavailable in this region.",
+      "tierId": "g1-pro-tier",
+      "tierName": "Google AI Pro"
+    }
+  ]
+}

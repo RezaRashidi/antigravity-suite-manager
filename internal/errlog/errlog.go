@@ -6,12 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -61,17 +59,26 @@ type Record struct {
 	Path             string   `json:"path,omitempty"`
 	Proxy            string   `json:"proxy,omitempty"`
 	LatencyMs        *int64   `json:"latencyMs,omitempty"`
+	DurationMs       *int64   `json:"durationMs,omitempty"`
 	Attempt          int      `json:"attempt,omitempty"`
+	Phase            string   `json:"phase,omitempty"`
+	CorrID           string   `json:"corrId,omitempty"`
+	Repeated         int      `json:"repeated,omitempty"`
+	ProxySource      string   `json:"proxySource,omitempty"`
+	LSVersion        string   `json:"lsVersion,omitempty"`
+	AppVersion       string   `json:"appVersion,omitempty"`
 	Error            string   `json:"error"`
 	BodySnippet      string   `json:"bodySnippet,omitempty"`
 }
 
-// Options configures retention/size bounds and target directory (useful for isolated tests).
+// Options configures retention/size bounds, dedup policy, and target directory (useful for isolated tests).
 type Options struct {
 	Dir                string
 	RetentionDays      int
 	MaxSingleFileBytes int64
 	Now                time.Time
+	DedupWindow        time.Duration
+	DisableDedup       bool
 }
 
 // Dir resolves the structured error log directory, respecting ANTIGRAVITY_ERROR_LOG_DIR.
@@ -284,14 +291,17 @@ func Log(rec Record, opts Options) (Record, error) {
 	if dir == "" {
 		dir = Dir()
 	}
+
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	if skip, prev := shouldCoalesceLocked(dir, &rec, now, opts); skip {
+		return prev, nil
+	}
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return rec, err
 	}
 	line = append(line, '\n')
-
-	writeMu.Lock()
-	defer writeMu.Unlock()
 	activeDir, rErr := prepareActiveWriteLocked(Options{
 		Dir:                dir,
 		RetentionDays:      opts.RetentionDays,
@@ -327,167 +337,4 @@ func truncateUTF8(s string, maxBytes int) string {
 		cut--
 	}
 	return s[:cut]
-}
-
-// ReadTailAppLogs reads redacted tail lines from Antigravity App/IDE main.log and language_server.log.
-func ReadTailAppLogs(target, filter string, maxLines int) []string {
-	if maxLines <= 0 {
-		maxLines = 40
-	}
-	home := paths.HomeDir()
-	var dirs []string
-	switch strings.ToLower(strings.TrimSpace(target)) {
-	case "ide":
-		dirs = []string{filepath.Join(home, ".config", "Antigravity IDE", "logs")}
-	case "app":
-		dirs = []string{filepath.Join(home, ".config", "Antigravity", "logs")}
-	default:
-		dirs = []string{
-			filepath.Join(home, ".config", "Antigravity", "logs"),
-			filepath.Join(home, ".config", "Antigravity IDE", "logs"),
-		}
-	}
-	q := strings.ToLower(strings.TrimSpace(filter))
-	var out []string
-	for _, d := range dirs {
-		for _, name := range []string{"language_server.log", "main.log"} {
-			tail := readFileTail(filepath.Join(d, name), 256*1024, maxLines, q)
-			if tail != "" {
-				out = append(out, "=== "+d+"/"+name+" ===\n"+redact.Text(tail))
-			}
-		}
-	}
-	return out
-}
-
-func readFileTail(filePath string, maxBytes int64, maxLines int, filterLower string) string {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || st.Size() <= 0 {
-		return ""
-	}
-	offset := int64(0)
-	if st.Size() > maxBytes {
-		offset = st.Size() - maxBytes
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return ""
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes))
-	if err != nil || len(raw) == 0 {
-		return ""
-	}
-	txt := string(raw)
-	if offset > 0 {
-		if nl := strings.IndexByte(txt, '\n'); nl >= 0 {
-			txt = txt[nl+1:]
-		}
-	}
-	var kept []string
-	for _, ln := range strings.Split(strings.TrimSpace(txt), "\n") {
-		if filterLower == "" || strings.Contains(strings.ToLower(ln), filterLower) {
-			kept = append(kept, ln)
-		}
-	}
-	if maxLines > 0 && len(kept) > maxLines {
-		kept = kept[len(kept)-maxLines:]
-	}
-	return strings.Join(kept, "\n")
-}
-
-// ReadRecent scans recent structured error records from logs/errors*.jsonl newest-first.
-func ReadRecent(filterErrorID, search, model, category string, limit int) []Record {
-	if limit <= 0 {
-		limit = 50
-	}
-	dir := Dir()
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return []Record{}
-	}
-	type fileMeta struct {
-		name     string
-		isActive bool
-		modTime  time.Time
-	}
-	var files []fileMeta
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), "errors") || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		var mod time.Time
-		if info, iErr := e.Info(); iErr == nil {
-			mod = info.ModTime()
-		}
-		files = append(files, fileMeta{
-			name:     e.Name(),
-			isActive: e.Name() == ActiveFilename,
-			modTime:  mod,
-		})
-	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].isActive != files[j].isActive {
-			return files[i].isActive
-		}
-		if !files[i].modTime.Equal(files[j].modTime) {
-			return files[i].modTime.After(files[j].modTime)
-		}
-		return files[i].name > files[j].name
-	})
-
-	idQ := strings.ToLower(strings.TrimSpace(filterErrorID))
-	searchQ := strings.ToLower(strings.TrimSpace(search))
-	modelQ := strings.ToLower(strings.TrimSpace(model))
-	catQ := strings.ToLower(strings.TrimSpace(category))
-	var out []Record
-	for _, fm := range files {
-		raw := readFileTail(filepath.Join(dir, fm.name), 2*1024*1024, 0, "")
-		if raw == "" {
-			continue
-		}
-		lines := strings.Split(raw, "\n")
-		for idx := len(lines) - 1; idx >= 0; idx-- {
-			t := strings.TrimSpace(lines[idx])
-			if t == "" {
-				continue
-			}
-			var rec Record
-			if json.Unmarshal([]byte(t), &rec) != nil {
-				continue
-			}
-			if idQ != "" && !strings.Contains(strings.ToLower(rec.ErrorID), idQ) {
-				continue
-			}
-			if modelQ != "" && !strings.Contains(strings.ToLower(rec.Model), modelQ) {
-				continue
-			}
-			if catQ != "" && !strings.EqualFold(strings.TrimSpace(rec.Category), catQ) {
-				continue
-			}
-			if searchQ != "" {
-				hay := strings.ToLower(strings.Join([]string{
-					rec.ErrorID, rec.Model, rec.Account, rec.Error, rec.Reason, rec.Path, rec.Category,
-				}, " "))
-				if !strings.Contains(hay, searchQ) {
-					continue
-				}
-			}
-			out = append(out, rec)
-		}
-		if len(out) >= limit {
-			break
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].TS > out[j].TS })
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	if out == nil {
-		return []Record{}
-	}
-	return out
 }

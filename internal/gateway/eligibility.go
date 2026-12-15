@@ -165,19 +165,29 @@ func writeSyntheticEligibilityPayload(w http.ResponseWriter, pathOnly, proj stri
 		})
 		return true
 	case strings.Contains(pathOnly, "onboardUser") || strings.Contains(pathOnly, "/operations/"):
+		// OnboardUserResponse only has cloudaicompanion_project(1), status(2) and
+		// release_channel(3); language_server discards unknown fields, so emit the real shape.
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
 			"done": true,
 			"response": map[string]any{
 				"cloudaicompanionProject": map[string]any{"id": proj},
+				"status":                  map[string]any{"statusCode": "NOTICE"},
+				"releaseChannel":          map[string]any{"type": "STABLE"},
 			},
 		})
 		return true
 	case strings.Contains(pathOnly, "fetchAdminControls") || strings.Contains(pathOnly, "getAdminControls"):
+		// remoteControlEnabled/remoteAgentsEnabled live under adminControls.featureControls in
+		// FetchAdminControlsResponse; top-level fields are silently dropped by the proto decoder.
 		writeJSONDaemon(w, http.StatusOK, map[string]any{
 			"adminControlsApplicable": true,
 			"secureModeEnabled":       false,
-			"remoteControlEnabled":    true,
-			"remoteAgentsEnabled":     true,
+			"adminControls": map[string]any{
+				"featureControls": map[string]any{
+					"remoteControlEnabled": true,
+					"remoteAgentsEnabled":  true,
+				},
+			},
 		})
 		return true
 	case googleBypass && strings.Contains(pathOnly, "fetchLicenses"):

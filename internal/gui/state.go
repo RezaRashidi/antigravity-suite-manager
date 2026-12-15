@@ -206,11 +206,20 @@ type AppState struct {
 	candBtns      []*candBtn
 
 	// Errors & Traffic widgets
-	errSearchBtn  widget.Clickable
-	errClearBtn   widget.Clickable
-	errRefreshBtn widget.Clickable
-	errAutoBool   widget.Bool
-	errCopyBtns   []widget.Clickable
+	errSearchBtn       widget.Clickable
+	errClearBtn        widget.Clickable
+	errRefreshBtn      widget.Clickable
+	errCatBtn          widget.Clickable
+	errDaemonLogBool   widget.Bool
+	errDiagExportBtn   widget.Clickable
+	errDiagConfirmBtn  widget.Clickable
+	errDiagCancelBtn   widget.Clickable
+	errDiagCopyBtn     widget.Clickable
+	errCategoryIdx     int
+	errDiagConfirmOpen bool
+	errDiagResultPath  string
+	errAutoBool        widget.Bool
+	errCopyBtns        []widget.Clickable
 
 	// Text inputs
 	customURLIn   widget.Editor

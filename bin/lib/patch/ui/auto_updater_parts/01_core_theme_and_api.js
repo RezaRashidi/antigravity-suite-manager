@@ -69,6 +69,11 @@ let cliBackups = [];
 let cliUsageData = null;
 let lastShareSummary = null;
 let errSearchQuery = '';
+let errCategoryFilter = 'no_spam';
+let errIncludeDaemon = false;
+let diagBundleConfirm = false;
+let diagBundleBusy = false;
+let diagBundleResult = null;
 let errResults = [];
 let errLogTail = '';
 let toastMsg = '';
@@ -742,14 +747,30 @@ async function fetchCheck(force) {
 async function fetchErrors(refreshNotice = false, fromPoll = false) {
     try {
         const q = String(errSearchQuery || '').trim();
-        const isErrId = /^ERR-/i.test(q);
-        const qs = isErrId ? `?id=${encodeURIComponent(q)}&limit=35` : `?search=${encodeURIComponent(q)}&limit=35`;
+        const params = ['limit=35'];
+        if (/^ERR-/i.test(q)) {
+            params.push(`id=${encodeURIComponent(q)}`);
+        } else if (/^CORR-/i.test(q)) {
+            params.push(`corrId=${encodeURIComponent(q)}`);
+        } else if (q) {
+            params.push(`search=${encodeURIComponent(q)}`);
+        }
+        if (errCategoryFilter === 'no_spam') {
+            params.push('excludeCategory=security_block');
+        } else if (errCategoryFilter && errCategoryFilter !== 'all') {
+            params.push(`category=${encodeURIComponent(errCategoryFilter)}`);
+        }
+        const qs = '?' + params.join('&');
         const res = await agyFetch(getRouterBase() + '/api/turbo/errors' + qs);
-        const data = await res.json();
+        const data = await parseJSONSafe(res);
+        if (!res.ok || !data) {
+            throw new Error(data?.error || `HTTP ${res.status}`);
+        }
         errResults = Array.isArray(data.errors) ? data.errors : [];
-        if (!errLogTail || q) {
-            const lr = await agyFetch(getRouterBase() + '/api/turbo/logs?q=' + encodeURIComponent(q));
-            const ld = await lr.json().catch(() => null);
+        if (!errLogTail || q || errIncludeDaemon) {
+            const tgtParam = errIncludeDaemon ? '&target=daemon' : '';
+            const lr = await agyFetch(getRouterBase() + '/api/turbo/logs?q=' + encodeURIComponent(q) + tgtParam);
+            const ld = await parseJSONSafe(lr);
             errLogTail = data.logText || ld?.text || '';
         }
         if (refreshNotice) showToast(`Refreshed ${errResults.length} error log entry(ies)`, 'ok', 3500);
@@ -816,6 +837,16 @@ function stopFastPoll() {
     if (fastStatusTimer) { clearInterval(fastStatusTimer); fastStatusTimer = null; }
 }
 
+async function parseJSONSafe(res) {
+    try {
+        const txt = await res.text();
+        if (!txt) return null;
+        return JSON.parse(txt);
+    } catch (_) {
+        return null;
+    }
+}
+
 async function postTurbo(pathSuffix, body) {
     try {
         const res = await agyFetch(getRouterBase() + '/api/turbo/' + pathSuffix, {
@@ -823,9 +854,12 @@ async function postTurbo(pathSuffix, body) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body || {}),
         });
-        const data = await res.json().catch(() => ({}));
+        const data = (await parseJSONSafe(res)) || {};
         if (!res.ok) {
-            return { ...data, ok: false, status: res.status, error: data?.error || `HTTP ${res.status}` };
+            const msg = res.status === 404
+                ? `HTTP 404 (daemon endpoint missing — restart daemon/Antigravity)`
+                : (data?.error || `HTTP ${res.status}`);
+            return { ...data, ok: false, status: res.status, error: msg };
         }
         return data;
     } catch (err) {

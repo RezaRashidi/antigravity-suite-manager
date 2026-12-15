@@ -53,7 +53,83 @@ func formatTitleSlug(slug string) string {
 	return strings.Join(parts, " ")
 }
 
-// MergeCloudCodeCatalogJSONForAccount synthesizes isolated catalogs for non-Google providers while keeping inactive models hidden.
+func mergeNonGoogleSiblings(dstModels map[string]any, usedPh map[string]bool, cs *accounts.CachedStore, skipEmail string) {
+	if cs == nil || dstModels == nil {
+		return
+	}
+	for _, rec := range cs.Ordered {
+		if rec == nil || rec.Provider == "google_oauth" || rec.Provider == "" {
+			continue
+		}
+		if skipEmail != "" && strings.EqualFold(rec.Email, skipEmail) {
+			continue
+		}
+		synth := buildProviderCatalogDocForStore(rec, cs)
+		if synth == nil {
+			continue
+		}
+		sMods, ok := synth["models"].(map[string]any)
+		if !ok {
+			continue
+		}
+		for k, v := range sMods {
+			if _, exists := dstModels[k]; exists {
+				continue
+			}
+			if vm, ok := v.(map[string]any); ok {
+				if ph, _ := vm["model"].(string); ph != "" && usedPh[ph] {
+					continue
+				} else if ph != "" {
+					usedPh[ph] = true
+				}
+				cp := make(map[string]any, len(vm)+1)
+				for mk, mv := range vm {
+					cp[mk] = mv
+				}
+				cp["recommended"] = false
+				dstModels[k] = cp
+			}
+		}
+	}
+}
+
+func preservePaidGoogleModelsInMap(origModels map[string]any, cs *accounts.CachedStore) {
+	if origModels == nil || hasHealthyPaidGoogleModels(origModels) || cs == nil {
+		return
+	}
+	hasPaidAcc := false
+	for _, rec := range cs.Ordered {
+		if rec != nil && (rec.Provider == "" || rec.Provider == "google_oauth") && inferAccountTierRank(rec) >= 2 {
+			hasPaidAcc = true
+			break
+		}
+	}
+	if !hasPaidAcc {
+		return
+	}
+	var cachedDoc map[string]any
+	if json.Unmarshal(loadCachedGoogleCatalog(), &cachedDoc) != nil {
+		return
+	}
+	cachedModels, _ := cachedDoc["models"].(map[string]any)
+	for k, v := range cachedModels {
+		if _, exists := origModels[k]; exists {
+			continue
+		}
+		m, _ := v.(map[string]any)
+		if m == nil || strings.HasSuffix(strings.ToLower(k), "-disabled") || m["disabled"] == true {
+			continue
+		}
+		cp := make(map[string]any, len(m)+1)
+		for mk, mv := range m {
+			cp[mk] = mv
+		}
+		cp["recommended"] = false
+		origModels[k] = cp
+	}
+}
+
+// MergeCloudCodeCatalogJSONForAccount synthesizes isolated catalogs for non-Google providers while keeping all concurrent provider models registered.
 func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, activeRec *accounts.RawAccountRecord) []byte {
 	var doc map[string]any
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
@@ -64,18 +140,7 @@ func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, a
 		origModels = map[string]any{}
 	}
 	// Strip stale -disabled shadows when healthy paid models exist
-	hasHealthyPaid := false
-	for k, v := range origModels {
-		m, _ := v.(map[string]any)
-		if !strings.HasSuffix(strings.ToLower(k), "-disabled") && (m == nil || m["disabled"] != true) {
-			low := strings.ToLower(k)
-			if strings.Contains(low, "gemini-4-") || strings.Contains(low, "5-5") {
-				hasHealthyPaid = true
-				break
-			}
-		}
-	}
-	if hasHealthyPaid {
+	if hasHealthyPaidGoogleModels(origModels) {
 		for k, v := range origModels {
 			m, _ := v.(map[string]any)
 			if strings.HasSuffix(strings.ToLower(k), "-disabled") || (m != nil && m["disabled"] == true) {
@@ -99,7 +164,7 @@ func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, a
 		activeProv = activeRec.Provider
 	}
 	if activeProv != "google_oauth" {
-		if synth := buildProviderCatalogDoc(activeRec); synth != nil {
+		if synth := buildProviderCatalogDocForStore(activeRec, cs); synth != nil {
 			synthModels, _ := synth["models"].(map[string]any)
 			usedPh := map[string]bool{}
 			for _, v := range synthModels {
@@ -117,6 +182,8 @@ func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, a
 				if vm, ok := v.(map[string]any); ok {
 					if ph, _ := vm["model"].(string); ph != "" && usedPh[ph] {
 						continue
+					} else if ph != "" {
+						usedPh[ph] = true
 					}
 					cp := make(map[string]any, len(vm)+1)
 					for mk, mv := range vm {
@@ -126,6 +193,8 @@ func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, a
 					synthModels[k] = cp
 				}
 			}
+			// Always retain sibling non-Google providers (Codex, Custom, Gemini BYOK) so concurrent sessions never lose placeholders.
+			mergeNonGoogleSiblings(synthModels, usedPh, cs, activeRec.Email)
 			doc["models"] = synthModels
 			doc["groupedModels"] = synth["groupedModels"]
 			doc["agentModelSorts"] = synth["agentModelSorts"]
@@ -145,13 +214,16 @@ func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, a
 			} {
 				delete(doc, staleKey)
 			}
+			trackCatalogPlaceholderShrink(activeRec.Email, synthModels)
 			if b, err := json.Marshal(doc); err == nil {
 				return b
 			}
 		}
 	}
 
-	// Google OAuth active: keep Google recommended, add non-Google provider entries as recommended:false so concurrent sessions work.
+	// Google OAuth active: keep Google recommended, preserve Paid Google models if Free is active,
+	// and add all non-Google provider entries as recommended:false so concurrent sessions work.
+	preservePaidGoogleModelsInMap(origModels, cs)
 	usedPh := map[string]bool{}
 	for _, v := range origModels {
 		if vm, ok := v.(map[string]any); ok {
@@ -160,31 +232,12 @@ func MergeCloudCodeCatalogJSONForAccount(raw []byte, cs *accounts.CachedStore, a
 			}
 		}
 	}
-	if cs != nil {
-		for _, rec := range cs.Ordered {
-			if rec == nil || rec.Provider == "google_oauth" || rec.Provider == "" {
-				continue
-			}
-			if synth := buildProviderCatalogDoc(rec); synth != nil {
-				if sMods, ok := synth["models"].(map[string]any); ok {
-					for k, v := range sMods {
-						if _, exists := origModels[k]; exists {
-							continue
-						}
-						if vm, ok := v.(map[string]any); ok {
-							if ph, _ := vm["model"].(string); ph != "" && usedPh[ph] {
-								continue
-							} else if ph != "" {
-								usedPh[ph] = true
-							}
-							vm["recommended"] = false
-							origModels[k] = vm
-						}
-					}
-				}
-			}
-		}
+	mergeNonGoogleSiblings(origModels, usedPh, cs, "")
+	activeEmail := ""
+	if activeRec != nil {
+		activeEmail = activeRec.Email
 	}
+	trackCatalogPlaceholderShrink(activeEmail, origModels)
 	doc["models"] = origModels
 	if out, err := json.Marshal(doc); err == nil {
 		return out

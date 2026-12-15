@@ -204,15 +204,23 @@ func injectErrorAttributionJSON(errRaw []byte, attr string) []byte {
 }
 
 func (d *DaemonServer) writeAttributedGatewayError(w http.ResponseWriter, status int, msg, acctEmail, prevEmail, errID, model, cascadeID, reqPath string) {
+	corrID := strings.TrimSpace(w.Header().Get("X-Antigravity-Corr-Id"))
+	if cascadeID == "" && corrID != "" {
+		cascadeID = corrID
+	}
 	if errID == "" {
 		rec, _ := errlog.Log(errlog.Record{
-			Category:   "gateway_error",
-			StatusCode: status,
-			Model:      model,
-			Account:    acctEmail,
-			CascadeID:  cascadeID,
-			Path:       reqPath,
-			Error:      msg,
+			Category:         "gateway_error",
+			Phase:            "gateway",
+			CorrID:           corrID,
+			StatusCode:       status,
+			Model:            model,
+			Account:          acctEmail,
+			RequestedAccount: prevEmail,
+			ActualAccount:    acctEmail,
+			CascadeID:        cascadeID,
+			Path:             reqPath,
+			Error:            msg,
 		}, errlog.Options{})
 		errID = rec.ErrorID
 	}

@@ -227,9 +227,14 @@ func (s *Store) recordEndedStreamTimings(cid, account, provider, model string, n
 	}
 	var tps, e2eTps float64
 	rateQuality := "short"
-	if genMs >= minQualifiedMs && outTok >= minQualifiedTok {
-		cand := float64(outTok) / (float64(genMs) / 1000.0)
-		if cand <= maxPlausibleTPS {
+	decodeTok := outTok + thinkTok
+	// Detect server-side buffered bursts: long pre-chunk wait (thinking/buffering) followed by sub-900ms wire flush.
+	isBufferedBurst := genMs < 900 && ttftMs > genMs*3
+	if genMs >= minQualifiedMs && decodeTok >= minQualifiedTok {
+		cand := float64(decodeTok) / (float64(genMs) / 1000.0)
+		if isBufferedBurst && cand > 220.0 {
+			rateQuality = "buffered"
+		} else if cand <= maxPlausibleTPS {
 			tps = float64(int(cand*10+0.5)) / 10.0
 			rateQuality = "ok"
 		} else {
@@ -245,7 +250,7 @@ func (s *Store) recordEndedStreamTimings(cid, account, provider, model string, n
 			}
 		}
 	}
-	if outTok > 0 || promptTok > 0 || abortReason != "" {
+	if outTok > 0 || thinkTok > 0 || promptTok > 0 || abortReason != "" {
 		uncachedInp := promptTok
 		inputNorm := false
 		if provider != "" {

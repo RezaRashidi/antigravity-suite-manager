@@ -175,6 +175,16 @@ jobs:
           npm --prefix runtime-ts ci --ignore-scripts
           npm --prefix runtime-ts run build
           node --test tests/test_*.js
+      - name: Run Python tests, LS contract gate & PII leak check
+        env:
+          ANTIGRAVITY_TEST: '1'
+          GOFLAGS: '-mod=mod'
+        run: |
+          set -euo pipefail
+          python3 plugins/antigravity-filter-bypass/test_filter_bypass.py
+          go test -v ./internal/gateway -run "TestLSContract|TestInjectExperimentsOverridesProtoSchema"
+          ! git grep -En '@(gmail|yahoo|hotmail)\.com' -- ':!tests/*' ':!*.md'
+          ! git grep -En 'ya29\.[A-Za-z0-9_-]{12,}' -- ':!tests/*' ':!*_test.go' ':!*.md'
 
   build-linux-amd64:
     needs: prepare

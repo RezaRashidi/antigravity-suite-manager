@@ -91,8 +91,9 @@ func (s *Store) RecordTurn(rec TurnRecord) {
 	if rec.CostUSD == 0 {
 		rec.CostUSD = ComputeCostUSD(rec.Model, totalPrompt, rec.CachedTok, rec.OutputTok)
 	}
-	if rec.DurationMs >= minQualifiedMs && rec.OutputTok >= minQualifiedTok && rec.TokPerSec == 0 {
-		cand := float64(rec.OutputTok) / (float64(rec.DurationMs) / 1000.0)
+	decodeTok := rec.OutputTok + rec.ThoughtTok
+	if rec.DurationMs >= minQualifiedMs && decodeTok >= minQualifiedTok && rec.TokPerSec == 0 {
+		cand := float64(decodeTok) / (float64(rec.DurationMs) / 1000.0)
 		if cand <= maxPlausibleTPS {
 			rec.TokPerSec = float64(int(cand*10+0.5)) / 10.0
 		}

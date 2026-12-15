@@ -9,6 +9,8 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/bench"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/dlog"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/instances"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
@@ -32,6 +34,15 @@ func (d *DaemonServer) handleTurboPatchSingle(w http.ResponseWriter, r *http.Req
 	purged, _ := boolField(m, "purgeData")
 	res, err := d.admin().PatchSingle(tgt, patchID, act, purged)
 	if err != nil {
+		_, _ = errlog.Log(errlog.Record{
+			Source:   "go_daemon",
+			Category: "patch_error",
+			Phase:    "patcher",
+			CorrID:   CorrelationIDFromContext(r.Context()),
+			Path:     r.URL.Path,
+			Reason:   patchID + ":" + act,
+			Error:    err.Error(),
+		}, errlog.Options{})
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
@@ -201,6 +212,24 @@ func (d *DaemonServer) handleTurboCLIAction(w http.ResponseWriter, r *http.Reque
 			"ok": bErr == nil, "action": action, "ms": ms,
 			"output": fmt.Sprintf("Mode: %v | Configured Proxy: %v | Probe: %s (%dms)", cfg["mode"], cfg["url"], status, ms),
 		})
+	case "verbose-log":
+		lvl := strField(opt, "level")
+		if lvl == "" {
+			if dlog.IsDebug() {
+				lvl = "info"
+			} else {
+				lvl = "debug"
+			}
+		}
+		norm := dlog.SetLevel(lvl)
+		dlog.Infof("runtime daemon log level switched to %s", norm)
+		writeJSONDaemon(w, http.StatusOK, map[string]any{
+			"ok":     true,
+			"action": action,
+			"level":  norm,
+			"file":   dlog.ActiveFilePath(),
+			"output": fmt.Sprintf("Daemon log verbosity set to %s (%s)", norm, dlog.ActiveFilePath()),
+		})
 	default:
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "Unsupported CLI action: " + action})
 	}
@@ -226,6 +255,15 @@ func (d *DaemonServer) handleTurboPatch(w http.ResponseWriter, r *http.Request) 
 	force, _ := boolField(m, "force")
 	res, err := d.admin().PatchBulk(target, only, force)
 	if err != nil {
+		_, _ = errlog.Log(errlog.Record{
+			Source:   "go_daemon",
+			Category: "patch_error",
+			Phase:    "patcher",
+			CorrID:   CorrelationIDFromContext(r.Context()),
+			Path:     r.URL.Path,
+			Reason:   "patch_bulk:" + target,
+			Error:    err.Error(),
+		}, errlog.Options{})
 		writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}

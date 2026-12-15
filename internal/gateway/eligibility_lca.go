@@ -95,11 +95,12 @@ func logLoadCodeAssistDiag(statusCode int, contentType, contentEncoding string, 
 	log.Printf("[eligibility_diag] %s reason=%q", msg, reasonSummary)
 	_, _ = errlog.Log(errlog.Record{
 		Category:   "eligibility_diag",
+		Phase:      "eligibility",
 		StatusCode: statusCode,
 		Path:       "/v1internal:loadCodeAssist",
 		Reason:     reasonSummary,
 		Error:      msg,
-	}, errlog.Options{})
+	}, errlog.Options{DisableDedup: true})
 }
 
 func recoverNativeLoadCodeAssistJSON(lcaRaw []byte, rec *accounts.RawAccountRecord) ([]byte, bool) {

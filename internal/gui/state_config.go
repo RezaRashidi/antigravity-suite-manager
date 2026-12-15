@@ -11,12 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
@@ -272,53 +272,63 @@ func writeRtlConfigFile(cfg RtlConfig) error {
 }
 
 func readErrorRecords(filter string, limit int) []ErrorRecord {
-	logDir := filepath.Join(paths.ConfigDir(), "logs")
-	entries, err := os.ReadDir(logDir)
-	if err != nil {
-		return nil
+	return readErrorRecordsFiltered(filter, "all", limit)
+}
+
+func readErrorRecordsFiltered(filter, categoryMode string, limit int) []ErrorRecord {
+	if limit <= 0 {
+		limit = 40
 	}
-	q := strings.ToLower(strings.TrimSpace(filter))
-	var out []ErrorRecord
-	for _, e := range entries {
-		if e.IsDir() || (!strings.HasPrefix(e.Name(), "errors") || !strings.HasSuffix(e.Name(), ".jsonl")) {
-			continue
-		}
-		rawText := readTailLines(filepath.Join(logDir, e.Name()), 0, 512*1024)
-		if rawText == "" {
-			continue
-		}
-		for _, line := range strings.Split(rawText, "\n") {
-			t := strings.TrimSpace(line)
-			if t == "" {
-				continue
-			}
-			var rec ErrorRecord
-			if json.Unmarshal([]byte(t), &rec) != nil {
-				continue
-			}
-			if q != "" {
-				hay := strings.ToLower(strings.Join([]string{
-					rec.ErrorID, rec.Model, rec.Account, rec.RequestedAccount, rec.ActualAccount, rec.Error, rec.Reason, rec.CascadeID,
-				}, " "))
-				if !strings.Contains(hay, q) {
-					continue
-				}
-			}
-			out = append(out, rec)
-		}
+	q := strings.TrimSpace(filter)
+	qo := errlog.QueryOptions{Limit: limit}
+	if strings.HasPrefix(strings.ToUpper(q), "ERR-") {
+		qo.ErrorID = q
+	} else if strings.HasPrefix(strings.ToUpper(q), "CORR-") {
+		qo.CorrID = q
+	} else {
+		qo.Search = q
 	}
-	slices.SortFunc(out, func(a, b ErrorRecord) int {
-		return strings.Compare(b.TS, a.TS)
-	})
-	if len(out) > limit {
-		out = out[:limit]
+	mode := strings.TrimSpace(categoryMode)
+	if mode == "no_spam" {
+		qo.ExcludeCategories = []string{"security_block"}
+	} else if mode != "" && mode != "all" {
+		qo.Category = mode
+	}
+	recs := errlog.ReadRecentFiltered(qo)
+	out := make([]ErrorRecord, 0, len(recs))
+	for _, r := range recs {
+		out = append(out, ErrorRecord{
+			ErrorID:          r.ErrorID,
+			TS:               r.TS,
+			LocalTime:        r.LocalTime,
+			Category:         r.Category,
+			Phase:            r.Phase,
+			CorrID:           r.CorrID,
+			Repeated:         r.Repeated,
+			Model:            r.Model,
+			CascadeID:        r.CascadeID,
+			Account:          r.Account,
+			RequestedAccount: r.RequestedAccount,
+			ActualAccount:    r.ActualAccount,
+			StatusCode:       r.StatusCode,
+			Reason:           r.Reason,
+			Proxy:            r.Proxy,
+			Error:            r.Error,
+		})
 	}
 	return out
 }
 
 func readTurboLogsTail(filter string) string {
+	return readTurboLogsTailFiltered(filter, false)
+}
+
+func readTurboLogsTailFiltered(filter string, includeDaemon bool) string {
 	q := strings.ToLower(strings.TrimSpace(filter))
 	var parts []string
+	if includeDaemon {
+		parts = append(parts, errlog.ReadTailAppLogs("daemon", filter, 40)...)
+	}
 	for _, name := range []string{"traffic.log", "router.log", "ui_debug.log"} {
 		fp := filepath.Join(paths.ConfigDir(), name)
 		rawText := readTailLines(fp, 0, 128*1024)

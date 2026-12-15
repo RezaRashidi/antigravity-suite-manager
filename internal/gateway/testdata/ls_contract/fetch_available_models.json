@@ -1,0 +1,12 @@
+{
+  "models": {
+    "Gemini 3.1 Pro": {
+      "model": "MODEL_PLACEHOLDER_M18",
+      "displayName": "Gemini 3.1 Pro",
+      "recommended": true
+    }
+  },
+  "defaultAgentModelId": "MODEL_PLACEHOLDER_M18",
+  "agentModelSorts": [],
+  "deprecatedModelIds": {}
+}

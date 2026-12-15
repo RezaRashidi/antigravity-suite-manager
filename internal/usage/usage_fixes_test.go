@@ -399,3 +399,34 @@ func TestV240PlaceholdersLiveCatalogOverrideAndTranscriptSystemMessage(t *testin
 		t.Fatalf("expected 1 grouped turn with 2 steps and 200 output tokens, got %+v", sess.Turns)
 	}
 }
+
+func TestSpeedTelemetryIncludesThinkingAndFiltersBufferedBursts(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", filepath.Join(tmp, "cfg"))
+	brainRoot := filepath.Join(tmp, ".gemini", "antigravity", "brain")
+	cid := "cid-speed-think-buf"
+	logsDir := filepath.Join(brainRoot, cid, ".system_generated", "logs")
+	_ = os.MkdirAll(logsDir, 0o755)
+
+	st := NewStore()
+	now := time.Now().UnixMilli()
+	// 1. Heavy thinking turn: 500 output + 2500 thinking over 10000ms activeGenMs => 300.0 tok/s (not 50.0).
+	st.recordEndedStreamTimings(cid, "user1@example.com", "google_oauth", "gemini-4-hydrogen-high",
+		now, now-12000, now-10000, now-2000, now, 10000, 0, 1000, 500, 500, 2500, "")
+	// 2. Buffered CloudCode burst: 5000ms TTFT followed by 500ms flush of 300 tokens (600 > 220) => buffered (TokPerSec=0).
+	st.recordEndedStreamTimings(cid, "user1@example.com", "google_oauth", "gemini-4-hydrogen-high",
+		now+100, now-5400, now-400, now-400, now+100, 500, 0, 1000, 500, 160, 140, "")
+
+	rts := readRouterTimings(logsDir)
+	if len(rts) != 2 {
+		t.Fatalf("expected 2 router timings, got %d", len(rts))
+	}
+	if rts[0].RateQuality != "ok" || rts[0].TokPerSec != 300.0 {
+		t.Fatalf("expected thinking-inclusive TokPerSec=300.0 (ok), got tps=%v qual=%q", rts[0].TokPerSec, rts[0].RateQuality)
+	}
+	if rts[1].RateQuality != "buffered" || rts[1].TokPerSec != 0 || rts[1].E2ETokPerSec <= 0 {
+		t.Fatalf("expected buffered burst quarantined with E2E fallback, got tps=%v e2e=%v qual=%q", rts[1].TokPerSec, rts[1].E2ETokPerSec, rts[1].RateQuality)
+	}
+}

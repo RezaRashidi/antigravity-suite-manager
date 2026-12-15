@@ -337,8 +337,23 @@ func TestGatewayParityV240Fixes(t *testing.T) {
 	}
 	var admDoc map[string]any
 	_ = json.Unmarshal(admRec.Body.Bytes(), &admDoc)
-	if admDoc["adminControlsApplicable"] != true || admDoc["secureModeEnabled"] != false || admDoc["remoteControlEnabled"] != true || admDoc["remoteAgentsEnabled"] != true {
+	admFC, _ := admDoc["adminControls"].(map[string]any)["featureControls"].(map[string]any)
+	if admDoc["adminControlsApplicable"] != true || admDoc["secureModeEnabled"] != false || admFC["remoteControlEnabled"] != true || admFC["remoteAgentsEnabled"] != true {
 		t.Fatalf("unexpected fetchAdminControls JSON: %s", admRec.Body.String())
+	}
+	if _, topLevel := admDoc["remoteControlEnabled"]; topLevel {
+		t.Fatalf("remoteControlEnabled must not be top-level (proto has it under adminControls.featureControls): %s", admRec.Body.String())
+	}
+
+	onbRec := httptest.NewRecorder()
+	if !writeSyntheticEligibilityPayload(onbRec, "/v1internal:onboardUser", "proj-bp", true) {
+		t.Fatalf("expected onboardUser handled")
+	}
+	var onbDoc map[string]any
+	_ = json.Unmarshal(onbRec.Body.Bytes(), &onbDoc)
+	onbResp, _ := onbDoc["response"].(map[string]any)
+	if onbDoc["done"] != true || onbResp["cloudaicompanionProject"] == nil || onbResp["status"] == nil || onbResp["releaseChannel"] == nil {
+		t.Fatalf("expected OnboardUserResponse with project, status and releaseChannel: %s", onbRec.Body.String())
 	}
 
 	lcaRec := httptest.NewRecorder()

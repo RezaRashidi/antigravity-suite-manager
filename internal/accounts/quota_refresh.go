@@ -415,10 +415,16 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 			if lcaInfo.Project != "" {
 				doc["cloudaicompanion_project"] = lcaInfo.Project
 			}
-			if geoBlocked {
-				doc["is_bypassed"] = true
-			} else if lcaOK {
-				doc["is_bypassed"] = false
+			// A geo block may also be reported by fetchAvailableModels/retrieveUserQuotaSummary
+			// while loadCodeAssist still answers 200, so never clear the bypass unless every
+			// probe (loadCodeAssist, models, quota) came back healthy.
+			switch {
+			case geoBlocked:
+				applyGeoBypassInDoc(doc)
+			case lcaOK && qOK && status == "ok":
+				if bp, _ := doc["is_bypassed"].(bool); bp {
+					doc["is_bypassed"] = false
+				}
 			}
 			if lcaOK {
 				doc["gcp_managed"] = lcaInfo.GCPManaged

@@ -125,22 +125,41 @@ func findHealthyGoogleAccount(store *accounts.CachedStore, preferredID string) *
 	if store == nil {
 		return nil
 	}
-	if preferredID != "" {
-		if rec := store.ByID[strings.ToLower(strings.TrimSpace(preferredID))]; rec != nil && (rec.Provider == "" || rec.Provider == "google_oauth") {
-			return rec
-		}
-	}
 	snapByID := make(map[string]accounts.Account, len(store.Snapshot.Accounts))
 	for _, a := range store.Snapshot.Accounts {
 		snapByID[strings.ToLower(a.Email)] = a
 	}
-	for _, rec := range store.Ordered {
+	isHealthyGoogle := func(rec *accounts.RawAccountRecord) bool {
 		if rec == nil || (rec.Provider != "" && rec.Provider != "google_oauth") {
-			continue
+			return false
 		}
-		if acc, ok := snapByID[strings.ToLower(rec.Email)]; !ok || accounts.IsAccountEligible(acc) {
+		if acc, ok := snapByID[strings.ToLower(rec.Email)]; ok {
+			return accounts.IsAccountEligible(acc)
+		}
+		return true
+	}
+	if preferredID != "" {
+		if rec := store.ByID[strings.ToLower(strings.TrimSpace(preferredID))]; isHealthyGoogle(rec) {
 			return rec
 		}
+	}
+	var best *accounts.RawAccountRecord
+	bestScore := -1
+	for _, rec := range store.Ordered {
+		if !isHealthyGoogle(rec) {
+			continue
+		}
+		sc := 0
+		if acc, ok := snapByID[strings.ToLower(rec.Email)]; ok {
+			sc = accounts.ScoreAccountForSwitch(acc)
+		}
+		if best == nil || sc > bestScore {
+			best = rec
+			bestScore = sc
+		}
+	}
+	if best != nil {
+		return best
 	}
 	for _, rec := range store.Ordered {
 		if rec != nil && (rec.Provider == "" || rec.Provider == "google_oauth") {

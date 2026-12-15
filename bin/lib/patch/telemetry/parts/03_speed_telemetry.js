@@ -162,7 +162,7 @@ function mountSpeedTelemetry(isEnabledFn) {
         const rows = [
             ['TTFT (latest / P50)', `${fmtMs(d.ttftMs)}${d.ttftMedianMs ? ` / P50 ${fmtMs(d.ttftMedianMs)}` : ''}`],
             ['Last Turn Dur.', d.lastTurnDurationMs ? `${(d.lastTurnDurationMs / 1000).toFixed(1)}s` : '-'],
-            ['Decode / E2E Speed', decSpeed ? `${decSpeed} t/s${d.e2eTokPerSec ? ` · ${d.e2eTokPerSec} e2e` : ''}` : (d.e2eTokPerSec ? `${d.e2eTokPerSec} e2e (buffered)` : '-')],
+            ['Decode (Out+Think) / ~E2E', decSpeed ? `${decSpeed} t/s${d.e2eTokPerSec ? ` · ~${d.e2eTokPerSec} e2e` : ''}` : (d.e2eTokPerSec ? `~${d.e2eTokPerSec} e2e (buffered)` : '-'), '', 'Buffered bursts excluded from decode t/s and labeled ~E2E'],
             d.stallMs > 0 ? ['Thinking/Stall', `${fmtMs(d.stallMs)} excluded`, '', 'Thinking/stall gaps excluded from decode speed'] : null,
             d.watchdogExtendedMs > 0 ? ['Watchdog Mode', `Adaptive ${Math.round(d.watchdogExtendedMs / 1000)}s (cache kept)`, '', 'Same-account adaptive watchdog preserves prompt cache'] : null,
             d.quarantinedCount > 0 ? ['Filtered Samples', `${d.quarantinedCount} short/outlier excluded`] : null,

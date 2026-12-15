@@ -1,0 +1,13 @@
+{
+  "ineligibleTiers": [
+    {
+      "reasonCode": "TOS_VIOLATION",
+      "reasonMessage": "Account suspended for Terms of Service violation.",
+      "tierId": "g1-pro-tier"
+    },
+    {
+      "reasonCode": "UNSUPPORTED_LOCATION",
+      "reasonMessage": "Service unavailable in this region."
+    }
+  ]
+}
