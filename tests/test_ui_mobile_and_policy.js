@@ -172,13 +172,19 @@ test('flyout mounts on body sibling, renders native model-quota-panel SVG rings,
 
     const flySrcFull = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8');
     assert.ok(!flySrcFull.includes("text: 'Models:'"), 'Models count box must be removed from quota flyout');
+    assert.ok(!flySrcFull.includes('Image Generation (Nano Banana)'), 'duplicate image quota group must be removed from quota flyout');
+    assert.ok(!flySrcFull.includes('Log Out (${rawEmail})'), 'logout button should not embed raw email');
+    const selRenderFull = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/multi_account_parts/02_selector_render.js'), 'utf8');
+    assert.ok(!selRenderFull.includes('Image Generation (Nano Banana)'), 'duplicate image quota group must be removed from mobile inline view');
+    assert.ok(selRenderFull.includes('has-scroll-bottom'), 'Account Selector list should toggle scroll-fade affordance');
     const stateSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/multi_account_parts/01_state_and_widgets.js'), 'utf8');
     assert.ok(!stateSrc.includes("text: '✓'"), 'checkmark must be removed from selected account row');
     assert.match(selCss, /\.agy-mqp-row\s*\{[^}]*font-size:\s*12px;/);
     const turboCore = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/01_core_theme_and_api.js'), 'utf8');
-    assert.match(turboCore, /#suite-turbo-modal-sheet\.tb-light\{[^}]*--tb-primary-btn:#F3F4F6;[^}]*--tb-switch-on:#52525B;/);
+    assert.match(turboCore, /#suite-turbo-modal-sheet\.tb-light\{[^}]*--tb-primary:#1A73E8;[^}]*--tb-switch-on:#1A73E8;/);
     assert.match(turboCore, /\.tb-switch\[aria-checked="true"\]\{background:var\(--tb-switch-on\);/);
+    assert.match(turboCore, /#suite-turbo-modal-sheet input\[type="checkbox"\]:checked\{background:var\(--tb-primary\);/);
     assert.match(turboCore, /\.tb-card\{[^}]*background:transparent;/);
     const shareForm = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_parts/03_modal_form.js'), 'utf8');
-    assert.ok(!shareForm.includes('#3b82f6') && !shareForm.includes('#16a34a'), 'share form should use neutral native Settings buttons');
+    assert.ok(shareForm.includes('#1a73e8') && !shareForm.includes('#16a34a'), 'share form should use native Antigravity blue primary button');
 });

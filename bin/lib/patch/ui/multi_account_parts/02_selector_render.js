@@ -228,7 +228,6 @@ function render() {
                     const groups = [
                         { title: 'Gemini Models', items: uq.filter(q => q.family === 'gemini') },
                         { title: 'Claude and GPT models', items: uq.filter(q => q.family === 'claude') },
-                        { title: 'Image Generation (Nano Banana)', items: uq.filter(q => q.family === 'image') },
                         { title: 'ChatGPT Codex Limits', items: uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d') },
                         { title: 'Gemini 4 Argon', items: uq.filter(q => q.family === 'argon') },
                         { title: 'Other Models', items: uq.filter(q => !['gemini', 'claude', 'image', 'codex_5h', 'codex_7d', 'argon'].includes(q.family)) },
@@ -314,6 +313,20 @@ function render() {
             const aObj = state.accounts?.find(x => x.email?.toLowerCase() === em.toLowerCase());
             if (aObj) openPanel.replaceWith(buildInlineDetailsEl(aObj, em));
         };
+        const syncAccListScrollFade = () => {
+            const listEl = dd?.querySelector?.('.agy-acc-list');
+            if (!listEl || !listEl.classList) return;
+            const overflow = listEl.scrollHeight > listEl.clientHeight + 3;
+            const hasTop = overflow && listEl.scrollTop > 4;
+            const hasBottom = overflow && (listEl.scrollTop + listEl.clientHeight < listEl.scrollHeight - 4);
+            listEl.classList.toggle('has-scroll-top', hasTop);
+            listEl.classList.toggle('has-scroll-bottom', hasBottom);
+        };
+        const accListEl = dd?.querySelector?.('.agy-acc-list');
+        if (accListEl && typeof accListEl.addEventListener === 'function' && !accListEl.dataset.agyScrollFadeBound) {
+            accListEl.dataset.agyScrollFadeBound = '1';
+            accListEl.addEventListener('scroll', syncAccListScrollFade, { passive: true });
+        }
         if (dd) syncSelectorTheme(dd, fly);
         if (btn && dd) btn.onclick = (e) => {
             e.stopPropagation();
@@ -323,6 +336,8 @@ function render() {
             }
             dd.classList.add("open");
             updateDdPos();
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(syncAccListScrollFade);
+            else syncAccListScrollFade();
         };
         if (dd && typeof dd.addEventListener === 'function' && !dd.dataset.agySwipeBound) {
             dd.dataset.agySwipeBound = '1';

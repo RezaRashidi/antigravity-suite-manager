@@ -288,14 +288,12 @@
         const gemini = uq.filter(q => inferFam(q) === 'gemini');
         const argon = uq.filter(q => inferFam(q) === 'argon');
         const claude = uq.filter(q => inferFam(q) === 'claude');
-        const imageGen = uq.filter(q => inferFam(q) === 'image');
         const other = uq.filter(q => { const f = inferFam(q); return f !== 'gemini' && f !== 'argon' && f !== 'claude' && f !== 'image' && f !== 'codex_5h' && f !== 'codex_7d'; });
         const grpNodes = [];
         if (codexBuckets.length) grpNodes.push(buildGroupEl('ChatGPT Codex Limits', codexBuckets));
         if (gemini.length) grpNodes.push(buildGroupEl('Gemini Models', gemini));
         if (argon.length && !gemini.length) grpNodes.push(buildGroupEl('Gemini 4 Argon', argon));
         if (claude.length) grpNodes.push(buildGroupEl('Claude and GPT models', claude));
-        if (imageGen.length) grpNodes.push(buildGroupEl('Image Generation (Nano Banana)', imageGen));
         if (other.length) grpNodes.push(buildGroupEl('Other Models', other));
         return domEl('div', { className: 'agy-mqp-wrap', attrs: { 'data-testid': 'model-quota-panel' } }, [
             opts.showHeader === false ? null : domEl('div', { className: 'agy-mqp-hdr' }, [
@@ -397,11 +395,10 @@
             nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
                 domEl('button', {
                     className: 'agy-flyout-manage-custom-btn',
-                    style: 'background:transparent;color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:4px 10px;border-radius:9999px;font-size:11px;cursor:pointer;font-weight:500;',
                     attrs: { type: 'button', 'data-email': targetEmail },
                     text: 'Manage Models',
                 }),
-                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: `Remove (${rawEmail})` }),
+                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: 'Remove' }),
             ]));
             flyout.replaceChildren(...nodes);
             return;
@@ -410,7 +407,7 @@
             nodes.push(buildGroupEl('Gemini Developer API (BYOK)', [buildGeminiByokQuotaBucket(acc)], false));
             nodes.push(domEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);padding:6px 0 8px;line-height:1.4;', text: 'Direct v1beta API Key with multi-key failover.' }));
             nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
-                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: `Log Out (${rawEmail})` }),
+                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: 'Sign Out' }),
             ]));
             flyout.replaceChildren(...nodes);
             return;
@@ -419,7 +416,7 @@
             appendRlAlert();
             nodes.push(domEl('div', { style: 'font-size:11.5px;color:var(--agy-dropdown-subtext);padding:4px 0 8px;line-height:1.45;', text: 'Direct OpenAI Responses API Key active for this account.' }));
             nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
-                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: `Log Out (${rawEmail})` }),
+                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: 'Sign Out' }),
             ]));
             flyout.replaceChildren(...nodes);
             return;
@@ -432,7 +429,7 @@
                 : 'ChatGPT Codex OAuth Responses backend active. Hover or click Refresh to load usage windows.';
             nodes.push(domEl('div', { style: 'font-size:11.5px;color:var(--agy-dropdown-subtext);padding:4px 0 8px;line-height:1.45;', text: codexWaitMsg }));
             nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
-                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: `Log Out (${rawEmail})` }),
+                domEl('button', { className: 'agy-flyout-logout-btn', attrs: { type: 'button', 'data-email': targetEmail }, text: 'Sign Out' }),
             ]));
             flyout.replaceChildren(...nodes);
             return;
@@ -553,14 +550,12 @@
         nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
             (!acc.is_primary && provType === 'google_oauth') ? domEl('button', {
                 className: 'agy-flyout-primary-btn',
-                style: 'background:transparent;color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:4px 10px;border-radius:9999px;font-size:11px;cursor:pointer;font-weight:500;',
                 text: '★ Make Primary',
                 attrs: { type: 'button', 'data-email': targetEmail },
             }) : null,
             domEl('button', {
                 className: 'agy-flyout-logout-btn',
-                style: 'border-radius:9999px;',
-                text: `Log Out (${rawEmail})`,
+                text: 'Sign Out',
                 attrs: { type: 'button', 'data-email': targetEmail },
             }),
         ]));
@@ -580,22 +575,22 @@
         if (dropdown) {
             const ddRect = dropdown.getBoundingClientRect();
             const vv = window.visualViewport;
-            const vw = Number(vv?.width || window.innerWidth) || 1024;
-            const vh = Number(vv?.height || window.innerHeight) || 768;
-            const flyW = Math.min(flyout.offsetWidth || 320, vw - 16);
-            const flyH = Math.min(flyout.offsetHeight || 260, vh - 20);
+            const vw = Math.round(Number(vv?.width || window.innerWidth) || 1024);
+            const vh = Math.round(Number(vv?.height || window.innerHeight) || 768);
+            const flyW = Math.round(Math.min(flyout.offsetWidth || 280, vw - 16));
+            const flyH = Math.round(Math.min(flyout.offsetHeight || 260, vh - 20));
             const rawBottom = Math.max(10, Math.round(vh - ddRect.bottom));
             const maxBottom = Math.max(10, vh - flyH - 8);
-            const bOffset = Math.min(maxBottom, rawBottom);
+            const bOffset = Math.round(Math.min(maxBottom, rawBottom));
             flyout.style.bottom = bOffset + 'px';
             flyout.style.top = 'auto';
             flyout.style.right = 'auto';
-            const placeRight = ddRect.right + 6;
+            const placeRight = Math.round(ddRect.right + 6);
             if (placeRight + flyW <= vw - 8) {
-                flyout.style.left = Math.max(8, placeRight) + 'px';
+                flyout.style.left = Math.round(Math.max(8, placeRight)) + 'px';
             } else {
-                const placeLeft = ddRect.left - flyW - 6;
-                flyout.style.left = Math.max(8, Math.min(vw - flyW - 8, placeLeft)) + 'px';
+                const placeLeft = Math.round(ddRect.left - flyW - 6);
+                flyout.style.left = Math.round(Math.max(8, Math.min(vw - flyW - 8, placeLeft))) + 'px';
             }
         }
     };

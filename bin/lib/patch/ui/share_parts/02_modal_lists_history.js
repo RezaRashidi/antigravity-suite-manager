@@ -84,11 +84,11 @@ function attachShareModalLists(m) {
         m.renderActiveShareRow = function renderActiveShareRow(sh) {
             const row = el('div', `padding:11px 13px;border-radius:12px;background:transparent;border:1px solid ${border};display:flex;flex-direction:column;gap:7px;`, [], { 'data-share-row': sh.token });
             const urlInput = el('input', `flex:1 1 160px;min-width:0;max-width:100%;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: sh.url, readonly: 'readonly', className: 'agy-sh-field' });
-            const copyBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy', { type: 'button', className: 'agy-sh-btn' });
+            const copyBtn = el('button', `padding:4px 10px;border-radius:6px;border:none;background:${wellBg};color:${fg};font-size:11.5px;font-weight:500;cursor:pointer;`, 'Copy', { type: 'button', className: 'agy-sh-btn' });
             copyBtn.addEventListener('click', async () => {
                 if (await safeCopy(sh.url, urlInput)) flashBtnLabel(copyBtn, 'Copied');
             });
-            const revBtn = el('button', `padding:4px 10px;border-radius:9999px;border:1px solid rgba(220,38,38,0.35);background:transparent;color:${clrErr};font-size:11px;font-weight:500;cursor:pointer;`, 'Revoke', { type: 'button', className: 'agy-sh-btn' });
+            const revBtn = el('button', `padding:4px 10px;border-radius:6px;border:none;background:rgba(220,38,38,0.11);color:${clrErr};font-size:11.5px;font-weight:500;cursor:pointer;`, 'Revoke', { type: 'button', className: 'agy-sh-btn' });
             revBtn.addEventListener('click', async () => {
                 revBtn.disabled = true;
                 revBtn.textContent = 'Revoking...';
@@ -130,7 +130,7 @@ function attachShareModalLists(m) {
             });
 
             const mkLiveToggle = (lbl, active, patchObj) => {
-                const b = el('button', `padding:2px 9px;border-radius:9999px;border:1px solid ${active ? border : border};background:${active ? (wellBg || muted) : 'transparent'};color:${fg};font-size:11px;font-weight:${active ? 600 : 400};cursor:pointer;`, lbl, { type: 'button' });
+                const b = el('button', `padding:3px 9px;border-radius:6px;border:none;background:${active ? wellBg : 'transparent'};color:${fg};font-size:11px;font-weight:${active ? 600 : 400};cursor:pointer;`, lbl, { type: 'button' });
                 b.addEventListener('click', async () => {
                     b.disabled = true;
                     try {
@@ -387,8 +387,8 @@ function attachShareModalLists(m) {
             const histCount = Array.isArray(data?.history) ? data.history.length : 0;
             const mkScopeBtn = (sc, lbl) => {
                 const active = formState.tab === sc;
-                const actShadow = active ? 'box-shadow:0 1px 2px rgba(0,0,0,0.08),0 0 0 0.5px rgba(0,0,0,0.05);' : '';
-                const b = el('button', `flex:1 1 84px;min-width:80px;padding:5px 10px;border-radius:9999px;border:none;background:${active ? (keyBg || '#fff') : 'transparent'};${actShadow}color:${fg};opacity:${active ? 1 : 0.72};font-size:12px;font-weight:${active ? 500 : 400};cursor:pointer;white-space:nowrap;`, lbl, { type: 'button', className: 'agy-sh-tab' });
+                const actShadow = active ? 'box-shadow:0 1px 2px rgba(0,0,0,0.08);' : '';
+                const b = el('button', `flex:1 1 84px;min-width:80px;padding:5px 10px;border-radius:6px;border:none;background:${active ? (keyBg || '#fff') : 'transparent'};${actShadow}color:${fg};opacity:${active ? 1 : 0.82};font-size:12px;font-weight:${active ? 500 : 400};cursor:pointer;white-space:nowrap;`, lbl, { type: 'button', className: 'agy-sh-tab' });
                 b.addEventListener('click', () => {
                     formState.tab = sc;
                     setStatus('');

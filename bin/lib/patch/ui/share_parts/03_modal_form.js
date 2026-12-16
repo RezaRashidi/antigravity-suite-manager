@@ -1,5 +1,6 @@
 function attachShareModalForm(m) {
-    const { formState, srvForm, activeCid, fg, muted, wellBg, border, inputBg, dark, statusMsg, formSlot, setStatus, flashBtnLabel, detectDomTitle } = m;
+    const { formState, srvForm, activeCid, fg, muted, wellBg, primaryBlue, border, inputBg, dark, statusMsg, formSlot, setStatus, flashBtnLabel, detectDomTitle } = m;
+    const primaryClr = primaryBlue || (dark ? '#3b82f6' : '#1a73e8');
         m.renderFormSection = function renderFormSection(data) {
             if (!data) return;
             if (formState.tab === 'history') {
@@ -42,7 +43,7 @@ function attachShareModalForm(m) {
                     ? `● Server Mode ACTIVE on port ${srvForm.port} — open URL below from any browser & sign in:`
                     : `○ Server Mode OFF (port ${srvForm.port}): Set Username & Password below, then click "Enable & Start Server Mode":`);
                 const liveInput = el('input', `flex:1 1 180px;min-width:0;max-width:100%;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: '', readonly: 'readonly', className: 'agy-sh-field' });
-                const cpSrvBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
+                const cpSrvBtn = el('button', `padding:4px 10px;border-radius:6px;border:none;background:${wellBg};color:${fg};font-size:11.5px;font-weight:500;cursor:pointer;`, 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
                 cpSrvBtn.addEventListener('click', async () => {
                     const ok = typeof copyShareTextSafe === 'function' ? await copyShareTextSafe(liveInput.value, liveInput) : false;
                     if (ok) flashBtnLabel(cpSrvBtn, 'Copied');
@@ -118,7 +119,7 @@ function attachShareModalForm(m) {
                     card.appendChild(el('div', '', [el('span', '', 'Current Password', { className: 'agy-sh-lbl' }), curPInp], { className: 'agy-sh-row' }));
                 }
                 const pInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'password', value: srvForm.password, placeholder: srvCfg?.hasPassword ? '•••••••• (blank keeps current)' : 'Min 10 characters', className: 'agy-sh-field' });
-                const pwToggleBtn = el('button', `padding:5px 9px;border-radius:6px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;flex-shrink:0;`, 'Show', { type: 'button', 'aria-label': 'Toggle password visibility', className: 'agy-sh-btn' });
+                const pwToggleBtn = el('button', `padding:5px 10px;border-radius:6px;border:none;background:${wellBg};color:${fg};font-size:11.5px;font-weight:500;cursor:pointer;flex-shrink:0;`, 'Show', { type: 'button', 'aria-label': 'Toggle password visibility', className: 'agy-sh-btn' });
                 pwToggleBtn.addEventListener('click', () => {
                     const reveal = pInp.type === 'password';
                     pInp.type = reveal ? 'text' : 'password';
@@ -136,7 +137,7 @@ function attachShareModalForm(m) {
                 ]));
 
                 const dInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;font-family:monospace;`, [], { type: 'text', value: srvForm.domain, placeholder: 'agy.example.com (domain behind Nginx)', className: 'agy-sh-field' });
-                const nginxBtn = el('button', `padding:7px 10px;border-radius:7px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy Nginx TLS', { type: 'button', className: 'agy-sh-btn' });
+                const nginxBtn = el('button', `padding:6px 12px;border-radius:6px;border:none;background:${wellBg};color:${fg};font-size:12px;font-weight:500;cursor:pointer;`, 'Copy Nginx TLS', { type: 'button', className: 'agy-sh-btn' });
                 const syncNginxBtn = () => {
                     const hasDom = Boolean(srvForm.domain && srvForm.domain.trim());
                     nginxBtn.disabled = !hasDom;
@@ -232,7 +233,7 @@ function attachShareModalForm(m) {
 
                 const primarySrvBtn = el(
                     'button',
-                    `flex:1;padding:7px 14px;border-radius:9999px;border:1px solid ${border};background:${wellBg || muted};color:${fg};font-weight:500;font-size:12px;cursor:pointer;`,
+                    `flex:1;padding:7px 14px;border-radius:6px;border:none;background:${primaryClr};color:#ffffff;font-weight:500;font-size:12px;cursor:pointer;`,
                     isSrvActive ? 'Save Server Changes' : 'Enable & Start Server Mode',
                     { type: 'button', id: 'suite-server-primary-btn', className: 'agy-sh-btn' }
                 );
@@ -240,8 +241,8 @@ function attachShareModalForm(m) {
                 actionButtons.push(primarySrvBtn);
 
                 const secondarySrvBtn = isSrvActive
-                    ? el('button', `padding:7px 14px;border-radius:9999px;border:1px solid rgba(220,38,38,0.35);background:transparent;color:${dark ? '#f87171' : '#dc2626'};font-weight:500;font-size:12px;cursor:pointer;`, 'Stop Server Mode', { type: 'button', id: 'suite-server-stop-btn', className: 'agy-sh-btn' })
-                    : el('button', `padding:7px 14px;border-radius:9999px;border:1px solid ${border};background:transparent;color:${fg};font-size:12px;cursor:pointer;`, 'Save Draft Settings', { type: 'button', id: 'suite-server-draft-btn', className: 'agy-sh-btn' });
+                    ? el('button', `padding:7px 14px;border-radius:6px;border:none;background:rgba(220,38,38,0.11);color:${dark ? '#f87171' : '#dc2626'};font-weight:500;font-size:12px;cursor:pointer;`, 'Stop Server Mode', { type: 'button', id: 'suite-server-stop-btn', className: 'agy-sh-btn' })
+                    : el('button', `padding:7px 14px;border-radius:6px;border:none;background:${wellBg};color:${fg};font-weight:500;font-size:12px;cursor:pointer;`, 'Save Draft Settings', { type: 'button', id: 'suite-server-draft-btn', className: 'agy-sh-btn' });
                 secondarySrvBtn.addEventListener('click', () => { void submitServerConfig(false); });
                 actionButtons.push(secondarySrvBtn);
 
@@ -456,7 +457,7 @@ function attachShareModalForm(m) {
             }
             card.appendChild(el('div', 'display:flex;flex-direction:column;gap:5px;padding-top:4px;', secItems));
 
-            const createBtn = el('button', `margin-top:4px;padding:7px 14px;border-radius:9999px;border:1px solid ${border};background:${wellBg || muted};color:${fg};font-weight:500;font-size:12px;cursor:pointer;`, isFullScope ? 'Create & Copy Full Access Browser Link' : 'Create & Copy LAN Share Link', { type: 'button', className: 'agy-sh-btn' });
+            const createBtn = el('button', `margin-top:4px;padding:7px 14px;border-radius:6px;border:none;background:${primaryClr};color:#ffffff;font-weight:500;font-size:12px;cursor:pointer;`, isFullScope ? 'Create & Copy Full Access Browser Link' : 'Create & Copy LAN Share Link', { type: 'button', className: 'agy-sh-btn' });
             createBtn.addEventListener('click', async () => {
                 const clrOk = dark ? '#34d399' : '#047857';
                 const clrErr = dark ? '#f87171' : '#b91c1c';
