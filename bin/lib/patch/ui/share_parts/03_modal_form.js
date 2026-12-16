@@ -430,7 +430,7 @@ function attachShareModalForm(m) {
                 syncCheckStates();
 
                 card.appendChild(el('div', 'display:flex;flex-direction:column;gap:5px;padding-top:4px;', [
-                    el('span', 'font-size:11px;font-weight:600;opacity:0.75;', 'Guest Permissions'),
+                    el('span', 'font-size:11px;font-weight:600;opacity:0.86;', 'Guest Permissions'),
                     cFiles.wrap,
                     cWrite.wrap,
                     cCmds.wrap,
@@ -444,7 +444,7 @@ function attachShareModalForm(m) {
                 formState.oneTime = v;
             });
             const secItems = [
-                el('span', 'font-size:11px;font-weight:600;opacity:0.75;', 'Access Security'),
+                el('span', 'font-size:11px;font-weight:600;opacity:0.86;', 'Access Security'),
                 cLockDevice.wrap,
                 cOneTime.wrap,
             ];

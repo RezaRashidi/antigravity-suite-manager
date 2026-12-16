@@ -10,13 +10,13 @@ function openShareChatModal(explicitCascadeId) {
     }
 
     const dark = isDarkSurface(document.body);
-    const bg = dark ? 'var(--background, #101012)' : 'var(--background, #ffffff)';
-    const fg = dark ? 'var(--foreground, #e5e5e7)' : 'var(--foreground, #0a0a0c)';
+    const bg = dark ? '#141416' : '#ffffff';
+    const fg = dark ? '#f4f4f5' : '#0a0a0c';
     const muted = 'transparent';
-    const wellBg = dark ? 'var(--secondary, rgba(255,255,255,0.06))' : 'var(--secondary, rgba(10,10,12,0.055))';
-    const keyBg = dark ? '#24252a' : '#ffffff';
-    const border = dark ? 'var(--border, rgba(255,255,255,0.1))' : 'var(--border, rgba(10,10,12,0.09))';
-    const inputBg = 'transparent';
+    const wellBg = dark ? 'rgba(255,255,255,0.10)' : '#f3f4f6';
+    const keyBg = dark ? '#27272a' : '#ffffff';
+    const border = dark ? 'rgba(255,255,255,0.14)' : 'rgba(10,10,12,0.13)';
+    const inputBg = dark ? 'rgba(255,255,255,0.04)' : '#ffffff';
 
     const prevBodyOverflow = document.body?.style?.overflow || '';
     if (document.body?.style) document.body.style.overflow = 'hidden';
@@ -34,7 +34,7 @@ function openShareChatModal(explicitCascadeId) {
             '#suite-share-chat-modal-backdrop.agy-closing #suite-share-chat-modal{opacity:0;transform:scale(0.98);}',
             '.agy-sh-hdr{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:12px;margin-bottom:12px;}',
             '.agy-sh-row{display:flex;align-items:center;gap:8px;min-width:0;}',
-            '.agy-sh-lbl{width:124px;font-size:12.5px;opacity:0.75;flex-shrink:0;}',
+            '.agy-sh-lbl{width:124px;font-size:12.5px;opacity:0.86;flex-shrink:0;}',
             '.agy-sh-field{min-width:0;max-width:100%;box-sizing:border-box;border-radius:9999px !important;}',
             '.agy-sh-kb-warn{margin-left:132px;}',
             '.agy-sh-btn,.agy-sh-tab,.agy-sh-chip{touch-action:manipulation;border-radius:9999px !important;transition:background 120ms ease,border-color 120ms ease;}',
@@ -84,14 +84,14 @@ function openShareChatModal(explicitCascadeId) {
     backdrop.__agyCleanup = closeModal;
 
     document.addEventListener('keydown', onEsc, true);
-    const closeBtn = el('button', `width:28px;height:28px;border:none;border-radius:8px;background:transparent;color:${fg};font-size:16px;cursor:pointer;padding:0;opacity:0.7;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;`, '✕', { type: 'button', 'aria-label': 'Close', className: 'agy-sh-btn' });
+    const closeBtn = el('button', `width:28px;height:28px;border:none;border-radius:8px;background:transparent;color:${fg};font-size:16px;cursor:pointer;padding:0;opacity:0.82;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;`, '✕', { type: 'button', 'aria-label': 'Close', className: 'agy-sh-btn' });
     closeBtn.addEventListener('click', closeModal);
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
 
     modal.appendChild(el('div', `border-bottom:1px solid ${border};`, [
         el('div', 'display:flex;flex-direction:column;min-width:0;gap:2px;', [
             el('span', 'font-weight:500;font-size:20px;letter-spacing:-0.02em;', 'LAN Share & Server Mode'),
-            el('span', 'font-size:12.5px;opacity:0.65;', 'Share chats, host behind Nginx + domain auth, monitor live connections & history.'),
+            el('span', `font-size:12.5px;color:${dark ? '#b4b4bd' : '#4b5563'};`, 'Share chats, host behind Nginx + domain auth, monitor live connections & history.'),
         ]),
         closeBtn,
     ], { className: 'agy-sh-hdr' }));
@@ -274,7 +274,7 @@ function openShareChatModal(explicitCascadeId) {
             }
             lbCard.appendChild(pills);
         }
-        const cpLb = el('button', 'width:100%;min-height:42px;padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#ffffff;font-size:13px;font-weight:600;cursor:pointer;', 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
+        const cpLb = el('button', `width:100%;min-height:42px;padding:8px 14px;border-radius:9999px;border:1px solid ${border};background:${wellBg};color:${fg};font-size:13px;font-weight:500;cursor:pointer;`, 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
         cpLb.addEventListener('click', async () => {
             if (await copyShareTextSafe(curUrl)) flashBtnLabel(cpLb, 'Copied!');
         });

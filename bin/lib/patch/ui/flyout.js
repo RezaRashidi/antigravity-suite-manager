@@ -283,12 +283,13 @@
     function buildQuotaGroupsNode(quotas, opts = {}) {
         const uq = dedupeQuotas(quotas);
         if (!uq.length) return null;
-        const codexBuckets = uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d');
-        const gemini = uq.filter(q => q.family === 'gemini');
-        const argon = uq.filter(q => q.family === 'argon');
-        const claude = uq.filter(q => q.family === 'claude');
-        const imageGen = uq.filter(q => q.family === 'image');
-        const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude' && q.family !== 'image' && q.family !== 'codex_5h' && q.family !== 'codex_7d');
+        const inferFam = (q) => q.family || (/claude|gpt/i.test(q.group || '') ? 'claude' : (/image/i.test(q.group || '') ? 'image' : (/gemini/i.test(q.group || '') ? 'gemini' : '')));
+        const codexBuckets = uq.filter(q => inferFam(q) === 'codex_5h' || inferFam(q) === 'codex_7d');
+        const gemini = uq.filter(q => inferFam(q) === 'gemini');
+        const argon = uq.filter(q => inferFam(q) === 'argon');
+        const claude = uq.filter(q => inferFam(q) === 'claude');
+        const imageGen = uq.filter(q => inferFam(q) === 'image');
+        const other = uq.filter(q => { const f = inferFam(q); return f !== 'gemini' && f !== 'argon' && f !== 'claude' && f !== 'image' && f !== 'codex_5h' && f !== 'codex_7d'; });
         const grpNodes = [];
         if (codexBuckets.length) grpNodes.push(buildGroupEl('ChatGPT Codex Limits', codexBuckets));
         if (gemini.length) grpNodes.push(buildGroupEl('Gemini Models', gemini));
@@ -358,13 +359,6 @@
                 domEl('span', { className: 'agy-tier-badge', style: badgeStyle, text: badgeText }),
             ]),
         ]));
-
-        if (modelCount) {
-            nodes.push(domEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-text);background:var(--agy-dropdown-hover);border:1px solid var(--agy-dropdown-border);padding:6px 10px;border-radius:6px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;' }, [
-                domEl('strong', { style: 'color:var(--agy-dropdown-text);font-weight:600;', text: 'Models:' }),
-                domEl('span', { style: 'font-weight:600;color:var(--agy-dropdown-text);', text: String(modelCount) }),
-            ]));
-        }
 
         const rlNotice = formatRateLimitNotice(acc);
         const appendRlAlert = () => {

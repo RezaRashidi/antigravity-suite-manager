@@ -326,10 +326,10 @@ body.dark .agy-status-badge-sm.tone-err,
     background: var(--agy-dropdown-hover);
 }
 .agy-acc-item.selected {
-    background: transparent;
+    background: var(--agy-dropdown-selected);
 }
 .agy-acc-item.selected:hover {
-    background: var(--agy-dropdown-hover);
+    background: var(--agy-dropdown-selected);
 }
 .agy-acc-item-left {
     display: flex;
@@ -386,7 +386,7 @@ body.dark .agy-status-badge-sm.tone-err,
     font-size: 10px;
     font-weight: 500;
     color: var(--agy-dropdown-subtext);
-    opacity: 0.8;
+    opacity: 1;
     font-variant-numeric: tabular-nums;
     margin-right: 1px;
 }
@@ -486,16 +486,16 @@ body.dark .agy-status-badge-sm.tone-err,
     overflow-y: auto;
     scrollbar-width: thin;
     scrollbar-color: var(--agy-dropdown-border) transparent;
-    width: 312px;
+    width: 280px;
     font-family: var(--agy-font-sans);
     background: var(--agy-dropdown-bg);
     border: 1px solid var(--agy-dropdown-border);
     border-radius: 10px;
     box-shadow: var(--agy-dropdown-shadow);
-    padding: 10px 10px;
+    padding: 8px;
     display: none;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     z-index: 2147483605 !important;
     color: var(--agy-dropdown-text);
     pointer-events: auto;
@@ -515,9 +515,10 @@ body.dark .agy-status-badge-sm.tone-err,
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 0 6px 4px;
-    font-size: 13px;
+    padding: 0 8px 4px;
+    font-size: 12px;
     font-weight: 500;
+    line-height: 1.35;
     color: var(--agy-dropdown-subtext);
 }
 .agy-mqp-scroll {
@@ -535,10 +536,11 @@ body.dark .agy-status-badge-sm.tone-err,
     gap: 1px;
 }
 .agy-mqp-group-title {
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 500;
+    line-height: 1.35;
     color: var(--agy-dropdown-text);
-    padding: 4px 6px 0;
+    padding: 4px 8px 0;
     user-select: none;
 }
 .agy-mqp-row {
@@ -546,11 +548,11 @@ body.dark .agy-status-badge-sm.tone-err,
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     column-gap: 12px;
-    row-gap: 1px;
-    padding: 4px 6px;
+    row-gap: 0;
+    padding: 4px 8px;
     border-radius: 6px;
-    font-size: 13px;
-    line-height: 1.35;
+    font-size: 12px;
+    line-height: 1.4;
 }
 .agy-mqp-label {
     overflow: hidden;
@@ -586,8 +588,9 @@ body.dark .agy-status-badge-sm.tone-err,
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 12px;
+    line-height: 1.4;
     color: var(--agy-dropdown-subtext);
-    opacity: 0.9;
+    opacity: 1;
 }
 @keyframes agy-slide-in {
     from { opacity: 0; transform: translateY(-6px) scale(0.97); }
@@ -1128,18 +1131,18 @@ select.agy-proxy-input option {
 }
 .agy-acc-dropdown.agy-theme-dark,
 .agy-usage-flyout.agy-theme-dark {
-    --agy-dropdown-bg: var(--card, #18191d);
-    --agy-dropdown-border: rgba(255, 255, 255, 0.11);
-    --agy-dropdown-shadow: 0 6px 16px -4px rgba(0, 0, 0, 0.52), 0 2px 6px -2px rgba(0, 0, 0, 0.34);
-    --agy-dropdown-text: #f3f4f6;
-    --agy-dropdown-subtext: #9ca3af;
-    --agy-dropdown-hover: rgba(255, 255, 255, 0.06);
-    --agy-dropdown-header: #9ca3af;
-    --agy-dropdown-selected: rgba(255, 255, 255, 0.08);
-    --agy-quota-track: rgba(255, 255, 255, 0.12);
-    --agy-foreground: #f3f4f6;
-    --agy-btn-action-hover: rgba(255, 255, 255, 0.07);
-    --agy-btn-action-text: #9ca3af;
+    --agy-dropdown-bg: #18181b;
+    --agy-dropdown-border: rgba(255, 255, 255, 0.13);
+    --agy-dropdown-shadow: 0 6px 16px -4px rgba(0, 0, 0, 0.56), 0 2px 6px -2px rgba(0, 0, 0, 0.36);
+    --agy-dropdown-text: #f4f4f5;
+    --agy-dropdown-subtext: #b4b4bd;
+    --agy-dropdown-hover: rgba(255, 255, 255, 0.07);
+    --agy-dropdown-header: #b4b4bd;
+    --agy-dropdown-selected: rgba(255, 255, 255, 0.09);
+    --agy-quota-track: rgba(255, 255, 255, 0.14);
+    --agy-foreground: #f4f4f5;
+    --agy-btn-action-hover: rgba(255, 255, 255, 0.08);
+    --agy-btn-action-text: #b4b4bd;
     --agy-green: #22c55e;
     --agy-amber: #eab308;
     --agy-red: #ef4444;
@@ -1150,20 +1153,20 @@ select.agy-proxy-input option {
 }
 .agy-acc-dropdown.agy-theme-light,
 .agy-usage-flyout.agy-theme-light {
-    --agy-dropdown-bg: var(--card, #ffffff);
-    --agy-dropdown-border: rgba(10, 10, 12, 0.1);
+    --agy-dropdown-bg: #ffffff;
+    --agy-dropdown-border: rgba(10, 10, 12, 0.12);
     --agy-dropdown-shadow: 0 4px 12px -2px rgba(10, 10, 12, 0.09), 0 2px 4px -2px rgba(10, 10, 12, 0.05);
     --agy-dropdown-text: #0a0a0c;
-    --agy-dropdown-subtext: #6b7280;
-    --agy-dropdown-hover: rgba(10, 10, 12, 0.045);
-    --agy-dropdown-header: #6b7280;
-    --agy-dropdown-selected: rgba(10, 10, 12, 0.055);
+    --agy-dropdown-subtext: #52525b;
+    --agy-dropdown-hover: rgba(10, 10, 12, 0.05);
+    --agy-dropdown-header: #52525b;
+    --agy-dropdown-selected: rgba(10, 10, 12, 0.06);
     --agy-quota-track: rgba(10, 10, 12, 0.12);
     --agy-foreground: #0a0a0c;
-    --agy-btn-action-hover: rgba(10, 10, 12, 0.055);
-    --agy-btn-action-text: #6b7280;
+    --agy-btn-action-hover: rgba(10, 10, 12, 0.06);
+    --agy-btn-action-text: #52525b;
     --agy-green: #16a34a;
-    --agy-amber: #eab308;
+    --agy-amber: #ca8a04;
     --agy-red: #dc2626;
     --agy-blue: #2f75c3;
     --agy-accent: #0284c7;

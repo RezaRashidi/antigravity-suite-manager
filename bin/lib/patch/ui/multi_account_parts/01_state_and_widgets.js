@@ -802,7 +802,6 @@ function buildAccItemNodes(accounts, activeEmail) {
             ]),
             uiEl('div', { style: 'display:flex;align-items:center;gap:4px;flex-shrink:0;' }, [
                 uiEl('span', { className: 'agy-acc-quota-slot', attrs: { 'data-sig': qSig } }, quotaEl ? [quotaEl] : []),
-                isSel ? uiEl('span', { style: 'font-size:12px;font-weight:600;color:var(--agy-dropdown-text);padding:0 2px;', text: '✓', attrs: { 'aria-label': 'Active account' } }) : null,
                 uiEl('button', {
                     className: 'agy-acc-info-btn',
                     text: 'ⓘ',
