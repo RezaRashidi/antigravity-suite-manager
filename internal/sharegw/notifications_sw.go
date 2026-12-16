@@ -14,12 +14,32 @@ import (
 
 const serverServiceWorkerJS = `'use strict';
 
+var unreadCount = 0;
+
+function updateAppBadge(nextCount) {
+  unreadCount = Math.max(0, Number(nextCount) || 0);
+  try {
+    if (self.navigator && typeof self.navigator.setAppBadge === 'function') {
+      return unreadCount > 0
+        ? self.navigator.setAppBadge(unreadCount).catch(function () {})
+        : self.navigator.clearAppBadge().catch(function () {});
+    }
+  } catch (_) {}
+  return Promise.resolve();
+}
+
 self.addEventListener('install', function (event) {
   event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', function (event) {
   event.waitUntil(self.clients.claim());
+});
+
+self.addEventListener('message', function (event) {
+  if (event && event.data && event.data.type === 'agy-clear-badge') {
+    event.waitUntil(updateAppBadge(0));
+  }
 });
 
 self.addEventListener('push', function (event) {
@@ -41,13 +61,31 @@ self.addEventListener('push', function (event) {
     }
   }
   event.waitUntil(
-    self.registration.showNotification(data.title, {
-      body: data.body,
-      tag: data.tag,
-      icon: '/_suite/icon-192.png',
-      badge: '/_suite/icon-192.png',
-      renotify: true,
-      data: { url: data.url }
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+      var targetHref = self.location.origin + '/';
+      try { targetHref = new URL(data.url, self.location.origin).href; } catch (_) {}
+      var focusedHere = false;
+      for (var i = 0; i < list.length; i++) {
+        var cl = list[i];
+        if (cl && cl.focused && cl.visibilityState === 'visible' && (cl.url === targetHref || data.url === '/')) {
+          focusedHere = true;
+          break;
+        }
+      }
+      if (focusedHere) {
+        return updateAppBadge(0);
+      }
+      return Promise.all([
+        self.registration.showNotification(data.title, {
+          body: data.body,
+          tag: data.tag,
+          icon: '/_suite/icon-192.png',
+          badge: '/_suite/badge-96.png',
+          renotify: true,
+          data: { url: data.url }
+        }),
+        updateAppBadge(unreadCount + 1)
+      ]);
     })
   );
 });
@@ -64,7 +102,9 @@ self.addEventListener('notificationclick', function (event) {
   } catch (_) {}
 
   event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+    updateAppBadge(0).then(function () {
+      return self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    }).then(function (list) {
       for (var i = 0; i < list.length; i++) {
         var c = list[i];
         if (!c || typeof c.focus !== 'function') continue;
@@ -131,9 +171,64 @@ const serverManifestJSON = `{
 `
 
 var (
-	iconCacheMu sync.Mutex
-	iconCache   = map[int][]byte{}
+	iconCacheMu  sync.Mutex
+	iconCache    = map[int][]byte{}
+	badgeCacheMu sync.Mutex
+	badgeCache   = map[int][]byte{}
 )
+
+// renderPWABadgePNG produces a transparent-background white silhouette icon for Android status-bar notification badges.
+func renderPWABadgePNG(size int) []byte {
+	badgeCacheMu.Lock()
+	defer badgeCacheMu.Unlock()
+	if cached, ok := badgeCache[size]; ok {
+		return cached
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	if len(suiteassets.MasterIconPNG) > 0 {
+		if src, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG)); err == nil {
+			pad := int(math.Round(float64(size) * 0.10))
+			sb := src.Bounds()
+			sw, sh := sb.Dx(), sb.Dy()
+			dw, dh := size-2*pad, size-2*pad
+			if sw > 0 && sh > 0 && dw > 0 && dh > 0 {
+				for dy := 0; dy < dh; dy++ {
+					sy0 := sb.Min.Y + (dy*sh)/dh
+					sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((dy+1)*sh+dh-1)/dh))
+					for dx := 0; dx < dw; dx++ {
+						sx0 := sb.Min.X + (dx*sw)/dw
+						sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((dx+1)*sw+dw-1)/dw))
+						var aSum, lumSum, cnt uint64
+						for sy := sy0; sy < sy1; sy++ {
+							for sx := sx0; sx < sx1; sx++ {
+								r, g, b, a := src.At(sx, sy).RGBA()
+								a8 := uint64(a >> 8)
+								lum := uint64((r>>8)*30+(g>>8)*59+(b>>8)*11) / 100
+								aSum += a8
+								lumSum += lum
+								cnt++
+							}
+						}
+						if cnt == 0 || aSum == 0 {
+							continue
+						}
+						avgA := float64(aSum) / float64(cnt)
+						avgLum := float64(lumSum) / float64(cnt)
+						alpha := uint8(math.Min(255, math.Round(math.Min(avgA, avgLum))))
+						if alpha > 24 {
+							img.SetNRGBA(pad+dx, pad+dy, color.NRGBA{R: 255, G: 255, B: 255, A: alpha})
+						}
+					}
+				}
+			}
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	out := buf.Bytes()
+	badgeCache[size] = out
+	return out
+}
 
 func compositeBoxDownsampledMaster(dst *image.NRGBA, src image.Image, padPx int) {
 	sb := src.Bounds()
@@ -249,6 +344,17 @@ func (s *Server) serveWebManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write([]byte(serverManifestJSON))
+}
+
+func (s *Server) servePWABadge(w http.ResponseWriter, r *http.Request, size int) {
+	data := renderPWABadgePNG(size)
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(data)
 }
 
 func (s *Server) servePWAIcon(w http.ResponseWriter, r *http.Request, size int) {

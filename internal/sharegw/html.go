@@ -111,6 +111,15 @@ func buildServerNotificationJS() string {
     return swPromise;
   }
   var syncing = false;
+  var hasPushSub = false;
+  function clearUnreadBadge() {
+    try { if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function(){}); } catch (_) {}
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'agy-clear-badge' });
+      }
+    } catch (_) {}
+  }
   function syncPushSubscription() {
     if (syncing || !('Notification' in window) || Notification.permission !== 'granted' || !('PushManager' in window)) return;
     syncing = true;
@@ -135,6 +144,7 @@ func buildServerNotificationJS() string {
       });
     }).then(function(sub){
       if (!sub || !sub.toJSON) return;
+      hasPushSub = true;
       var j = sub.toJSON();
       if (!j || !j.endpoint || !j.keys || !j.keys.p256dh || !j.keys.auth) return;
       return fetch('/api/server/push/subscribe', {
@@ -158,6 +168,10 @@ func buildServerNotificationJS() string {
       };
     }
     var WrappedNotif = function(title, opts) {
+      // Suppress foreground duplicate toasts once server Web Push is active.
+      if (hasPushSub) {
+        return { close: function(){}, addEventListener: function(){}, removeEventListener: function(){} };
+      }
       try {
         return new NativeNotif(title, opts);
       } catch (_) {
@@ -173,6 +187,9 @@ func buildServerNotificationJS() string {
     try { window.Notification = WrappedNotif; } catch (_) {}
     if (NativeNotif.permission === 'granted') syncPushSubscription();
   }
+  clearUnreadBadge();
+  window.addEventListener('focus', clearUnreadBadge);
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden) clearUnreadBadge(); });
   if (navigator.permissions && navigator.permissions.query) {
     navigator.permissions.query({ name: 'notifications' }).then(function(st){
       if (st) {

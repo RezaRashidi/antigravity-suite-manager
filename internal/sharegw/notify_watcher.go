@@ -1,15 +1,21 @@
 package sharegw
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/redact"
 	_ "modernc.org/sqlite"
 )
 
@@ -20,6 +26,7 @@ type convStateSnapshot struct {
 
 type convWatcher struct {
 	dbPath     string
+	brainDir   string
 	pushMgr    *pushManager
 	lastModKey string
 	seeded     bool
@@ -31,12 +38,17 @@ func defaultConvDBPath() string {
 	return filepath.Join(paths.HomeDir(), ".gemini", "antigravity", "conversation_summaries.db")
 }
 
+func defaultBrainDir() string {
+	return filepath.Join(paths.HomeDir(), ".gemini", "antigravity", "brain")
+}
+
 func newConvWatcher(pm *pushManager, dbPath string) *convWatcher {
 	if dbPath == "" {
 		dbPath = defaultConvDBPath()
 	}
 	return &convWatcher{
 		dbPath:    dbPath,
+		brainDir:  defaultBrainDir(),
 		pushMgr:   pm,
 		prev:      map[string]convStateSnapshot{},
 		lastNotif: map[string]time.Time{},
@@ -91,6 +103,102 @@ func (w *convWatcher) runLoop(stop <-chan struct{}) {
 	}
 }
 
+var (
+	mdLinkRe     = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+	mdNoiseRe    = regexp.MustCompile("(?m)^#{1,6}\\s*|```[^`]*```|`+|[*_~>|]+")
+	wsCollapseRe = regexp.MustCompile(`\s+`)
+)
+
+func cleanPushText(raw string, maxRunes int) string {
+	if raw == "" {
+		return ""
+	}
+	s := mdLinkRe.ReplaceAllString(raw, "$1")
+	s = mdNoiseRe.ReplaceAllString(s, " ")
+	s = redact.Text(s)
+	s = strings.TrimSpace(wsCollapseRe.ReplaceAllString(s, " "))
+	if maxRunes > 0 {
+		rs := []rune(s)
+		if len(rs) > maxRunes {
+			s = strings.TrimSpace(string(rs[:maxRunes-1])) + "…"
+		}
+	}
+	return s
+}
+
+func isSafeConvSegment(cid string) bool {
+	return cid != "" && !strings.ContainsAny(cid, `/\`) && !strings.Contains(cid, "..")
+}
+
+func readTranscriptTailReply(brainDir, appDataDir, cid string) string {
+	if !isSafeConvSegment(cid) {
+		return ""
+	}
+	candidates := make([]string, 0, 2)
+	if strings.TrimSpace(appDataDir) != "" {
+		candidates = append(candidates, filepath.Join(appDataDir, "brain", cid, ".system_generated", "logs", "transcript.jsonl"))
+	}
+	if strings.TrimSpace(brainDir) != "" {
+		candidates = append(candidates, filepath.Join(brainDir, cid, ".system_generated", "logs", "transcript.jsonl"))
+	}
+	for _, p := range candidates {
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		const maxTail = 32 * 1024
+		if st, sErr := f.Stat(); sErr == nil && st.Size() > maxTail {
+			_, _ = f.Seek(st.Size()-maxTail, io.SeekStart)
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(f, maxTail+4096))
+		_ = f.Close()
+		if rErr != nil || len(raw) == 0 {
+			continue
+		}
+		lines := bytes.Split(raw, []byte("\n"))
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := bytes.TrimSpace(lines[i])
+			if len(line) == 0 || !bytes.Contains(line, []byte("PLANNER_RESPONSE")) {
+				continue
+			}
+			var row struct {
+				Type    string `json:"type"`
+				Content string `json:"content"`
+			}
+			if json.Unmarshal(line, &row) == nil && row.Type == "PLANNER_RESPONSE" {
+				if txt := cleanPushText(row.Content, 140); txt != "" {
+					return txt
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func detectConvColumns(ctx context.Context, db *sql.DB) (hasParent, hasDepth, hasAppDir bool) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(conversation_summaries)`)
+	if err != nil {
+		return false, false, false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cidInt, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if rows.Scan(&cidInt, &name, &typ, &notNull, &dflt, &pk) == nil {
+			switch name {
+			case "parent_conversation_id":
+				hasParent = true
+			case "nesting_depth":
+				hasDepth = true
+			case "app_data_dir":
+				hasAppDir = true
+			}
+		}
+	}
+	return hasParent, hasDepth, hasAppDir
+}
+
 func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
 	stamp := dbModStamp(w.dbPath)
 	if stamp == "" {
@@ -107,9 +215,28 @@ func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
 	}
 	defer db.Close()
 
-	rows, err := db.QueryContext(ctx,
-		`SELECT conversation_id, COALESCE(title,''), COALESCE(preview,''), COALESCE(status,''), COALESCE(not_fully_idle,0)
-		 FROM conversation_summaries`)
+	hasParent, hasDepth, hasAppDir := detectConvColumns(ctx, db)
+	appCol := "''"
+	if hasAppDir {
+		appCol = "COALESCE(app_data_dir,'')"
+	}
+	var conds []string
+	if hasParent {
+		conds = append(conds, "COALESCE(parent_conversation_id,'') = ''")
+	}
+	if hasDepth {
+		conds = append(conds, "COALESCE(nesting_depth,0) = 0")
+	}
+	whereSQL := ""
+	if len(conds) > 0 {
+		whereSQL = " WHERE " + strings.Join(conds, " AND ")
+	}
+	query := fmt.Sprintf(
+		`SELECT conversation_id, COALESCE(title,''), COALESCE(preview,''), COALESCE(status,''), COALESCE(not_fully_idle,0), %s FROM conversation_summaries%s`,
+		appCol, whereSQL,
+	)
+
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return 0, err
 	}
@@ -119,9 +246,9 @@ func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
 	seen := make(map[string]convStateSnapshot)
 	now := time.Now()
 	for rows.Next() {
-		var cid, title, preview, status string
+		var cid, title, preview, status, appDir string
 		var notIdle int
-		if err := rows.Scan(&cid, &title, &preview, &status, &notIdle); err != nil || cid == "" {
+		if err := rows.Scan(&cid, &title, &preview, &status, &notIdle, &appDir); err != nil || cid == "" {
 			continue
 		}
 		cur := convStateSnapshot{Status: status, NotFullyIdle: notIdle}
@@ -134,17 +261,23 @@ func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
 		wasActive := had && (old.Status == "CASCADE_RUN_STATUS_RUNNING" || old.NotFullyIdle == 1)
 		nowIdle := status == "CASCADE_RUN_STATUS_IDLE" && notIdle == 0
 		if wasActive && nowIdle {
-			if last, ok := w.lastNotif[cid]; ok && now.Sub(last) < 5*time.Second {
+			if last, ok := w.lastNotif[cid]; ok && now.Sub(last) < 15*time.Second {
 				continue
 			}
 			w.lastNotif[cid] = now
-			t := title
+			t := cleanPushText(title, 72)
 			if t == "" {
-				t = "Antigravity Task Complete"
+				// Skip unnamed internal/background threads instead of pushing generic duplicate banners.
+				continue
 			}
-			b := preview
+			b := readTranscriptTailReply(w.brainDir, appDir, cid)
 			if b == "" {
-				b = "Agent finished responding or needs your input."
+				pv := cleanPushText(preview, 140)
+				if pv != "" && !strings.EqualFold(pv, t) {
+					b = pv
+				} else {
+					b = "Agent finished responding or needs your input."
+				}
 			}
 			msgs = append(msgs, PushMessage{
 				Title: t,

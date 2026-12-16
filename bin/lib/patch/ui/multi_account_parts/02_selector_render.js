@@ -126,7 +126,7 @@ function render() {
                 buildChevronSvg(),
             ]);
             const hasNonGoogle = (state.accounts || []).some((a) => (a?.provider || 'google_oauth') !== 'google_oauth');
-            const ddHeaderTitle = hasNonGoogle ? 'Accounts' : 'Google Accounts';
+            const ddHeaderTitle = hasNonGoogle ? 'Accounts' : 'Accounts';
             const ddEl = uiEl('div', { id: 'agy-acc-dd', className: 'agy-acc-dropdown' }, [
                 uiEl('div', { className: 'agy-sheet-handle-bar' }, [
                     uiEl('span', { className: 'agy-sheet-handle-pill' }),
@@ -182,7 +182,116 @@ function render() {
                 positionAbovePromptInput(chip, 12);
             }
         }
-        const btn = document.getElementById("agy-acc-btn"), dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout");
+        const dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout"), btn = document.getElementById("agy-acc-btn");
+        const formatInlineWindow = (q) => {
+            const w = String(q?.window || q?.label || '').trim();
+            if (/week|7d/i.test(w)) return 'Weekly';
+            if (/5h|five/i.test(w)) return '5-Hour';
+            return w || 'Quota';
+        };
+        const dedupeInlineQuotas = (list) => {
+            const seen = new Set();
+            const out = [];
+            for (const q of (Array.isArray(list) ? list : [])) {
+                const fam = String(q?.family || '');
+                const pct = typeof q?.percent === 'number' ? Math.round(q.percent) : Math.round((Number(q?.fraction ?? 1)) * 100);
+                const key = `${fam}|${formatInlineWindow(q)}|${pct}|${q?.reset_in || ''}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                out.push({ ...q, _pct: pct });
+            }
+            return out;
+        };
+        const buildInlineDetailsEl = (accObj, em) => {
+            const dispEm = getAccountDisplayEmail(accObj) || em;
+            const panel = uiEl('div', { className: 'agy-acc-inline-panel', attrs: { 'data-for-email': em } });
+            panel.addEventListener('click', (ev) => ev.stopPropagation());
+            panel.appendChild(uiEl('div', { style: 'font-weight:600;overflow-wrap:anywhere;' }, [dispEm]));
+            const metaBits = [accObj?.tier_type || accObj?.tier || 'Free'];
+            if (accObj?.license_status && accObj.license_status !== 'ok') metaBits.push(accObj.license_status.toUpperCase());
+            if (accObj?.is_primary) metaBits.push('★ Primary');
+            panel.appendChild(uiEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);' }, [metaBits.join(' · ')]));
+            if (accObj?.license_message || accObj?.rate_limit_error?.message) {
+                panel.appendChild(uiEl('div', { style: 'font-size:11px;color:#ef4444;overflow-wrap:anywhere;' }, [accObj.license_message || accObj.rate_limit_error?.message]));
+            }
+            const uq = dedupeInlineQuotas(accObj?.quotas);
+            if (uq.length > 0) {
+                const groups = [
+                    { title: 'Gemini Models', items: uq.filter(q => q.family === 'gemini') },
+                    { title: 'Claude & GPT', items: uq.filter(q => q.family === 'claude') },
+                    { title: 'Image Generation', items: uq.filter(q => q.family === 'image') },
+                    { title: 'ChatGPT Codex', items: uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d') },
+                    { title: 'Gemini 4 Argon', items: uq.filter(q => q.family === 'argon') },
+                    { title: 'Other Models', items: uq.filter(q => !['gemini', 'claude', 'image', 'codex_5h', 'codex_7d', 'argon'].includes(q.family)) },
+                ];
+                for (const g of groups) {
+                    if (!g.items.length) continue;
+                    const gBox = uiEl('div', { style: 'display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid var(--agy-dropdown-border);' });
+                    gBox.appendChild(uiEl('div', { style: 'font-size:10.5px;font-weight:600;color:var(--agy-dropdown-subtext);', text: g.title }));
+                    for (const q of g.items) {
+                        const clr = q._pct > 50 ? 'var(--agy-green, #047857)' : (q._pct > 15 ? 'var(--agy-amber, #b45309)' : 'var(--agy-red, #b91c1c)');
+                        const metaTxt = q.reset_in ? `${q._pct}% · ${q.reset_in}` : `${q._pct}%`;
+                        gBox.appendChild(uiEl('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
+                            uiEl('div', { style: 'display:flex;justify-content:space-between;font-size:11px;gap:8px;' }, [
+                                uiEl('span', { text: formatInlineWindow(q) }),
+                                uiEl('span', { style: `font-weight:600;color:${clr};font-variant-numeric:tabular-nums;`, text: metaTxt }),
+                            ]),
+                            uiEl('div', { className: 'agy-bucket-bar-track' }, [
+                                uiEl('div', { className: 'agy-bucket-bar-fill', style: `width:${Math.max(0, Math.min(100, q._pct))}%;background:${clr};` }),
+                            ]),
+                        ]));
+                    }
+                    panel.appendChild(gBox);
+                }
+            } else {
+                panel.appendChild(uiEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);', text: 'Loading quota details...' }));
+            }
+            const actRow = uiEl('div', { className: 'agy-acc-inline-actions' });
+            const refB = uiEl('button', { className: 'agy-acc-inline-btn', text: '↻ Refresh', attrs: { type: 'button' } });
+            refB.addEventListener('click', async () => {
+                refB.disabled = true;
+                delete lastAccRefresh[(em || '').toLowerCase()];
+                await fetchState(true, true, em, true);
+                toast(`✓ Refreshed ${getAccountLabelByEmail(em)}`);
+            });
+            actRow.appendChild(refB);
+            const cpB = uiEl('button', { className: 'agy-acc-inline-btn', text: 'Copy', attrs: { type: 'button' } });
+            cpB.addEventListener('click', async () => {
+                const ok = await copyTextToClipboard(dispEm);
+                toast(ok ? `✓ Copied ${dispEm}` : dispEm);
+            });
+            actRow.appendChild(cpB);
+            const actionHref = accObj?.verify_url || accObj?.appeal_url || accObj?.action_url;
+            if (actionHref && /^https?:\/\//i.test(actionHref)) {
+                actRow.appendChild(uiEl('a', {
+                    className: 'agy-acc-inline-btn',
+                    style: 'text-decoration:none;display:inline-flex;align-items:center;color:#ef4444;',
+                    text: accObj?.license_status === 'tos_violation' ? 'Appeal ↗' : 'Verify ↗',
+                    attrs: { href: actionHref, target: '_blank', rel: 'noopener noreferrer' },
+                }));
+            }
+            const outB = uiEl('button', { className: 'agy-acc-inline-btn danger', text: 'Log Out', attrs: { type: 'button' } });
+            outB.addEventListener('click', async () => {
+                if (outB.dataset.confirm !== '1') {
+                    outB.dataset.confirm = '1';
+                    outB.textContent = 'Confirm Log Out';
+                    return;
+                }
+                await executeLogoutAccount(em, outB);
+            });
+            actRow.appendChild(outB);
+            panel.appendChild(actRow);
+            return panel;
+        };
+        window.__antigravityRefreshInlineDetails = () => {
+            const listEl = document.getElementById('agy-acc-dd')?.querySelector('.agy-acc-list');
+            const openPanel = listEl?.querySelector('.agy-acc-inline-panel');
+            if (!openPanel) return;
+            const em = openPanel.getAttribute('data-for-email');
+            if (!em) return;
+            const aObj = state.accounts?.find(x => x.email?.toLowerCase() === em.toLowerCase());
+            if (aObj) openPanel.replaceWith(buildInlineDetailsEl(aObj, em));
+        };
         if (dd) syncSelectorTheme(dd, fly);
         if (btn && dd) btn.onclick = (e) => {
             e.stopPropagation();
@@ -378,85 +487,32 @@ function render() {
                     }
                 };
                 const infoBtn = item.querySelector(".agy-acc-info-btn");
+                const quotaSlot = item.querySelector(".agy-acc-quota-slot");
                 const isMobileOrTouch = () => (Number(window.visualViewport?.width || window.innerWidth) || 1024) <= 640 || Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
-                const buildInlineDetailsEl = (accObj) => {
-                    const dispEm = getAccountDisplayEmail(accObj) || em;
-                    const panel = uiEl('div', { className: 'agy-acc-inline-panel', attrs: { 'data-for-email': em } });
-                    panel.addEventListener('click', (ev) => ev.stopPropagation());
-                    panel.appendChild(uiEl('div', { style: 'font-weight:600;overflow-wrap:anywhere;' }, [dispEm]));
-                    const metaBits = [accObj?.tier_type || accObj?.tier || 'Free'];
-                    if (accObj?.license_status && accObj.license_status !== 'ok') metaBits.push(accObj.license_status.toUpperCase());
-                    if (accObj?.is_primary) metaBits.push('★ Primary');
-                    panel.appendChild(uiEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);' }, [metaBits.join(' · ')]));
-                    if (accObj?.license_message || accObj?.rate_limit_error?.message) {
-                        panel.appendChild(uiEl('div', { style: 'font-size:11px;color:#ef4444;overflow-wrap:anywhere;' }, [accObj.license_message || accObj.rate_limit_error?.message]));
+                const toggleInlineDetails = (e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    if (!isMobileOrTouch()) {
+                        showFly(true);
+                        return;
                     }
-                    const qs = Array.isArray(accObj?.quotas) ? accObj.quotas : [];
-                    if (qs.length > 0) {
-                        const qList = uiEl('div', { style: 'display:flex;flex-wrap:wrap;gap:4px;' });
-                        for (const q of qs.slice(0, 6)) {
-                            const pct = Number.isFinite(Number(q?.remainingPct)) ? `${Math.round(Number(q.remainingPct))}%` : (q?.remaining || '');
-                            const lbl = String(q?.label || q?.group || q?.model || '').slice(0, 18);
-                            if (lbl) qList.appendChild(uiEl('span', { style: 'font-size:10.5px;padding:2px 6px;border-radius:4px;background:rgba(128,128,128,0.14);', text: pct ? `${lbl}: ${pct}` : lbl }));
-                        }
-                        panel.appendChild(qList);
-                    }
-                    const actRow = uiEl('div', { className: 'agy-acc-inline-actions' });
-                    const refB = uiEl('button', { className: 'agy-acc-inline-btn', text: '↻ Refresh', attrs: { type: 'button' } });
-                    refB.addEventListener('click', async () => {
-                        refB.disabled = true;
-                        delete lastAccRefresh[(em || '').toLowerCase()];
-                        await fetchState(true, true, em, true);
-                        toast(`✓ Refreshed ${getAccountLabelByEmail(em)}`);
-                    });
-                    actRow.appendChild(refB);
-                    const cpB = uiEl('button', { className: 'agy-acc-inline-btn', text: 'Copy', attrs: { type: 'button' } });
-                    cpB.addEventListener('click', async () => {
-                        const ok = await copyTextToClipboard(dispEm);
-                        toast(ok ? `✓ Copied ${dispEm}` : dispEm);
-                    });
-                    actRow.appendChild(cpB);
-                    const actionHref = accObj?.verify_url || accObj?.appeal_url || accObj?.action_url;
-                    if (actionHref && /^https?:\/\//i.test(actionHref)) {
-                        actRow.appendChild(uiEl('a', {
-                            className: 'agy-acc-inline-btn',
-                            style: 'text-decoration:none;display:inline-flex;align-items:center;color:#ef4444;',
-                            text: accObj?.license_status === 'tos_violation' ? 'Appeal ↗' : 'Verify ↗',
-                            attrs: { href: actionHref, target: '_blank', rel: 'noopener noreferrer' },
-                        }));
-                    }
-                    const outB = uiEl('button', { className: 'agy-acc-inline-btn danger', text: 'Log Out', attrs: { type: 'button' } });
-                    outB.addEventListener('click', async () => {
-                        if (outB.dataset.confirm !== '1') {
-                            outB.dataset.confirm = '1';
-                            outB.textContent = 'Confirm Log Out';
-                            return;
-                        }
-                        await executeLogoutAccount(em, outB);
-                    });
-                    actRow.appendChild(outB);
-                    panel.appendChild(actRow);
-                    return panel;
+                    const listEl = dd?.querySelector('.agy-acc-list');
+                    const nextEl = item.nextElementSibling;
+                    const alreadyOpen = nextEl && nextEl.classList?.contains('agy-acc-inline-panel') && nextEl.getAttribute('data-for-email') === em;
+                    listEl?.querySelectorAll('.agy-acc-inline-panel').forEach((n) => n.remove());
+                    listEl?.querySelectorAll('.agy-acc-info-btn.is-open').forEach((b) => b.classList.remove('is-open'));
+                    if (alreadyOpen) return;
+                    infoBtn?.classList.add('is-open');
+                    const aObj = state.accounts?.find(x => x.email?.toLowerCase() === (em || '').toLowerCase());
+                    const detEl = buildInlineDetailsEl(aObj, em);
+                    item.insertAdjacentElement('afterend', detEl);
+                    detEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+                    if (!aObj?.quotas?.length) void fetchState(true, true, em, false);
                 };
-                if (infoBtn) {
-                    infoBtn.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        e.preventDefault();
-                        if (!isMobileOrTouch()) {
-                            showFly(true);
-                            return;
-                        }
-                        const listEl = dd?.querySelector('.agy-acc-list');
-                        const nextEl = item.nextElementSibling;
-                        const alreadyOpen = nextEl && nextEl.classList?.contains('agy-acc-inline-panel') && nextEl.getAttribute('data-for-email') === em;
-                        listEl?.querySelectorAll('.agy-acc-inline-panel').forEach((n) => n.remove());
-                        listEl?.querySelectorAll('.agy-acc-info-btn.is-open').forEach((b) => b.classList.remove('is-open'));
-                        if (alreadyOpen) return;
-                        infoBtn.classList.add('is-open');
-                        const aObj = state.accounts?.find(x => x.email?.toLowerCase() === (em || '').toLowerCase());
-                        const detEl = buildInlineDetailsEl(aObj);
-                        item.insertAdjacentElement('afterend', detEl);
-                        if (!aObj?.quotas?.length) void fetchState(true, true, em, false);
+                if (infoBtn) infoBtn.addEventListener('click', toggleInlineDetails);
+                if (quotaSlot) {
+                    quotaSlot.addEventListener('click', (e) => {
+                        if (isMobileOrTouch()) toggleInlineDetails(e);
                     });
                 }
                 item.onmouseenter = () => { if (!dragEmail && !isMobileOrTouch()) showFly(false); };
@@ -550,8 +606,8 @@ function render() {
                 });
                 item.onclick = async (e) => {
                     if (Date.now() - lastDragEndTs < 250) { e.stopPropagation(); e.preventDefault(); return; }
-                    if (e.target.closest(".agy-usage-flyout, .agy-drag-handle, .agy-acc-info-btn, .agy-acc-inline-panel")) return; e.stopPropagation();
-                    dd.classList.remove("open"); fly?.classList.remove("visible");
+                    if (e.target.closest(".agy-usage-flyout, .agy-drag-handle, .agy-acc-info-btn, .agy-acc-inline-panel") || (isMobileOrTouch() && e.target.closest(".agy-acc-quota-slot"))) return; e.stopPropagation();
+                    closeAccDropdown();
                     if (em) {
                         const clickSeq = ++switchItemSeq;
                         let bindRes = null;

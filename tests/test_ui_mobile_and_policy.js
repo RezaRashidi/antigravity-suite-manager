@@ -87,3 +87,22 @@ test('share server UI deduplicates connected IPs and accounts UI exposes workloa
         assert.ok(accUi.includes(mode), `missing ${mode} in 03_accounts_and_guards.js`);
     }
 });
+
+test('mobile quota panel reads percent/reset_in cleanly and animations match Antigravity easing', () => {
+    const selRender = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/multi_account_parts/02_selector_render.js'), 'utf8');
+    assert.ok(!selRender.includes('remainingPct'), 'stale remainingPct field must not remain in 02_selector_render.js');
+    assert.match(selRender, /q\?\.percent/);
+    assert.match(selRender, /q\.reset_in/);
+    assert.match(selRender, /quotaSlot/);
+
+    const selCss = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
+    assert.ok(selCss.includes('cubic-bezier(0.16, 1, 0.3, 1)'), 'Account Selector desktop easing missing');
+    assert.ok(selCss.includes('cubic-bezier(0.23, 1, 0.32, 1)'), 'Account Selector bottom sheet easing missing');
+
+    const turboCore = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/01_core_theme_and_api.js'), 'utf8');
+    assert.ok(turboCore.includes('.tb-page-hdr') && turboCore.includes('tb-closing'));
+    assert.ok(turboCore.includes('cubic-bezier(0.16,1,0.3,1)'));
+
+    const shareShell = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_parts/04_modal_shell.js'), 'utf8');
+    assert.ok(shareShell.includes('agy-closing') && shareShell.includes('cubic-bezier(0.16,1,0.3,1)'));
+});

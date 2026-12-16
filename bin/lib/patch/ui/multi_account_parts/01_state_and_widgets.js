@@ -574,6 +574,7 @@ function updateOpenDropdownUI() {
                 window.__antigravityShowFlyout?.(fly, isUpd ? { ...fa, _isUpdating: true } : fa, dd, null);
             }
         }
+        window.__antigravityRefreshInlineDetails?.();
     } catch (_) {}
 }
 function isAccBadForUi(a, allowExhaustedProvider = false) {
@@ -756,6 +757,8 @@ function updateDdPos() {
     const rawLeft = preferRight ? (b.right - ddW) : b.left;
     const clampedLeft = Math.round(Math.max(8, Math.min(vw - ddW - 8, rawLeft)));
     const openUp = b.top >= Math.min(280, Math.round(vh * 0.55));
+    dd.classList.toggle("upward", openUp);
+    dd.classList.toggle("downward", !openUp);
     dd.style.bottom = openUp ? Math.max(8, Math.round(vh - b.top + 6)) + "px" : "auto";
     dd.style.top = openUp ? "auto" : Math.max(8, Math.round(Math.min(vh - 140, b.bottom + 6))) + "px";
     dd.style.left = clampedLeft + "px";
@@ -799,6 +802,7 @@ function buildAccItemNodes(accounts, activeEmail) {
             ]),
             uiEl('div', { style: 'display:flex;align-items:center;gap:4px;flex-shrink:0;' }, [
                 uiEl('span', { className: 'agy-acc-quota-slot', attrs: { 'data-sig': qSig } }, quotaEl ? [quotaEl] : []),
+                isSel ? uiEl('span', { style: 'font-size:12px;font-weight:600;color:var(--agy-dropdown-text);padding:0 2px;', text: '✓', attrs: { 'aria-label': 'Active account' } }) : null,
                 uiEl('button', {
                     className: 'agy-acc-info-btn',
                     text: 'ⓘ',

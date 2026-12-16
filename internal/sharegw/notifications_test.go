@@ -515,3 +515,143 @@ func TestServerConfigConnectedIPsDedupeAndMasterPWAIcon(t *testing.T) {
 		}
 	}
 }
+
+func TestNotifyWatcherSkipsSubagentExtractsTranscriptAndBadge(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", t.TempDir())
+
+	// 1. Verify transparent-background 96x96 Android notification badge & SW App Badge wiring
+	badgeBytes := renderPWABadgePNG(96)
+	badgeImg, err := png.Decode(bytes.NewReader(badgeBytes))
+	if err != nil {
+		t.Fatalf("png.Decode(badge-96): %v", err)
+	}
+	if badgeImg.Bounds().Dx() != 96 || badgeImg.Bounds().Dy() != 96 {
+		t.Fatalf("badge dims=%v, want 96x96", badgeImg.Bounds())
+	}
+	_, _, _, cornerA := badgeImg.At(1, 1).RGBA()
+	if cornerA != 0 {
+		t.Fatalf("expected transparent corner pixel on badge-96, got alpha=%d", cornerA)
+	}
+	whiteSilPx := 0
+	for y := 20; y < 76; y += 2 {
+		for x := 20; x < 76; x += 2 {
+			_, _, _, a := badgeImg.At(x, y).RGBA()
+			if a>>8 > 100 {
+				whiteSilPx++
+			}
+		}
+	}
+	if whiteSilPx < 30 {
+		t.Fatalf("badge-96 missing opaque logo silhouette pixels: %d", whiteSilPx)
+	}
+	if !strings.Contains(serverServiceWorkerJS, "badge: '/_suite/badge-96.png'") || !strings.Contains(serverServiceWorkerJS, "setAppBadge") || !strings.Contains(serverServiceWorkerJS, "clearAppBadge") {
+		t.Fatalf("service worker missing transparent badge or App Badging API calls")
+	}
+	notifJS := buildServerNotificationJS()
+	if !strings.Contains(notifJS, "hasPushSub") || !strings.Contains(notifJS, "agy-clear-badge") {
+		t.Fatalf("server notification script missing duplicate suppression or badge clear message")
+	}
+
+	// 2. Verify convWatcher filters subagents & unnamed rows, and reads actual PLANNER_RESPONSE from transcript.jsonl
+	restore := netprobe.EnableTestLoopback()
+	defer restore()
+
+	pm := newPushManager()
+	pm.statePath = filepath.Join(t.TempDir(), "server_push.json")
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSec := make([]byte, 16)
+	_, _ = rand.Read(authSec)
+	var received []PushMessage
+	var mu sync.Mutex
+	pushMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		plain := decryptRFC8291ForTest(t, uaPriv, authSec, rawBody)
+		var msg PushMessage
+		_ = json.Unmarshal(plain, &msg)
+		mu.Lock()
+		received = append(received, msg)
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer pushMock.Close()
+	pm.httpClient = pushMock.Client()
+
+	// Wrap SendAll check via real pushMock + direct poll transcript check
+	if _, subErr := pm.Subscribe(context.Background(), PushSubscription{
+		Endpoint: pushMock.URL + "/push/sub1",
+		P256dh:   base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes()),
+		Auth:     base64.RawURLEncoding.EncodeToString(authSec),
+	}); subErr != nil {
+		t.Fatalf("Subscribe failed: %v", subErr)
+	}
+
+	tmpRoot := t.TempDir()
+	brainDir := filepath.Join(tmpRoot, "brain")
+	logDir := filepath.Join(brainDir, "cid-main", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	trLines := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"hello?"}`,
+		`{"type":"PLANNER_RESPONSE","thinking":"hmm","tool_calls":[{"name":"ls"}]}`,
+		`{"type":"PLANNER_RESPONSE","content":"**Deploy complete!** Check token sk-1234567890abcdef and [status](https://example.org/ok)."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(trLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify transcript extraction directly
+	snippet := readTranscriptTailReply(brainDir, "", "cid-main")
+	if !strings.Contains(snippet, "Deploy complete! Check") || strings.Contains(snippet, "sk-1234567890abcdef") || strings.Contains(snippet, "hello?") {
+		t.Fatalf("unexpected cleaned transcript snippet: %q", snippet)
+	}
+
+	dbPath := filepath.Join(tmpRoot, "conversation_summaries.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id text PRIMARY KEY,
+		title text,
+		preview text,
+		status text,
+		not_fully_idle numeric,
+		parent_conversation_id text DEFAULT '',
+		nesting_depth integer DEFAULT 0,
+		app_data_dir text DEFAULT ''
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES
+		('cid-main', 'سلام', 'سلام', 'CASCADE_RUN_STATUS_RUNNING', 1, '', 0, ''),
+		('cid-sub', '', '', 'CASCADE_RUN_STATUS_RUNNING', 1, 'cid-main', 1, ''),
+		('cid-blank', '', '', 'CASCADE_RUN_STATUS_RUNNING', 1, '', 0, '')
+	`); err != nil {
+		t.Fatal(err)
+	}
+	watcher := newConvWatcher(pm, dbPath)
+	watcher.brainDir = brainDir
+	if sent, err := watcher.pollOnce(context.Background()); err != nil || sent != 0 {
+		t.Fatalf("seed poll sent=%d err=%v", sent, err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := db.Exec(`UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE', not_fully_idle=0`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(dbPath, now, now)
+
+	// Expect ONLY cid-main pushed (subagent cid-sub and unnamed cid-blank skipped) => count == 1
+	sent, err := watcher.pollOnce(context.Background())
+	if err != nil || sent != 1 {
+		t.Fatalf("expected exactly 1 push (subagent & unnamed skipped), got sent=%d err=%v", sent, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 1 || received[0].Title != "سلام" || !strings.Contains(received[0].Body, "Deploy complete! Check") || received[0].Body == received[0].Title {
+		t.Fatalf("unexpected decrypted push payload: %+v", received)
+	}
+}

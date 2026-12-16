@@ -897,6 +897,25 @@ function renderModalBody(opts = {}) {
     const segRow = document.getElementById('suite-turbo-target-seg');
     if (segRow) segRow.querySelectorAll('.tb-seg-btn').forEach((b) => b.classList.toggle('active', b.getAttribute('data-tgt') === getViewTarget()));
 
+    const tabMetaMap = {
+        control: ['Control Center', 'System health, server updates, and shared controls.'],
+        patches: ['Patches & Updates', 'Inspect, apply, or verify suite binary patches.'],
+        accounts: ['Accounts & Quotas', 'Manage Google accounts, failover, and workload distribution.'],
+        models: ['Custom Models', 'Configure external OpenAI/Anthropic/Gemini compatible endpoints.'],
+        codex: ['OpenAI Codex', 'Manage ChatGPT Codex OAuth & CLI imported sessions.'],
+        gemini_key: ['Gemini Key', 'Manage paid Google Gemini API keys for fallback routing.'],
+        rtl: ['RTL & Reading', 'Configure right-to-left typography and font preferences.'],
+        flags: ['Flags & Usage', 'Feature flags, model pricing, and usage telemetry.'],
+        backups: ['Backups & Data', 'Manage local patch backups and configuration snapshots.'],
+        network: ['Network & Proxy', 'Configure SOCKS5/HTTP upstream proxy and reachability checks.'],
+        errors: ['Errors & Traffic', 'Live error diagnostics, request logs, and trace IDs.'],
+    };
+    const [tabTitle, tabSub] = tabMetaMap[activeTab] || ['Control Center', 'Antigravity Suite settings.'];
+    const titleEl = document.getElementById('suite-turbo-page-title');
+    if (titleEl) titleEl.textContent = tabTitle;
+    const subEl = document.getElementById('suite-turbo-page-sub');
+    if (subEl) subEl.textContent = tabSub;
+
     const prevBodyScroll = body.scrollTop;
     const actEl = document.activeElement;
     const focusKey = actEl && body.contains(actEl) ? (actEl.getAttribute('data-tb-focus') || '') : '';
@@ -937,7 +956,11 @@ function openUpdaterModal() {
     markBadgeSeen();
     updateButtonVisual();
     ensureStyles();
-    if (document.getElementById('suite-turbo-modal-backdrop')) return;
+    const existingBd = document.getElementById('suite-turbo-modal-backdrop');
+    if (existingBd) {
+        if (!existingBd.classList.contains('tb-closing')) return;
+        existingBd.remove();
+    }
     if (!viewTarget) viewTarget = detectTarget();
 
     const seg = domEl('div', { id: 'suite-turbo-target-seg', className: 'tb-seg' });
@@ -952,8 +975,10 @@ function openUpdaterModal() {
         : null;
     const prevBodyOverflow = document.body?.style?.overflow || '';
     if (document.body?.style) document.body.style.overflow = 'hidden';
-    const closeBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Done' });
+    const closeBtn = domEl('button', { className: 'tb-close-icon-btn', type: 'button', text: '✕', attrs: { 'aria-label': 'Close settings', title: 'Close' } });
     const closeModal = () => {
+        const bdEl = document.getElementById('suite-turbo-modal-backdrop');
+        if (!bdEl || bdEl.classList.contains('tb-closing')) return;
         if (document.body?.style) document.body.style.overflow = prevBodyOverflow;
         destroyRtlFontAutocompletes();
         stopCodexOAuthPoll();
@@ -962,41 +987,60 @@ function openUpdaterModal() {
         lastModalPollSig = '';
         if (modalScope) modalScope.dispose();
         else if (modalEscapeHandler) { window.removeEventListener('keydown', modalEscapeHandler); modalEscapeHandler = null; }
-        document.getElementById('suite-turbo-modal-backdrop')?.remove();
+        bdEl.classList.add('tb-closing');
+        setTimeout(() => { if (bdEl.isConnected) bdEl.remove(); }, 135);
     };
     closeBtn.addEventListener('click', closeModal);
     modalEscapeHandler = (ev) => { if (ev.key === 'Escape') closeModal(); };
     if (modalScope) modalScope.on(window, 'keydown', modalEscapeHandler);
     else window.addEventListener('keydown', modalEscapeHandler);
 
-    const tabs = [
-        ['control', 'Control Center'],
-        ['patches', 'Patches & Updates'],
-        ['accounts', 'Accounts & Quotas'],
-        ['models', 'Custom Models'],
-        ['codex', 'OpenAI Codex'],
-        ['gemini_key', 'Gemini Key'],
-        ['rtl', 'RTL & Reading'],
-        ['flags', 'Flags & Usage'],
-        ['backups', 'Backups & Data'],
-        ['network', 'Network & Proxy'],
-        ['errors', 'Errors & Traffic'],
+    const sections = [
+        ['Settings', [
+            ['control', 'Control Center'],
+            ['patches', 'Patches & Updates'],
+            ['accounts', 'Accounts & Quotas'],
+            ['rtl', 'RTL & Reading'],
+            ['flags', 'Flags & Usage'],
+        ]],
+        ['Providers', [
+            ['models', 'Custom Models'],
+            ['codex', 'OpenAI Codex'],
+            ['gemini_key', 'Gemini Key'],
+        ]],
+        ['System', [
+            ['backups', 'Backups & Data'],
+            ['network', 'Network & Proxy'],
+            ['errors', 'Errors & Traffic'],
+        ]],
     ];
-    const nav = domEl('div', { id: 'suite-turbo-nav', className: 'tb-sidebar' });
-    for (const [id, lbl] of tabs) {
-        const tb = domEl('button', { className: `tb-nav-btn${activeTab === id ? ' active' : ''}`, type: 'button', text: lbl, attrs: { 'data-tab': id } });
-        tb.addEventListener('click', () => {
-            activeTab = id;
-            scrollResetPending = true;
-            try { tb.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (_) {}
-            renderModalBody();
-            if (id === 'errors') void fetchErrors(false);
-            if (id === 'backups' && !cliBackups.length) {
-                void postTurbo('cli-action', { action: 'backups-list' }).then((lr) => { if (lr.ok) { cliBackups = lr.backups || []; renderModalBody(); } });
-            }
-        });
-        nav.appendChild(tb);
+    const nav = domEl('div', { id: 'suite-turbo-nav', className: 'tb-sidebar' }, [
+        domEl('div', { className: 'tb-side-top' }, [
+            domEl('span', { className: 'tb-side-brand', text: 'Settings' }),
+            seg,
+        ]),
+    ]);
+    for (const [secTitle, tabs] of sections) {
+        nav.appendChild(domEl('div', { className: 'tb-nav-sec', text: secTitle }));
+        for (const [id, lbl] of tabs) {
+            const tb = domEl('button', { className: `tb-nav-btn${activeTab === id ? ' active' : ''}`, type: 'button', text: lbl, attrs: { 'data-tab': id } });
+            tb.addEventListener('click', () => {
+                activeTab = id;
+                scrollResetPending = true;
+                try { tb.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (_) {}
+                renderModalBody();
+                if (id === 'errors') void fetchErrors(false);
+                if (id === 'backups' && !cliBackups.length) {
+                    void postTurbo('cli-action', { action: 'backups-list' }).then((lr) => { if (lr.ok) { cliBackups = lr.backups || []; renderModalBody(); } });
+                }
+            });
+            nav.appendChild(tb);
+        }
     }
+    nav.appendChild(domEl('div', { className: 'tb-side-foot' }, [
+        makeGithubLinkEl('★ Star on GitHub'),
+        domEl('span', { style: 'font-size:11px;color:var(--tb-muted);', text: 'Turbo' }),
+    ]));
 
     const isDark = detectIsDarkTheme();
     const sheet = domEl('div', {
@@ -1004,20 +1048,16 @@ function openUpdaterModal() {
         className: isDark ? 'tb-dark' : 'tb-light',
         attrs: { role: 'dialog', 'aria-modal': 'true', tabindex: '-1' },
     }, [
-        domEl('div', { className: 'tb-hdr' }, [
-            domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-                buildBoltSvg(14),
-                domEl('span', { text: 'Antigravity Turbo', style: 'font-size:13.5px;font-weight:700;letter-spacing:-0.01em;' }),
-                seg,
-            ]),
-            domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;' }, [
-                makeGithubLinkEl('★ Star'),
-                closeBtn,
-            ]),
-        ]),
         domEl('div', { className: 'tb-split' }, [
             nav,
             domEl('div', { className: 'tb-main' }, [
+                domEl('div', { className: 'tb-page-hdr' }, [
+                    domEl('div', { style: 'min-width:0;flex:1;' }, [
+                        domEl('div', { id: 'suite-turbo-page-title', className: 'tb-page-title', text: 'Control Center' }),
+                        domEl('div', { id: 'suite-turbo-page-sub', className: 'tb-page-sub', text: 'System health, server updates, and shared controls.' }),
+                    ]),
+                    closeBtn,
+                ]),
                 domEl('div', { id: 'suite-turbo-toast-slot' }),
                 domEl('div', { id: 'suite-turbo-modal-body', className: 'tb-body' }),
             ]),
