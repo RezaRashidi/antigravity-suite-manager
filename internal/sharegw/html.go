@@ -112,7 +112,7 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 				`<meta name="mobile-web-app-capable" content="yes" />`,
 				`<meta name="apple-mobile-web-app-capable" content="yes" />`,
 				`<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
-				`<meta name="theme-color" content="#0f172a" />`,
+				`<meta name="theme-color" content="#121317" />`,
 				`<link rel="apple-touch-icon" href="/_suite/icon-192.png?v=`+iv+`" />`,
 				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
 				`<script defer src="/_suite/auto_updater.js?v=`+av+`"></script>`,

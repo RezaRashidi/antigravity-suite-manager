@@ -12,13 +12,13 @@ func buildBootSplashJS() string {
     if (document.getElementById('agy-boot-splash') || !document.body) return;
     var ov = document.createElement('div');
     ov.id = 'agy-boot-splash';
-    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#0f172a;transition:opacity 180ms ease;pointer-events:none;';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#121317;transition:opacity 180ms ease;pointer-events:none;';
     var img = document.createElement('img');
     img.src = '/_suite/favicon.png?v=` + ver + `';
     img.alt = 'Antigravity';
-    img.width = 52;
-    img.height = 52;
-    img.style.cssText = 'width:52px;height:52px;object-fit:contain;';
+    img.width = 64;
+    img.height = 64;
+    img.style.cssText = 'width:64px;height:64px;object-fit:contain;border-radius:14px;';
     ov.appendChild(img);
     document.body.appendChild(ov);
     var cleared = false;

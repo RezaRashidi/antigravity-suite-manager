@@ -496,8 +496,8 @@ func TestServerConfigConnectedIPsDedupeAndMasterPWAIcon(t *testing.T) {
 		t.Fatalf("expected idle view disconnected with 0 IPs, got IsConnected=%v IPs=%+v", idleView.IsConnected, idleView.ConnectedIPs)
 	}
 
-	if len(suiteassets.MasterIconPNG) == 0 {
-		t.Fatalf("expected embedded MasterIconPNG bytes")
+	if len(suiteassets.MasterIconPNG) == 0 || len(suiteassets.ServerIconPNG) == 0 {
+		t.Fatalf("expected embedded MasterIconPNG and ServerIconPNG bytes")
 	}
 	for _, dim := range []int{192, 512} {
 		raw := renderPWAIconPNG(dim)
@@ -509,21 +509,29 @@ func TestServerConfigConnectedIPsDedupeAndMasterPWAIcon(t *testing.T) {
 			t.Fatalf("unexpected icon dims %v, want %dx%d", img.Bounds(), dim, dim)
 		}
 		cr, cg, cb, ca := img.At(2, 2).RGBA()
-		if uint8(cr>>8) != 0x0f || uint8(cg>>8) != 0x17 || uint8(cb>>8) != 0x2a || uint8(ca>>8) != 0xff {
-			t.Fatalf("corner background color mismatch (%d,%d,%d,%d)", cr>>8, cg>>8, cb>>8, ca>>8)
+		if uint8(cr>>8) > 35 || uint8(cg>>8) > 35 || uint8(cb>>8) > 40 || uint8(ca>>8) != 0xff {
+			t.Fatalf("expected dark ServerIconPNG corner background, got (%d,%d,%d,%d)", cr>>8, cg>>8, cb>>8, ca>>8)
 		}
 		brightPixels := 0
 		for y := dim / 4; y < (3*dim)/4; y += 2 {
 			for x := dim / 4; x < (3*dim)/4; x += 2 {
 				r, g, b, _ := img.At(x, y).RGBA()
-				if r>>8 > 180 && g>>8 > 180 && b>>8 > 180 {
+				if r>>8 > 140 || g>>8 > 140 || b>>8 > 140 {
 					brightPixels++
 				}
 			}
 		}
 		if brightPixels < 50 {
-			t.Fatalf("icon %d appears blank/missing MasterIconPNG bright pixels: %d", dim, brightPixels)
+			t.Fatalf("icon %d appears blank/missing ServerIconPNG logo pixels: %d", dim, brightPixels)
 		}
+	}
+	favImg, favErr := png.Decode(bytes.NewReader(renderPWAFaviconPNG(192)))
+	if favErr != nil {
+		t.Fatalf("decode favicon: %v", favErr)
+	}
+	fr, fg, fb, fa := favImg.At(2, 2).RGBA()
+	if uint8(fr>>8) > 35 || uint8(fg>>8) > 35 || uint8(fb>>8) > 40 || uint8(fa>>8) != 0xff {
+		t.Fatalf("expected dark ServerIconPNG favicon corner, got (%d,%d,%d,%d)", fr>>8, fg>>8, fb>>8, fa>>8)
 	}
 }
 

@@ -13,6 +13,11 @@ var SuiteVersion string
 //go:embed assets/antigravity-master-white.png
 var MasterIconPNG []byte
 
+// ServerIconPNG holds the dark/black square Antigravity PNG icon used for Server Mode PWA/favicon icons.
+//
+//go:embed assets/antigravity-master-black.png
+var ServerIconPNG []byte
+
 // PatchRegistryJSON embeds only patch_versions.json (~20KB) so lightweight consumers like
 // internal/version and antigravity-daemon do not pull the full 1.4MB PatchFS into their binaries.
 //

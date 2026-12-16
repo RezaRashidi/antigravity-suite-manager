@@ -165,12 +165,12 @@ func buildManifestJSON() string {
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#121317",
+  "theme_color": "#121317",
   "prefer_related_applications": false,
   "icons": [
     {
-      "src": "/_suite/favicon.png?v=%s",
+      "src": "/_suite/icon-192.png?v=%s",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
@@ -213,7 +213,11 @@ var (
 
 func pwaIconVersion() string {
 	iconVerOnce.Do(func() {
-		sum := sha256.Sum256(suiteassets.MasterIconPNG)
+		src := suiteassets.ServerIconPNG
+		if len(src) == 0 {
+			src = suiteassets.MasterIconPNG
+		}
+		sum := sha256.Sum256(src)
 		iconVerStr = hex.EncodeToString(sum[:6])
 	})
 	return iconVerStr
@@ -330,91 +334,47 @@ func compositeBoxDownsampledMaster(dst *image.NRGBA, src image.Image, padPx int)
 	}
 }
 
+func renderServerSquareIconPNG(size int) []byte {
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	bg := color.NRGBA{R: 18, G: 19, B: 23, A: 255}
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			img.SetNRGBA(x, y, bg)
+		}
+	}
+	rawSrc := suiteassets.ServerIconPNG
+	if len(rawSrc) == 0 {
+		rawSrc = suiteassets.MasterIconPNG
+	}
+	if len(rawSrc) > 0 {
+		if src, err := png.Decode(bytes.NewReader(rawSrc)); err == nil {
+			compositeBoxDownsampledMaster(img, src, 0)
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
 func renderPWAIconPNG(size int) []byte {
 	iconCacheMu.Lock()
 	defer iconCacheMu.Unlock()
 	if cached, ok := iconCache[size]; ok {
 		return cached
 	}
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	bg := color.NRGBA{R: 15, G: 23, B: 42, A: 255}
-	for y := 0; y < size; y++ {
-		for x := 0; x < size; x++ {
-			img.SetNRGBA(x, y, bg)
-		}
-	}
-	if len(suiteassets.MasterIconPNG) > 0 {
-		if src, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG)); err == nil {
-			// Render centered at ~72% size to respect Android maskable icon safe zone.
-			pad := int(math.Round(float64(size) * 0.14))
-			compositeBoxDownsampledMaster(img, src, pad)
-			var buf bytes.Buffer
-			if png.Encode(&buf, img) == nil {
-				out := buf.Bytes()
-				iconCache[size] = out
-				return out
-			}
-		}
-	}
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	out := buf.Bytes()
+	out := renderServerSquareIconPNG(size)
 	iconCache[size] = out
 	return out
 }
 
-// renderPWAFaviconPNG produces a transparent-background downsampled official Antigravity icon for favicons & splash.
+// renderPWAFaviconPNG produces a downsampled official dark Antigravity icon for favicons, login, & splash.
 func renderPWAFaviconPNG(size int) []byte {
 	faviconCacheMu.Lock()
 	defer faviconCacheMu.Unlock()
 	if cached, ok := faviconCache[size]; ok {
 		return cached
 	}
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	if len(suiteassets.MasterIconPNG) > 0 {
-		if src, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG)); err == nil {
-			sb := src.Bounds()
-			sw, sh := sb.Dx(), sb.Dy()
-			pad := int(math.Round(float64(size) * 0.06))
-			dw, dh := size-2*pad, size-2*pad
-			if sw > 0 && sh > 0 && dw > 0 && dh > 0 {
-				for dy := 0; dy < dh; dy++ {
-					sy0 := sb.Min.Y + (dy*sh)/dh
-					sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((dy+1)*sh+dh-1)/dh))
-					for dx := 0; dx < dw; dx++ {
-						sx0 := sb.Min.X + (dx*sw)/dw
-						sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((dx+1)*sw+dw-1)/dw))
-						var rSum, gSum, bSum, aSum, cnt uint64
-						for sy := sy0; sy < sy1; sy++ {
-							for sx := sx0; sx < sx1; sx++ {
-								r, g, b, a := src.At(sx, sy).RGBA()
-								rSum += uint64(r >> 8)
-								gSum += uint64(g >> 8)
-								bSum += uint64(b >> 8)
-								aSum += uint64(a >> 8)
-								cnt++
-							}
-						}
-						if cnt == 0 || aSum == 0 {
-							continue
-						}
-						a8 := uint8(math.Min(255, math.Round(float64(aSum)/float64(cnt))))
-						alpha := float64(aSum) / float64(cnt*255)
-						if alpha <= 0 {
-							continue
-						}
-						sr := uint8(math.Min(255, math.Round(float64(rSum)/float64(cnt)/alpha)))
-						sg := uint8(math.Min(255, math.Round(float64(gSum)/float64(cnt)/alpha)))
-						sbCol := uint8(math.Min(255, math.Round(float64(bSum)/float64(cnt)/alpha)))
-						img.SetNRGBA(pad+dx, pad+dy, color.NRGBA{R: sr, G: sg, B: sbCol, A: a8})
-					}
-				}
-			}
-		}
-	}
-	var buf bytes.Buffer
-	_ = png.Encode(&buf, img)
-	out := buf.Bytes()
+	out := renderServerSquareIconPNG(size)
 	faviconCache[size] = out
 	return out
 }
