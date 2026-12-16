@@ -441,7 +441,7 @@ function render() {
                         } catch (_) {}
                         if (clickSeq !== switchItemSeq) return;
                         if (bindRes && bindRes.skipped && bindRes.unhealthy) {
-                            toast(`⚠ ${getAccountLabelByEmail(em)}: ${bindRes.reason || 'unhealthy'} (auto-routing kept)`);
+                            toast(`⚠ ${getAccountLabelByEmail(em)}: ${bindRes.message || bindRes.reason || 'unhealthy'} (auto-routing kept)`);
                             await fetchState();
                         } else {
                             if (clickSeq !== switchItemSeq) return;

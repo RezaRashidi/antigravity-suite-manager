@@ -84,6 +84,10 @@ type DaemonServer struct {
 	cachedClients   map[string]HTTPDoer
 	proxyMu         sync.Mutex
 	lastProxyState  *proxyProbeSnapshot
+	lastTunSig      string
+	lastNetWall     time.Time
+	lastStatusReset time.Time
+	probeInFlight   bool
 	ginHandler      http.Handler
 	ginOnce         sync.Once
 	server          *http.Server

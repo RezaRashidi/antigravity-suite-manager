@@ -34,7 +34,7 @@ func readSanitizedProxyMap() map[string]any {
 }
 
 func (d *DaemonServer) handleProxyStatus(w http.ResponseWriter, _ *http.Request) {
-	rep := netprobe.Discover()
+	rep := d.discoverForStatusPoll()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSONDaemon(w, http.StatusOK, d.buildProxyStatusPayload(rep))
 }
@@ -49,56 +49,12 @@ func (d *DaemonServer) handleProxyScan(w http.ResponseWriter, r *http.Request) {
 		bodyMap = m
 	}
 	switchToAuto, _ := boolField(bodyMap, "switchToAuto")
-	netprobe.ResetCache()
+	allowDirect, _ := boolField(bodyMap, "allowDirect")
+	d.resetAllProxyState()
 	rep := netprobe.Discover()
 
 	dryTest := os.Getenv("ANTIGRAVITY_TEST") == "1" && d.upstreamOrigin == "" && d.upstreamClient == nil
-	var results []proxyCheckResult
-	var winning *proxyCheckResult
-
-	for _, c := range rep.Candidates {
-		redURL := redact.ProxyURL(c.URL)
-		if dryTest {
-			rItem := proxyCheckResult{
-				URL: redURL, RedactedProxy: redURL, Source: c.Source, Label: c.Label,
-				OK: c.Running, StatusCode: 200,
-			}
-			results = append(results, rItem)
-			if winning == nil && rItem.OK {
-				cp := rItem
-				winning = &cp
-			}
-			continue
-		}
-		rItem := d.probeProxyTarget(r.Context(), egress.ClientOptions{
-			ProxyURL: c.URL, Timeout: 4 * time.Second, AllowLoopback: true,
-		}, c.Source, c.Label)
-		results = append(results, rItem)
-		if winning == nil && rItem.OK {
-			cp := rItem
-			winning = &cp
-		}
-	}
-	if len(results) == 0 {
-		if dryTest {
-			results = append(results, proxyCheckResult{
-				URL: "direct", RedactedProxy: "direct", Source: "direct", OK: true, StatusCode: 200,
-			})
-		} else {
-			src := "direct"
-			if rep.TunActive && len(rep.TunNames) > 0 {
-				src = "tun:" + rep.TunNames[0]
-			}
-			rItem := d.probeProxyTarget(r.Context(), egress.ClientOptions{
-				ProxyURL: "direct", Timeout: 4 * time.Second, AllowLoopback: true,
-			}, src, "Direct")
-			results = append(results, rItem)
-			if rItem.OK {
-				cp := rItem
-				winning = &cp
-			}
-		}
-	}
+	results, winning := d.scanProxyCandidates(r.Context(), rep, allowDirect, dryTest)
 
 	if switchToAuto && winning != nil {
 		fp := paths.ProxyConfigPath()
@@ -107,6 +63,7 @@ func (d *DaemonServer) handleProxyScan(w http.ResponseWriter, r *http.Request) {
 			_ = safefs.WriteFileAtomic(fp, append(raw, '\n'), 0o600)
 			d.resetAllProxyState()
 		}
+		d.healAccountsAfterVPNRecoveryAsync()
 	}
 
 	vpnStat := "vpn_disconnected"
@@ -133,6 +90,8 @@ func (d *DaemonServer) handleProxyScan(w http.ResponseWriter, r *http.Request) {
 		LastError:         lastErr,
 		CheckedCandidates: results,
 	}
+	d.lastTunSig = tunSignature(rep)
+	d.lastNetWall = time.Now()
 	d.proxyMu.Unlock()
 
 	st := d.buildProxyStatusPayload(rep)
@@ -461,7 +420,13 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 		LastError:         probeRes.Error,
 		CheckedCandidates: []proxyCheckResult{probeRes},
 	}
+	d.lastTunSig = tunSignature(rep)
+	d.lastNetWall = time.Now()
 	d.proxyMu.Unlock()
+
+	if probeRes.OK {
+		d.healAccountsAfterVPNRecoveryAsync()
+	}
 
 	writeJSONDaemon(w, http.StatusOK, map[string]any{
 		"ok":          true,

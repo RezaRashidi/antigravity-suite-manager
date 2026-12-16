@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -192,7 +193,10 @@ func TestDualStackTLSMuxForVoiceChat(t *testing.T) {
 	keyPath := filepath.Join(cfgDir, "local_ca_key.pem")
 	bundlePath := filepath.Join(cfgDir, "local_ca_bundle.pem")
 	keyInfo, err := os.Stat(keyPath)
-	if err != nil || keyInfo.Mode().Perm() != 0o600 {
+	if err != nil {
+		t.Fatalf("local_ca_key.pem missing: %v", err)
+	}
+	if runtime.GOOS != "windows" && keyInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("local_ca_key.pem invalid perms: err=%v info=%v", err, keyInfo)
 	}
 	if _, err := os.Stat(caPath); err != nil {

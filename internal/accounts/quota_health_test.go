@@ -798,3 +798,65 @@ func TestConsumerAuthMethodSendsAccountTrackHeaderForPaidTier(t *testing.T) {
 		t.Fatalf("expected Paid Pro with 1 paid model when X-Aicode-Account-Track=consumer is sent, got %+v", got)
 	}
 }
+
+func TestEdgeHTML403DoesNotPoisonAccountAndClearsTransientHTTPError(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	em := "edge403@example.com"
+	doc, _ := json.Marshal(map[string]any{
+		"email":          em,
+		"provider":       "google_oauth",
+		"tier":           "Paid Pro",
+		"tier_type":      "Paid Pro",
+		"license_status": "ok",
+		"token":          map[string]any{"access_token": "ya29.edge", "refresh_token": "1//r", "expiry_timestamp": time.Now().Add(time.Hour).Unix()},
+	})
+	if err := os.WriteFile(filepath.Join(dir, sanitizeAccountFilename(em)+".json"), doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Also write one previously poisoned account + one real TOS account to verify ClearTransientHTTPErrors precision.
+	staleDoc, _ := json.Marshal(map[string]any{
+		"email": "stalehttp@example.com", "provider": "google_oauth", "license_status": "http_error", "unhealthy_source": "quota",
+	})
+	_ = os.WriteFile(filepath.Join(dir, "stalehttp_example_com.json"), staleDoc, 0o600)
+	tosDoc, _ := json.Marshal(map[string]any{
+		"email": "tos@example.com", "provider": "google_oauth", "license_status": "tos_violation", "reason_code": "TOS_VIOLATION",
+	})
+	_ = os.WriteFile(filepath.Join(dir, "tos_example_com.json"), tosDoc, 0o600)
+	InvalidateCache()
+
+	html403 := `<!DOCTYPE html><html lang=en><title>Error 403 (Forbidden)!!1</title><p>Your client does not have permission to get URL /v1internal from this server.`
+	if !IsUpstreamProxyOrEdgeBlock(http.StatusForbidden, []byte(html403)) {
+		t.Fatal("expected IsUpstreamProxyOrEdgeBlock=true for Google Edge HTML 403")
+	}
+	if IsUpstreamProxyOrEdgeBlock(http.StatusForbidden, []byte(`{"error":{"status":"PERMISSION_DENIED","message":"Terms of Service violation"}}`)) {
+		t.Fatal("expected IsUpstreamProxyOrEdgeBlock=false for JSON TOS_VIOLATION")
+	}
+
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusForbidden,
+			Header:     http.Header{"Content-Type": []string{"text/html; charset=UTF-8"}},
+			Body:       io.NopCloser(strings.NewReader(html403)),
+		}, nil
+	})}
+	rec := GetCachedStore().ByID[em]
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota failed: %v", err)
+	}
+	got := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if got == nil || (got.LicenseStatus != "" && got.LicenseStatus != "ok") {
+		t.Fatalf("expected HTML 403 edge block NOT to mark account unhealthy, got %+v", got)
+	}
+
+	if cleared := ClearTransientHTTPErrors(); cleared != 1 {
+		t.Fatalf("expected ClearTransientHTTPErrors to clear 1 account, got %d", cleared)
+	}
+	staleAfter := findSnapAccount(GetCachedStore().Snapshot.Accounts, "stalehttp@example.com")
+	tosAfter := findSnapAccount(GetCachedStore().Snapshot.Accounts, "tos@example.com")
+	if staleAfter == nil || staleAfter.LicenseStatus != "ok" {
+		t.Fatalf("expected stalehttp to recover to ok, got %+v", staleAfter)
+	}
+	if tosAfter == nil || tosAfter.LicenseStatus != "tos_violation" {
+		t.Fatalf("expected tos account to preserve tos_violation, got %+v", tosAfter)
+	}
+}

@@ -488,6 +488,7 @@
         document.body.appendChild(backdrop);
     }
 
+    let scanRetryTid = null;
     async function pollOnce() {
         if (typeof document !== 'undefined' && document.hidden) return;
         const st = await fetchProxyStatus();
@@ -497,8 +498,16 @@
         if (prevState === 'vpn_disconnected' && st.vpnStatus === 'ok') {
             dismissedAtDisconnect = false;
             try { window.__antigravityRefreshModels?.(); } catch (_) {}
+            try { window.dispatchEvent(new CustomEvent('antigravity:proxy-recovered')); } catch (_) {}
         }
         renderBanner(st);
+        if (st.scanning && !scanRetryTid && !modalOpen) {
+            scanRetryTid = setTimeout(() => {
+                scanRetryTid = null;
+                if (!modalOpen) void pollOnce();
+            }, 2200);
+            if (scanRetryTid && typeof scanRetryTid.unref === 'function') scanRetryTid.unref();
+        }
     }
 
     window.__antigravityOpenProxySettings = openProxySettingsModal;
@@ -513,6 +522,7 @@
     if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
     if (vpnScope) {
         vpnScope.add(() => clearTimeout(bootTid));
+        vpnScope.add(() => { if (scanRetryTid) { clearTimeout(scanRetryTid); scanRetryTid = null; } });
         vpnScope.add(() => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } });
         if (typeof document.addEventListener === 'function') {
             vpnScope.on(document, 'visibilitychange', () => {
@@ -520,6 +530,8 @@
             });
         }
         if (typeof window.addEventListener === 'function') {
+            vpnScope.on(window, 'online', () => { if (!modalOpen) void pollOnce(); });
+            vpnScope.on(window, 'focus', () => { if (!modalOpen) void pollOnce(); });
             window.addEventListener('pagehide', () => vpnScope.dispose(), { once: true });
         }
     }

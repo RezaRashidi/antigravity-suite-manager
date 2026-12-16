@@ -12,6 +12,7 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
 
@@ -80,6 +81,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 	resetRetried := false
 	origAuthRetried := false
 	transient5xxTries := 0
+	d.syncNetworkTopology(netprobe.Discover())
 	for attempt := 0; attempt < 4; attempt++ {
 		if r.Context().Err() != nil {
 			abortReason = r.Context().Err().Error()
@@ -141,6 +143,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					return true, false, nil
 				}
 				logGatewayDialOrProxyError(r.Context(), r.URL.Path, acctEmail, meta.Model, meta.CascadeID, err)
+				if r.Context().Err() == nil {
+					d.recordProxyRuntimeFailure(0, err.Error())
+				}
 				d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
 				abortReason = err.Error()
 				return false, false, err
@@ -202,6 +207,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					}
 				} else if resp.StatusCode == http.StatusServiceUnavailable {
 					decision.Cooldown = 3 * time.Second
+				} else if resp.StatusCode == http.StatusForbidden && accounts.IsUpstreamProxyOrEdgeBlock(resp.StatusCode, errRaw) {
+					d.recordProxyRuntimeFailure(resp.StatusCode, "HTTP 403 (IP/VPN blocked)")
+					decision.Retryable = false
 				} else if cand != nil && cand.Email != "" && resp.StatusCode < 500 {
 					accDec := accounts.ClassifyGoogleHTTPStatus(resp.StatusCode, errRaw)
 					if accDec.Reason != "http_error" && !isFreeTierPaidModelLicenseMismatch(cand, meta.Model, accDec.Reason) {
@@ -247,6 +255,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				return false, true, nil
 			}
 
+			if resp.StatusCode == http.StatusOK {
+				d.recordProxyRuntimeSuccess(resp.StatusCode)
+			}
 			if isModelList {
 				catRaw, rErr := io.ReadAll(io.LimitReader(dec, 8<<20))
 				if rErr != nil {

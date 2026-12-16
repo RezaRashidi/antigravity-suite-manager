@@ -180,7 +180,7 @@ function renderAccountsTab(turboState, nodes) {
         const isAppAct = emLow === String(activeAppEmail || '').toLowerCase();
         const isIdeAct = emLow === String(activeIdeEmail || '').toLowerCase();
         const isAct = isAppAct || isIdeAct;
-        const isBad = a.license_status === 'verify_required' || a.license_status === 'auth_failed' || a.license_status === 'no_license';
+        const isBad = a.license_status === 'verify_required' || a.license_status === 'auth_failed' || a.license_status === 'no_license' || a.license_status === 'tos_violation' || a.license_status === 'google_blocked';
         const badgeClr = isBad || a.rate_limit_error ? 'var(--tb-red)' : (a.license_status === 'exhausted' ? 'var(--tb-amber)' : 'var(--tb-green)');
         const stText = a.rate_limit_error ? `HTTP 429 (${a.rate_limit_error.model || 'quota'})` : (a.license_status || 'healthy').toUpperCase();
         const qSummary = (a.quotas || []).slice(0, 3).map((q) => {

@@ -114,6 +114,10 @@ func mutateAccountDoc(email string, fn func(doc map[string]any) bool) bool {
 	if err != nil {
 		return false
 	}
+	return mutateAccountPath(fp, fn)
+}
+
+func mutateAccountPath(fp string, fn func(doc map[string]any) bool) bool {
 	unlock := lockAccountPath(fp)
 	defer unlock()
 	raw, err := os.ReadFile(fp)
@@ -377,6 +381,61 @@ func isUnhealthyExpired(until string, now time.Time) bool {
 		return !now.Before(t)
 	}
 	return false
+}
+
+// IsUpstreamProxyOrEdgeBlock reports whether an HTTP response is a Google Edge / IP-level
+// HTML 403 block (e.g. VPN off or blocked egress IP) rather than an account-specific error.
+func IsUpstreamProxyOrEdgeBlock(status int, body []byte) bool {
+	if status != http.StatusForbidden {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(string(body)))
+	if low == "" {
+		return true
+	}
+	if strings.Contains(low, "tos_violation") || strings.Contains(low, "terms of service") ||
+		strings.Contains(low, "validation_required") || strings.Contains(low, "subscription_required") ||
+		strings.Contains(low, "no_license") || strings.Contains(low, "insufficient_scope") ||
+		strings.Contains(low, "access_token_scope_insufficient") {
+		return false
+	}
+	return strings.HasPrefix(low, "<!doctype") || strings.HasPrefix(low, "<html") ||
+		strings.Contains(low, "<title>error 403") ||
+		strings.Contains(low, "your client does not have permission to get url")
+}
+
+// ClearTransientHTTPErrors clears stale generic http_error flags (such as VPN-off HTML 403
+// responses persisted by older builds) without clearing TOS/verify/auth/license restrictions.
+func ClearTransientHTTPErrors() int {
+	cleared := 0
+	for _, fp := range findAccountFiles() {
+		raw, err := os.ReadFile(fp)
+		if err != nil {
+			continue
+		}
+		var doc map[string]any
+		if json.Unmarshal(raw, &doc) != nil || doc == nil {
+			continue
+		}
+		ls, _ := doc["license_status"].(string)
+		rc, _ := doc["reason_code"].(string)
+		if ls == "http_error" && strings.TrimSpace(rc) == "" {
+			if mutateAccountPath(fp, func(d map[string]any) bool {
+				dls, _ := d["license_status"].(string)
+				drc, _ := d["reason_code"].(string)
+				if dls != "http_error" || strings.TrimSpace(drc) != "" {
+					return false
+				}
+				return clearHealthFieldsInDoc(d)
+			}) {
+				cleared++
+			}
+		}
+	}
+	if cleared > 0 {
+		InvalidateCache()
+	}
+	return cleared
 }
 
 // MarkAccountBypassedDisk updates the region-bypass flag atomically on disk.

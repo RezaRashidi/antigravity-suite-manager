@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -375,7 +376,7 @@ func TestWebPushEncryptionSSRFAndWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat push state: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("push state perms = %o, want 0600", info.Mode().Perm())
 	}
 	pub1, _, _ := pm.PublicKey()

@@ -337,4 +337,29 @@ describe('Pre-Commit Contracts & Behavioral Checks', () => {
         }
         assert.deepEqual(violations, [], `Found PII violations:\n${violations.join('\n')}`);
     });
+
+    test('Go tests guard POSIX .Mode().Perm() checks for Windows NTFS parity', () => {
+        const goTests = [
+            ...walkFiles(path.join(ROOT, 'cmd'), (f) => f.endsWith('_test.go')),
+            ...walkFiles(path.join(ROOT, 'internal'), (f) => f.endsWith('_test.go')),
+        ];
+        const unguarded = [];
+        for (const fp of goTests) {
+            if (fp.endsWith('_unix_test.go') || fp.endsWith('_linux_test.go')) continue;
+            const raw = fs.readFileSync(fp, 'utf8');
+            if (/^\/\/go:build\s+!windows\b/m.test(raw)) continue;
+            if (!raw.includes('.Mode().Perm()')) continue;
+            const lines = raw.split('\n');
+            lines.forEach((ln, idx) => {
+                if (!ln.includes('.Mode().Perm()')) return;
+                const ctxStart = Math.max(0, idx - 12);
+                const ctxEnd = Math.min(lines.length, idx + 4);
+                const windowTxt = lines.slice(ctxStart, ctxEnd).join('\n');
+                if (!/runtime\.GOOS\s*(!=|==)\s*"windows"/.test(windowTxt)) {
+                    unguarded.push(`${path.relative(ROOT, fp)}:${idx + 1}: ${ln.trim()}`);
+                }
+            });
+        }
+        assert.deepEqual(unguarded, [], `Found unguarded POSIX .Mode().Perm() checks that fail on Windows NTFS:\n${unguarded.join('\n')}`);
+    });
 });

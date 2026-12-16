@@ -227,7 +227,7 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 						Retryable:  true,
 					}
 				}
-			} else if code >= 400 {
+			} else if code >= 400 && !IsUpstreamProxyOrEdgeBlock(code, lcaRaw) {
 				decLCA := ClassifyGoogleHTTPStatus(code, lcaRaw)
 				switch decLCA.Reason {
 				case "google_blocked":
@@ -261,7 +261,7 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 					planName = mTier
 				}
 			}
-		} else if mErr == nil && (mCode == http.StatusUnauthorized || mCode == http.StatusForbidden || mCode == http.StatusPreconditionFailed) {
+		} else if mErr == nil && (mCode == http.StatusUnauthorized || mCode == http.StatusForbidden || mCode == http.StatusPreconditionFailed) && !IsUpstreamProxyOrEdgeBlock(mCode, mRaw) {
 			mDec := ClassifyGoogleHTTPStatus(mCode, mRaw)
 			if mDec.Reason == "google_blocked" {
 				geoBlocked = true
@@ -338,7 +338,7 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 			} else {
 				status = "rate_limited_429"
 			}
-		} else if qErr == nil && (qCode == http.StatusForbidden || qCode == http.StatusUnauthorized || qCode == http.StatusPreconditionFailed) {
+		} else if qErr == nil && (qCode == http.StatusForbidden || qCode == http.StatusUnauthorized || qCode == http.StatusPreconditionFailed) && !IsUpstreamProxyOrEdgeBlock(qCode, qRaw) {
 			qDec := ClassifyGoogleHTTPStatus(qCode, qRaw)
 			if qDec.Reason == "google_blocked" {
 				geoBlocked = true
