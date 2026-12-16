@@ -795,7 +795,7 @@ function buildAccItemNodes(accounts, activeEmail) {
                 uiEl('span', { className: 'agy-drag-handle', text: '⋮⋮', attrs: { title: 'Drag to reorder' } }),
                 uiEl('div', { className: 'agy-acc-text-col' }, [
                     uiEl('span', { className: 'agy-acc-email-text', text: getAccountShortName(a) }),
-                    isPrim ? uiEl('span', { style: 'color:var(--agy-gold, #a16207);font-size:11px;flex-shrink:0;', text: '★', attrs: { title: 'Primary Account' } }) : null,
+                    isPrim ? uiEl('span', { style: 'color:var(--agy-dropdown-subtext);opacity:0.65;font-size:11px;flex-shrink:0;line-height:1;', text: '★', attrs: { title: 'Primary Account' } }) : null,
                     uiEl('span', { className: 'agy-tier-slot' }, tierEl ? [tierEl] : []),
                     uiEl('span', { className: 'agy-status-slot' }, statusEl ? [statusEl] : []),
                 ]),

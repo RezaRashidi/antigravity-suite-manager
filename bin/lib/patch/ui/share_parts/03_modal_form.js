@@ -233,7 +233,7 @@ function attachShareModalForm(m) {
 
                 const primarySrvBtn = el(
                     'button',
-                    `flex:1;padding:7px 14px;border-radius:6px;border:none;background:${primaryClr};color:#ffffff;font-weight:500;font-size:12px;cursor:pointer;`,
+                    `flex:1;padding:7px 14px;border-radius:8px;border:none;background:${primaryClr};color:#ffffff;font-weight:500;font-size:12px;cursor:pointer;`,
                     isSrvActive ? 'Save Server Changes' : 'Enable & Start Server Mode',
                     { type: 'button', id: 'suite-server-primary-btn', className: 'agy-sh-btn' }
                 );
@@ -241,8 +241,8 @@ function attachShareModalForm(m) {
                 actionButtons.push(primarySrvBtn);
 
                 const secondarySrvBtn = isSrvActive
-                    ? el('button', `padding:7px 14px;border-radius:6px;border:none;background:rgba(220,38,38,0.11);color:${dark ? '#f87171' : '#dc2626'};font-weight:500;font-size:12px;cursor:pointer;`, 'Stop Server Mode', { type: 'button', id: 'suite-server-stop-btn', className: 'agy-sh-btn' })
-                    : el('button', `padding:7px 14px;border-radius:6px;border:none;background:${wellBg};color:${fg};font-weight:500;font-size:12px;cursor:pointer;`, 'Save Draft Settings', { type: 'button', id: 'suite-server-draft-btn', className: 'agy-sh-btn' });
+                    ? el('button', `padding:7px 14px;border-radius:8px;border:none;background:rgba(220,38,38,0.11);color:${dark ? '#f87171' : '#dc2626'};font-weight:500;font-size:12px;cursor:pointer;`, 'Stop Server Mode', { type: 'button', id: 'suite-server-stop-btn', className: 'agy-sh-btn' })
+                    : el('button', `padding:7px 14px;border-radius:8px;border:none;background:${wellBg};color:${fg};font-weight:500;font-size:12px;cursor:pointer;`, 'Save Draft Settings', { type: 'button', id: 'suite-server-draft-btn', className: 'agy-sh-btn' });
                 secondarySrvBtn.addEventListener('click', () => { void submitServerConfig(false); });
                 actionButtons.push(secondarySrvBtn);
 
@@ -457,7 +457,7 @@ function attachShareModalForm(m) {
             }
             card.appendChild(el('div', 'display:flex;flex-direction:column;gap:5px;padding-top:4px;', secItems));
 
-            const createBtn = el('button', `margin-top:4px;padding:7px 14px;border-radius:6px;border:none;background:${primaryClr};color:#ffffff;font-weight:500;font-size:12px;cursor:pointer;`, isFullScope ? 'Create & Copy Full Access Browser Link' : 'Create & Copy LAN Share Link', { type: 'button', className: 'agy-sh-btn' });
+            const createBtn = el('button', `margin-top:4px;padding:7px 14px;border-radius:8px;border:none;background:${primaryClr};color:#ffffff;font-weight:500;font-size:12px;cursor:pointer;`, isFullScope ? 'Create & Copy Full Access Browser Link' : 'Create & Copy LAN Share Link', { type: 'button', className: 'agy-sh-btn' });
             createBtn.addEventListener('click', async () => {
                 const clrOk = dark ? '#34d399' : '#047857';
                 const clrErr = dark ? '#f87171' : '#b91c1c';

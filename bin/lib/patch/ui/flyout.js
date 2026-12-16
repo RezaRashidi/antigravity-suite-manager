@@ -320,7 +320,7 @@
         const isNonGoogleDom = provType !== 'google_oauth';
         const domTitle = isCustomEpDom ? 'Custom Endpoint' : (isNonGoogleDom ? 'Provider Details' : 'Usage limits');
         const domSubNote = acc.is_primary
-            ? domEl('div', { style: 'font-size:11px;color:var(--agy-gold, #a16207);font-weight:600;margin-top:2px;', text: '★ Primary Account (Native Session)' })
+            ? domEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);opacity:0.78;font-weight:500;margin-top:2px;', text: '★ Primary Account (Native Session)' })
             : domEl('div', {
                 style: isNonGoogleDom ? 'font-size:11px;opacity:0.72;margin-top:2px;' : 'font-size:11px;opacity:0.6;margin-top:2px;',
                 text: isCustomEpDom ? 'Isolated URL Account • Models load when active' : (isNonGoogleDom ? 'Direct Provider Account' : 'Secondary Account'),

@@ -40,7 +40,8 @@ function openShareChatModal(explicitCascadeId) {
             '.agy-sh-field{min-width:0;max-width:100%;box-sizing:border-box;border-radius:8px !important;transition:border-color 120ms ease,box-shadow 120ms ease;}',
             '.agy-sh-field:focus{outline:none;border-color:#1a73e8 !important;box-shadow:0 0 0 2px rgba(26,115,232,0.18);}',
             '.agy-sh-kb-warn{margin-left:132px;}',
-            '.agy-sh-btn,.agy-sh-tab,.agy-sh-chip{touch-action:manipulation;border-radius:6px !important;transition:background 120ms ease,opacity 120ms ease;}',
+            '.agy-sh-btn{touch-action:manipulation;border-radius:8px !important;transition:background 120ms ease,opacity 120ms ease;}',
+            '.agy-sh-tab,.agy-sh-chip{touch-action:manipulation;border-radius:9999px !important;transition:background 120ms ease,opacity 120ms ease;}',
             '#suite-share-chat-modal input[type="checkbox"]{-webkit-appearance:none;appearance:none;width:16px;height:16px;border-radius:4px;border:1.5px solid rgba(128,128,136,0.45);background:transparent;display:inline-grid;place-content:center;cursor:pointer;flex-shrink:0;margin:0;transition:background 120ms ease,border-color 120ms ease;}',
             '#suite-share-chat-modal input[type="checkbox"]:checked{background:#1a73e8;border-color:#1a73e8;}',
             '#suite-share-chat-modal input[type="checkbox"]:checked::after{content:"";width:4px;height:8px;border:solid #ffffff;border-width:0 2px 2px 0;transform:rotate(45deg);margin-top:-2px;}',
@@ -104,7 +105,7 @@ function openShareChatModal(explicitCascadeId) {
 
     const body = el('div', 'display:flex;flex-direction:column;gap:12px;');
     const bannerSlot = el('div', 'display:flex;flex-direction:column;gap:6px;');
-    const tabBarSlot = el('div', `display:inline-flex;padding:3px;border-radius:8px;background:${wellBg};border:none;gap:2px;flex-wrap:wrap;width:100%;box-sizing:border-box;`);
+    const tabBarSlot = el('div', `display:inline-flex;padding:3px;border-radius:9999px;background:${wellBg};border:none;gap:2px;flex-wrap:wrap;width:100%;box-sizing:border-box;`);
     const formSlot = el('div', 'display:flex;flex-direction:column;gap:9px;');
     const createdBannerSlot = el('div', 'display:flex;flex-direction:column;gap:6px;');
     const listSlot = el('div', 'display:flex;flex-direction:column;gap:8px;');
@@ -280,7 +281,7 @@ function openShareChatModal(explicitCascadeId) {
             }
             lbCard.appendChild(pills);
         }
-        const cpLb = el('button', `width:100%;min-height:38px;padding:8px 14px;border-radius:6px;border:none;background:${primaryBlue};color:#ffffff;font-size:13px;font-weight:500;cursor:pointer;`, 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
+        const cpLb = el('button', `width:100%;min-height:38px;padding:8px 14px;border-radius:8px;border:none;background:${primaryBlue};color:#ffffff;font-size:13px;font-weight:500;cursor:pointer;`, 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
         cpLb.addEventListener('click', async () => {
             if (await copyShareTextSafe(curUrl)) flashBtnLabel(cpLb, 'Copied!');
         });

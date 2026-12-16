@@ -93,8 +93,11 @@
         container.replaceChildren();
         const dark = isDarkSurface(container);
         const clrAccent = dark ? '#34d399' : '#047857';
-        const clrMuted = dark ? 'rgba(244,244,245,0.68)' : 'rgba(24,24,27,0.65)';
-        const clrBorder = 'var(--border,rgba(128,128,128,0.22))';
+        const clrMuted = dark ? '#a1a1aa' : '#65656e';
+        const clrBorder = dark ? 'rgba(255,255,255,0.10)' : 'rgba(10,10,12,0.09)';
+        const clrSecBg = dark ? 'rgba(255,255,255,0.08)' : 'rgba(10,10,12,0.055)';
+        const clrCardBg = dark ? 'rgba(255,255,255,0.035)' : 'rgba(10,10,12,0.025)';
+        const clrPri = dark ? '#3B82F6' : '#1A73E8';
 
         if (!turn) {
             container.appendChild(el('div', 'font-weight:600;margin-bottom:4px;', 'Prompt Cost Details'));
@@ -185,7 +188,7 @@
             tSec.appendChild(el('div', `font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:0.04em;color:${clrMuted};margin-bottom:4px;`, `Tools Executed (${toolsCount})`));
             const chips = el('div', 'display:flex;flex-wrap:wrap;gap:4px;');
             for (const tb of toolList) {
-                chips.appendChild(el('span', `padding:2px 6px;border-radius:5px;border:1px solid ${clrBorder};background:rgba(128,128,128,0.12);font-size:10.5px;font-family:monospace;white-space:nowrap;`, `${tb.name} ×${tb.count}`));
+                chips.appendChild(el('span', `padding:2px 8px;border-radius:9999px;border:none;background:${clrSecBg};font-size:10.5px;font-family:monospace;white-space:nowrap;`, `${tb.name} ×${tb.count}`));
             }
             tSec.appendChild(chips);
             container.appendChild(tSec);
@@ -242,7 +245,7 @@
                 const sDur = ss.durationMs > 0 ? fmtMs(ss.durationMs) : (ss.streamMs > 0 ? fmtMs(ss.streamMs) : '');
                 const sTime = ss.tsMs > 0 ? new Date(ss.tsMs).toLocaleTimeString([], { hour12: false }) : '';
                 const sTools = Array.isArray(ss.tools) && ss.tools.length > 0 ? ss.tools.join(', ') : '';
-                const card = el('div', `padding:5px 7px;border-radius:6px;border:1px solid ${clrBorder};background:rgba(128,128,128,0.06);font-size:10.5px;line-height:1.35;`);
+                const card = el('div', `padding:6px 8px;border-radius:10px;border:1px solid ${clrBorder};background:${clrCardBg};font-size:10.5px;line-height:1.38;`);
                 const topBits = [`#${i + 1}`, sTime, ss.model || dispModel, sDur, sSpd].filter(Boolean);
                 card.appendChild(el('div', 'display:flex;justify-content:space-between;gap:6px;font-weight:600;', [
                     el('span', 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', topBits.join(' · ')),
@@ -272,7 +275,7 @@
 
         if (typeof opts?.onOpenAudit === 'function') {
             const btnRow = el('div', 'margin-top:8px;display:flex;justify-content:flex-end;');
-            const auditBtn = el('button', `padding:4px 9px;border-radius:6px;border:1px solid ${clrBorder};background:rgba(168,85,247,0.16);color:inherit;cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;`, 'Session Audit', { type: 'button' });
+            const auditBtn = el('button', `padding:5px 12px;border-radius:8px;border:none;background:${clrPri};color:#ffffff;cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;`, 'Session Audit', { type: 'button' });
             auditBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 opts.onOpenAudit();
@@ -295,8 +298,31 @@
         let activeBtn = null;
         let activeToolbar = null;
 
+        if (typeof document !== 'undefined' && document.head && typeof document.createElement === 'function' && !document.getElementById('suite-cost-pop-style')) {
+            const cst = document.createElement('style');
+            cst.id = 'suite-cost-pop-style';
+            cst.textContent = [
+                '@keyframes suite-cost-in{from{opacity:0;transform:translateY(4px) scale(0.985);}to{opacity:1;transform:none;}}',
+                '.suite-turn-cost-popover{animation:suite-cost-in 140ms cubic-bezier(0.16,1,0.3,1) both;transform-origin:bottom right;scrollbar-width:none;-webkit-font-smoothing:antialiased;}',
+                '.suite-turn-cost-popover::-webkit-scrollbar{display:none;}',
+                '.suite-turn-cost-popover.suite-pop-closing{opacity:0 !important;transform:translateY(3px) scale(0.985) !important;pointer-events:none !important;transition:opacity 110ms cubic-bezier(0.16,1,0.3,1),transform 110ms cubic-bezier(0.16,1,0.3,1) !important;}',
+                '.suite-turn-cost-popover button{transition:background-color 130ms ease,filter 130ms ease;}',
+                '.suite-turn-cost-popover button:hover{filter:brightness(0.96);}',
+            ].join('');
+            document.head.appendChild(cst);
+        }
+
         function closePop() {
-            if (activePop) { activePop.remove(); activePop = null; }
+            if (activePop) {
+                const closing = activePop;
+                activePop = null;
+                if (closing.isConnected && closing.classList && typeof closing.classList.add === 'function' && typeof setTimeout === 'function') {
+                    closing.classList.add('suite-pop-closing');
+                    setTimeout(() => { try { closing.remove(); } catch (_) {} }, 115);
+                } else {
+                    try { closing.remove(); } catch (_) {}
+                }
+            }
             activeBtn = null;
             activeToolbar = null;
         }
@@ -312,8 +338,8 @@
             const left = Math.max(8, Math.min(vw - w - 8, r.left - w + r.width));
             const topAbove = r.top - h - 8;
             const top = topAbove >= 8 ? topAbove : Math.min(vh - h - 8, r.bottom + 8);
-            pop.style.left = left + 'px';
-            pop.style.top = Math.max(8, top) + 'px';
+            pop.style.left = Math.round(left) + 'px';
+            pop.style.top = Math.round(Math.max(8, top)) + 'px';
         }
 
         function updateButtonTitle(btn, toolbar) {
@@ -419,7 +445,12 @@
                         closePop();
                         activeBtn = costBtn;
                         activeToolbar = toolbar;
-                        activePop = el('div', 'position:fixed;z-index:2147483580;width:392px;max-width:calc(100vw - 16px);max-height:min(500px,calc(100dvh - 28px));overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.24)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;', null, { className: 'suite-turn-cost-popover' });
+                        const dark = isDarkSurface(document.body);
+                        const popBg = dark ? '#18181b' : '#ffffff';
+                        const popFg = dark ? '#f4f4f5' : '#0a0a0c';
+                        const popBorder = dark ? 'rgba(255,255,255,0.10)' : 'rgba(10,10,12,0.09)';
+                        const popShadow = dark ? '0 10px 28px rgba(0,0,0,0.48)' : '0 10px 26px rgba(10,10,12,0.10), 0 1px 3px rgba(10,10,12,0.05)';
+                        activePop = el('div', `position:fixed;z-index:2147483580;width:392px;max-width:calc(100vw - 16px);max-height:min(500px,calc(100dvh - 28px));overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:${popBg};color:${popFg};border:1px solid ${popBorder};box-shadow:${popShadow};font-family:"Google Sans",Inter,system-ui,-apple-system,sans-serif;font-size:12px;direction:ltr;`, null, { className: 'suite-turn-cost-popover' });
                         document.body.appendChild(activePop);
                         renderActivePop();
                         await ensureUsageForPop(costBtn);

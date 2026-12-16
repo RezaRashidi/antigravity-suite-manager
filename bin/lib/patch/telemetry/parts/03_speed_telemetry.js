@@ -137,9 +137,31 @@ function mountSpeedTelemetry(isEnabledFn) {
         title: 'Generation Speed, TTFT & Per-Turn Telemetry',
     });
 
+    if (typeof document !== 'undefined' && document.head && !document.getElementById('suite-speed-pop-style')) {
+        const pst = document.createElement('style');
+        pst.id = 'suite-speed-pop-style';
+        pst.textContent = [
+            '@keyframes suite-pop-in{from{opacity:0;transform:translateY(4px) scale(0.985);}to{opacity:1;transform:none;}}',
+            '.suite-speed-popover{animation:suite-pop-in 140ms cubic-bezier(0.16,1,0.3,1) both;transform-origin:bottom left;scrollbar-width:none;-webkit-font-smoothing:antialiased;}',
+            '.suite-speed-popover::-webkit-scrollbar{display:none;}',
+            '.suite-speed-popover.suite-pop-closing{opacity:0 !important;transform:translateY(3px) scale(0.985) !important;pointer-events:none !important;transition:opacity 110ms cubic-bezier(0.16,1,0.3,1),transform 110ms cubic-bezier(0.16,1,0.3,1) !important;}',
+            '.suite-speed-popover button{transition:background-color 130ms ease,color 130ms ease,opacity 130ms ease;}',
+            '.suite-speed-popover button:hover{filter:brightness(0.96);}',
+        ].join('');
+        document.head.appendChild(pst);
+    }
+
     function closePop() {
         popOpen = false;
-        if (popNode) { popNode.remove(); popNode = null; }
+        if (!popNode) return;
+        const closing = popNode;
+        popNode = null;
+        if (closing.isConnected && closing.classList && typeof closing.classList.add === 'function' && typeof setTimeout === 'function') {
+            closing.classList.add('suite-pop-closing');
+            setTimeout(() => { try { closing.remove(); } catch (_) {} }, 115);
+        } else {
+            try { closing.remove(); } catch (_) {}
+        }
     }
     _suiteFeaturesScope.add(closePop);
 
@@ -147,6 +169,11 @@ function mountSpeedTelemetry(isEnabledFn) {
         if (!popNode) return;
         popNode.replaceChildren();
         const dark = isDarkSurface(popNode);
+        const priClr = dark ? '#3B82F6' : '#1A73E8';
+        const fgClr = dark ? '#f4f4f5' : '#0a0a0c';
+        const mutClr = dark ? '#a1a1aa' : '#65656e';
+        const secBg = dark ? 'rgba(255,255,255,0.08)' : 'rgba(10,10,12,0.055)';
+        const borderClr = dark ? 'rgba(255,255,255,0.10)' : 'rgba(10,10,12,0.09)';
         const clrOk = dark ? '#34d399' : '#047857';
         const clrWarn = dark ? '#f59e0b' : '#b45309';
         const clrErr = dark ? '#f87171' : '#b91c1c';
@@ -155,9 +182,9 @@ function mountSpeedTelemetry(isEnabledFn) {
         const liveBadge = d.isStreaming && !d.tokPerSec
             ? `${d.streamPhase === 'thinking' ? 'Thinking' : 'Waiting'} ${fmtMs(d.liveElapsedMs)}`
             : (d.tokPerSec ? `${d.tokPerSec} t/s` : 'Idle');
-        popNode.appendChild(el('div', 'display:flex;justify-content:space-between;font-weight:600;margin-bottom:6px;', [
-            el('span', '', 'Speed & Telemetry'),
-            el('span', 'opacity:0.75;', liveBadge),
+        popNode.appendChild(el('div', `display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid ${borderClr};`, [
+            el('span', `font-weight:600;font-size:12.5px;color:${fgClr};`, 'Speed & Telemetry'),
+            el('span', `font-size:11px;font-weight:500;font-variant-numeric:tabular-nums;padding:2px 8px;border-radius:9999px;background:${secBg};color:${mutClr};`, liveBadge),
         ]));
         const rows = [
             ['TTFT (latest / P50)', `${fmtMs(d.ttftMs)}${d.ttftMedianMs ? ` / P50 ${fmtMs(d.ttftMedianMs)}` : ''}`],
@@ -286,7 +313,7 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
                 { v: 1000000, l: '1M' },
             ]) {
                 const active = activeTarget === opt.v;
-                const b = el('button', `padding:3px 7px;min-height:26px;border-radius:5px;border:1px solid ${active ? '#3b82f6' : 'var(--border,rgba(128,128,128,0.28))'};background:${active ? 'rgba(59,130,246,0.2)' : 'transparent'};color:inherit;cursor:pointer;font-size:10.5px;white-space:nowrap;font-weight:${active ? 600 : 400};`, opt.l, { type: 'button' });
+                const b = el('button', `padding:3px 8px;min-height:24px;border-radius:9999px;border:none;background:${active ? priClr : secBg};color:${active ? '#ffffff' : fgClr};cursor:pointer;font-size:10.5px;white-space:nowrap;font-weight:${active ? 600 : 500};`, opt.l, { type: 'button' });
                 b.addEventListener('click', async () => {
                     await applyContextTargetSetting(opt.v);
                     if (!lastData) lastData = {};
@@ -300,8 +327,8 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         } else {
             const prov = String(d.provider || '').toLowerCase();
             const targetTab = prov === 'custom_endpoint' ? 'models' : (prov === 'gemini_api_key' ? 'gemini_key' : 'codex');
-            ctxRow.appendChild(el('span', 'font-size:10.5px;opacity:0.78;white-space:nowrap;', `Context Limit: ${fmtTok(d.contextLimit || 200000)}`));
-            const cfgBtn = el('button', 'padding:2px 8px;border-radius:5px;border:1px solid var(--border,rgba(128,128,128,0.28));background:transparent;color:inherit;cursor:pointer;font-size:10.5px;font-weight:500;', 'Configure...', { type: 'button', title: 'Configure context window for this account or model' });
+            ctxRow.appendChild(el('span', `font-size:10.5px;color:${mutClr};white-space:nowrap;`, `Context Limit: ${fmtTok(d.contextLimit || 200000)}`));
+            const cfgBtn = el('button', `padding:4px 10px;border-radius:8px;border:none;background:${secBg};color:${fgClr};cursor:pointer;font-size:10.5px;font-weight:500;`, 'Configure...', { type: 'button', title: 'Configure context window for this account or model' });
             cfgBtn.addEventListener('click', () => {
                 window.dispatchEvent(new CustomEvent('antigravity:open-turbo-tab', { detail: { tab: targetTab } }));
             });
@@ -309,19 +336,18 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         }
         popNode.appendChild(ctxRow);
 
-        const actionStatus = el('div', 'margin-top:4px;font-size:10px;opacity:0.8;min-height:0;');
+        const actionStatus = el('div', `margin-top:5px;font-size:10px;color:${mutClr};min-height:0;`);
         const cleanAbort = formatAbortReasonForUI(d.lastAbortReason);
         if (cleanAbort) {
-            const dark = isDarkSurface(popNode);
             const abCss = dark
-                ? 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(239,68,68,0.18);border:1px solid rgba(239,68,68,0.45);color:#fca5a5;font-size:10.5px;font-weight:500;word-break:break-word;line-height:1.38;'
-                : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#fee2e2;border:1px solid #dc2626;color:#7f1d1d;font-size:10.5px;font-weight:600;word-break:break-word;line-height:1.38;';
+                ? 'margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(239,68,68,0.16);border:1px solid rgba(239,68,68,0.35);color:#fca5a5;font-size:10.5px;font-weight:500;word-break:break-word;line-height:1.38;'
+                : 'margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.22);color:#b91c1c;font-size:10.5px;font-weight:500;word-break:break-word;line-height:1.38;';
             const suffix = d.stallLoopDetected ? ' — circuit breaker active (manual check advised)' : '';
             popNode.appendChild(el('div', abCss, `Last Stream Aborted: ${cleanAbort}${suffix}`));
         }
         const actionsRow = el('div', 'margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;');
         if (d.isStreaming) {
-            const abortBtn = el('button', `padding:5px 9px;border-radius:6px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.2);color:${clrErr};cursor:pointer;font-size:11px;font-weight:600;white-space:nowrap;`, 'Abort Stream', { type: 'button', title: 'Immediately abort stalled upstream generation stream' });
+            const abortBtn = el('button', `padding:6px 10px;border-radius:8px;border:none;background:${dark ? 'rgba(239,68,68,0.18)' : 'rgba(220,38,38,0.10)'};color:${clrErr};cursor:pointer;font-size:11px;font-weight:600;white-space:nowrap;`, 'Abort Stream', { type: 'button', title: 'Immediately abort stalled upstream generation stream' });
             abortBtn.addEventListener('click', async () => {
                 abortBtn.disabled = true;
                 actionStatus.textContent = 'Aborting active stream...';
@@ -342,13 +368,13 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             });
             actionsRow.appendChild(abortBtn);
         }
-        const compactBtn = el('button', 'padding:5px 9px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,0.28));background:rgba(16,185,129,0.16);color:inherit;cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;', 'Compact Chat', { type: 'button', title: 'Run /compact on active conversation' });
+        const compactBtn = el('button', `padding:6px 10px;border-radius:8px;border:none;background:${secBg};color:${fgClr};cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;`, 'Compact Chat', { type: 'button', title: 'Run /compact on active conversation' });
         compactBtn.addEventListener('click', () => {
             triggerCompactChat(actionStatus, () => { setTimeout(closePop, 180); });
         });
-        const auditBtn = el('button', 'padding:5px 9px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,0.28));background:rgba(168,85,247,0.16);color:inherit;cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;', 'Audit', { type: 'button', title: 'Open Session Audit for current chat' });
+        const auditBtn = el('button', `padding:6px 10px;border-radius:8px;border:none;background:${secBg};color:${fgClr};cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;`, 'Audit', { type: 'button', title: 'Open Session Audit for current chat' });
         auditBtn.addEventListener('click', () => { closePop(); openUsageDashboardModal(d.accountEmail || 'all', 'audit', d.cascadeId || detectActiveCascadeId()); });
-        const dashBtn = el('button', 'flex:1;padding:5px 8px;border-radius:6px;border:1px solid var(--border,rgba(128,128,128,0.28));background:rgba(59,130,246,0.16);color:inherit;cursor:pointer;font-size:11px;font-weight:500;', 'Usage Dashboard', { type: 'button' });
+        const dashBtn = el('button', `flex:1;padding:6px 12px;border-radius:8px;border:none;background:${priClr};color:#ffffff;cursor:pointer;font-size:11px;font-weight:500;white-space:nowrap;`, 'Usage Dashboard', { type: 'button' });
         dashBtn.addEventListener('click', () => { closePop(); openUsageDashboardModal(d.accountEmail || 'all', 'overview'); });
         actionsRow.appendChild(compactBtn);
         actionsRow.appendChild(auditBtn);
@@ -361,7 +387,12 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         e.stopPropagation();
         if (popOpen) { closePop(); return; }
         popOpen = true;
-        popNode = el('div', 'position:fixed;z-index:2147483580;width:416px;max-width:calc(100vw - 16px);max-height:min(76dvh,calc(100dvh - 24px));overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.22)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;');
+        const dark = isDarkSurface(document.body);
+        const popBg = dark ? '#18181b' : '#ffffff';
+        const popFg = dark ? '#f4f4f5' : '#0a0a0c';
+        const popBorder = dark ? 'rgba(255,255,255,0.10)' : 'rgba(10,10,12,0.09)';
+        const popShadow = dark ? '0 10px 28px rgba(0,0,0,0.48)' : '0 10px 26px rgba(10,10,12,0.10), 0 1px 3px rgba(10,10,12,0.05)';
+        popNode = el('div', `position:fixed;z-index:2147483580;width:440px;max-width:calc(100vw - 16px);max-height:min(76dvh,calc(100dvh - 24px));overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:${popBg};color:${popFg};border:1px solid ${popBorder};box-shadow:${popShadow};font-family:"Google Sans",Inter,system-ui,-apple-system,sans-serif;font-size:12px;direction:ltr;`, null, { className: 'suite-speed-popover' });
         document.body.appendChild(popNode);
         renderPop();
         const r = pill.getBoundingClientRect();
@@ -369,9 +400,9 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         const vh = window.visualViewport?.height || window.innerHeight || 768;
         const popW = Math.min(popNode.offsetWidth || 416, vw - 16);
         const popH = Math.min(popNode.offsetHeight || 260, vh - 16);
-        popNode.style.left = Math.max(8, Math.min(vw - popW - 8, r.left)) + 'px';
+        popNode.style.left = Math.round(Math.max(8, Math.min(vw - popW - 8, r.left))) + 'px';
         const topAbove = r.top - popH - 8;
-        popNode.style.top = (topAbove >= 8 ? topAbove : Math.max(8, Math.min(vh - popH - 8, r.bottom + 8))) + 'px';
+        popNode.style.top = Math.round(topAbove >= 8 ? topAbove : Math.max(8, Math.min(vh - popH - 8, r.bottom + 8))) + 'px';
     });
     _suiteFeaturesScope.on(document, 'click', (e) => { if (popOpen && popNode && !popNode.contains(e.target) && !pill.contains(e.target)) closePop(); });
 
