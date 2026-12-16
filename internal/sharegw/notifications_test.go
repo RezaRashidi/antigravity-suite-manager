@@ -853,10 +853,16 @@ func TestPushTestRoute_SingleDeviceOnlyAndMenuBell(t *testing.T) {
 	_, _ = rand.Read(authSec)
 
 	var gotPaths []string
+	var decrypted []PushMessage
 	var mu sync.Mutex
 	pushMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		plain := decryptRFC8291ForTest(t, uaPriv, authSec, rawBody)
+		var m PushMessage
+		_ = json.Unmarshal(plain, &m)
 		mu.Lock()
 		gotPaths = append(gotPaths, r.URL.Path)
+		decrypted = append(decrypted, m)
 		mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 	}))
@@ -877,24 +883,43 @@ func TestPushTestRoute_SingleDeviceOnlyAndMenuBell(t *testing.T) {
 		t.Fatalf("expected 400 when endpoint omitted on test push, got %d (%s)", rrBad.Code, rrBad.Body.String())
 	}
 
-	// 2. Test push with phone endpoint must ONLY hit /push/phone and NEVER /push/desktop
+	// 2. Test push with phone endpoint must ONLY hit /push/phone and carry ForceShow=true
 	rrPhone := httptest.NewRecorder()
 	srv.handleServerPushAPI(rrPhone, httptest.NewRequest(http.MethodPost, "/api/server/push/test", strings.NewReader(`{"endpoint":"`+epPhone+`"}`)), "/api/server/push/test")
 	if rrPhone.Code != http.StatusOK {
 		t.Fatalf("expected 200 on single-device test push, got %d (%s)", rrPhone.Code, rrPhone.Body.String())
 	}
 	mu.Lock()
-	defer mu.Unlock()
-	if len(gotPaths) != 1 || gotPaths[0] != "/push/phone" {
-		t.Fatalf("expected test push ONLY on /push/phone, got %v", gotPaths)
+	if len(gotPaths) != 1 || gotPaths[0] != "/push/phone" || len(decrypted) != 1 || !decrypted[0].ForceShow {
+		mu.Unlock()
+		t.Fatalf("expected ForceShow test push ONLY on /push/phone, got paths=%v msgs=%+v", gotPaths, decrypted)
+	}
+	mu.Unlock()
+
+	// 3. Per-device settings on phone must NOT affect desktop settings
+	muted := true
+	silentOff := false
+	if _, err := pm.UpdateSettings(epPhone, "Mobile", nil, nil, nil, &muted, &silentOff); err != nil {
+		t.Fatal(err)
+	}
+	deskView, err := pm.GetSettings(epDesk, "Mozilla/5.0 (X11; Linux x86_64)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deskView.DeviceMuted || deskView.DeviceSilent {
+		t.Fatalf("phone settings mutated desktop device view: %+v", deskView)
 	}
 
-	// 3. Notification bell script anchors inside topbar beside suite-turbo-topbar-wrapper, colorless SVG (no emoji/blue/left:88px)
+	// 4. Notification bell script anchors beside suite-turbo-topbar-wrapper, colorless SVG, no global toggles, no focus outline
 	js := buildServerNotificationJS()
-	if !strings.Contains(js, "suite-turbo-topbar-wrapper") || !strings.Contains(js, "agy-notif-topbar-wrapper") {
-		t.Fatalf("expected notification bell to anchor beside suite-turbo-topbar-wrapper")
+	if !strings.Contains(js, "suite-turbo-topbar-wrapper") || !strings.Contains(js, "agy-notif-topbar-wrapper") || !strings.Contains(js, "no-focus-ring") {
+		t.Fatalf("expected notification bell beside suite-turbo-topbar-wrapper without focus outline")
 	}
-	if strings.Contains(js, `\uD83D\uDD14`) || strings.Contains(js, "left:88px") || strings.Contains(js, "color:' + (active") {
-		t.Fatalf("expected monochrome gray SVG bell in menu without emoji or floating blue pill")
+	if strings.Contains(js, `\uD83D\uDD14`) || strings.Contains(js, "left:88px") || strings.Contains(js, "Server Push Alerts") || strings.Contains(js, "silentMobile") {
+		t.Fatalf("expected monochrome gray SVG bell and purely per-device toggles")
+	}
+	sw := buildServiceWorkerJS()
+	if !strings.Contains(sw, "if (focusedHere && !data.forceShow)") {
+		t.Fatalf("sw.js must show test notifications even when PWA tab is focused")
 	}
 }

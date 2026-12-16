@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,11 +45,12 @@ type PushSubscription struct {
 
 // PushMessage defines notification content pushed via Web Push.
 type PushMessage struct {
-	Title  string `json:"title"`
-	Body   string `json:"body"`
-	URL    string `json:"url"`
-	Tag    string `json:"tag,omitempty"`
-	Silent *bool  `json:"silent,omitempty"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	URL       string `json:"url"`
+	Tag       string `json:"tag,omitempty"`
+	Silent    *bool  `json:"silent,omitempty"`
+	ForceShow bool   `json:"forceShow,omitempty"`
 }
 
 type pushDiskDoc struct {
@@ -286,16 +288,19 @@ func (pm *pushManager) deliverPushSubscription(ctx context.Context, cli *http.Cl
 	resp, err := cli.Do(req)
 	cancel()
 	if err != nil {
+		log.Printf("[sharegw] webpush send failed endpoint=%s err=%v", truncateClean(sub.Endpoint, 64), err)
 		return 0, 0, 1, ""
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	respSnippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		log.Printf("[sharegw] webpush expired status=%d endpoint=%s", resp.StatusCode, truncateClean(sub.Endpoint, 64))
 		return 0, 1, 0, sub.Endpoint
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return 1, 0, 0, ""
 	}
+	log.Printf("[sharegw] webpush rejected status=%d endpoint=%s body=%s", resp.StatusCode, truncateClean(sub.Endpoint, 64), truncateClean(string(respSnippet), 120))
 	return 0, 0, 1, ""
 }
 

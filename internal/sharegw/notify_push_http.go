@@ -35,6 +35,7 @@ func (s *Server) handleServerPushAPI(w http.ResponseWriter, r *http.Request, tri
 		var req struct {
 			Endpoint string `json:"endpoint"`
 			IsMobile bool   `json:"isMobile"`
+			Silent   *bool  `json:"silent,omitempty"`
 			Keys     struct {
 				P256dh string `json:"p256dh"`
 				Auth   string `json:"auth"`
@@ -50,6 +51,7 @@ func (s *Server) handleServerPushAPI(w http.ResponseWriter, r *http.Request, tri
 			Auth:      req.Keys.Auth,
 			UserAgent: truncateClean(r.Header.Get("User-Agent"), 120),
 			IsMobile:  req.IsMobile,
+			Silent:    req.Silent,
 		})
 		if err != nil {
 			http.Error(w, `{"error":"invalid subscription payload"}`, http.StatusBadRequest)
@@ -92,10 +94,11 @@ func (s *Server) handleServerPushAPI(w http.ResponseWriter, r *http.Request, tri
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		testMsg := PushMessage{
-			Title: "Antigravity Notifications Ready",
-			Body:  "Server Mode Web Push is connected on this device.",
-			URL:   "/",
-			Tag:   "agy-push-test",
+			Title:     "Antigravity Notifications Ready",
+			Body:      "Server Mode Web Push is connected on this device.",
+			URL:       "/",
+			Tag:       "agy-push-test",
+			ForceShow: true,
 		}
 		var sent, removed, failed int
 		if ep := strings.TrimSpace(req.Endpoint); ep != "" {
@@ -111,8 +114,12 @@ func (s *Server) handleServerPushAPI(w http.ResponseWriter, r *http.Request, tri
 			http.Error(w, `{"error":"endpoint required for single-device test push"}`, http.StatusBadRequest)
 			return
 		}
+		ok := sent > 0 && failed == 0
+		if !ok {
+			w.WriteHeader(http.StatusBadGateway)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":      true,
+			"ok":      ok,
 			"sent":    sent,
 			"removed": removed,
 			"failed":  failed,

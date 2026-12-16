@@ -48,7 +48,7 @@ self.addEventListener('message', function (event) {
 });
 
 self.addEventListener('push', function (event) {
-  var data = { title: 'Antigravity', body: 'Agent needs attention or completed a task.', url: '/', tag: 'agy-server-update', silent: true };
+  var data = { title: 'Antigravity', body: 'Agent needs attention or completed a task.', url: '/', tag: 'agy-server-update', silent: true, forceShow: false };
   if (event.data) {
     try {
       var parsed = event.data.json();
@@ -58,6 +58,7 @@ self.addEventListener('push', function (event) {
         if (typeof parsed.url === 'string' && parsed.url) data.url = parsed.url;
         if (typeof parsed.tag === 'string' && parsed.tag) data.tag = parsed.tag;
         if (typeof parsed.silent === 'boolean') data.silent = parsed.silent;
+        if (typeof parsed.forceShow === 'boolean') data.forceShow = parsed.forceShow;
       }
     } catch (_) {
       try {
@@ -78,7 +79,7 @@ self.addEventListener('push', function (event) {
           break;
         }
       }
-      if (focusedHere) {
+      if (focusedHere && !data.forceShow) {
         return updateAppBadge(0);
       }
       return Promise.all([
@@ -169,7 +170,7 @@ func buildManifestJSON() string {
   "prefer_related_applications": false,
   "icons": [
     {
-      "src": "/_suite/icon-192.png?v=%s",
+      "src": "/_suite/favicon.png?v=%s",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"

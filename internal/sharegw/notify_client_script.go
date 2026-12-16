@@ -34,32 +34,33 @@ func buildServerNotificationJS() string {
       return origFetch(input, init);
     };
   }
-
-  function b64uToUint8(b64u) {
-    var pad = '='.repeat((4 - b64u.length % 4) % 4);
-    var b64 = (b64u + pad).replace(/-/g, '+').replace(/_/g, '/');
-    var raw = atob(b64);
-    var out = new Uint8Array(raw.length);
-    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-    return out;
-  }
-  function bufToB64u(buf) {
-    var bytes = new Uint8Array(buf);
-    var bin = '';
-    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
+` + buildNotifClientHelpersJS() + `
   var swPromise = null;
   function ensureSW() {
     if (!swPromise) {
-      swPromise = navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function(){ return null; });
+      swPromise = navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(function(reg){
+        if (reg && typeof reg.update === 'function') { try { void reg.update(); } catch (_) {} }
+        return reg;
+      }).catch(function(){ return null; });
     }
     return swPromise;
   }
   var syncing = false;
   var hasPushSub = false;
   var curEndpoint = '';
-  var srvSettings = { enabled: true, silentMobile: true, silentDesktop: false, hasDeviceSub: false, deviceMuted: false, deviceSilent: isMobileDev, isMobile: isMobileDev };
+  var DEV_SILENT_LS_KEY = 'agy_suite_dev_silent';
+  function readLocalSilent() {
+    try {
+      var v = localStorage.getItem(DEV_SILENT_LS_KEY);
+      if (v === '1') return true;
+      if (v === '0') return false;
+    } catch (_) {}
+    return isMobileDev;
+  }
+  function saveLocalSilent(v) {
+    try { localStorage.setItem(DEV_SILENT_LS_KEY, v ? '1' : '0'); } catch (_) {}
+  }
+  var srvSettings = { enabled: true, hasDeviceSub: false, deviceMuted: false, deviceSilent: readLocalSilent(), isMobile: isMobileDev };
 
   function clearUnreadBadge() {
     try { if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function(){}); } catch (_) {}
@@ -157,7 +158,7 @@ func buildServerNotificationJS() string {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpoint: j.endpoint, isMobile: isMobileDev, keys: j.keys })
+        body: JSON.stringify({ endpoint: j.endpoint, isMobile: isMobileDev, silent: readLocalSilent(), keys: j.keys })
       }).then(function(){ return loadSettings(); });
     }).catch(function(){}).then(function(){ syncing = false; });
   }
@@ -235,22 +236,32 @@ func buildServerNotificationJS() string {
       popEl.appendChild(row);
     }
 
-    addToggle('Server Push Alerts', 'Send Web Push when agent finishes or asks permission', srvSettings.enabled !== false, function(next){
-      void postSettings({ enabled: next });
+    var permGranted = ('Notification' in window) && Notification.permission === 'granted';
+    var devPushOn = permGranted && !srvSettings.deviceMuted;
+    addToggle('Notifications (This Device)', 'Receive Web Push alerts on this browser only', devPushOn, function(next){
+      if (next && ('Notification' in window) && Notification.permission !== 'granted') {
+        Notification.requestPermission().then(function(p){
+          if (p === 'granted') return syncPushSubscription();
+        }).then(renderQuickPop);
+        return;
+      }
+      if (!curEndpoint) {
+        void syncPushSubscription().then(function(){
+          if (curEndpoint) void postSettings({ deviceMuted: !next });
+          else renderQuickPop();
+        });
+        return;
+      }
+      void postSettings({ deviceMuted: !next });
     });
-    if (curEndpoint) {
-      addToggle('This Device Active', 'Receive push notifications on this device', !srvSettings.deviceMuted, function(next){
-        void postSettings({ deviceMuted: !next });
-      });
-      addToggle('Silent on This Device', 'Show push banner without notification sound', Boolean(srvSettings.deviceSilent), function(next){
-        void postSettings({ deviceSilent: next });
-      });
-    } else {
-      addToggle('Silent on Phone (Default)', 'Keep mobile push notifications silent', srvSettings.silentMobile !== false, function(next){
-        void postSettings({ silentMobile: next });
-      });
-    }
-    addToggle('In-App Completion Sound', 'Play chime inside browser when task ends', inAppSoundAllowed, function(next){
+    var devSilent = curEndpoint && srvSettings.hasDeviceSub ? Boolean(srvSettings.deviceSilent) : readLocalSilent();
+    addToggle('Silent Push (This Device)', 'Show push banner without sound on this device', devSilent, function(next){
+      saveLocalSilent(next);
+      srvSettings.deviceSilent = next;
+      if (curEndpoint) void postSettings({ deviceSilent: next });
+      else renderQuickPop();
+    });
+    addToggle('In-App Sound (This Device)', 'Play completion chime when tab is active on this device', inAppSoundAllowed, function(next){
       inAppSoundAllowed = next;
       try { localStorage.setItem(SOUND_LS_KEY, next ? '1' : '0'); } catch (_) {}
       renderQuickPop();
@@ -309,35 +320,6 @@ func buildServerNotificationJS() string {
     }
   }
 
-  function makeBellSvg(active) {
-    var ns = 'http://www.w3.org/2000/svg';
-    var svg = document.createElementNS(ns, 'svg');
-    svg.setAttribute('width', '14');
-    svg.setAttribute('height', '14');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '1.85');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
-    svg.setAttribute('aria-hidden', 'true');
-    var p1 = document.createElementNS(ns, 'path');
-    p1.setAttribute('d', 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9');
-    var p2 = document.createElementNS(ns, 'path');
-    p2.setAttribute('d', 'M13.73 21a2 2 0 0 1-3.46 0');
-    svg.appendChild(p1);
-    svg.appendChild(p2);
-    if (!active) {
-      var slash = document.createElementNS(ns, 'line');
-      slash.setAttribute('x1', '2');
-      slash.setAttribute('y1', '2');
-      slash.setAttribute('x2', '22');
-      slash.setAttribute('y2', '22');
-      svg.appendChild(slash);
-    }
-    return svg;
-  }
-
   function findNotifMountPoint() {
     var turboWrap = document.getElementById('suite-turbo-topbar-wrapper');
     if (turboWrap && turboWrap.parentElement) return { host: turboWrap.parentElement, before: turboWrap.nextSibling };
@@ -391,8 +373,9 @@ func buildServerNotificationJS() string {
     bellBtn.type = 'button';
     bellBtn.id = 'agy-notif-bell-btn';
     bellBtn.setAttribute('aria-label', 'Notifications and sound settings');
-    bellBtn.className = 'focus-visible:outline-hidden relative inline-flex cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-muted/60 text-muted-foreground hover:text-foreground';
-    bellBtn.style.cssText = 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;min-width:26px;border:none;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;touch-action:manipulation;';
+    bellBtn.className = 'outline-none no-focus-ring relative inline-flex cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-muted/60 text-muted-foreground hover:text-foreground';
+    bellBtn.style.cssText = 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;min-width:26px;border:none;outline:none;box-shadow:none;-webkit-tap-highlight-color:transparent;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;touch-action:manipulation;';
+    try { bellBtn.style.setProperty('outline', 'none', 'important'); } catch (_) {}
     bellBtn.addEventListener('click', function(ev) {
       ev.stopPropagation();
       if (popEl) { closeQuickPop(); return; }
@@ -401,7 +384,8 @@ func buildServerNotificationJS() string {
       popEl.addEventListener('click', function(e){ e.stopPropagation(); });
       document.body.appendChild(popEl);
       renderQuickPop();
-      void loadSettings();
+      if (('Notification' in window) && Notification.permission === 'granted' && !curEndpoint) void syncPushSubscription();
+      else void loadSettings();
     });
     document.addEventListener('click', function(ev){
       if (popEl && !popEl.contains(ev.target) && (!notifWrap || !notifWrap.contains(ev.target))) closeQuickPop();
