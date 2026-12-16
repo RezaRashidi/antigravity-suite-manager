@@ -159,15 +159,18 @@ function render() {
                         'Proxy',
                     ]),
                 ]),
-                uiEl('div', { id: 'agy-flyout', className: 'agy-usage-flyout' }),
             ]);
+            const flyEl = uiEl('div', { id: 'agy-flyout', className: 'agy-usage-flyout' });
             if (typeof document.body?.appendChild === 'function') {
                 pill.replaceChildren(...[btnEl].filter(Boolean));
                 const existingDd = typeof document.getElementById === 'function' ? document.getElementById('agy-acc-dd') : null;
                 if (existingDd && typeof existingDd.replaceWith === 'function') existingDd.replaceWith(ddEl);
                 else document.body.appendChild(ddEl);
+                const existingFly = typeof document.getElementById === 'function' ? document.getElementById('agy-flyout') : null;
+                if (existingFly && typeof existingFly.replaceWith === 'function') existingFly.replaceWith(flyEl);
+                else document.body.appendChild(flyEl);
             } else {
-                pill.replaceChildren(...[btnEl, ddEl].filter(Boolean));
+                pill.replaceChildren(...[btnEl, ddEl, flyEl].filter(Boolean));
             }
             if (_switchChipText && typeof document.body?.appendChild === 'function') {
                 let chip = document.getElementById('agy-switch-chip');
@@ -214,37 +217,56 @@ function render() {
             if (accObj?.license_message || accObj?.rate_limit_error?.message) {
                 panel.appendChild(uiEl('div', { style: 'font-size:11px;color:#ef4444;overflow-wrap:anywhere;' }, [accObj.license_message || accObj.rate_limit_error?.message]));
             }
-            const uq = dedupeInlineQuotas(accObj?.quotas);
-            if (uq.length > 0) {
-                const groups = [
-                    { title: 'Gemini Models', items: uq.filter(q => q.family === 'gemini') },
-                    { title: 'Claude & GPT', items: uq.filter(q => q.family === 'claude') },
-                    { title: 'Image Generation', items: uq.filter(q => q.family === 'image') },
-                    { title: 'ChatGPT Codex', items: uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d') },
-                    { title: 'Gemini 4 Argon', items: uq.filter(q => q.family === 'argon') },
-                    { title: 'Other Models', items: uq.filter(q => !['gemini', 'claude', 'image', 'codex_5h', 'codex_7d', 'argon'].includes(q.family)) },
-                ];
-                for (const g of groups) {
-                    if (!g.items.length) continue;
-                    const gBox = uiEl('div', { style: 'display:flex;flex-direction:column;gap:4px;padding-top:4px;border-top:1px solid var(--agy-dropdown-border);' });
-                    gBox.appendChild(uiEl('div', { style: 'font-size:10.5px;font-weight:600;color:var(--agy-dropdown-subtext);', text: g.title }));
-                    for (const q of g.items) {
-                        const clr = q._pct > 50 ? 'var(--agy-green, #047857)' : (q._pct > 15 ? 'var(--agy-amber, #b45309)' : 'var(--agy-red, #b91c1c)');
-                        const metaTxt = q.reset_in ? `${q._pct}% · ${q.reset_in}` : `${q._pct}%`;
-                        gBox.appendChild(uiEl('div', { style: 'display:flex;flex-direction:column;gap:2px;' }, [
-                            uiEl('div', { style: 'display:flex;justify-content:space-between;font-size:11px;gap:8px;' }, [
-                                uiEl('span', { text: formatInlineWindow(q) }),
-                                uiEl('span', { style: `font-weight:600;color:${clr};font-variant-numeric:tabular-nums;`, text: metaTxt }),
-                            ]),
-                            uiEl('div', { className: 'agy-bucket-bar-track' }, [
-                                uiEl('div', { className: 'agy-bucket-bar-fill', style: `width:${Math.max(0, Math.min(100, q._pct))}%;background:${clr};` }),
-                            ]),
-                        ]));
-                    }
-                    panel.appendChild(gBox);
-                }
+            const sharedQuotaNode = typeof window.__antigravityBuildQuotaPanel === 'function'
+                ? window.__antigravityBuildQuotaPanel(accObj?.quotas, { showHeader: true })
+                : null;
+            if (sharedQuotaNode) {
+                panel.appendChild(sharedQuotaNode);
             } else {
-                panel.appendChild(uiEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);', text: 'Loading quota details...' }));
+                const uq = dedupeInlineQuotas(accObj?.quotas);
+                if (uq.length > 0) {
+                    const groups = [
+                        { title: 'Gemini Models', items: uq.filter(q => q.family === 'gemini') },
+                        { title: 'Claude and GPT models', items: uq.filter(q => q.family === 'claude') },
+                        { title: 'Image Generation (Nano Banana)', items: uq.filter(q => q.family === 'image') },
+                        { title: 'ChatGPT Codex Limits', items: uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d') },
+                        { title: 'Gemini 4 Argon', items: uq.filter(q => q.family === 'argon') },
+                        { title: 'Other Models', items: uq.filter(q => !['gemini', 'claude', 'image', 'codex_5h', 'codex_7d', 'argon'].includes(q.family)) },
+                    ];
+                    const C = 81.68140899333463;
+                    for (const g of groups) {
+                        if (!g.items.length) continue;
+                        const gBox = uiEl('div', { className: 'agy-mqp-group' });
+                        gBox.appendChild(uiEl('div', { className: 'agy-mqp-group-title', text: g.title }));
+                        for (const q of g.items) {
+                            const ringColor = q._pct >= 50 ? 'var(--agy-green, #22c55e)' : (q._pct >= 20 ? 'var(--agy-amber, #eab308)' : 'var(--agy-red, #ef4444)');
+                            const rst = q.reset_in ? (/^resets\s+in/i.test(q.reset_in) ? q.reset_in : `Resets in ${q.reset_in}`) : '';
+                            const ringWrap = uiEl('div', { className: 'agy-mqp-ring' });
+                            if (typeof document.createElementNS === 'function') {
+                                const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                                svg.setAttribute('aria-hidden', 'true');
+                                svg.setAttribute('viewBox', '0 0 32 32');
+                                const bgC = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+                                bgC.setAttribute('cx', '16'); bgC.setAttribute('cy', '16'); bgC.setAttribute('r', '13');
+                                bgC.setAttribute('fill', 'transparent'); bgC.setAttribute('stroke', 'currentColor'); bgC.setAttribute('stroke-opacity', '0.35'); bgC.setAttribute('stroke-width', '3');
+                                const fgC = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+                                fgC.setAttribute('data-testid', 'quota-progress-circle');
+                                fgC.setAttribute('cx', '16'); fgC.setAttribute('cy', '16'); fgC.setAttribute('r', '13');
+                                fgC.setAttribute('fill', 'transparent'); fgC.setAttribute('stroke', ringColor); fgC.setAttribute('stroke-width', '4');
+                                fgC.setAttribute('stroke-dasharray', String(C)); fgC.setAttribute('stroke-dashoffset', String(C * (1 - Math.max(0, Math.min(100, q._pct)) / 100)));
+                                svg.appendChild(bgC); svg.appendChild(fgC); ringWrap.appendChild(svg);
+                            }
+                            gBox.appendChild(uiEl('div', { className: 'agy-mqp-row' }, [
+                                uiEl('span', { className: 'agy-mqp-label', text: formatInlineWindow(q) === 'Weekly' ? 'Weekly limit' : (formatInlineWindow(q) === '5-Hour' ? '5h limit' : formatInlineWindow(q)) }),
+                                uiEl('span', { className: 'agy-mqp-right' }, [uiEl('span', { text: `${q._pct}% left` }), ringWrap]),
+                                rst ? uiEl('span', { className: 'agy-mqp-reset', text: rst }) : null,
+                            ]));
+                        }
+                        panel.appendChild(gBox);
+                    }
+                } else {
+                    panel.appendChild(uiEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);', text: 'Loading quota details...' }));
+                }
             }
             const actRow = uiEl('div', { className: 'agy-acc-inline-actions' });
             const refB = uiEl('button', { className: 'agy-acc-inline-btn', text: '↻ Refresh', attrs: { type: 'button' } });

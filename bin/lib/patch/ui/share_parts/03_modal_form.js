@@ -1,5 +1,5 @@
 function attachShareModalForm(m) {
-    const { formState, srvForm, activeCid, fg, muted, border, inputBg, dark, statusMsg, formSlot, setStatus, flashBtnLabel, detectDomTitle } = m;
+    const { formState, srvForm, activeCid, fg, muted, wellBg, border, inputBg, dark, statusMsg, formSlot, setStatus, flashBtnLabel, detectDomTitle } = m;
         m.renderFormSection = function renderFormSection(data) {
             if (!data) return;
             if (formState.tab === 'history') {
@@ -8,7 +8,7 @@ function attachShareModalForm(m) {
             }
             const srvCfg = data.server || null;
             const canConfigServer = !window.__AGY_SHARE_GATEWAY_CONFIG__ || Boolean(window.__AGY_SHARE_GATEWAY_CONFIG__.isServerSession);
-            const card = el('div', `padding:12px;border-radius:9px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:9px;`);
+            const card = el('div', `padding:14px 16px;border-radius:12px;background:transparent;border:1px solid ${border};display:flex;flex-direction:column;gap:10px;`);
 
             const mkCheck = (label, checked, onChange) => {
                 const cb = el('input', 'cursor:pointer;', [], { type: 'checkbox' });
@@ -37,7 +37,7 @@ function attachShareModalForm(m) {
                     return { primaryUrl, domUrl, list };
                 };
 
-                const connectPanel = el('div', `padding:9px 10px;border-radius:8px;background:${srvCfg?.enabled ? 'rgba(16,185,129,0.13)' : 'rgba(59,130,246,0.10)'};border:1px solid ${srvCfg?.enabled ? 'rgba(16,185,129,0.42)' : 'rgba(59,130,246,0.32)'};display:flex;flex-direction:column;gap:6px;`);
+                const connectPanel = el('div', `padding:10px 12px;border-radius:10px;background:transparent;border:1px solid ${border};display:flex;flex-direction:column;gap:7px;`);
                 const connectHdr = el('div', 'font-size:11px;font-weight:600;line-height:1.4;', srvCfg?.enabled
                     ? `● Server Mode ACTIVE on port ${srvForm.port} — open URL below from any browser & sign in:`
                     : `○ Server Mode OFF (port ${srvForm.port}): Set Username & Password below, then click "Enable & Start Server Mode":`);
@@ -232,16 +232,16 @@ function attachShareModalForm(m) {
 
                 const primarySrvBtn = el(
                     'button',
-                    `flex:1;padding:8px 14px;border-radius:7px;border:none;background:${isSrvActive ? '#059669' : '#16a34a'};color:#ffffff;font-weight:700;font-size:12px;cursor:pointer;`,
+                    `flex:1;padding:7px 14px;border-radius:9999px;border:1px solid ${border};background:${wellBg || muted};color:${fg};font-weight:500;font-size:12px;cursor:pointer;`,
                     isSrvActive ? 'Save Server Changes' : 'Enable & Start Server Mode',
-                    { type: 'button', id: 'suite-server-primary-btn' }
+                    { type: 'button', id: 'suite-server-primary-btn', className: 'agy-sh-btn' }
                 );
                 primarySrvBtn.addEventListener('click', () => { void submitServerConfig(true); });
                 actionButtons.push(primarySrvBtn);
 
                 const secondarySrvBtn = isSrvActive
-                    ? el('button', `padding:8px 12px;border-radius:7px;border:1px solid rgba(239,68,68,0.48);background:rgba(239,68,68,0.16);color:${dark ? '#f87171' : '#b91c1c'};font-weight:600;font-size:11.5px;cursor:pointer;`, 'Stop Server Mode', { type: 'button', id: 'suite-server-stop-btn' })
-                    : el('button', `padding:8px 11px;border-radius:7px;border:1px solid ${border};background:transparent;color:${fg};font-size:11.5px;cursor:pointer;`, 'Save Draft Settings', { type: 'button', id: 'suite-server-draft-btn' });
+                    ? el('button', `padding:7px 14px;border-radius:9999px;border:1px solid rgba(220,38,38,0.35);background:transparent;color:${dark ? '#f87171' : '#dc2626'};font-weight:500;font-size:12px;cursor:pointer;`, 'Stop Server Mode', { type: 'button', id: 'suite-server-stop-btn', className: 'agy-sh-btn' })
+                    : el('button', `padding:7px 14px;border-radius:9999px;border:1px solid ${border};background:transparent;color:${fg};font-size:12px;cursor:pointer;`, 'Save Draft Settings', { type: 'button', id: 'suite-server-draft-btn', className: 'agy-sh-btn' });
                 secondarySrvBtn.addEventListener('click', () => { void submitServerConfig(false); });
                 actionButtons.push(secondarySrvBtn);
 
@@ -285,7 +285,7 @@ function attachShareModalForm(m) {
 
             const isFullScope = formState.tab === 'full';
             if (isFullScope) {
-                card.appendChild(el('div', 'padding:7px 9px;border-radius:7px;background:rgba(168,85,247,0.14);border:1px solid rgba(168,85,247,0.38);font-size:11px;line-height:1.45;', 'Opens the full Antigravity workspace (all chats, files, terminal & settings) in any browser on your LAN or behind Nginx.'));
+                card.appendChild(el('div', `padding:8px 11px;border-radius:10px;background:transparent;border:1px solid ${border};font-size:12px;opacity:0.85;line-height:1.45;`, 'Opens the full Antigravity workspace (all chats, files, terminal & settings) in any browser on your LAN or behind Nginx.'));
             }
 
             if (!isFullScope) {
@@ -456,7 +456,7 @@ function attachShareModalForm(m) {
             }
             card.appendChild(el('div', 'display:flex;flex-direction:column;gap:5px;padding-top:4px;', secItems));
 
-            const createBtn = el('button', `margin-top:4px;padding:7px 12px;border-radius:7px;border:none;background:${isFullScope ? '#7c3aed' : '#2563eb'};color:#ffffff;font-weight:600;font-size:12px;cursor:pointer;`, isFullScope ? 'Create & Copy Full Access Browser Link' : 'Create & Copy LAN Share Link', { type: 'button' });
+            const createBtn = el('button', `margin-top:4px;padding:7px 14px;border-radius:9999px;border:1px solid ${border};background:${wellBg || muted};color:${fg};font-weight:500;font-size:12px;cursor:pointer;`, isFullScope ? 'Create & Copy Full Access Browser Link' : 'Create & Copy LAN Share Link', { type: 'button', className: 'agy-sh-btn' });
             createBtn.addEventListener('click', async () => {
                 const clrOk = dark ? '#34d399' : '#047857';
                 const clrErr = dark ? '#f87171' : '#b91c1c';

@@ -19,6 +19,10 @@
                 return h > 24 ? `Resets in ${Math.floor(h / 24)}d ${h % 24}h` : `Resets in ${h}h ${min}m`;
             }
         }
+        if (b.reset_in) {
+            const ri = String(b.reset_in).trim();
+            return /^resets\s+in/i.test(ri) ? ri : `Resets in ${ri}`;
+        }
         return '';
     }
 
@@ -135,7 +139,7 @@
         const seen = new Set();
         return (quotas || []).filter(q => {
             if (!q) return false;
-            const k = `${q.family}:${q.window}`;
+            const k = `${q.family || q.group || ''}:${q.window || q.label || ''}`;
             if (seen.has(k)) return false;
             seen.add(k);
             return true;
@@ -206,19 +210,58 @@
         return node;
     }
 
+    function formatQuotaLabel(b) {
+        const w = String(b?.window || b?.label || '').trim();
+        if (/week|7d/i.test(w)) return 'Weekly limit';
+        if (/5h|five\s*hour/i.test(w)) return '5h limit';
+        return w || 'Limit';
+    }
+
+    function buildQuotaRingSvg(pct) {
+        const C = 81.68140899333463;
+        const offset = C * (1 - Math.max(0, Math.min(100, pct)) / 100);
+        const color = pct >= 50 ? 'var(--agy-green, #22c55e)' : (pct >= 20 ? 'var(--agy-amber, #eab308)' : 'var(--agy-red, #ef4444)');
+        const wrap = domEl('div', { className: 'agy-mqp-ring' });
+        if (typeof document.createElementNS !== 'function') return wrap;
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('viewBox', '0 0 32 32');
+        svg.setAttribute('shape-rendering', 'geometricPrecision');
+        const bg = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        bg.setAttribute('cx', '16');
+        bg.setAttribute('cy', '16');
+        bg.setAttribute('r', '13');
+        bg.setAttribute('fill', 'transparent');
+        bg.setAttribute('stroke', 'currentColor');
+        bg.setAttribute('stroke-opacity', '0.35');
+        bg.setAttribute('stroke-width', '3');
+        const fg = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        fg.setAttribute('data-testid', 'quota-progress-circle');
+        fg.setAttribute('cx', '16');
+        fg.setAttribute('cy', '16');
+        fg.setAttribute('r', '13');
+        fg.setAttribute('fill', 'transparent');
+        fg.setAttribute('stroke', color);
+        fg.setAttribute('stroke-width', '4');
+        fg.setAttribute('stroke-dasharray', String(C));
+        fg.setAttribute('stroke-dashoffset', String(offset));
+        fg.setAttribute('stroke-linecap', 'butt');
+        svg.appendChild(bg);
+        svg.appendChild(fg);
+        wrap.appendChild(svg);
+        return wrap;
+    }
+
     function buildBucketEl(b) {
         const pct = clampPct(b);
-        const color = pct >= 50 ? 'var(--agy-green, #047857)' : (pct >= 20 ? 'var(--agy-amber, #b45309)' : 'var(--agy-red, #b91c1c)');
         const rst = formatReset(b);
-        return domEl('div', { className: 'agy-bucket-box' }, [
-            domEl('div', { className: 'agy-bucket-meta' }, [
-                domEl('span', { text: b.label || 'Limit' }),
-                domEl('span', { style: `font-weight:600;color:${color}`, text: `${pct}%` }),
+        return domEl('div', { className: 'agy-mqp-row' }, [
+            domEl('span', { className: 'agy-mqp-label', text: formatQuotaLabel(b) }),
+            domEl('span', { className: 'agy-mqp-right' }, [
+                domEl('span', { text: `${pct}% left` }),
+                buildQuotaRingSvg(pct),
             ]),
-            domEl('div', { className: 'agy-bucket-bar-track' }, [
-                domEl('div', { className: 'agy-bucket-bar-fill', style: `width:${pct}%;background:${color}` }),
-            ]),
-            rst ? domEl('div', { className: 'agy-bucket-reset', text: rst }) : null,
+            rst ? domEl('span', { className: 'agy-mqp-reset', text: rst }) : null,
         ]);
     }
 
@@ -230,12 +273,37 @@
         ]);
     }
 
-    function buildGroupEl(title, items, marginTop) {
-        return domEl('div', { className: 'agy-usage-group', style: marginTop ? 'margin-top:6px;' : '' }, [
-            domEl('div', { className: 'agy-group-title', text: title }),
+    function buildGroupEl(title, items) {
+        return domEl('div', { className: 'agy-mqp-group', attrs: { role: 'group' } }, [
+            domEl('div', { className: 'agy-mqp-group-title', attrs: { role: 'presentation' }, text: title }),
             ...items.map(buildBucketEl),
         ]);
     }
+
+    function buildQuotaGroupsNode(quotas, opts = {}) {
+        const uq = dedupeQuotas(quotas);
+        if (!uq.length) return null;
+        const codexBuckets = uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d');
+        const gemini = uq.filter(q => q.family === 'gemini');
+        const argon = uq.filter(q => q.family === 'argon');
+        const claude = uq.filter(q => q.family === 'claude');
+        const imageGen = uq.filter(q => q.family === 'image');
+        const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude' && q.family !== 'image' && q.family !== 'codex_5h' && q.family !== 'codex_7d');
+        const grpNodes = [];
+        if (codexBuckets.length) grpNodes.push(buildGroupEl('ChatGPT Codex Limits', codexBuckets));
+        if (gemini.length) grpNodes.push(buildGroupEl('Gemini Models', gemini));
+        if (argon.length && !gemini.length) grpNodes.push(buildGroupEl('Gemini 4 Argon', argon));
+        if (claude.length) grpNodes.push(buildGroupEl('Claude and GPT models', claude));
+        if (imageGen.length) grpNodes.push(buildGroupEl('Image Generation (Nano Banana)', imageGen));
+        if (other.length) grpNodes.push(buildGroupEl('Other Models', other));
+        return domEl('div', { className: 'agy-mqp-wrap', attrs: { 'data-testid': 'model-quota-panel' } }, [
+            opts.showHeader === false ? null : domEl('div', { className: 'agy-mqp-hdr' }, [
+                domEl('span', { text: 'Usage' }),
+            ]),
+            domEl('div', { className: 'agy-mqp-scroll custom-scrollbar' }, grpNodes),
+        ]);
+    }
+    window.__antigravityBuildQuotaPanel = buildQuotaGroupsNode;
 
     function renderFlyoutDom(flyout, acc) {
         if (!acc) {
@@ -335,7 +403,7 @@
             nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
                 domEl('button', {
                     className: 'agy-flyout-manage-custom-btn',
-                    style: 'background:#3b82f6;color:#fff;border:none;padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;font-weight:600;',
+                    style: 'background:transparent;color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:4px 10px;border-radius:9999px;font-size:11px;cursor:pointer;font-weight:500;',
                     attrs: { type: 'button', 'data-email': targetEmail },
                     text: 'Manage Models',
                 }),
@@ -460,31 +528,21 @@
                 nodes.push(noteEl);
             }
             const uq = dedupeQuotas(acc.quotas);
-            const codexBuckets = uq.filter(q => q.family === 'codex_5h' || q.family === 'codex_7d');
-            const gemini = uq.filter(q => q.family === 'gemini');
-            const argon = uq.filter(q => q.family === 'argon');
-            const claude = uq.filter(q => q.family === 'claude');
-            const imageGen = uq.filter(q => q.family === 'image');
-            const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude' && q.family !== 'image' && q.family !== 'codex_5h' && q.family !== 'codex_7d');
-            const claudeExhausted = claude.some(q => q.fraction === 0);
+            const qPanel = buildQuotaGroupsNode(acc.quotas);
+            const claudeExhausted = uq.some(q => q.family === 'claude' && q.fraction === 0);
             if (acc.refresh_error) {
                 const warn = buildAlertEl('alert-warning', 'Not Refreshed (Cached)', String(acc.refresh_error));
                 warn.style.marginBottom = '6px';
                 nodes.push(warn);
             }
             appendRlAlert();
-            if (codexBuckets.length) nodes.push(buildGroupEl('ChatGPT Codex Limits', codexBuckets, false));
-            if (gemini.length) nodes.push(buildGroupEl('Gemini Models', gemini, codexBuckets.length > 0));
-            if (argon.length && !gemini.length) nodes.push(buildGroupEl('Gemini 4 Argon', argon, true));
-            if (claude.length) nodes.push(buildGroupEl('Claude and GPT models', claude, true));
-            if (imageGen.length) nodes.push(buildGroupEl('Image Generation (Nano Banana)', imageGen, true));
+            if (qPanel) nodes.push(qPanel);
             if (claudeExhausted) {
                 nodes.push(domEl('div', {
-                    style: 'font-size:11px;color:var(--agy-amber, #b45309);background:rgba(245,158,11,0.12);padding:5px 8px;border-radius:5px;margin-top:6px;border:1px solid rgba(245,158,11,0.25);line-height:1.3;',
+                    style: 'font-size:11px;color:var(--agy-amber, #b45309);background:rgba(245,158,11,0.12);padding:5px 8px;border-radius:6px;margin-top:4px;border:1px solid rgba(245,158,11,0.25);line-height:1.3;',
                     text: 'Claude 5-hour limit reached. Switch prompt bar dropdown to Gemini models.',
                 }));
             }
-            if (other.length) nodes.push(buildGroupEl('Other Models', other, true));
         } else if (acc.license_status === 'exhausted' || acc.tier === 'Resource Exhausted') {
             appendRlAlert();
             nodes.push(buildAlertEl('alert-error', 'Resource Exhausted', errDetail || '5-Hour or weekly quota limit reached.'));
@@ -501,12 +559,13 @@
         nodes.push(domEl('div', { className: 'agy-usage-footer', style: 'display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;' }, [
             (!acc.is_primary && provType === 'google_oauth') ? domEl('button', {
                 className: 'agy-flyout-primary-btn',
-                style: 'background:#3b82f6;color:#fff;border:none;padding:3px 8px;border-radius:4px;font-size:10px;cursor:pointer;font-weight:600;',
-                text: '⭐ Make Primary',
+                style: 'background:transparent;color:var(--agy-dropdown-text);border:1px solid var(--agy-dropdown-border);padding:4px 10px;border-radius:9999px;font-size:11px;cursor:pointer;font-weight:500;',
+                text: '★ Make Primary',
                 attrs: { type: 'button', 'data-email': targetEmail },
             }) : null,
             domEl('button', {
                 className: 'agy-flyout-logout-btn',
+                style: 'border-radius:9999px;',
                 text: `Log Out (${rawEmail})`,
                 attrs: { type: 'button', 'data-email': targetEmail },
             }),

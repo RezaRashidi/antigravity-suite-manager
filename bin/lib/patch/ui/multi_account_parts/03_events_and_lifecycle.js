@@ -38,8 +38,8 @@ _bindScopeListener(document, "pointerdown", (e) => {
 function scheduleRender() { if (!rTimer) rTimer = setTimeout(() => { rTimer = null; render(); }, 60); } window.__antigravityRenderSelector = scheduleRender;
 _bindScopeListener(document, "click", (e) => {
     if (Date.now() - lastDragEndTs < 250) return;
-    const dd = document.getElementById("agy-acc-dd"), pill = document.getElementById("antigravity-account-pill");
-    if (dd && pill && !pill.contains(e.target) && !dd.contains?.(e.target)) { closeAccDropdown(); }
+    const dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout"), pill = document.getElementById("antigravity-account-pill");
+    if (dd && pill && !pill.contains(e.target) && !dd.contains?.(e.target) && !fly?.contains?.(e.target)) { closeAccDropdown(); }
     const isNavClick = Boolean(e.target?.closest?.('[data-testid*="conversation"], [class*="sidebar"], [data-testid="new-conversation-button"], [aria-label*="New Chat" i], [title*="New Chat" i]'));
     if (isNavClick) {
         if (e.target.closest('[data-testid="new-conversation-button"], [aria-label*="New Chat" i], [title*="New Chat" i]')) {

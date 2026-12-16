@@ -10,11 +10,13 @@ function openShareChatModal(explicitCascadeId) {
     }
 
     const dark = isDarkSurface(document.body);
-    const bg = dark ? '#101114' : '#ffffff';
-    const fg = dark ? '#f3f4f6' : '#0a0a0c';
-    const muted = dark ? 'rgba(255,255,255,0.06)' : 'rgba(10,10,12,0.045)';
-    const border = dark ? 'rgba(255,255,255,0.1)' : 'rgba(10,10,12,0.09)';
-    const inputBg = dark ? '#17191e' : '#f6f7f8';
+    const bg = dark ? 'var(--background, #101012)' : 'var(--background, #ffffff)';
+    const fg = dark ? 'var(--foreground, #e5e5e7)' : 'var(--foreground, #0a0a0c)';
+    const muted = 'transparent';
+    const wellBg = dark ? 'var(--secondary, rgba(255,255,255,0.06))' : 'var(--secondary, rgba(10,10,12,0.055))';
+    const keyBg = dark ? '#24252a' : '#ffffff';
+    const border = dark ? 'var(--border, rgba(255,255,255,0.1))' : 'var(--border, rgba(10,10,12,0.09))';
+    const inputBg = 'transparent';
 
     const prevBodyOverflow = document.body?.style?.overflow || '';
     if (document.body?.style) document.body.style.overflow = 'hidden';
@@ -25,18 +27,18 @@ function openShareChatModal(explicitCascadeId) {
         shareStyleEl.id = 'agy-share-modal-style';
         shareStyleEl.textContent = [
             '@keyframes agy-sh-scrim{from{opacity:0;}to{opacity:1;}}',
-            '@keyframes agy-sh-pop{from{opacity:0;transform:translateY(8px) scale(0.975);}to{opacity:1;transform:translateY(0) scale(1);}}',
-            '#suite-share-chat-modal-backdrop{position:fixed;inset:0;z-index:2147483500;background:var(--scrim,rgba(0,0,0,0.42));backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:max(12px,env(safe-area-inset-top,12px)) 12px max(12px,env(safe-area-inset-bottom,12px));box-sizing:border-box;direction:ltr;animation:agy-sh-scrim 180ms cubic-bezier(0.16,1,0.3,1);transition:opacity 140ms cubic-bezier(0.16,1,0.3,1);}',
+            '@keyframes agy-sh-pop{from{opacity:0;transform:scale(0.98);}to{opacity:1;transform:scale(1);}}',
+            '#suite-share-chat-modal-backdrop{position:fixed;inset:0;z-index:2147483500;background:var(--scrim,rgba(0,0,0,0.34));backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:max(12px,env(safe-area-inset-top,12px)) 12px max(12px,env(safe-area-inset-bottom,12px));box-sizing:border-box;direction:ltr;animation:agy-sh-scrim 150ms cubic-bezier(0.16,1,0.3,1);transition:opacity 130ms cubic-bezier(0.16,1,0.3,1);}',
             '#suite-share-chat-modal-backdrop.agy-closing{opacity:0;pointer-events:none;}',
-            '#suite-share-chat-modal{width:580px;max-width:100%;max-height:88dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;box-sizing:border-box;border-radius:20px;padding:20px;box-shadow:0 24px 64px -12px rgba(0,0,0,0.4);font:13px/1.45 var(--vscode-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif);animation:agy-sh-pop 170ms cubic-bezier(0.16,1,0.3,1);transition:opacity 130ms cubic-bezier(0.16,1,0.3,1),transform 130ms cubic-bezier(0.16,1,0.3,1);}',
-            '#suite-share-chat-modal-backdrop.agy-closing #suite-share-chat-modal{opacity:0;transform:translateY(6px) scale(0.975);}',
+            '#suite-share-chat-modal{width:600px;max-width:100%;max-height:86dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:thin;scrollbar-color:rgba(128,128,128,0.28) transparent;box-sizing:border-box;border-radius:16px;padding:20px 24px;box-shadow:0 20px 50px -12px rgba(0,0,0,0.28);font:13px/1.45 var(--vscode-font-family,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif);animation:agy-sh-pop 160ms cubic-bezier(0.16,1,0.3,1);transition:opacity 130ms cubic-bezier(0.16,1,0.3,1),transform 130ms cubic-bezier(0.16,1,0.3,1);}',
+            '#suite-share-chat-modal-backdrop.agy-closing #suite-share-chat-modal{opacity:0;transform:scale(0.98);}',
             '.agy-sh-hdr{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:12px;margin-bottom:12px;}',
             '.agy-sh-row{display:flex;align-items:center;gap:8px;min-width:0;}',
-            '.agy-sh-lbl{width:118px;font-size:12px;opacity:0.78;flex-shrink:0;}',
+            '.agy-sh-lbl{width:124px;font-size:12.5px;opacity:0.75;flex-shrink:0;}',
             '.agy-sh-field{min-width:0;max-width:100%;box-sizing:border-box;border-radius:9999px !important;}',
-            '.agy-sh-kb-warn{margin-left:126px;}',
-            '.agy-sh-btn,.agy-sh-tab,.agy-sh-chip{touch-action:manipulation;border-radius:9999px !important;}',
-            '@media (max-width:600px){#suite-share-chat-modal-backdrop{padding:0;}#suite-share-chat-modal{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border:none !important;padding:0 14px max(16px,env(safe-area-inset-bottom,16px));}#suite-share-chat-modal .agy-sh-hdr{position:sticky;top:0;z-index:5;padding-top:max(14px,env(safe-area-inset-top,14px));margin-left:-14px;margin-right:-14px;padding-left:14px;padding-right:14px;background:inherit;}#suite-share-chat-modal .agy-sh-row{flex-direction:column;align-items:stretch;gap:4px;}#suite-share-chat-modal .agy-sh-lbl{width:auto;}#suite-share-chat-modal .agy-sh-kb-warn{margin-left:0;}#suite-share-chat-modal input.agy-sh-field,#suite-share-chat-modal select.agy-sh-field{width:100% !important;font-size:16px !important;min-height:40px !important;padding:8px 12px !important;}#suite-share-chat-modal .agy-sh-btn,#suite-share-chat-modal .agy-sh-tab{min-height:40px;font-size:12.5px !important;}#suite-share-chat-modal .agy-sh-chip{min-height:34px;padding:4px 10px !important;font-size:11.5px !important;}}',
+            '.agy-sh-kb-warn{margin-left:132px;}',
+            '.agy-sh-btn,.agy-sh-tab,.agy-sh-chip{touch-action:manipulation;border-radius:9999px !important;transition:background 120ms ease,border-color 120ms ease;}',
+            '@media (max-width:600px){#suite-share-chat-modal-backdrop{padding:0;}#suite-share-chat-modal{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border:none !important;padding:0 14px max(16px,env(safe-area-inset-bottom,16px));}#suite-share-chat-modal .agy-sh-hdr{position:sticky;top:0;z-index:5;padding-top:max(14px,env(safe-area-inset-top,14px));margin-left:-14px;margin-right:-14px;padding-left:14px;padding-right:14px;background:inherit;}#suite-share-chat-modal .agy-sh-row{flex-direction:column;align-items:stretch;gap:4px;}#suite-share-chat-modal .agy-sh-lbl{width:auto;}#suite-share-chat-modal .agy-sh-kb-warn{margin-left:0;}#suite-share-chat-modal input.agy-sh-field,#suite-share-chat-modal select.agy-sh-field{width:100% !important;font-size:16px !important;min-height:40px !important;padding:8px 12px !important;}#suite-share-chat-modal .agy-sh-btn,#suite-share-chat-modal .agy-sh-tab{min-height:38px;font-size:12.5px !important;}#suite-share-chat-modal .agy-sh-chip{min-height:32px;padding:4px 10px !important;font-size:11.5px !important;}}',
             '@media (max-width:440px){#suite-share-count-badge{display:none !important;}}',
             '@media (prefers-reduced-motion:reduce){#suite-share-chat-modal-backdrop,#suite-share-chat-modal{animation:none !important;transition:none !important;}}',
         ].join('');
@@ -82,21 +84,21 @@ function openShareChatModal(explicitCascadeId) {
     backdrop.__agyCleanup = closeModal;
 
     document.addEventListener('keydown', onEsc, true);
-    const closeBtn = el('button', `width:32px;height:32px;border:none;background:${muted};color:${fg};font-size:16px;cursor:pointer;padding:0;opacity:0.82;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;`, '✕', { type: 'button', 'aria-label': 'Close', className: 'agy-sh-btn' });
+    const closeBtn = el('button', `width:28px;height:28px;border:none;border-radius:8px;background:transparent;color:${fg};font-size:16px;cursor:pointer;padding:0;opacity:0.7;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;`, '✕', { type: 'button', 'aria-label': 'Close', className: 'agy-sh-btn' });
     closeBtn.addEventListener('click', closeModal);
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
 
     modal.appendChild(el('div', `border-bottom:1px solid ${border};`, [
-        el('div', 'display:flex;flex-direction:column;min-width:0;', [
-            el('span', 'font-weight:500;font-size:19px;letter-spacing:-0.02em;', 'LAN Share & Server Mode'),
-            el('span', 'font-size:12px;opacity:0.68;', 'Share chats, host behind Nginx + domain auth, monitor live connections & history.'),
+        el('div', 'display:flex;flex-direction:column;min-width:0;gap:2px;', [
+            el('span', 'font-weight:500;font-size:20px;letter-spacing:-0.02em;', 'LAN Share & Server Mode'),
+            el('span', 'font-size:12.5px;opacity:0.65;', 'Share chats, host behind Nginx + domain auth, monitor live connections & history.'),
         ]),
         closeBtn,
     ], { className: 'agy-sh-hdr' }));
 
-    const body = el('div', 'display:flex;flex-direction:column;gap:10px;');
+    const body = el('div', 'display:flex;flex-direction:column;gap:12px;');
     const bannerSlot = el('div', 'display:flex;flex-direction:column;gap:6px;');
-    const tabBarSlot = el('div', 'display:flex;gap:6px;flex-wrap:wrap;');
+    const tabBarSlot = el('div', `display:inline-flex;padding:3px;border-radius:9999px;background:${wellBg};border:1px solid ${border};gap:2px;flex-wrap:wrap;width:100%;box-sizing:border-box;`);
     const formSlot = el('div', 'display:flex;flex-direction:column;gap:9px;');
     const createdBannerSlot = el('div', 'display:flex;flex-direction:column;gap:6px;');
     const listSlot = el('div', 'display:flex;flex-direction:column;gap:8px;');
@@ -315,7 +317,7 @@ function openShareChatModal(explicitCascadeId) {
     };
 
     const m = {
-        fg, muted, border, inputBg, bg, dark, backdrop, modal, bannerSlot, tabBarSlot, formSlot, createdBannerSlot, listSlot, statusMsg,
+        fg, muted, wellBg, keyBg, border, inputBg, bg, dark, backdrop, modal, bannerSlot, tabBarSlot, formSlot, createdBannerSlot, listSlot, statusMsg,
         setStatus, flashBtnLabel, activeCid, cleanRawTitle, isGenericTitle, detectDomTitle, fmtRel, fmtTime,
         activeTitle, formState, srvForm, latestData: null, renderQrWidget, openQrLightbox,
     };

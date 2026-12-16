@@ -106,3 +106,72 @@ test('mobile quota panel reads percent/reset_in cleanly and animations match Ant
     const shareShell = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_parts/04_modal_shell.js'), 'utf8');
     assert.ok(shareShell.includes('agy-closing') && shareShell.includes('cubic-bezier(0.16,1,0.3,1)'));
 });
+
+test('flyout mounts on body sibling, renders native model-quota-panel SVG rings, and settings modals use transparent cards', () => {
+    const selRender = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/multi_account_parts/02_selector_render.js'), 'utf8');
+    assert.match(selRender, /document\.body\.appendChild\s*\(\s*flyEl\s*\)/);
+    assert.match(selRender, /__antigravityBuildQuotaPanel/);
+
+    const selEvents = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/multi_account_parts/03_events_and_lifecycle.js'), 'utf8');
+    assert.match(selEvents, /!fly\?\.contains\?\.\(e\.target\)/);
+
+    const selCss = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
+    assert.match(selCss, /\.agy-acc-dropdown\s*\{[^}]*border-radius:\s*10px;/);
+    assert.match(selCss, /\.agy-acc-list\s*\{[^}]*scrollbar-width:\s*none;/);
+    assert.match(selCss, /\.agy-acc-dropdown\.open\s*\{[^}]*transform:\s*none;/);
+
+    const flySrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/flyout.js'), 'utf8');
+    assert.ok(!flySrc.includes('#3b82f6'), 'flyout should use neutral native styling instead of #3b82f6');
+    assert.ok(flySrc.includes('81.68140899333463'), 'flyout should use exact native SVG ring circumference');
+
+    const vm = require('node:vm');
+    const mkNode = (tag) => {
+        const node = {
+            tagName: String(tag || 'div').toUpperCase(),
+            style: {},
+            children: [],
+            attributes: {},
+            dataset: {},
+            className: '',
+            textContent: '',
+        };
+        node.setAttribute = (k, v) => { node.attributes[k] = String(v); };
+        node.appendChild = (ch) => { if (ch) node.children.push(ch); return ch; };
+        node.append = (...a) => { for (const c of a) if (c) node.children.push(c); };
+        node.replaceChildren = (...a) => { node.children = a.filter(Boolean); };
+        return node;
+    };
+    const fakeDoc = {
+        createElement: (tag) => mkNode(tag),
+        createElementNS: (_ns, tag) => mkNode(tag),
+    };
+    const ctx = vm.createContext({ window: {}, document: fakeDoc });
+    vm.runInContext(flySrc, ctx);
+    assert.equal(typeof ctx.window.__antigravityBuildQuotaPanel, 'function');
+
+    const panel = ctx.window.__antigravityBuildQuotaPanel([
+        { family: 'gemini', window: 'weekly', label: 'Weekly Limit Remaining', group: 'Gemini Models', percent: 24, reset_in: '3d 14h' },
+        { family: 'gemini', window: '5h', label: 'Five Hour Limit Remaining', group: 'Gemini Models', percent: 93, reset_in: '1h 51m' },
+        { family: 'claude', window: 'weekly', label: 'Weekly Limit Remaining', group: 'Claude and GPT models', percent: 100 },
+    ], { showHeader: true });
+
+    const flat = [];
+    const walk = (n) => {
+        if (!n) return;
+        flat.push(n);
+        if (Array.isArray(n.children)) n.children.forEach(walk);
+    };
+    walk(panel);
+    assert.equal(panel.attributes['data-testid'], 'model-quota-panel');
+    const circles = flat.filter((n) => n.attributes?.['data-testid'] === 'quota-progress-circle');
+    assert.equal(circles.length, 3, 'expected 3 native quota progress circles');
+    assert.ok(flat.some((n) => n.textContent === 'Weekly limit'));
+    assert.ok(flat.some((n) => n.textContent === '5h limit'));
+    assert.ok(flat.some((n) => n.textContent === '24% left'));
+    assert.ok(flat.some((n) => n.textContent === 'Resets in 3d 14h'));
+
+    const turboCore = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/01_core_theme_and_api.js'), 'utf8');
+    assert.match(turboCore, /\.tb-card\{[^}]*background:transparent;/);
+    const shareForm = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_parts/03_modal_form.js'), 'utf8');
+    assert.ok(!shareForm.includes('#3b82f6') && !shareForm.includes('#16a34a'), 'share form should use neutral native Settings buttons');
+});

@@ -1,5 +1,5 @@
 function attachShareModalLists(m) {
-    const { formState, srvForm, fg, muted, border, inputBg, bg, dark, statusMsg, modal, tabBarSlot, formSlot, listSlot, setStatus, flashBtnLabel, fmtRel, fmtTime } = m;
+    const { formState, srvForm, fg, muted, wellBg, keyBg, border, inputBg, bg, dark, statusMsg, modal, tabBarSlot, formSlot, listSlot, setStatus, flashBtnLabel, fmtRel, fmtTime } = m;
     const clrOk = dark ? '#34d399' : '#047857';
     const clrWarn = dark ? '#fbbf24' : '#b45309';
     const clrErr = dark ? '#f87171' : '#b91c1c';
@@ -82,13 +82,13 @@ function attachShareModalLists(m) {
         };
 
         m.renderActiveShareRow = function renderActiveShareRow(sh) {
-            const row = el('div', `padding:9px 10px;border-radius:8px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:6px;`, [], { 'data-share-row': sh.token });
+            const row = el('div', `padding:11px 13px;border-radius:12px;background:transparent;border:1px solid ${border};display:flex;flex-direction:column;gap:7px;`, [], { 'data-share-row': sh.token });
             const urlInput = el('input', `flex:1 1 160px;min-width:0;max-width:100%;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: sh.url, readonly: 'readonly', className: 'agy-sh-field' });
             const copyBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy', { type: 'button', className: 'agy-sh-btn' });
             copyBtn.addEventListener('click', async () => {
                 if (await safeCopy(sh.url, urlInput)) flashBtnLabel(copyBtn, 'Copied');
             });
-            const revBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:${clrErr};font-size:11px;font-weight:600;cursor:pointer;`, 'Revoke', { type: 'button', className: 'agy-sh-btn' });
+            const revBtn = el('button', `padding:4px 10px;border-radius:9999px;border:1px solid rgba(220,38,38,0.35);background:transparent;color:${clrErr};font-size:11px;font-weight:500;cursor:pointer;`, 'Revoke', { type: 'button', className: 'agy-sh-btn' });
             revBtn.addEventListener('click', async () => {
                 revBtn.disabled = true;
                 revBtn.textContent = 'Revoking...';
@@ -130,7 +130,7 @@ function attachShareModalLists(m) {
             });
 
             const mkLiveToggle = (lbl, active, patchObj) => {
-                const b = el('button', `padding:2px 7px;border-radius:999px;border:1px solid ${active ? '#3b82f6' : border};background:${active ? 'rgba(59,130,246,0.2)' : 'transparent'};color:${fg};font-size:10.5px;cursor:pointer;`, lbl, { type: 'button' });
+                const b = el('button', `padding:2px 9px;border-radius:9999px;border:1px solid ${active ? border : border};background:${active ? (wellBg || muted) : 'transparent'};color:${fg};font-size:11px;font-weight:${active ? 600 : 400};cursor:pointer;`, lbl, { type: 'button' });
                 b.addEventListener('click', async () => {
                     b.disabled = true;
                     try {
@@ -260,8 +260,8 @@ function attachShareModalLists(m) {
                     return;
                 }
                 for (const sess of sessList) {
-                    const sRow = el('div', `padding:8px 10px;border-radius:8px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:5px;`);
-                    const revokeSessBtn = el('button', `padding:3px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:${clrErr};font-size:10.5px;font-weight:600;cursor:pointer;`, 'Revoke', { type: 'button' });
+                    const sRow = el('div', `padding:10px 12px;border-radius:12px;background:transparent;border:1px solid ${border};display:flex;flex-direction:column;gap:6px;`);
+                    const revokeSessBtn = el('button', `padding:3px 10px;border-radius:9999px;border:1px solid rgba(220,38,38,0.35);background:transparent;color:${clrErr};font-size:11px;font-weight:500;cursor:pointer;`, 'Revoke', { type: 'button' });
                     revokeSessBtn.addEventListener('click', async () => {
                         revokeSessBtn.disabled = true;
                         revokeSessBtn.textContent = 'Revoking...';
@@ -310,7 +310,7 @@ function attachShareModalLists(m) {
 
         m.renderHistoryTab = function renderHistoryTab(data) {
             const history = Array.isArray(data?.history) ? data.history : [];
-            const card = el('div', `padding:12px;border-radius:9px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:8px;`);
+            const card = el('div', `padding:13px 14px;border-radius:12px;background:transparent;border:1px solid ${border};display:flex;flex-direction:column;gap:10px;`);
 
             const filterRow = el('div', 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;');
             for (const [fk, fl] of [
@@ -320,7 +320,7 @@ function attachShareModalLists(m) {
                 ['ended', 'Expired / Revoked'],
             ]) {
                 const act = formState.historyFilter === fk;
-                const fb = el('button', `padding:3px 9px;border-radius:999px;border:1px solid ${act ? '#3b82f6' : border};background:${act ? 'rgba(59,130,246,0.2)' : 'transparent'};color:${fg};font-size:11px;cursor:pointer;`, fl, { type: 'button' });
+                const fb = el('button', `padding:4px 11px;border-radius:9999px;border:1px solid ${border};background:${act ? (wellBg || muted) : 'transparent'};color:${fg};font-size:11.5px;font-weight:${act ? 600 : 400};cursor:pointer;`, fl, { type: 'button' });
                 fb.addEventListener('click', () => {
                     formState.historyFilter = fk;
                     m.renderFormSection(m.latestData);
@@ -387,7 +387,8 @@ function attachShareModalLists(m) {
             const histCount = Array.isArray(data?.history) ? data.history.length : 0;
             const mkScopeBtn = (sc, lbl) => {
                 const active = formState.tab === sc;
-                const b = el('button', `flex:1 1 90px;min-width:85px;padding:6px 8px;border-radius:6px;border:1px solid ${active ? '#3b82f6' : border};background:${active ? 'rgba(59,130,246,0.22)' : 'transparent'};color:${fg};font-size:11px;font-weight:${active ? 600 : 500};cursor:pointer;white-space:nowrap;`, lbl, { type: 'button', className: 'agy-sh-tab' });
+                const actShadow = active ? 'box-shadow:0 1px 2px rgba(0,0,0,0.08),0 0 0 0.5px rgba(0,0,0,0.05);' : '';
+                const b = el('button', `flex:1 1 84px;min-width:80px;padding:5px 10px;border-radius:9999px;border:none;background:${active ? (keyBg || '#fff') : 'transparent'};${actShadow}color:${fg};opacity:${active ? 1 : 0.72};font-size:12px;font-weight:${active ? 500 : 400};cursor:pointer;white-space:nowrap;`, lbl, { type: 'button', className: 'agy-sh-tab' });
                 b.addEventListener('click', () => {
                     formState.tab = sc;
                     setStatus('');
