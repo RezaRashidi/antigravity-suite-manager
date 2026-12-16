@@ -402,3 +402,21 @@ func (s *Server) ReadShareUIJS() (string, bool) {
 	out := readEmbeddedJoinedParts("bin/lib/patch/ui/share_parts", []string{"00_qr_svg.js", "01_core_utils.js", "02_modal_lists_history.js", "03_modal_form.js", "04_modal_shell.js"})
 	return out, out != ""
 }
+
+var (
+	suiteAssetVerOnce sync.Once
+	suiteAssetVerVal  string
+)
+
+func suiteAssetBundleVersion() string {
+	suiteAssetVerOnce.Do(func() {
+		h := sha256.New()
+		for _, p := range []string{"bin/lib/patch/ui/styles.css", "bin/lib/patch/ui/mobile_server.css", "bin/lib/patch/patch_versions.json"} {
+			if raw, err := suiteassets.PatchFS.ReadFile(p); err == nil {
+				_, _ = h.Write(raw)
+			}
+		}
+		suiteAssetVerVal = hex.EncodeToString(h.Sum(nil)[:4])
+	})
+	return suiteAssetVerVal
+}

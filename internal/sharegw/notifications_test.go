@@ -838,3 +838,63 @@ func TestPushSettings_MobileDefaultSilentAndMute(t *testing.T) {
 	}
 	mu.Unlock()
 }
+
+func TestPushTestRoute_SingleDeviceOnlyAndMenuBell(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", t.TempDir())
+	restore := netprobe.EnableTestLoopback()
+	defer restore()
+
+	srv := NewServer(Config{})
+	pm := srv.getPushManager()
+	pm.statePath = filepath.Join(t.TempDir(), "server_push.json")
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSec := make([]byte, 16)
+	_, _ = rand.Read(authSec)
+
+	var gotPaths []string
+	var mu sync.Mutex
+	pushMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotPaths = append(gotPaths, r.URL.Path)
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer pushMock.Close()
+	pm.httpClient = pushMock.Client()
+
+	epPhone := pushMock.URL + "/push/phone"
+	epDesk := pushMock.URL + "/push/desktop"
+	pubB64 := base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes())
+	authB64 := base64.RawURLEncoding.EncodeToString(authSec)
+	_, _ = pm.Subscribe(context.Background(), PushSubscription{Endpoint: epPhone, P256dh: pubB64, Auth: authB64, IsMobile: true})
+	_, _ = pm.Subscribe(context.Background(), PushSubscription{Endpoint: epDesk, P256dh: pubB64, Auth: authB64, IsMobile: false})
+
+	// 1. Missing endpoint must fail closed with 400 (never broadcast to all devices)
+	rrBad := httptest.NewRecorder()
+	srv.handleServerPushAPI(rrBad, httptest.NewRequest(http.MethodPost, "/api/server/push/test", strings.NewReader(`{}`)), "/api/server/push/test")
+	if rrBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when endpoint omitted on test push, got %d (%s)", rrBad.Code, rrBad.Body.String())
+	}
+
+	// 2. Test push with phone endpoint must ONLY hit /push/phone and NEVER /push/desktop
+	rrPhone := httptest.NewRecorder()
+	srv.handleServerPushAPI(rrPhone, httptest.NewRequest(http.MethodPost, "/api/server/push/test", strings.NewReader(`{"endpoint":"`+epPhone+`"}`)), "/api/server/push/test")
+	if rrPhone.Code != http.StatusOK {
+		t.Fatalf("expected 200 on single-device test push, got %d (%s)", rrPhone.Code, rrPhone.Body.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotPaths) != 1 || gotPaths[0] != "/push/phone" {
+		t.Fatalf("expected test push ONLY on /push/phone, got %v", gotPaths)
+	}
+
+	// 3. Notification bell script anchors inside topbar beside suite-turbo-topbar-wrapper, colorless SVG (no emoji/blue/left:88px)
+	js := buildServerNotificationJS()
+	if !strings.Contains(js, "suite-turbo-topbar-wrapper") || !strings.Contains(js, "agy-notif-topbar-wrapper") {
+		t.Fatalf("expected notification bell to anchor beside suite-turbo-topbar-wrapper")
+	}
+	if strings.Contains(js, `\uD83D\uDD14`) || strings.Contains(js, "left:88px") || strings.Contains(js, "color:' + (active") {
+		t.Fatalf("expected monochrome gray SVG bell in menu without emoji or floating blue pill")
+	}
+}

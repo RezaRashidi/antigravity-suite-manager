@@ -92,18 +92,19 @@ if (typeof AudioWorkletNode === 'undefined' && typeof window !== 'undefined') {
 }
 
 func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
+	av := suiteAssetBundleVersion()
 	tags := []string{
 		mobileViewportMetaTag,
-		`<link rel="stylesheet" href="/_suite/mobile.css" />`,
-		`<script defer src="/_suite/rtl.js"></script>`,
+		`<link rel="stylesheet" href="/_suite/mobile.css?v=` + av + `" />`,
+		`<script defer src="/_suite/rtl.js?v=` + av + `"></script>`,
 	}
 	if isServerSess || (entry != nil && entry.Scope == "full") {
 		front := []string{
 			mobileViewportMetaTag,
-			`<link rel="stylesheet" href="/_suite/multi_account.css" />`,
-			`<link rel="stylesheet" href="/_suite/mobile.css" />`,
-			`<script defer src="/_suite/multi_account.js"></script>`,
-			`<script defer src="/_suite/experiments.js"></script>`,
+			`<link rel="stylesheet" href="/_suite/multi_account.css?v=` + av + `" />`,
+			`<link rel="stylesheet" href="/_suite/mobile.css?v=` + av + `" />`,
+			`<script defer src="/_suite/multi_account.js?v=` + av + `"></script>`,
+			`<script defer src="/_suite/experiments.js?v=` + av + `"></script>`,
 		}
 		if isServerSess {
 			iv := pwaIconVersion()
@@ -114,11 +115,11 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 				`<meta name="theme-color" content="#0f172a" />`,
 				`<link rel="apple-touch-icon" href="/_suite/icon-192.png?v=`+iv+`" />`,
 				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
-				`<script defer src="/_suite/auto_updater.js"></script>`,
+				`<script defer src="/_suite/auto_updater.js?v=`+av+`"></script>`,
 			)
 		}
 		// Keep mobile/rtl tags once without duplicate viewport/stylesheet tags.
-		tags = append(front, `<script defer src="/_suite/rtl.js"></script>`)
+		tags = append(front, `<script defer src="/_suite/rtl.js?v=`+av+`"></script>`)
 	}
 	return strings.Join(tags, "\n")
 }

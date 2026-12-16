@@ -244,7 +244,7 @@ func (pm *pushManager) Unsubscribe(endpoint string) (int, error) {
 	return len(pm.subs), pm.saveLocked()
 }
 
-func (pm *pushManager) SendAll(ctx context.Context, msg PushMessage) (sent, removed, failed int) {
+func sanitizePushMsg(msg PushMessage) PushMessage {
 	msg.Title = truncateClean(redact.Text(msg.Title), 90)
 	msg.Body = truncateClean(redact.Text(msg.Body), 180)
 	if msg.Title == "" {
@@ -253,6 +253,93 @@ func (pm *pushManager) SendAll(ctx context.Context, msg PushMessage) (sent, remo
 	if msg.URL == "" || !strings.HasPrefix(msg.URL, "/") {
 		msg.URL = "/"
 	}
+	return msg
+}
+
+func (pm *pushManager) deliverPushSubscription(ctx context.Context, cli *http.Client, priv *ecdsa.PrivateKey, pubB64 string, sub PushSubscription, msg PushMessage, silent bool) (sent, removed, failed int, expiredEndpoint string) {
+	if err := validatePushSubscription(ctx, sub); err != nil {
+		return 0, 0, 1, ""
+	}
+	devMsg := msg
+	sVal := silent
+	devMsg.Silent = &sVal
+	devPayload, _ := json.Marshal(devMsg)
+	body, err := encryptWebPush(sub.P256dh, sub.Auth, devPayload)
+	if err != nil {
+		return 0, 0, 1, ""
+	}
+	jwtTok, err := buildVAPIDJWT(priv, sub.Endpoint)
+	if err != nil {
+		return 0, 0, 1, ""
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, sub.Endpoint, bytes.NewReader(body))
+	if err != nil {
+		cancel()
+		return 0, 0, 1, ""
+	}
+	req.Header.Set("Content-Encoding", "aes128gcm")
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.Header.Set("TTL", "2419200")
+	req.Header.Set("Urgency", "high")
+	req.Header.Set("Authorization", "vapid t="+jwtTok+", k="+pubB64)
+	resp, err := cli.Do(req)
+	cancel()
+	if err != nil {
+		return 0, 0, 1, ""
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		return 0, 1, 0, sub.Endpoint
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return 1, 0, 0, ""
+	}
+	return 0, 0, 1, ""
+}
+
+func (pm *pushManager) SendToEndpoint(ctx context.Context, endpoint string, msg PushMessage) (sent, removed, failed int, found bool) {
+	ep := strings.TrimSpace(endpoint)
+	if ep == "" {
+		return 0, 0, 0, false
+	}
+	msg = sanitizePushMsg(msg)
+
+	pm.mu.Lock()
+	if err := pm.ensureLoadedLocked(); err != nil {
+		pm.mu.Unlock()
+		return 0, 0, 1, false
+	}
+	priv := pm.privKey
+	pubB64 := pm.pubB64
+	var target *PushSubscription
+	var silent bool
+	for i := range pm.subs {
+		if pm.subs[i].Endpoint == ep {
+			c := pm.subs[i]
+			target = &c
+			if msg.Silent != nil {
+				silent = *msg.Silent
+			} else {
+				silent = pm.effectiveSubSilentLocked(c)
+			}
+			break
+		}
+	}
+	pm.mu.Unlock()
+	if target == nil {
+		return 0, 0, 0, false
+	}
+	s, rm, f, exp := pm.deliverPushSubscription(ctx, pm.client(), priv, pubB64, *target, msg, silent)
+	if exp != "" {
+		_, _ = pm.Unsubscribe(exp)
+	}
+	return s, rm, f, true
+}
+
+func (pm *pushManager) SendAll(ctx context.Context, msg PushMessage) (sent, removed, failed int) {
+	msg = sanitizePushMsg(msg)
 
 	pm.mu.Lock()
 	if err := pm.ensureLoadedLocked(); err != nil {
@@ -285,53 +372,12 @@ func (pm *pushManager) SendAll(ctx context.Context, msg PushMessage) (sent, remo
 		if sub.Muted {
 			continue
 		}
-		if err := validatePushSubscription(ctx, sub); err != nil {
-			failed++
-			continue
-		}
-		devMsg := msg
-		sVal := subSilent[idx]
-		devMsg.Silent = &sVal
-		devPayload, _ := json.Marshal(devMsg)
-		body, err := encryptWebPush(sub.P256dh, sub.Auth, devPayload)
-		if err != nil {
-			failed++
-			continue
-		}
-		jwtTok, err := buildVAPIDJWT(priv, sub.Endpoint)
-		if err != nil {
-			failed++
-			continue
-		}
-		reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, sub.Endpoint, bytes.NewReader(body))
-		if err != nil {
-			cancel()
-			failed++
-			continue
-		}
-		req.Header.Set("Content-Encoding", "aes128gcm")
-		req.Header.Set("Content-Type", "application/octet-stream")
-		req.Header.Set("TTL", "2419200")
-		req.Header.Set("Urgency", "high")
-		req.Header.Set("Authorization", "vapid t="+jwtTok+", k="+pubB64)
-		resp, err := cli.Do(req)
-		cancel()
-		if err != nil {
-			failed++
-			continue
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
-			expired = append(expired, sub.Endpoint)
-			removed++
-			continue
-		}
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			sent++
-		} else {
-			failed++
+		s, rm, f, exp := pm.deliverPushSubscription(ctx, cli, priv, pubB64, sub, msg, subSilent[idx])
+		sent += s
+		removed += rm
+		failed += f
+		if exp != "" {
+			expired = append(expired, exp)
 		}
 	}
 	if len(expired) > 0 {
@@ -358,99 +404,4 @@ func (s *Server) getPushManager() *pushManager {
 		s.pushMgr = newPushManager()
 	}
 	return s.pushMgr
-}
-
-func (s *Server) handleServerPushAPI(w http.ResponseWriter, r *http.Request, trimmedPath string) {
-	pm := s.getPushManager()
-	w.Header().Set("Content-Type", "application/json")
-	switch trimmedPath {
-	case "/api/server/push/vapid-key":
-		if r.Method != http.MethodGet {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		pub, count, err := pm.PublicKey()
-		if err != nil {
-			http.Error(w, `{"error":"failed to load VAPID key"}`, http.StatusInternalServerError)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":              true,
-			"publicKey":       pub,
-			"subscribedCount": count,
-		})
-
-	case "/api/server/push/subscribe":
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
-		var req struct {
-			Endpoint string `json:"endpoint"`
-			Keys     struct {
-				P256dh string `json:"p256dh"`
-				Auth   string `json:"auth"`
-			} `json:"keys"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, `{"error":"invalid subscription JSON"}`, http.StatusBadRequest)
-			return
-		}
-		count, err := pm.Subscribe(r.Context(), PushSubscription{
-			Endpoint:  req.Endpoint,
-			P256dh:    req.Keys.P256dh,
-			Auth:      req.Keys.Auth,
-			UserAgent: truncateClean(r.Header.Get("User-Agent"), 120),
-		})
-		if err != nil {
-			http.Error(w, `{"error":"invalid subscription payload"}`, http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "count": count})
-
-	case "/api/server/push/unsubscribe":
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
-		var req struct {
-			Endpoint string `json:"endpoint"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, `{"error":"invalid JSON"}`, http.StatusBadRequest)
-			return
-		}
-		count, err := pm.Unsubscribe(req.Endpoint)
-		if err != nil {
-			http.Error(w, `{"error":"invalid endpoint"}`, http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "count": count})
-
-	case "/api/server/push/settings":
-		pm.handleSettingsHTTP(w, r)
-
-	case "/api/server/push/test":
-		if r.Method != http.MethodPost {
-			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
-			return
-		}
-		sent, removed, failed := pm.SendAll(r.Context(), PushMessage{
-			Title: "Antigravity Notifications Ready",
-			Body:  "Server Mode Web Push is connected and working.",
-			URL:   "/",
-			Tag:   "agy-push-test",
-		})
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":      true,
-			"sent":    sent,
-			"removed": removed,
-			"failed":  failed,
-		})
-
-	default:
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
-	}
 }

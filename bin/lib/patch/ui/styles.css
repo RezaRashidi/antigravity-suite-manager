@@ -321,16 +321,16 @@ body.dark .agy-status-badge-sm.tone-err,
     display: none !important;
 }
 .agy-acc-list.has-scroll-bottom:not(.has-scroll-top) {
-    mask-image: linear-gradient(to bottom, black calc(100% - 12px), rgba(0, 0, 0, 0.55));
-    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 12px), rgba(0, 0, 0, 0.55));
+    mask-image: linear-gradient(to bottom, black calc(100% - 8px), rgba(0, 0, 0, 0.85));
+    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 8px), rgba(0, 0, 0, 0.85));
 }
 .agy-acc-list.has-scroll-top:not(.has-scroll-bottom) {
-    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), black 10px);
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), black 10px);
+    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), black 8px);
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), black 8px);
 }
 .agy-acc-list.has-scroll-top.has-scroll-bottom {
-    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), black 10px, black calc(100% - 12px), rgba(0, 0, 0, 0.55));
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), black 10px, black calc(100% - 12px), rgba(0, 0, 0, 0.55));
+    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), black 8px, black calc(100% - 8px), rgba(0, 0, 0, 0.85));
+    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), black 8px, black calc(100% - 8px), rgba(0, 0, 0, 0.85));
 }
 .agy-acc-item {
     display: flex;

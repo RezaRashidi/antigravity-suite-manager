@@ -1,46 +1,5 @@
 package sharegw
 
-// buildBootSplashJS injects a lightweight official Antigravity icon overlay while #root hydrates cleanly.
-func buildBootSplashJS() string {
-	ver := pwaIconVersion()
-	return `
-(function(){
-  if (typeof document === 'undefined' || typeof window === 'undefined') return;
-  function mountSplash() {
-    var root = document.getElementById('root');
-    if (root && root.childElementCount > 0) return;
-    if (document.getElementById('agy-boot-splash') || !document.body) return;
-    var ov = document.createElement('div');
-    ov.id = 'agy-boot-splash';
-    ov.style.cssText = 'position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:#0f172a;transition:opacity 180ms ease;pointer-events:none;';
-    var img = document.createElement('img');
-    img.src = '/_suite/favicon.png?v=` + ver + `';
-    img.alt = 'Antigravity';
-    img.width = 52;
-    img.height = 52;
-    img.style.cssText = 'width:52px;height:52px;object-fit:contain;';
-    ov.appendChild(img);
-    document.body.appendChild(ov);
-    var cleared = false;
-    function done() {
-      if (cleared) return;
-      cleared = true;
-      ov.style.opacity = '0';
-      setTimeout(function(){ try { ov.remove(); } catch(_) {} }, 200);
-    }
-    if (root && typeof MutationObserver !== 'undefined') {
-      var obs = new MutationObserver(function(){
-        if (root.childElementCount > 0) { obs.disconnect(); done(); }
-      });
-      obs.observe(root, { childList: true });
-    }
-    setTimeout(done, 7000);
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountSplash);
-  else mountSplash();
-})();`
-}
-
 // buildServerNotificationJS registers Web Push sync, zero-refresh SPA notification navigation,
 // mobile/background sound suppression, and a quick in-app Bell + Settings popover.
 func buildServerNotificationJS() string {
@@ -203,9 +162,8 @@ func buildServerNotificationJS() string {
     }).catch(function(){}).then(function(){ syncing = false; });
   }
 
-  var quickWrap = null;
+  var notifWrap = null;
   var bellBtn = null;
-  var gearBtn = null;
   var popEl = null;
 
   function isNotifDark() {
@@ -318,66 +276,124 @@ func buildServerNotificationJS() string {
       testBtn.addEventListener('click', function(ev){
         ev.stopPropagation();
         testBtn.textContent = 'Sending...';
-        fetch('/api/server/push/test', { method: 'POST', credentials: 'same-origin' })
-          .then(function(){ testBtn.textContent = 'Sent'; setTimeout(function(){ if (popEl) renderQuickPop(); }, 1200); })
-          .catch(function(){ testBtn.textContent = 'Failed'; });
+        var prep = curEndpoint ? Promise.resolve() : syncPushSubscription();
+        prep.then(function(){
+          if (!curEndpoint) throw new Error('missing endpoint');
+          return fetch('/api/server/push/test', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ endpoint: curEndpoint })
+          });
+        }).then(function(r){
+          if (!r || !r.ok) throw new Error('failed');
+          testBtn.textContent = 'Sent';
+          setTimeout(function(){ if (popEl) renderQuickPop(); }, 1200);
+        }).catch(function(){
+          testBtn.textContent = 'Failed';
+          setTimeout(function(){ if (popEl) renderQuickPop(); }, 1500);
+        });
       });
       foot.appendChild(testBtn);
     }
     popEl.appendChild(foot);
 
-    if (quickWrap) {
-      var r = quickWrap.getBoundingClientRect();
+    if (bellBtn) {
+      var r = bellBtn.getBoundingClientRect();
       var vw = window.innerWidth || 1024;
-      popEl.style.top = Math.round(r.bottom + 8) + 'px';
-      popEl.style.left = Math.round(Math.max(8, Math.min(vw - 284, r.left))) + 'px';
+      var vh = window.innerHeight || 768;
+      var popH = popEl.offsetHeight || 220;
+      var top = (r.bottom + 8 + popH <= vh - 8) ? (r.bottom + 6) : Math.max(8, r.top - popH - 6);
+      popEl.style.top = Math.round(top) + 'px';
+      popEl.style.left = Math.round(Math.max(8, Math.min(vw - 284, r.right - 276))) + 'px';
     }
   }
 
+  function makeBellSvg(active) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.85');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    var p1 = document.createElementNS(ns, 'path');
+    p1.setAttribute('d', 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9');
+    var p2 = document.createElementNS(ns, 'path');
+    p2.setAttribute('d', 'M13.73 21a2 2 0 0 1-3.46 0');
+    svg.appendChild(p1);
+    svg.appendChild(p2);
+    if (!active) {
+      var slash = document.createElementNS(ns, 'line');
+      slash.setAttribute('x1', '2');
+      slash.setAttribute('y1', '2');
+      slash.setAttribute('x2', '22');
+      slash.setAttribute('y2', '22');
+      svg.appendChild(slash);
+    }
+    return svg;
+  }
+
+  function findNotifMountPoint() {
+    var turboWrap = document.getElementById('suite-turbo-topbar-wrapper');
+    if (turboWrap && turboWrap.parentElement) return { host: turboWrap.parentElement, before: turboWrap.nextSibling };
+    var shareWrap = document.getElementById('suite-share-topbar-wrapper');
+    if (shareWrap && shareWrap.parentElement) return { host: shareWrap.parentElement, before: shareWrap.nextSibling };
+    var moreBtn = document.querySelector('[data-testid="titlebar-more-actions"], [data-testid="install-editor"]');
+    if (moreBtn && moreBtn.parentElement) return { host: moreBtn.parentElement, before: moreBtn };
+    var rtlWrap = document.getElementById('rtl-topbar-wrapper');
+    if (rtlWrap && rtlWrap.parentElement) return { host: rtlWrap.parentElement, before: rtlWrap.nextSibling };
+    var expWrap = document.getElementById('suite-flags-topbar-wrapper');
+    if (expWrap && expWrap.parentElement) return { host: expWrap.parentElement, before: expWrap };
+    return null;
+  }
+
+  function ensureQuickPlaced() {
+    if (!notifWrap) return false;
+    var turboWrap = document.getElementById('suite-turbo-topbar-wrapper');
+    if (turboWrap && turboWrap.parentElement) {
+      if (notifWrap.parentElement === turboWrap.parentElement && turboWrap.nextSibling === notifWrap) return true;
+      turboWrap.parentElement.insertBefore(notifWrap, turboWrap.nextSibling);
+      return true;
+    }
+    var place = findNotifMountPoint();
+    if (!place || !place.host) return false;
+    if (notifWrap.isConnected && place.host === notifWrap.parentElement) return true;
+    if (place.before && place.before.parentElement === place.host) {
+      place.host.insertBefore(notifWrap, place.before);
+    } else {
+      place.host.appendChild(notifWrap);
+    }
+    return true;
+  }
+
   function renderQuickUI() {
-    if (!quickWrap || !bellBtn || !gearBtn) return;
+    ensureQuickPlaced();
+    if (!bellBtn) return;
     var active = isPushEffectivelyActive();
-    var dark = isNotifDark();
-    var bg = dark ? 'rgba(24,24,27,0.88)' : 'rgba(255,255,255,0.92)';
-    var fg = dark ? '#f4f4f5' : '#0a0a0c';
-    var brd = dark ? 'rgba(255,255,255,0.14)' : 'rgba(10,10,12,0.12)';
-    var isMob = window.innerWidth <= 768;
-    quickWrap.style.cssText = 'position:fixed;z-index:45;display:inline-flex;align-items:center;border-radius:9999px;border:1px solid ' + brd + ';background:' + bg + ';color:' + fg + ';backdrop-filter:blur(8px);box-shadow:0 4px 14px rgba(0,0,0,0.16);height:32px;padding:0 3px;gap:1px;font-family:"Google Sans",Inter,system-ui,-apple-system,sans-serif;' + (isMob ? 'top:max(8px,env(safe-area-inset-top,8px));left:88px;' : 'top:8px;right:14px;');
-    bellBtn.style.cssText = 'border:none;background:transparent;color:' + (active ? (dark ? '#60a5fa' : '#1a73e8') : fg) + ';opacity:' + (active ? '1' : '0.62') + ';height:28px;padding:0 8px;border-radius:9999px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:500;touch-action:manipulation;';
-    bellBtn.textContent = active ? '\uD83D\uDD14' : '\uD83D\uDD15';
-    bellBtn.title = active ? 'Notifications On (tap to mute)' : 'Notifications Off (tap to enable)';
-    gearBtn.style.cssText = 'border:none;background:transparent;color:' + fg + ';opacity:0.72;height:28px;width:26px;border-radius:9999px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:12px;touch-action:manipulation;';
-    gearBtn.textContent = '\u2699';
-    gearBtn.title = 'Notification & Sound Settings';
+    bellBtn.textContent = '';
+    bellBtn.appendChild(makeBellSvg(active));
+    bellBtn.style.opacity = active ? '0.74' : '0.42';
+    bellBtn.title = active ? 'Notifications & Sound' : 'Notifications Muted';
     if (popEl) renderQuickPop();
   }
 
   function mountQuickUI() {
-    if (!document.body || document.getElementById('agy-notif-quick-wrap')) return;
-    quickWrap = document.createElement('div');
-    quickWrap.id = 'agy-notif-quick-wrap';
+    if (!document.body || document.getElementById('agy-notif-topbar-wrapper')) return;
+    notifWrap = document.createElement('div');
+    notifWrap.id = 'agy-notif-topbar-wrapper';
+    notifWrap.style.cssText = 'position:relative;display:inline-flex;align-items:center;app-region:no-drag;-webkit-app-region:no-drag;';
     bellBtn = document.createElement('button');
     bellBtn.type = 'button';
     bellBtn.id = 'agy-notif-bell-btn';
-    bellBtn.setAttribute('aria-label', 'Toggle notifications');
-    gearBtn = document.createElement('button');
-    gearBtn.type = 'button';
-    gearBtn.id = 'agy-notif-gear-btn';
-    gearBtn.setAttribute('aria-label', 'Notification settings');
+    bellBtn.setAttribute('aria-label', 'Notifications and sound settings');
+    bellBtn.className = 'focus-visible:outline-hidden relative inline-flex cursor-pointer items-center justify-center whitespace-nowrap rounded-md px-1.5 py-1 text-xs transition-colors hover:bg-muted/60 text-muted-foreground hover:text-foreground';
+    bellBtn.style.cssText = 'app-region:no-drag;-webkit-app-region:no-drag;height:26px;min-width:26px;border:none;background:transparent;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;touch-action:manipulation;';
     bellBtn.addEventListener('click', function(ev) {
-      ev.stopPropagation();
-      if (('Notification' in window) && Notification.permission === 'default') {
-        Notification.requestPermission().then(function(p){ if (p === 'granted') return syncPushSubscription(); }).then(function(){ renderQuickUI(); });
-        return;
-      }
-      if (curEndpoint) {
-        if (srvSettings.enabled === false) void postSettings({ enabled: true, deviceMuted: false });
-        else void postSettings({ deviceMuted: !srvSettings.deviceMuted });
-      } else {
-        void postSettings({ enabled: !(srvSettings.enabled !== false) });
-      }
-    });
-    gearBtn.addEventListener('click', function(ev) {
       ev.stopPropagation();
       if (popEl) { closeQuickPop(); return; }
       popEl = document.createElement('div');
@@ -388,12 +404,23 @@ func buildServerNotificationJS() string {
       void loadSettings();
     });
     document.addEventListener('click', function(ev){
-      if (popEl && !popEl.contains(ev.target) && (!quickWrap || !quickWrap.contains(ev.target))) closeQuickPop();
+      if (popEl && !popEl.contains(ev.target) && (!notifWrap || !notifWrap.contains(ev.target))) closeQuickPop();
     });
-    window.addEventListener('resize', renderQuickUI);
-    quickWrap.appendChild(bellBtn);
-    quickWrap.appendChild(gearBtn);
-    document.body.appendChild(quickWrap);
+    window.addEventListener('resize', function(){ if (popEl) renderQuickPop(); });
+    notifWrap.appendChild(bellBtn);
+    ensureQuickPlaced();
+    if (typeof MutationObserver !== 'undefined') {
+      var mountTries = 0;
+      var mo = new MutationObserver(function(){
+        mountTries++;
+        if (ensureQuickPlaced() && document.getElementById('suite-turbo-topbar-wrapper')) {
+          mo.disconnect();
+        } else if (mountTries > 60) {
+          mo.disconnect();
+        }
+      });
+      mo.observe(document.body, { childList: true, subtree: true });
+    }
     renderQuickUI();
     void loadSettings();
   }

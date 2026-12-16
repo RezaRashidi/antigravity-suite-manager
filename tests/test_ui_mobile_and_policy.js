@@ -204,7 +204,7 @@ test('flyout mounts on body sibling, renders native model-quota-panel SVG rings,
     const costSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/context_cost/response_cost_ui.js'), 'utf8');
     assert.ok(costSrc.includes('suite-cost-pop-style') && costSrc.includes('suite-pop-closing') && costSrc.includes('border-radius:9999px'));
     assert.ok(costSrc.includes('transform-origin:bottom left') && costSrc.includes('Math.min(vw - w - 8, r.left)'), 'Prompt Cost Details should anchor left and open to the right above button');
-    assert.match(selCss, /rgba\(0,\s*0,\s*0,\s*0\.55\)/, 'Account Selector scroll fade should use soft 0.55 mask');
+    assert.match(selCss, /rgba\(0,\s*0,\s*0,\s*0\.85\)/, 'Account Selector scroll fade should use soft 0.85 mask');
     const dashSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/02_usage_dashboard_modal.js'), 'utf8');
     assert.ok(dashSrc.includes('suite-dash-in') && dashSrc.includes('suite-dash-closing') && dashSrc.includes('border-radius:16px'));
 });
