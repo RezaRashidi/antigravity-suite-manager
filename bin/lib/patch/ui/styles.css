@@ -301,6 +301,7 @@ body.dark .agy-status-badge-sm.tone-err,
     height: 0 !important;
     display: none !important;
 }
+#agy-acc-dd .agy-acc-list,
 .agy-acc-list {
     flex: 1 1 auto;
     min-height: 0;
@@ -308,29 +309,45 @@ body.dark .agy-status-badge-sm.tone-err,
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
-    scrollbar-width: none !important;
-    -ms-overflow-style: none !important;
+    scrollbar-width: auto !important;
+    -ms-overflow-style: auto !important;
     scrollbar-gutter: auto;
     display: flex;
     flex-direction: column;
     gap: 1px;
+    padding-right: 1px;
 }
+#agy-acc-dd .agy-acc-list::-webkit-scrollbar,
 .agy-acc-list::-webkit-scrollbar {
-    width: 0 !important;
-    height: 0 !important;
-    display: none !important;
+    width: 2px !important;
+    height: 2px !important;
+    display: block !important;
 }
-.agy-acc-list.has-scroll-bottom:not(.has-scroll-top) {
-    mask-image: linear-gradient(to bottom, black calc(100% - 8px), rgba(0, 0, 0, 0.85));
-    -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 8px), rgba(0, 0, 0, 0.85));
+#agy-acc-dd .agy-acc-list::-webkit-scrollbar-track,
+.agy-acc-list::-webkit-scrollbar-track {
+    background: transparent !important;
 }
-.agy-acc-list.has-scroll-top:not(.has-scroll-bottom) {
-    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), black 8px);
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), black 8px);
+#agy-acc-dd .agy-acc-list::-webkit-scrollbar-thumb,
+.agy-acc-list::-webkit-scrollbar-thumb {
+    background: rgba(128, 128, 128, 0.14) !important;
+    border-radius: 9999px !important;
 }
+#agy-acc-dd .agy-acc-list::-webkit-scrollbar-thumb:hover,
+.agy-acc-list::-webkit-scrollbar-thumb:hover {
+    background: rgba(128, 128, 128, 0.26) !important;
+}
+@supports not selector(::-webkit-scrollbar) {
+    #agy-acc-dd .agy-acc-list,
+    .agy-acc-list {
+        scrollbar-width: thin !important;
+        scrollbar-color: rgba(128, 128, 128, 0.14) transparent !important;
+    }
+}
+.agy-acc-list.has-scroll-bottom:not(.has-scroll-top),
+.agy-acc-list.has-scroll-top:not(.has-scroll-bottom),
 .agy-acc-list.has-scroll-top.has-scroll-bottom {
-    mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), black 8px, black calc(100% - 8px), rgba(0, 0, 0, 0.85));
-    -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.85), black 8px, black calc(100% - 8px), rgba(0, 0, 0, 0.85));
+    mask-image: none;
+    -webkit-mask-image: none;
 }
 .agy-acc-item {
     display: flex;

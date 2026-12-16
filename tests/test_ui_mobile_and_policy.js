@@ -117,7 +117,7 @@ test('flyout mounts on body sibling, renders native model-quota-panel SVG rings,
 
     const selCss = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
     assert.match(selCss, /\.agy-acc-dropdown\s*\{[^}]*border-radius:\s*10px;/);
-    assert.match(selCss, /\.agy-acc-list\s*\{[^}]*scrollbar-width:\s*none(?:\s*!important)?;/);
+    assert.match(selCss, /\.agy-acc-list\s*\{[^}]*scrollbar-width:\s*auto(?:\s*!important)?;/);
     assert.match(selCss, /\.agy-acc-list\s*\{[^}]*scrollbar-gutter:\s*auto;/);
     assert.match(selCss, /\.agy-acc-dropdown\.open\s*\{[^}]*transform:\s*none;/);
 
@@ -189,9 +189,10 @@ test('flyout mounts on body sibling, renders native model-quota-panel SVG rings,
     const shareForm = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_parts/03_modal_form.js'), 'utf8');
     assert.ok(shareForm.includes('#1a73e8') && !shareForm.includes('#16a34a'), 'share form should use native Antigravity blue primary button');
 
-    // Verify muted gray Primary star, zero-gutter scrollbar, exact Antigravity radii & telemetry/cost/audit animations
+    // Verify muted gray Primary star, 2px ultra-light hairline scrollbar, exact Antigravity radii & telemetry/cost/audit animations
     assert.match(stateSrc, /color:var\(--agy-dropdown-subtext\);opacity:0\.65/);
-    assert.match(selCss, /\.agy-acc-list::-webkit-scrollbar\s*\{[^}]*width:\s*0\s*!important;/);
+    assert.match(selCss, /\.agy-acc-list::-webkit-scrollbar\s*\{[^}]*width:\s*2px\s*!important;/);
+    assert.match(selCss, /\.agy-acc-list::-webkit-scrollbar-thumb\s*\{[^}]*rgba\(128,\s*128,\s*128,\s*0\.14\)\s*!important;/);
     assert.match(turboCore, /\.tb-seg\s*\{[^}]*border-radius:\s*9999px;/);
     assert.match(turboCore, /\.tb-btn\s*\{[^}]*border-radius:\s*8px;/);
     const shareShellSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_parts/04_modal_shell.js'), 'utf8');
@@ -204,7 +205,6 @@ test('flyout mounts on body sibling, renders native model-quota-panel SVG rings,
     const costSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/context_cost/response_cost_ui.js'), 'utf8');
     assert.ok(costSrc.includes('suite-cost-pop-style') && costSrc.includes('suite-pop-closing') && costSrc.includes('border-radius:9999px'));
     assert.ok(costSrc.includes('transform-origin:bottom left') && costSrc.includes('Math.min(vw - w - 8, r.left)'), 'Prompt Cost Details should anchor left and open to the right above button');
-    assert.match(selCss, /rgba\(0,\s*0,\s*0,\s*0\.85\)/, 'Account Selector scroll fade should use soft 0.85 mask');
     const dashSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/02_usage_dashboard_modal.js'), 'utf8');
     assert.ok(dashSrc.includes('suite-dash-in') && dashSrc.includes('suite-dash-closing') && dashSrc.includes('border-radius:16px'));
 });

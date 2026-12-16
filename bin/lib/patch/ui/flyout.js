@@ -299,7 +299,7 @@
             opts.showHeader === false ? null : domEl('div', { className: 'agy-mqp-hdr' }, [
                 domEl('span', { text: 'Usage' }),
             ]),
-            domEl('div', { className: 'agy-mqp-scroll custom-scrollbar' }, grpNodes),
+            domEl('div', { className: 'agy-mqp-scroll' }, grpNodes),
         ]);
     }
     window.__antigravityBuildQuotaPanel = buildQuotaGroupsNode;
