@@ -368,15 +368,15 @@ function buildUtilityRuleSection({ targetKind, targetKey, defaultAccountId = '',
         ['custom', targetKind === 'account' ? 'This Provider / Specific Model' : 'Specific Account & Model'],
         ['active', 'Same Active Account (No Reroute)'],
     ];
-    const modeSel = domEl('select', { className: 'tb-input', style: 'min-width:210px;' },
+    const modeSel = domEl('select', { className: 'tb-input', style: 'min-width:0;max-width:100%;flex:1 1 190px;' },
         modeOpts.map(([v, t]) => domEl('option', { value: v, text: t }))
     );
     modeSel.value = curRule.mode;
-    const accSel = domEl('select', { className: 'tb-input', style: 'min-width:185px;max-width:235px;' });
-    const modSel = domEl('select', { className: 'tb-input', style: 'min-width:185px;max-width:235px;' });
+    const accSel = domEl('select', { className: 'tb-input', style: 'min-width:0;max-width:100%;flex:1 1 170px;' });
+    const modSel = domEl('select', { className: 'tb-input', style: 'min-width:0;max-width:100%;flex:1 1 170px;' });
     const customIn = domEl('input', {
         className: 'tb-input',
-        style: 'width:170px;',
+        style: 'min-width:0;max-width:100%;flex:1 1 160px;',
         value: curRule.modelId || '',
         placeholder: 'Model slug (e.g. gemini-2.5-flash-lite)',
         attrs: { 'data-tb-focus': `util-custom-${draftKey}` },

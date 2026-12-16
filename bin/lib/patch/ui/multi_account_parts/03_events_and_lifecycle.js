@@ -166,13 +166,18 @@ async function pollRouterEvents() {
 }
 const _eventsPollTimer = setInterval(pollRouterEvents, 2500);
 if (_selectorScope) _selectorScope.add(() => clearInterval(_eventsPollTimer));
-_bindScopeListener(window, "resize", () => {
+const _onSelectorViewportChange = () => {
     updateDdPos();
     const chipEl = document.getElementById('agy-switch-chip');
     if (chipEl) positionAbovePromptInput(chipEl, 12);
     const toastEl = document.getElementById('antigravity-account-toast');
     if (toastEl && toastEl.style?.opacity === '1') positionAbovePromptInput(toastEl, chipEl ? 48 : 12);
-});
+};
+_bindScopeListener(window, "resize", _onSelectorViewportChange);
+if (window.visualViewport) {
+    _bindScopeListener(window.visualViewport, "resize", _onSelectorViewportChange);
+    _bindScopeListener(window.visualViewport, "scroll", _onSelectorViewportChange);
+}
 _bindScopeListener(document, "keydown", (e) => {
     if (e.key === "F5" && !e.ctrlKey && !e.metaKey && !e.shiftKey) { render(); void fetchState(true, true, null, true); return; }
     if (!e.ctrlKey && !e.metaKey && !e.altKey) lastTypingTs = Date.now();

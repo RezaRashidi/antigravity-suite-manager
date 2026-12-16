@@ -11,9 +11,10 @@ import (
 )
 
 var (
-	reIconLink  = regexp.MustCompile(`(?i)<link\b(?:[^>"']|"[^"]*"|'[^']*')*\brel=["'](?:shortcut\s+)?icon["'](?:[^>"']|"[^"]*"|'[^']*')*/?>`)
-	reHTMLCsrf  = regexp.MustCompile(`"?csrfToken"?\s*:\s*"[^"]+"`)
-	reMetaTitle = regexp.MustCompile(`(?is)<title>[^<]*</title>`)
+	reIconLink     = regexp.MustCompile(`(?i)<link\b(?:[^>"']|"[^"]*"|'[^']*')*\brel=["'](?:shortcut\s+)?icon["'](?:[^>"']|"[^"]*"|'[^']*')*/?>`)
+	reViewportMeta = regexp.MustCompile(`(?i)<meta\b(?:[^>"']|"[^"]*"|'[^']*')*\bname=["']viewport["'](?:[^>"']|"[^"]*"|'[^']*')*/?>`)
+	reHTMLCsrf     = regexp.MustCompile(`"?csrfToken"?\s*:\s*"[^"]+"`)
+	reMetaTitle    = regexp.MustCompile(`(?is)<title>[^<]*</title>`)
 )
 
 const cleanSvgIconDataURI = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2338bdf8'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Cpath d='M32 14L48 50H40L32 31L24 50H16L32 14Z' fill='url(%23g)'/%3E%3C/svg%3E`
@@ -27,7 +28,8 @@ func sanitizeHTMLHeadForBrowser(htmlTxt string, entry *ShareEntry) string {
 			title = "Antigravity"
 		}
 	}
-	out := reIconLink.ReplaceAllString(htmlTxt, `<link rel="icon" type="image/svg+xml" href="`+cleanSvgIconDataURI+`" />`)
+	out := reViewportMeta.ReplaceAllString(htmlTxt, "")
+	out = reIconLink.ReplaceAllString(out, `<link rel="icon" type="image/svg+xml" href="`+cleanSvgIconDataURI+`" />`)
 	out = reMetaTitle.ReplaceAllString(out, "<title>"+html.EscapeString(title)+"</title>")
 	if entry != nil && entry.Scope != "full" {
 		out = reHTMLCsrf.ReplaceAllString(out, `"csrfToken":"guest-proxy-session"`)
@@ -183,10 +185,16 @@ func buildServerNotificationJS() string {
 }
 
 func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
-	tags := []string{`<script defer src="/_suite/rtl.js"></script>`}
+	tags := []string{
+		mobileViewportMetaTag,
+		`<link rel="stylesheet" href="/_suite/mobile.css" />`,
+		`<script defer src="/_suite/rtl.js"></script>`,
+	}
 	if isServerSess || (entry != nil && entry.Scope == "full") {
 		front := []string{
+			mobileViewportMetaTag,
 			`<link rel="stylesheet" href="/_suite/multi_account.css" />`,
+			`<link rel="stylesheet" href="/_suite/mobile.css" />`,
 			`<script defer src="/_suite/multi_account.js"></script>`,
 			`<script defer src="/_suite/experiments.js"></script>`,
 		}
@@ -194,13 +202,15 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 			front = append(front,
 				`<meta name="mobile-web-app-capable" content="yes" />`,
 				`<meta name="apple-mobile-web-app-capable" content="yes" />`,
+				`<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
 				`<meta name="theme-color" content="#0f172a" />`,
 				`<link rel="apple-touch-icon" href="/_suite/icon-192.png" />`,
 				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
 				`<script defer src="/_suite/auto_updater.js"></script>`,
 			)
 		}
-		tags = append(front, tags...)
+		// Keep mobile/rtl tags once without duplicate viewport/stylesheet tags.
+		tags = append(front, `<script defer src="/_suite/rtl.js"></script>`)
 	}
 	return strings.Join(tags, "\n")
 }
@@ -299,7 +309,7 @@ try {
     if (existing) return;
     var box = document.createElement('div');
     box.id = 'agy-remote-login-helper';
-    box.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);z-index:2147483645;max-width:520px;width:92vw;padding:10px 14px;border-radius:10px;background:#0f172a;color:#e2e8f0;border:1px solid rgba(56,189,248,0.45);box-shadow:0 12px 30px rgba(0,0,0,0.45);font:12px/1.45 system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:space-between;gap:10px;direction:ltr;';
+    box.style.cssText = 'position:fixed;bottom:max(14px,env(safe-area-inset-bottom,14px));left:50%;transform:translateX(-50%);z-index:2147483640;max-width:520px;width:calc(100vw - 24px);box-sizing:border-box;flex-wrap:wrap;padding:10px 14px;border-radius:10px;background:#0f172a;color:#e2e8f0;border:1px solid rgba(56,189,248,0.45);box-shadow:0 12px 30px rgba(0,0,0,0.45);font:12px/1.45 system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:space-between;gap:10px;direction:ltr;';
     var txt = document.createElement('span');
     txt.textContent = 'Remote Server Login: Click "Enter authorization code" or "Copy sign-in link" to complete sign-in.';
     box.appendChild(txt);
@@ -324,7 +334,7 @@ try {
 			extraServerJS = buildServerNotificationJS()
 		}
 		return "<script>(function(){\n'use strict';\nwindow.__AGY_ROUTER_HOST__ = window.location.origin;\nwindow.__AGY_SHARE_GATEWAY_CONFIG__ = " +
-			string(gwCfgJSON) + ";" + bootTokJS + buildRandomUUIDPolyfillJS() + buildTitleGuardJS("Antigravity", false) + remoteHelperJS + extraServerJS +
+			string(gwCfgJSON) + ";" + bootTokJS + buildBrowserPolyfillJS() + buildTitleGuardJS("Antigravity", false) + buildMobileShellJS() + remoteHelperJS + extraServerJS +
 			"\n})();</script>\n" + buildSuiteAssetTags(entry, isServerSess)
 	}
 
@@ -371,10 +381,10 @@ var st = document.createElement('style');
 st.id = 'agy-guest-share-style';
 var css = [
   '.agy-layout-vars, .agy-portaled-layout-vars, [data-testid="sidebar-split"] { --sidebar-width: 0px !important; }',
-  '[data-testid="sidebar-split"] > :first-child, [data-testid="sidebar-split"] > [data-split-sash="true"], [data-testid="sidebar-peek-hot-zone"], [data-testid="sidebar-popover-backdrop"], [data-testid="conversation-list-sidebar"], [data-testid="sidebar-navigation-items"], [data-testid="sidebar-header-logo"], [data-testid="settings-sidebar"], [data-testid="app-logo-menu-trigger"], [data-testid="new-conversation-button"], [data-testid="project-selector-trigger"], aside, #suite-flags-topbar-wrapper, #agy-multi-account-pill, #suite-speed-telemetry-pill { display: none !important; width: 0 !important; min-width: 0 !important; flex: 0 0 0px !important; pointer-events: none !important; }',
+  '[data-testid="sidebar-split"] > :first-child, [data-testid="sidebar-split"] > [data-split-sash="true"], [data-testid="sidebar-peek-hot-zone"], [data-testid="sidebar-popover-backdrop"], [data-testid="conversation-list-sidebar"], [data-testid="sidebar-navigation-items"], [data-testid="sidebar-header-logo"], [data-testid="settings-sidebar"], [data-testid="app-logo-menu-trigger"], [data-testid="new-conversation-button"], [data-testid="project-selector-trigger"], aside, #suite-flags-topbar-wrapper, #agy-multi-account-pill, #antigravity-account-pill, #suite-speed-telemetry-pill, #agy-mobile-sidebar-btn { display: none !important; width: 0 !important; min-width: 0 !important; flex: 0 0 0px !important; pointer-events: none !important; }',
   '[data-testid="sidebar-split"] > :last-child { flex: 1 1 100% !important; width: 100% !important; max-width: 100% !important; min-width: 100% !important; left: 0 !important; }',
   'a[href="/"], a[href^="/customizations"], a[href^="/sidecars"], a[href^="/feeds"], button[aria-label*="sidebar" i], button[aria-label*="New chat" i], button[aria-label*="Settings" i] { display: none !important; }',
-  'body { padding-top: 30px !important; box-sizing: border-box !important; }'
+  'body { padding-top: calc(34px + env(safe-area-inset-top, 0px)) !important; box-sizing: border-box !important; }'
 ];
 if (CFG.mode === 'readonly') css.push('.surface-composer, [data-testid="composer"], [aria-label="Message input"], [data-testid="chat-composer-send-wrapper"] { display: none !important; }');
 if (!CFG.allowFiles) css.push('[data-testid="file-tree"], [data-testid="workspace-panel"], [data-testid="files-pane"] { display: none !important; }');
@@ -384,11 +394,12 @@ function mountBanner() {
   if (document.getElementById('agy-guest-share-banner') || !document.body) return;
   var bar = document.createElement('div');
   bar.id = 'agy-guest-share-banner';
-  bar.style.cssText = 'position:fixed;top:0;left:0;right:0;height:30px;z-index:2147483647;display:flex;align-items:center;justify-content:space-between;padding:0 12px;background:#0f172a;color:#e2e8f0;border-bottom:1px solid rgba(148,163,184,0.28);font:500 11.5px/1 system-ui,-apple-system,sans-serif;direction:ltr;';
+  bar.style.cssText = 'position:fixed;top:0;left:0;right:0;min-height:30px;z-index:2147483610;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;padding:max(4px,env(safe-area-inset-top,4px)) 12px 4px;box-sizing:border-box;background:#0f172a;color:#e2e8f0;border-bottom:1px solid rgba(148,163,184,0.28);font:500 11.5px/1.25 system-ui,-apple-system,sans-serif;direction:ltr;';
   var left = document.createElement('span');
+  left.style.cssText = 'min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
   left.textContent = 'Antigravity Shared Chat · ' + (CFG.mode === 'interactive' ? 'Interactive' : 'Read-Only');
   var right = document.createElement('span');
-  right.style.cssText = 'opacity:0.82;display:flex;gap:10px;';
+  right.style.cssText = 'opacity:0.82;display:flex;gap:8px;flex-wrap:wrap;font-size:11px;';
   var perms = ['Files: ' + (CFG.allowFiles ? (CFG.allowFileWrite ? 'Read+Write' : 'Read') : 'Blocked'), 'Cmds: ' + (CFG.allowCommands ? 'Allowed' : 'Blocked')];
   if (CFG.maxViewers === 1) perms.push('1-Device Lock');
   if (CFG.oneTime) perms.push('One-Time');

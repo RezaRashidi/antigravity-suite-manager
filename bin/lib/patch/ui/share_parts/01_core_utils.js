@@ -39,6 +39,45 @@ function el(tag, css, children, attrs) {
     return node;
 }
 
+async function copyShareTextSafe(text, selectEl) {
+    const str = String(text ?? '');
+    if (!str) return false;
+    try {
+        if (typeof window !== 'undefined' && window.__AntigravitySuiteUICommon?.copyTextSafe) {
+            return await window.__AntigravitySuiteUICommon.copyTextSafe(str);
+        }
+    } catch (_) {}
+    try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && (typeof window === 'undefined' || window.isSecureContext !== false)) {
+            await navigator.clipboard.writeText(str);
+            return true;
+        }
+    } catch (_) {}
+    try {
+        if (selectEl && typeof selectEl.focus === 'function' && typeof selectEl.select === 'function') {
+            selectEl.focus({ preventScroll: true });
+            selectEl.select();
+            if (typeof document.execCommand === 'function' && document.execCommand('copy')) return true;
+        }
+    } catch (_) {}
+    try {
+        if (typeof document !== 'undefined' && document.body) {
+            const ta = document.createElement('textarea');
+            ta.value = str;
+            ta.setAttribute('readonly', '');
+            ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;font-size:16px;';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            if (typeof ta.setSelectionRange === 'function') ta.setSelectionRange(0, str.length);
+            const ok = typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
+            ta.remove();
+            return ok;
+        }
+    } catch (_) {}
+    return false;
+}
+
 function isDarkSurface(surfaceEl) {
     const cl = (document.body?.className || "") + " " + (document.documentElement?.className || "") + " " + (document.body?.dataset?.agyTheme || "");
     if (/\bdark\b|vscode-dark|dark-theme/i.test(cl)) return true;

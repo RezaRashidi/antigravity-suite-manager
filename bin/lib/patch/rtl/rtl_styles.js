@@ -695,7 +695,7 @@
             menu.style.cssText = `
                 display: none;
                 position: fixed;
-                z-index: 2147483500;
+                z-index: 2147483580;
                 max-height: 184px;
                 overflow-y: auto;
                 border-radius: 6px;
@@ -757,15 +757,19 @@
                 return;
             }
             const rect = input.getBoundingClientRect();
-            const width = Math.max(rect.width, 168);
+            const win = doc.defaultView;
+            const vw = (win && win.visualViewport ? win.visualViewport.width : (win ? win.innerWidth : 1024)) || 1024;
+            const vh = (win && win.visualViewport ? win.visualViewport.height : (win ? win.innerHeight : 768)) || 768;
+            const width = Math.min(Math.max(rect.width, 168), Math.max(168, vw - 16));
             menu.style.width = width + 'px';
-            menu.style.left = Math.max(6, Math.min(rect.left, (doc.defaultView ? doc.defaultView.innerWidth : 1024) - width - 8)) + 'px';
-            if (openUpward) {
+            menu.style.left = Math.max(6, Math.min(rect.left, vw - width - 8)) + 'px';
+            const shouldFlipUp = openUpward || (vh - rect.bottom < 165 && rect.top > 165);
+            if (shouldFlipUp) {
                 menu.style.top = 'auto';
-                menu.style.bottom = ((doc.defaultView ? doc.defaultView.innerHeight : 768) - rect.top + 4) + 'px';
+                menu.style.bottom = Math.max(8, vh - rect.top + 4) + 'px';
             } else {
                 menu.style.bottom = 'auto';
-                menu.style.top = (rect.bottom + 4) + 'px';
+                menu.style.top = Math.min(vh - 60, rect.bottom + 4) + 'px';
             }
 
             const frag = doc.createDocumentFragment();

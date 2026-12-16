@@ -247,11 +247,11 @@
             const dark = isDarkSurface(document.body);
             bannerEl = el(
                 'div',
-                `position:fixed;bottom:24px;right:24px;z-index:9999999;display:flex;align-items:center;gap:8px;padding:8px 12px;border-radius:10px;background:${dark ? 'rgba(24,24,27,0.96)' : '#ffffff'};color:${dark ? '#f4f4f5' : '#18181b'};border:1px solid rgba(245,158,11,0.55);box-shadow:0 12px 30px rgba(0,0,0,0.42);font-size:12px;direction:ltr;`
+                `position:fixed;bottom:max(14px,env(safe-area-inset-bottom,14px));right:12px;max-width:calc(100vw - 24px);box-sizing:border-box;z-index:2147483645;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px 12px;border-radius:10px;background:${dark ? 'rgba(24,24,27,0.96)' : '#ffffff'};color:${dark ? '#f4f4f5' : '#18181b'};border:1px solid rgba(245,158,11,0.55);box-shadow:0 12px 30px rgba(0,0,0,0.42);font-size:12px;direction:ltr;`
             );
             const msgEl = el('span', 'font-weight:500;', `Stalled (${secStalled > 0 ? secStalled + 's' : reasonLabel}) — Auto-resuming in ${countdownSec}s`);
-            const nowBtn = el('button', 'padding:3px 8px;border-radius:6px;border:none;background:#f59e0b;color:#18181b;font-weight:600;font-size:11px;cursor:pointer;', 'Now', { type: 'button' });
-            const cancelBtn = el('button', 'padding:3px 8px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:transparent;color:inherit;font-size:11px;cursor:pointer;', 'Cancel', { type: 'button' });
+            const nowBtn = el('button', 'min-height:34px;padding:4px 12px;border-radius:6px;border:none;background:#f59e0b;color:#18181b;font-weight:600;font-size:11.5px;cursor:pointer;touch-action:manipulation;', 'Now', { type: 'button' });
+            const cancelBtn = el('button', 'min-height:34px;padding:4px 12px;border-radius:6px;border:1px solid rgba(148,163,184,0.35);background:transparent;color:inherit;font-size:11.5px;cursor:pointer;touch-action:manipulation;', 'Cancel', { type: 'button' });
             nowBtn.addEventListener('click', () => { void executeStopAndContinue(nowBtn); });
             cancelBtn.addEventListener('click', () => {
                 suppressedForTurn = true;

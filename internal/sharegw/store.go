@@ -35,17 +35,17 @@ type sharesDiskDoc struct {
 }
 
 var loginPageTmpl = template.Must(template.New("shareLogin").Parse(
-	`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>{{.Title}}</title></head>` +
-		`<body style="font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">` +
-		`<form method="POST" action="/_auth/login" autocomplete="off" style="background:#1e293b;padding:24px;border-radius:12px;width:320px;box-sizing:border-box">` +
+	`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><link rel="icon" href="data:,"><title>{{.Title}}</title></head>` +
+		`<body style="font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100dvh;margin:0;padding:max(16px,env(safe-area-inset-top,16px)) max(12px,env(safe-area-inset-right,12px)) max(16px,env(safe-area-inset-bottom,16px)) max(12px,env(safe-area-inset-left,12px));box-sizing:border-box">` +
+		`<form method="POST" action="/_auth/login" autocomplete="off" style="background:#1e293b;padding:24px;border-radius:12px;width:min(340px,calc(100vw - 24px));max-width:100%;box-sizing:border-box">` +
 		`<h2 style="margin-top:0;font-size:18px">{{.Heading}}</h2>` +
 		`{{if .Error}}<p style="color:#f87171;font-size:13px">{{.Error}}</p>{{end}}` +
 		`<input type="hidden" name="token" value="{{.Token}}">` +
 		`<input type="hidden" name="next" value="{{.Next}}">` +
 		`<input type="hidden" name="_csrf" value="{{.CSRF}}">` +
-		`{{if .ServerMode}}<input type="text" name="username" placeholder="Username" autocomplete="username" required style="width:100%;padding:9px;margin-bottom:8px;box-sizing:border-box;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc">{{end}}` +
-		`<input type="password" name="password" placeholder="Password" autocomplete="current-password" required style="width:100%;padding:9px;margin-bottom:12px;box-sizing:border-box;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc">` +
-		`<button type="submit" style="width:100%;padding:10px;background:#3b82f6;color:#fff;border:0;border-radius:6px;cursor:pointer;font-weight:600">Continue</button>` +
+		`{{if .ServerMode}}<input type="text" name="username" placeholder="Username" autocomplete="username" required style="width:100%;padding:11px;margin-bottom:10px;box-sizing:border-box;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:16px">{{end}}` +
+		`<input type="password" name="password" placeholder="Password" autocomplete="current-password" required style="width:100%;padding:11px;margin-bottom:14px;box-sizing:border-box;border-radius:6px;border:1px solid #334155;background:#0f172a;color:#f8fafc;font-size:16px">` +
+		`<button type="submit" style="width:100%;min-height:44px;padding:10px;background:#3b82f6;color:#fff;border:0;border-radius:6px;cursor:pointer;font-size:15px;font-weight:600">Continue</button>` +
 		`</form></body></html>`,
 ))
 

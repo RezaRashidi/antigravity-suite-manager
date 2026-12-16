@@ -67,15 +67,25 @@ function attachShareModalLists(m) {
             return rawT;
         }
 
+        const safeCopy = async (txt, inp) => {
+            if (typeof copyShareTextSafe === 'function') return copyShareTextSafe(txt, inp);
+            try { await navigator.clipboard.writeText(txt); return true; } catch (_) {
+                if (inp && typeof inp.select === 'function') {
+                    inp.select();
+                    return typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
+                }
+                return false;
+            }
+        };
+
         m.renderActiveShareRow = function renderActiveShareRow(sh) {
             const row = el('div', `padding:9px 10px;border-radius:8px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;gap:6px;`, [], { 'data-share-row': sh.token });
-            const urlInput = el('input', `flex:1;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: sh.url, readonly: 'readonly' });
-            const copyBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy', { type: 'button' });
+            const urlInput = el('input', `flex:1 1 160px;min-width:0;max-width:100%;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: sh.url, readonly: 'readonly', className: 'agy-sh-field' });
+            const copyBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy', { type: 'button', className: 'agy-sh-btn' });
             copyBtn.addEventListener('click', async () => {
-                try { await navigator.clipboard.writeText(sh.url); } catch (_) { urlInput.select(); document.execCommand('copy'); }
-                flashBtnLabel(copyBtn, 'Copied');
+                if (await safeCopy(sh.url, urlInput)) flashBtnLabel(copyBtn, 'Copied');
             });
-            const revBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:${clrErr};font-size:11px;font-weight:600;cursor:pointer;`, 'Revoke', { type: 'button' });
+            const revBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.16);color:${clrErr};font-size:11px;font-weight:600;cursor:pointer;`, 'Revoke', { type: 'button', className: 'agy-sh-btn' });
             revBtn.addEventListener('click', async () => {
                 revBtn.disabled = true;
                 revBtn.textContent = 'Revoking...';
@@ -144,12 +154,11 @@ function attachShareModalLists(m) {
 
             const isFull = sh.scope === 'full';
             const titleStr = m.formatShareDisplayTitle(sh);
-            row.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;', [
-                el('span', 'font-weight:600;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', titleStr, { title: isFull ? titleStr : `${titleStr} (${sh.cascadeId})` }),
+            row.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:6px 8px;flex-wrap:wrap;', [
+                el('span', 'font-weight:600;font-size:11.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', titleStr, { title: isFull ? titleStr : `${titleStr} (${sh.cascadeId})` }),
                 el('span', 'font-size:10.5px;opacity:0.7;flex-shrink:0;', sh.accountEmail ? `Acct: ${sh.accountEmail}` : 'Acct: Inherit'),
             ]));
             row.appendChild(m.buildConnStatusRow(sh, false));
-            row.appendChild(el('div', 'display:flex;gap:6px;align-items:center;', [urlInput, copyBtn, revBtn]));
 
             const copyExtraUrls = [];
             if (sh.domainUrl && sh.domainUrl !== sh.url) {
@@ -161,16 +170,39 @@ function attachShareModalLists(m) {
                     copyExtraUrls.push(u);
                 }
             }
+            const qrAltList = copyExtraUrls.map((u) => ({ label: u.isNginx ? `Nginx (${u.ip})` : `${u.ip} (${u.iface})`, url: u.url }));
+            const qrSlot = el('div', 'display:none;flex-direction:column;');
+            let qrWidget = null;
+            const qrBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;font-weight:600;cursor:pointer;`, 'QR', { type: 'button', title: 'Show scan QR code for phone', className: 'agy-sh-btn' });
+            qrBtn.addEventListener('click', () => {
+                if (qrSlot.style.display === 'none') {
+                    if (!qrWidget && typeof m.renderQrWidget === 'function') {
+                        qrWidget = m.renderQrWidget(sh.url, qrAltList, { title: titleStr });
+                        if (qrWidget) qrSlot.replaceChildren(qrWidget);
+                    }
+                    if (qrSlot.childElementCount > 0) {
+                        qrSlot.style.display = 'flex';
+                        qrBtn.textContent = 'Hide QR';
+                    }
+                } else {
+                    qrSlot.style.display = 'none';
+                    qrBtn.textContent = 'QR';
+                }
+            });
+
+            row.appendChild(el('div', 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;', [urlInput, copyBtn, qrBtn, revBtn]));
+            row.appendChild(qrSlot);
+
             if (copyExtraUrls.length > 0) {
                 const netRow = el('div', 'display:flex;gap:4px;flex-wrap:wrap;align-items:center;', [
                     el('span', 'font-size:10px;opacity:0.75;font-weight:600;', sh.allNetworks ? '0.0.0.0 All Networks:' : 'Alt URL:'),
                 ]);
                 for (const u of copyExtraUrls) {
                     const lbl = u.isNginx ? `Nginx: https://${u.ip}` : `${u.ip} (${u.iface})`;
-                    const b = el('button', `padding:1px 6px;border-radius:5px;border:1px solid ${u.isNginx ? 'rgba(16,185,129,0.5)' : border};background:transparent;color:${u.isNginx ? clrOk : fg};font-size:10px;font-family:monospace;cursor:pointer;`, lbl, { type: 'button', title: `Copy ${u.url}` });
+                    const b = el('button', `padding:1px 6px;border-radius:5px;border:1px solid ${u.isNginx ? 'rgba(16,185,129,0.5)' : border};background:transparent;color:${u.isNginx ? clrOk : fg};font-size:10px;font-family:monospace;cursor:pointer;`, lbl, { type: 'button', title: `Copy & preview QR: ${u.url}`, className: 'agy-sh-chip' });
                     b.addEventListener('click', async () => {
-                        try { await navigator.clipboard.writeText(u.url); } catch (_) {}
-                        flashBtnLabel(b, 'Copied');
+                        if (qrWidget && typeof qrWidget.__setQrUrl === 'function') qrWidget.__setQrUrl(u.url);
+                        if (await safeCopy(u.url)) flashBtnLabel(b, 'Copied');
                     });
                     netRow.appendChild(b);
                 }
@@ -247,9 +279,9 @@ function attachShareModalLists(m) {
                             revokeSessBtn.textContent = 'Revoke';
                         }
                     });
-                    sRow.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;', [
+                    sRow.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:6px 8px;flex-wrap:wrap;', [
                         el('span', 'font-weight:600;font-size:11.5px;', `User: ${sess.username || srvCfg.username}`),
-                        el('div', 'display:flex;align-items:center;gap:6px;', [
+                        el('div', 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;', [
                             el('span', 'font-size:10.5px;opacity:0.7;', `Login: ${fmtTime(sess.createdAt)}`),
                             revokeSessBtn,
                         ]),
@@ -321,8 +353,8 @@ function attachShareModalLists(m) {
                 const row = el('div', `padding:7px 9px;border-radius:7px;background:${dark ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.03)'};border:1px solid ${border};display:flex;flex-direction:column;gap:4px;`);
                 const titleTxt = ev.title || (ev.scope === 'server' ? 'Server Mode' : (ev.scope === 'full' ? 'Full Access' : 'Shared Chat'));
                 const scopeTag = ev.scope === 'server' ? 'Server' : (ev.scope === 'full' ? 'Full Access' : 'Chat');
-                row.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;', [
-                    el('div', 'display:flex;align-items:center;gap:6px;min-width:0;', [
+                row.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;gap:6px 8px;flex-wrap:wrap;', [
+                    el('div', 'display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;', [
                         el('span', `padding:1px 6px;border-radius:999px;background:${st.bg};border:1px solid ${st.bd};color:${st.fg};font-size:10px;font-weight:600;flex-shrink:0;`, st.lbl),
                         el('span', `padding:1px 5px;border-radius:4px;border:1px solid ${border};font-size:9.5px;opacity:0.75;flex-shrink:0;`, scopeTag),
                         el('span', 'font-weight:600;font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', titleTxt),
@@ -352,7 +384,7 @@ function attachShareModalLists(m) {
             const histCount = Array.isArray(data?.history) ? data.history.length : 0;
             const mkScopeBtn = (sc, lbl) => {
                 const active = formState.tab === sc;
-                const b = el('button', `flex:1;min-width:95px;padding:6px 8px;border-radius:6px;border:1px solid ${active ? '#3b82f6' : border};background:${active ? 'rgba(59,130,246,0.22)' : 'transparent'};color:${fg};font-size:11px;font-weight:${active ? 600 : 500};cursor:pointer;white-space:nowrap;`, lbl, { type: 'button' });
+                const b = el('button', `flex:1 1 90px;min-width:85px;padding:6px 8px;border-radius:6px;border:1px solid ${active ? '#3b82f6' : border};background:${active ? 'rgba(59,130,246,0.22)' : 'transparent'};color:${fg};font-size:11px;font-weight:${active ? 600 : 500};cursor:pointer;white-space:nowrap;`, lbl, { type: 'button', className: 'agy-sh-tab' });
                 b.addEventListener('click', () => {
                     formState.tab = sc;
                     setStatus('');

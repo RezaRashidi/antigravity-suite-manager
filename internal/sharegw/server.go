@@ -341,9 +341,10 @@ func (s *Server) serveShareRequest(w http.ResponseWriter, r *http.Request, scope
 			s.limiter.RecordFailure(ip)
 			if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
 				csrfTok := issueLoginCSRFToken(w, r, IsRequestOverHTTPS(r, cfg.TrustProxy))
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusUnauthorized)
-				_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Antigravity Share", "Token": token, "CSRF": csrfTok})
+				_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Antigravity Share", "Heading": "Enter Share Password", "Token": token, "CSRF": csrfTok})
 				return
 			}
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -431,5 +432,5 @@ func (s *Server) serveShareRequest(w http.ResponseWriter, r *http.Request, scope
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte(fmt.Sprintf("<!doctype html><title>%s</title><h1>%s</h1>", safeTitle, safeTitle)))
+	_, _ = w.Write([]byte(fmt.Sprintf("<!doctype html>%s<title>%s</title><h1>%s</h1>", mobileViewportMetaTag, safeTitle, safeTitle)))
 }

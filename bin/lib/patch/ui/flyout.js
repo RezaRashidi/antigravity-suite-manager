@@ -519,15 +519,19 @@
         flyout.classList.add('visible');
         if (flyout.style) {
             flyout.style.maxWidth = 'calc(100vw - 16px)';
-            flyout.style.maxHeight = 'calc(100vh - 20px)';
+            flyout.style.maxHeight = 'calc(100dvh - 20px)';
             flyout.style.overflowY = 'auto';
         }
         if (dropdown) {
             const ddRect = dropdown.getBoundingClientRect();
-            const vw = window.innerWidth || 1024;
-            const vh = window.innerHeight || 768;
+            const vv = window.visualViewport;
+            const vw = Number(vv?.width || window.innerWidth) || 1024;
+            const vh = Number(vv?.height || window.innerHeight) || 768;
             const flyW = Math.min(flyout.offsetWidth || 320, vw - 16);
-            const bOffset = Math.max(10, Math.min(vh - 60, vh - ddRect.bottom));
+            const flyH = Math.min(flyout.offsetHeight || 260, vh - 20);
+            const rawBottom = Math.max(10, Math.round(vh - ddRect.bottom));
+            const maxBottom = Math.max(10, vh - flyH - 8);
+            const bOffset = Math.min(maxBottom, rawBottom);
             flyout.style.bottom = bOffset + 'px';
             flyout.style.top = 'auto';
             flyout.style.right = 'auto';

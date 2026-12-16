@@ -1,0 +1,161 @@
+/* Mobile responsive overrides for Antigravity Server / ShareGW browser viewports.
+   Scoped to narrow touch screens so desktop layouts (>768px) stay untouched. */
+@media (max-width: 768px) {
+    html,
+    body {
+        height: 100dvh !important;
+        max-width: 100vw !important;
+        overflow-x: hidden !important;
+        -webkit-text-size-adjust: 100%;
+    }
+
+    body {
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    /* Collapse desktop split sidebar into a clean off-canvas drawer on phones */
+    [data-testid="sidebar-split"] > :first-child {
+        position: fixed !important;
+        top: env(safe-area-inset-top, 0px) !important;
+        bottom: env(safe-area-inset-bottom, 0px) !important;
+        left: 0 !important;
+        width: min(84vw, 310px) !important;
+        min-width: 0 !important;
+        max-width: 84vw !important;
+        z-index: 2147482900 !important;
+        transform: translateX(-106%) !important;
+        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1) !important;
+        box-shadow: 10px 0 32px rgba(0, 0, 0, 0.45) !important;
+    }
+
+    html[data-agy-mobile-sidebar="open"] [data-testid="sidebar-split"] > :first-child {
+        transform: translateX(0) !important;
+    }
+
+    [data-testid="sidebar-split"] > [data-split-sash="true"] {
+        display: none !important;
+    }
+
+    [data-testid="sidebar-split"] > :last-child {
+        flex: 1 1 100% !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        min-width: 0 !important;
+    }
+
+    /* Prevent wide markdown code blocks, tables, and artifacts from pushing chat horizontally */
+    [data-testid="conversation-view"],
+    [data-testid="artifact-view"],
+    .prose,
+    .markdown-body,
+    .leading-relaxed,
+    .rendered-markdown {
+        min-width: 0 !important;
+        max-width: 100% !important;
+        overflow-wrap: anywhere;
+    }
+
+    .prose pre,
+    .markdown-body pre,
+    [data-testid="conversation-view"] pre,
+    [data-testid="artifact-view"] pre {
+        max-width: 100% !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .prose table,
+    .markdown-body table,
+    [data-testid="conversation-view"] table,
+    [data-testid="artifact-view"] table {
+        display: block !important;
+        max-width: 100% !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    /* Prevent iOS Safari automatic page zoom on inputs < 16px */
+    .surface-composer textarea,
+    .surface-composer input,
+    [data-testid="composer"] textarea,
+    [data-testid="composer"] input,
+    [aria-label="Message input"],
+    [contenteditable="true"][role="textbox"] {
+        font-size: 16px !important;
+    }
+
+    .surface-composer,
+    [data-testid="composer"] {
+        max-width: 100% !important;
+        padding-bottom: max(4px, env(safe-area-inset-bottom, 4px)) !important;
+    }
+
+    /* Floating sidebar toggle + reconnect bar */
+    #agy-mobile-sidebar-btn {
+        display: inline-flex !important;
+    }
+}
+
+@media (min-width: 769px) {
+    #agy-mobile-sidebar-btn,
+    #agy-mobile-sb-backdrop {
+        display: none !important;
+    }
+}
+
+#agy-mobile-sidebar-btn {
+    display: none;
+    position: fixed;
+    top: max(8px, env(safe-area-inset-top, 8px));
+    left: max(8px, env(safe-area-inset-left, 8px));
+    z-index: 2147482890;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 38px;
+    min-height: 36px;
+    padding: 0 10px;
+    border-radius: 9px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(15, 23, 42, 0.88);
+    color: #f8fafc;
+    font: 600 12px/1 system-ui, -apple-system, sans-serif;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+    backdrop-filter: blur(8px);
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+#agy-mobile-sb-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 2147482895;
+    background: rgba(2, 6, 23, 0.56);
+    backdrop-filter: blur(2px);
+    display: none;
+}
+
+html[data-agy-mobile-sidebar="open"] #agy-mobile-sb-backdrop {
+    display: block;
+}
+
+#agy-mobile-reconnect-bar {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom, 12px));
+    z-index: 2147483645;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+    font: 500 12.5px/1.4 system-ui, -apple-system, sans-serif;
+    direction: ltr;
+}

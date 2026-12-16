@@ -179,11 +179,38 @@
         return true;
     }
 
+    async function copyTextSafe(text) {
+        const str = String(text ?? '');
+        if (!str) return false;
+        try {
+            if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && (typeof window === 'undefined' || window.isSecureContext !== false)) {
+                await navigator.clipboard.writeText(str);
+                return true;
+            }
+        } catch (_) {}
+        try {
+            if (typeof document !== 'undefined' && document.body) {
+                const ta = document.createElement('textarea');
+                ta.value = str;
+                ta.setAttribute('readonly', '');
+                ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;font-size:16px;';
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+                ta.setSelectionRange(0, str.length);
+                const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+                ta.remove();
+                if (ok) return true;
+            }
+        } catch (_) {}
+        return false;
+    }
+
     function showActionToast(msg, durationMs = 2400) {
         if (typeof document === 'undefined') return;
         let t = document.getElementById('suite-export-toast');
         if (!t) {
-            t = el('div', 'position:fixed;bottom:24px;right:24px;z-index:9999999;background:rgba(15,23,42,0.92);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:7px 13px;font-size:12px;box-shadow:0 8px 24px rgba(0,0,0,0.35);pointer-events:none;transition:opacity 0.2s ease;opacity:0;', '', { id: 'suite-export-toast' });
+            t = el('div', 'position:fixed;bottom:max(14px,env(safe-area-inset-bottom,14px));right:14px;max-width:calc(100vw - 28px);z-index:2147483645;background:rgba(15,23,42,0.94);color:#f8fafc;border:1px solid rgba(255,255,255,0.16);border-radius:8px;padding:8px 13px;font-size:12px;line-height:1.35;overflow-wrap:anywhere;box-shadow:0 8px 24px rgba(0,0,0,0.35);pointer-events:none;transition:opacity 0.2s ease;opacity:0;', '', { id: 'suite-export-toast' });
             (document.body || document.documentElement).appendChild(t);
         }
         t.textContent = msg;
@@ -361,6 +388,7 @@
         fmtMs,
         fmtResetCountdown,
         isDarkSurface,
+        copyTextSafe,
         showActionToast,
         getComposerInput,
         getComposerDraft,

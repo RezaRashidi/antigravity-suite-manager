@@ -16,13 +16,52 @@ function openShareChatModal(explicitCascadeId) {
     const border = dark ? 'rgba(255,255,255,0.14)' : 'rgba(15,23,42,0.16)';
     const inputBg = dark ? '#27272a' : '#f8fafc';
 
-    const backdrop = el('div', 'position:fixed;inset:0;z-index:2147483640;background:rgba(0,0,0,0.58);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;', [], { id: 'suite-share-chat-modal-backdrop' });
-    const modal = el('div', `width:560px;max-width:95vw;max-height:88vh;overflow-y:auto;background:${bg};color:${fg};border:1px solid ${border};border-radius:12px;padding:16px;box-shadow:0 20px 50px rgba(0,0,0,0.5);font:12.5px/1.45 system-ui,-apple-system,sans-serif;`);
+    const prevBodyOverflow = document.body?.style?.overflow || '';
+    if (document.body?.style) document.body.style.overflow = 'hidden';
+
+    let shareStyleEl = document.getElementById('agy-share-modal-style');
+    if (!shareStyleEl && document.head) {
+        shareStyleEl = document.createElement('style');
+        shareStyleEl.id = 'agy-share-modal-style';
+        shareStyleEl.textContent = [
+            '#suite-share-chat-modal-backdrop{position:fixed;inset:0;z-index:2147483500;background:rgba(0,0,0,0.58);display:flex;align-items:center;justify-content:center;padding:max(12px,env(safe-area-inset-top,12px)) 12px max(12px,env(safe-area-inset-bottom,12px));box-sizing:border-box;direction:ltr;}',
+            '#suite-share-chat-modal{width:560px;max-width:100%;max-height:88dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;box-sizing:border-box;border-radius:12px;padding:16px;box-shadow:0 20px 50px rgba(0,0,0,0.5);font:12.5px/1.45 system-ui,-apple-system,sans-serif;}',
+            '.agy-sh-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:10px;margin-bottom:12px;}',
+            '.agy-sh-row{display:flex;align-items:center;gap:8px;min-width:0;}',
+            '.agy-sh-lbl{width:118px;font-size:11.5px;opacity:0.8;flex-shrink:0;}',
+            '.agy-sh-field{min-width:0;max-width:100%;box-sizing:border-box;}',
+            '.agy-sh-kb-warn{margin-left:126px;}',
+            '.agy-sh-btn,.agy-sh-tab,.agy-sh-chip{touch-action:manipulation;}',
+            '@media (max-width:600px){#suite-share-chat-modal-backdrop{padding:0;}#suite-share-chat-modal{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border:none !important;padding:0 12px max(16px,env(safe-area-inset-bottom,16px));}#suite-share-chat-modal .agy-sh-hdr{position:sticky;top:0;z-index:5;padding-top:max(12px,env(safe-area-inset-top,12px));margin-left:-12px;margin-right:-12px;padding-left:12px;padding-right:12px;background:inherit;}#suite-share-chat-modal .agy-sh-row{flex-direction:column;align-items:stretch;gap:4px;}#suite-share-chat-modal .agy-sh-lbl{width:auto;}#suite-share-chat-modal .agy-sh-kb-warn{margin-left:0;}#suite-share-chat-modal input.agy-sh-field,#suite-share-chat-modal select.agy-sh-field{width:100% !important;font-size:16px !important;min-height:40px !important;padding:8px 10px !important;}#suite-share-chat-modal .agy-sh-btn,#suite-share-chat-modal .agy-sh-tab{min-height:40px;font-size:12.5px !important;}#suite-share-chat-modal .agy-sh-chip{min-height:34px;padding:4px 10px !important;font-size:11.5px !important;}}',
+            '@media (max-width:440px){#suite-share-count-badge{display:none !important;}}',
+        ].join('');
+        document.head.appendChild(shareStyleEl);
+    }
+
+    const backdrop = el('div', '', [], { id: 'suite-share-chat-modal-backdrop' });
+    const modal = el('div', `background:${bg};color:${fg};border:1px solid ${border};`, [], { id: 'suite-share-chat-modal', role: 'dialog', 'aria-modal': 'true' });
 
     let livePollTid = null;
     let statusTimer = null;
-    const onEsc = (e) => { if (e.key === 'Escape') closeModal(); };
+    let activeQrLightbox = null;
+    const closeQrLightbox = () => {
+        if (activeQrLightbox) {
+            activeQrLightbox.remove();
+            activeQrLightbox = null;
+        }
+    };
+    const onEsc = (e) => {
+        if (e.key === 'Escape') {
+            if (activeQrLightbox && activeQrLightbox.isConnected) {
+                closeQrLightbox();
+                return;
+            }
+            closeModal();
+        }
+    };
     const closeModal = () => {
+        closeQrLightbox();
+        if (document.body?.style) document.body.style.overflow = prevBodyOverflow;
         if (livePollTid) { clearInterval(livePollTid); livePollTid = null; }
         if (window.__agyShareLivePollTid) { clearInterval(window.__agyShareLivePollTid); window.__agyShareLivePollTid = null; }
         if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
@@ -32,22 +71,23 @@ function openShareChatModal(explicitCascadeId) {
     backdrop.__agyCleanup = closeModal;
 
     document.addEventListener('keydown', onEsc, true);
-    const closeBtn = el('button', `border:none;background:transparent;color:${fg};font-size:16px;cursor:pointer;padding:2px 6px;opacity:0.75;`, '✕', { type: 'button', 'aria-label': 'Close' });
+    const closeBtn = el('button', `min-width:40px;min-height:40px;border:none;background:transparent;color:${fg};font-size:17px;cursor:pointer;padding:4px 8px;opacity:0.8;display:inline-flex;align-items:center;justify-content:center;`, '✕', { type: 'button', 'aria-label': 'Close', className: 'agy-sh-btn' });
     closeBtn.addEventListener('click', closeModal);
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop) closeModal(); });
 
-    modal.appendChild(el('div', `display:flex;align-items:center;justify-content:space-between;padding-bottom:10px;border-bottom:1px solid ${border};margin-bottom:12px;`, [
-        el('div', 'display:flex;flex-direction:column;', [
+    modal.appendChild(el('div', `border-bottom:1px solid ${border};`, [
+        el('div', 'display:flex;flex-direction:column;min-width:0;', [
             el('span', 'font-weight:700;font-size:14px;', 'LAN Share & Server Mode'),
             el('span', 'font-size:11px;opacity:0.7;', 'Share chats, host behind Nginx + domain auth, monitor live connections & history.'),
         ]),
         closeBtn,
-    ]));
+    ], { className: 'agy-sh-hdr' }));
 
     const body = el('div', 'display:flex;flex-direction:column;gap:10px;');
     const bannerSlot = el('div', 'display:flex;flex-direction:column;gap:6px;');
     const tabBarSlot = el('div', 'display:flex;gap:6px;flex-wrap:wrap;');
     const formSlot = el('div', 'display:flex;flex-direction:column;gap:9px;');
+    const createdBannerSlot = el('div', 'display:flex;flex-direction:column;gap:6px;');
     const listSlot = el('div', 'display:flex;flex-direction:column;gap:8px;');
     const statusMsg = el('div', 'font-size:11.5px;opacity:0.9;margin-top:0;');
     const clrOk = dark ? '#34d399' : '#047857';
@@ -79,6 +119,7 @@ function openShareChatModal(explicitCascadeId) {
     body.appendChild(bannerSlot);
     body.appendChild(tabBarSlot);
     body.appendChild(formSlot);
+    body.appendChild(createdBannerSlot);
     body.appendChild(statusMsg);
     body.appendChild(listSlot);
     modal.appendChild(body);
@@ -176,10 +217,96 @@ function openShareChatModal(explicitCascadeId) {
 
     let latestData = null;
 
+    const getQrBuilder = () => {
+        if (typeof buildQrSvgElement === 'function') return buildQrSvgElement;
+        return root.__AntigravityQrSvg?.buildQrSvgElement || null;
+    };
+
+    const openQrLightbox = (initialUrl, title, altUrls = []) => {
+        const qrFn = getQrBuilder();
+        if (!qrFn) return;
+        closeQrLightbox();
+        let curUrl = String(initialUrl || '');
+        const lbBackdrop = el('div', 'position:fixed;inset:0;z-index:2147483642;background:rgba(2,6,23,0.78);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:max(14px,env(safe-area-inset-top,14px)) 14px max(14px,env(safe-area-inset-bottom,14px));box-sizing:border-box;direction:ltr;', [], { id: 'suite-share-qr-lightbox' });
+        const lbCard = el('div', `width:min(380px,100%);max-height:92dvh;overflow-y:auto;box-sizing:border-box;background:${bg};color:${fg};border:1px solid ${border};border-radius:14px;padding:16px;box-shadow:0 24px 60px rgba(0,0,0,0.6);display:flex;flex-direction:column;align-items:center;gap:10px;`);
+        const lbClose = el('button', `min-width:44px;min-height:44px;border:none;background:transparent;color:${fg};font-size:18px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;`, '✕', { type: 'button', 'aria-label': 'Close QR preview' });
+        lbClose.addEventListener('click', closeQrLightbox);
+        lbBackdrop.addEventListener('click', (ev) => { if (ev.target === lbBackdrop) closeQrLightbox(); });
+        lbCard.appendChild(el('div', 'width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;', [
+            el('span', 'font-weight:700;font-size:14px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', title || 'Scan QR on Phone'),
+            lbClose,
+        ]));
+        const svgSlot = el('div', 'padding:12px;background:#ffffff;border-radius:12px;border:1px solid rgba(15,23,42,0.16);display:flex;align-items:center;justify-content:center;max-width:100%;');
+        const urlTxt = el('div', 'width:100%;font-family:monospace;font-size:11.5px;opacity:0.85;text-align:center;overflow-wrap:anywhere;', curUrl);
+        const renderTarget = (u) => {
+            curUrl = String(u || '');
+            urlTxt.textContent = curUrl;
+            const svgEl = qrFn(curUrl, 240, 3);
+            if (svgEl) {
+                svgEl.style.width = 'min(68vw, 250px)';
+                svgEl.style.height = 'auto';
+                svgSlot.replaceChildren(svgEl);
+            }
+        };
+        renderTarget(curUrl);
+        lbCard.appendChild(svgSlot);
+        lbCard.appendChild(urlTxt);
+        const allOpts = Array.isArray(altUrls) ? altUrls.filter((x) => x && x.url) : [];
+        if (allOpts.length > 0) {
+            const pills = el('div', 'width:100%;display:flex;flex-wrap:wrap;justify-content:center;gap:6px;');
+            for (const opt of allOpts) {
+                const pBtn = el('button', `min-height:34px;padding:4px 10px;border-radius:999px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;font-family:monospace;cursor:pointer;`, opt.label || opt.url.replace(/^https?:\/\//, ''), { type: 'button', className: 'agy-sh-chip' });
+                pBtn.addEventListener('click', () => renderTarget(opt.url));
+                pills.appendChild(pBtn);
+            }
+            lbCard.appendChild(pills);
+        }
+        const cpLb = el('button', 'width:100%;min-height:42px;padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#ffffff;font-size:13px;font-weight:600;cursor:pointer;', 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
+        cpLb.addEventListener('click', async () => {
+            if (await copyShareTextSafe(curUrl)) flashBtnLabel(cpLb, 'Copied!');
+        });
+        lbCard.appendChild(cpLb);
+        lbBackdrop.appendChild(lbCard);
+        document.body.appendChild(lbBackdrop);
+        activeQrLightbox = lbBackdrop;
+    };
+
+    const renderQrWidget = (initialUrl, altUrls = [], opts = {}) => {
+        const qrFn = getQrBuilder();
+        if (!qrFn || !initialUrl) return null;
+        let curUrl = String(initialUrl);
+        const wrap = el('div', `margin-top:4px;padding:10px;border-radius:9px;background:${muted};border:1px solid ${border};display:flex;flex-direction:column;align-items:center;gap:8px;`);
+        const frame = el('div', 'padding:8px;border-radius:10px;background:#ffffff;border:1px solid rgba(15,23,42,0.14);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;', [], { title: 'Tap to enlarge QR' });
+        const urlCap = el('div', 'width:100%;text-align:center;font-family:monospace;font-size:10.5px;opacity:0.82;overflow-wrap:anywhere;', curUrl);
+        const setUrl = (nextUrl) => {
+            curUrl = String(nextUrl || initialUrl);
+            urlCap.textContent = curUrl;
+            const svg = qrFn(curUrl, opts.size || 136, 3);
+            if (svg) frame.replaceChildren(svg);
+        };
+        setUrl(curUrl);
+        const openFull = () => openQrLightbox(curUrl, opts.title || 'Scan QR on Phone', [{ label: 'Default', url: initialUrl }, ...(altUrls || [])]);
+        frame.addEventListener('click', openFull);
+        wrap.appendChild(frame);
+        wrap.appendChild(urlCap);
+        const btns = el('div', 'display:flex;gap:6px;flex-wrap:wrap;justify-content:center;');
+        const enlargeBtn = el('button', `min-height:32px;padding:4px 10px;border-radius:6px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;font-weight:600;cursor:pointer;`, 'Enlarge QR', { type: 'button', className: 'agy-sh-btn' });
+        enlargeBtn.addEventListener('click', openFull);
+        const copyQrUrlBtn = el('button', `min-height:32px;padding:4px 10px;border-radius:6px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
+        copyQrUrlBtn.addEventListener('click', async () => {
+            if (await copyShareTextSafe(curUrl)) flashBtnLabel(copyQrUrlBtn, 'Copied');
+        });
+        btns.appendChild(enlargeBtn);
+        btns.appendChild(copyQrUrlBtn);
+        wrap.appendChild(btns);
+        wrap.__setQrUrl = setUrl;
+        return wrap;
+    };
+
     const m = {
-        fg, muted, border, inputBg, bg, dark, backdrop, modal, bannerSlot, tabBarSlot, formSlot, listSlot, statusMsg,
+        fg, muted, border, inputBg, bg, dark, backdrop, modal, bannerSlot, tabBarSlot, formSlot, createdBannerSlot, listSlot, statusMsg,
         setStatus, flashBtnLabel, activeCid, cleanRawTitle, isGenericTitle, detectDomTitle, fmtRel, fmtTime,
-        activeTitle, formState, srvForm, latestData: null,
+        activeTitle, formState, srvForm, latestData: null, renderQrWidget, openQrLightbox,
     };
     attachShareModalLists(m);
     attachShareModalForm(m);

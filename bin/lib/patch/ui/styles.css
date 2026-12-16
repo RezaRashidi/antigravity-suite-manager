@@ -113,9 +113,9 @@ body.hc-light, .hc-light {
 }
 .agy-acc-pill-container.floating {
     position: fixed;
-    bottom: 20px;
-    right: 24px;
-    z-index: 2147483500;
+    bottom: max(16px, env(safe-area-inset-bottom, 16px));
+    right: 16px;
+    z-index: 2147483000;
 }
 .part.statusbar .agy-acc-pill-container { height: 100%; margin: 0 4px; }
 .part.statusbar .agy-acc-pill-btn { height: 100%; padding: 0 6px; border-radius: 0; color: inherit; font-size: 11px; }
@@ -153,6 +153,9 @@ body.hc-light, .hc-light {
 .agy-acc-dropdown {
     position: fixed;
     width: 332px;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 20px);
+    box-sizing: border-box;
     background: var(--agy-dropdown-bg);
     border: 1px solid var(--agy-dropdown-border);
     border-radius: 8px;
@@ -160,7 +163,7 @@ body.hc-light, .hc-light {
     padding: 4px 0;
     display: none;
     flex-direction: column;
-    z-index: 2147483600 !important;
+    z-index: 2147483580 !important;
     color: var(--agy-dropdown-text);
     direction: ltr;
     text-align: left;
@@ -272,8 +275,12 @@ body.dark .agy-status-badge-sm.tone-err,
     opacity: 1;
 }
 .agy-acc-list {
+    flex: 1 1 auto;
+    min-height: 0;
     max-height: 220px;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
 }
 .agy-acc-item {
     display: flex;
@@ -287,7 +294,7 @@ body.dark .agy-status-badge-sm.tone-err,
     position: relative;
     user-select: none;
     -webkit-user-drag: none;
-    touch-action: none;
+    touch-action: manipulation;
     text-align: left;
 }
 .agy-acc-item:hover {
@@ -361,12 +368,70 @@ body.dark .agy-status-badge-sm.tone-err,
     font-size: 11px;
     line-height: 1;
     letter-spacing: -1px;
-    padding: 2px 3px 2px 0;
+    padding: 4px 5px 4px 2px;
     color: var(--agy-dropdown-subtext);
     user-select: none;
     -webkit-user-drag: none;
+    touch-action: none;
     flex-shrink: 0;
     transition: opacity 0.12s ease;
+}
+.agy-acc-info-btn {
+    border: none;
+    background: transparent;
+    color: var(--agy-dropdown-subtext);
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 5px;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    opacity: 0.72;
+    touch-action: manipulation;
+}
+.agy-acc-info-btn:hover,
+.agy-acc-info-btn.is-open {
+    background: var(--agy-dropdown-hover);
+    color: var(--agy-dropdown-text);
+    opacity: 1;
+}
+.agy-acc-inline-panel {
+    margin: 2px 10px 6px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--agy-dropdown-border);
+    background: var(--agy-dropdown-hover, rgba(128, 128, 128, 0.08));
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--agy-dropdown-text);
+}
+.agy-acc-inline-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.agy-acc-inline-btn {
+    min-height: 34px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--agy-dropdown-border);
+    background: var(--agy-dropdown-bg);
+    color: var(--agy-dropdown-text);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+.agy-acc-inline-btn.danger {
+    color: #ef4444;
+    border-color: rgba(239, 68, 68, 0.35);
 }
 .agy-acc-item:hover .agy-drag-handle {
     opacity: 0.85;
@@ -387,7 +452,9 @@ body.dark .agy-status-badge-sm.tone-err,
 }
 .agy-usage-flyout {
     position: fixed;
-    max-height: calc(100vh - 80px);
+    max-width: calc(100vw - 16px);
+    max-height: calc(100dvh - 40px);
+    z-index: 2147483585;
     overflow-y: auto;
     width: 320px;
     background: var(--agy-dropdown-bg);
@@ -613,7 +680,7 @@ body.dark .agy-status-badge-sm.tone-err,
 #antigravity-account-toast,
 .agy-suite-toast {
     position: fixed;
-    bottom: 92px;
+    bottom: max(16px, env(safe-area-inset-bottom, 16px));
     left: 50%;
     right: auto;
     transform: translateX(-50%);
@@ -625,20 +692,20 @@ body.dark .agy-status-badge-sm.tone-err,
     border-radius: 10px;
     border: 1px solid var(--agy-dropdown-border, rgba(0, 0, 0, 0.14));
     box-shadow: var(--agy-dropdown-shadow, 0 8px 24px rgba(0, 0, 0, 0.16));
-    z-index: 9999999;
+    z-index: 2147483645;
     pointer-events: none;
-    max-width: min(560px, 90vw);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    max-width: min(560px, calc(100vw - 24px));
+    white-space: normal;
+    text-align: center;
+    overflow-wrap: anywhere;
     transition: opacity 0.25s ease;
 }
 .agy-switch-chip {
     position: fixed;
-    bottom: 92px;
+    bottom: max(16px, env(safe-area-inset-bottom, 16px));
     left: 50%;
     transform: translateX(-50%);
-    z-index: 9999998;
+    z-index: 2147483644;
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -651,7 +718,7 @@ body.dark .agy-status-badge-sm.tone-err,
     font-size: 12px;
     font-weight: 600;
     white-space: nowrap;
-    max-width: min(420px, 85vw);
+    max-width: min(420px, calc(100vw - 24px));
     overflow: hidden;
     text-overflow: ellipsis;
     pointer-events: none;
@@ -718,15 +785,16 @@ body.dark .agy-status-badge-sm.tone-err,
 }
 .agy-vpn-banner {
     position: fixed;
-    top: 10px;
+    top: max(10px, env(safe-area-inset-top, 10px));
     left: 50%;
     transform: translateX(-50%);
-    z-index: 2147483640;
+    z-index: 2147483610;
     max-width: min(640px, calc(100vw - 24px));
     width: max-content;
     display: flex;
     align-items: center;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 8px 10px;
     padding: 7px 10px 7px 13px;
     border-radius: 12px;
     background: var(--agy-dropdown-bg, #ffffff);
@@ -778,17 +846,21 @@ body.dark .agy-status-badge-sm.tone-err,
 .agy-proxy-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 2147483645;
+    z-index: 2147483640;
     background: rgba(0, 0, 0, 0.6);
     backdrop-filter: blur(2px);
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 16px;
+    padding: max(12px, env(safe-area-inset-top, 12px)) 12px max(12px, env(safe-area-inset-bottom, 12px));
 }
 .agy-proxy-card {
     width: 440px;
-    max-width: 96vw;
+    max-width: 100%;
+    max-height: 90dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-sizing: border-box;
     background: var(--agy-dropdown-bg, #18181b);
     color: var(--agy-dropdown-text, #f4f4f5);
     border: 1px solid var(--agy-dropdown-border, rgba(255, 255, 255, 0.16));
@@ -890,5 +962,78 @@ select.agy-proxy-input option {
     width: 100%;
     height: 100%;
     display: block;
+}
+@media (max-width: 640px), (hover: none) and (pointer: coarse) {
+    .agy-acc-info-btn {
+        display: inline-flex;
+    }
+}
+@media (max-width: 520px) {
+    .agy-acc-pill-btn {
+        min-height: 34px;
+        height: auto;
+        padding: 4px 8px;
+    }
+    .agy-acc-badge {
+        max-width: 96px;
+    }
+    .agy-acc-dropdown,
+    .agy-acc-dropdown.agy-mobile-sheet {
+        left: 8px !important;
+        right: 8px !important;
+        top: auto !important;
+        bottom: max(8px, env(safe-area-inset-bottom, 8px)) !important;
+        width: auto !important;
+        max-width: none !important;
+        max-height: 76dvh !important;
+        border-radius: 14px !important;
+        padding: 6px 0 max(6px, env(safe-area-inset-bottom, 6px)) !important;
+    }
+    .agy-acc-list {
+        max-height: none;
+    }
+    .agy-acc-header {
+        padding: 8px 12px 6px;
+    }
+    .agy-acc-header-refresh-btn,
+    .agy-acc-info-btn {
+        width: 36px;
+        height: 36px;
+    }
+    .agy-acc-item {
+        min-height: 44px;
+        padding: 8px 12px;
+    }
+    .agy-drag-handle {
+        padding: 8px 6px;
+        font-size: 13px;
+    }
+    .agy-acc-btn-action {
+        min-height: 40px;
+        height: auto;
+        font-size: 12px;
+        padding: 6px 8px;
+    }
+    .agy-vpn-banner {
+        left: 10px;
+        right: 10px;
+        width: auto;
+        max-width: none;
+        transform: none;
+    }
+    .agy-vpn-sub {
+        white-space: normal;
+    }
+    .agy-vpn-btn {
+        min-height: 36px;
+        padding: 6px 10px;
+    }
+    .agy-proxy-grid {
+        grid-template-columns: 1fr;
+    }
+    .agy-proxy-input {
+        font-size: 16px;
+        min-height: 42px;
+    }
 }
 

@@ -175,18 +175,23 @@
             e.stopPropagation();
             closeMenu();
 
-            menuNode = el('div', 'position:fixed;z-index:9999999;min-width:195px;padding:5px;border-radius:9px;background:var(--vscode-menu-background,var(--vscode-editorWidget-background,var(--popover,var(--card,var(--agy-dropdown-bg,#ffffff)))));color:var(--vscode-menu-foreground,var(--popover-foreground,var(--foreground,var(--agy-dropdown-text,#1f2937))));border:1px solid var(--vscode-menu-border,var(--card-border,var(--border,var(--agy-dropdown-border,rgba(128,128,128,0.22)))));box-shadow:0 8px 24px rgba(0,0,0,0.2);font-size:12px;direction:ltr;display:flex;flex-direction:column;gap:2px;', null, { 'data-suite-file-menu': '1' });
+            menuNode = el('div', 'position:fixed;z-index:2147483580;min-width:195px;max-width:calc(100vw - 16px);box-sizing:border-box;padding:5px;border-radius:9px;background:var(--vscode-menu-background,var(--vscode-editorWidget-background,var(--popover,var(--card,var(--agy-dropdown-bg,#ffffff)))));color:var(--vscode-menu-foreground,var(--popover-foreground,var(--foreground,var(--agy-dropdown-text,#1f2937))));border:1px solid var(--vscode-menu-border,var(--card-border,var(--border,var(--agy-dropdown-border,rgba(128,128,128,0.22)))));box-shadow:0 8px 24px rgba(0,0,0,0.2);font-size:12px;direction:ltr;display:flex;flex-direction:column;gap:2px;', null, { 'data-suite-file-menu': '1' });
+            const copyPathSafe = (val) => {
+                const fn = window.__AntigravitySuiteUICommon?.copyTextSafe;
+                if (typeof fn === 'function') return void fn(val);
+                try { void navigator.clipboard?.writeText(val); } catch (_) {}
+            };
 
             const items = [
                 { label: `Attach to Chat (@${info.cleanPath.split('/').pop()}${info.lineAnchor})`, fn: () => insertTextIntoComposer('@' + info.fullRef) },
-                { label: 'Copy Path', fn: () => navigator.clipboard?.writeText(info.cleanPath) },
-                info.lineAnchor ? { label: `Copy Path (${info.lineAnchor})`, fn: () => navigator.clipboard?.writeText(info.fullRef) } : null,
+                { label: 'Copy Path', fn: () => copyPathSafe(info.cleanPath) },
+                info.lineAnchor ? { label: `Copy Path (${info.lineAnchor})`, fn: () => copyPathSafe(info.fullRef) } : null,
                 dispatchAction ? { label: 'Reveal in Folder', fn: () => dispatchAction('reveal', info.cleanPath) } : null,
                 dispatchAction ? { label: 'Open Externally', fn: () => dispatchAction('open', info.cleanPath) } : null,
             ].filter(Boolean);
 
             for (const it of items) {
-                const btn = el('button', 'text-align:left;padding:5px 8px;border:none;border-radius:6px;background:transparent;color:inherit;cursor:pointer;font-size:11.5px;white-space:nowrap;', it.label, { type: 'button' });
+                const btn = el('button', 'text-align:left;padding:7px 10px;min-height:34px;max-width:100%;overflow:hidden;text-overflow:ellipsis;border:none;border-radius:6px;background:transparent;color:inherit;cursor:pointer;font-size:12px;white-space:nowrap;', it.label, { type: 'button' });
                 btn.addEventListener('mouseenter', () => { btn.style.background = 'var(--vscode-menu-selectionBackground,var(--secondary,var(--muted,var(--agy-dropdown-hover,rgba(128,128,128,0.12)))))'; });
                 btn.addEventListener('mouseleave', () => { btn.style.background = 'transparent'; });
                 btn.addEventListener('click', () => { closeMenu(); try { it.fn(); } catch (_) {} });
@@ -194,8 +199,10 @@
             }
 
             document.body.appendChild(menuNode);
-            menuNode.style.left = Math.min(window.innerWidth - menuNode.offsetWidth - 8, e.clientX) + 'px';
-            menuNode.style.top = Math.min(window.innerHeight - menuNode.offsetHeight - 8, e.clientY) + 'px';
+            const vw = window.visualViewport?.width || window.innerWidth || 1024;
+            const vh = window.visualViewport?.height || window.innerHeight || 768;
+            menuNode.style.left = Math.max(8, Math.min(vw - menuNode.offsetWidth - 8, e.clientX)) + 'px';
+            menuNode.style.top = Math.max(8, Math.min(vh - menuNode.offsetHeight - 8, e.clientY)) + 'px';
         }, true);
     }
 

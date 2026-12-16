@@ -231,7 +231,8 @@ function render() {
                 e.stopPropagation();
                 const u = cp.getAttribute("data-url");
                 if (u) {
-                    try { await navigator.clipboard?.writeText(u); toast("✓ Verification link copied"); } catch (_) { toast(u); }
+                    const ok = await copyTextToClipboard(u);
+                    toast(ok ? "✓ Verification link copied" : u);
                 }
                 return;
             }
@@ -311,13 +312,96 @@ function render() {
                         void fetchState(true, true, em, forceClick);
                     }
                 };
-                item.onmouseenter = () => { if (!dragEmail) showFly(false); };
+                const infoBtn = item.querySelector(".agy-acc-info-btn");
+                const isMobileOrTouch = () => (Number(window.visualViewport?.width || window.innerWidth) || 1024) <= 640 || Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
+                const buildInlineDetailsEl = (accObj) => {
+                    const dispEm = getAccountDisplayEmail(accObj) || em;
+                    const panel = uiEl('div', { className: 'agy-acc-inline-panel', attrs: { 'data-for-email': em } });
+                    panel.addEventListener('click', (ev) => ev.stopPropagation());
+                    panel.appendChild(uiEl('div', { style: 'font-weight:600;overflow-wrap:anywhere;' }, [dispEm]));
+                    const metaBits = [accObj?.tier_type || accObj?.tier || 'Free'];
+                    if (accObj?.license_status && accObj.license_status !== 'ok') metaBits.push(accObj.license_status.toUpperCase());
+                    if (accObj?.is_primary) metaBits.push('★ Primary');
+                    panel.appendChild(uiEl('div', { style: 'font-size:11px;color:var(--agy-dropdown-subtext);' }, [metaBits.join(' · ')]));
+                    if (accObj?.license_message || accObj?.rate_limit_error?.message) {
+                        panel.appendChild(uiEl('div', { style: 'font-size:11px;color:#ef4444;overflow-wrap:anywhere;' }, [accObj.license_message || accObj.rate_limit_error?.message]));
+                    }
+                    const qs = Array.isArray(accObj?.quotas) ? accObj.quotas : [];
+                    if (qs.length > 0) {
+                        const qList = uiEl('div', { style: 'display:flex;flex-wrap:wrap;gap:4px;' });
+                        for (const q of qs.slice(0, 6)) {
+                            const pct = Number.isFinite(Number(q?.remainingPct)) ? `${Math.round(Number(q.remainingPct))}%` : (q?.remaining || '');
+                            const lbl = String(q?.label || q?.group || q?.model || '').slice(0, 18);
+                            if (lbl) qList.appendChild(uiEl('span', { style: 'font-size:10.5px;padding:2px 6px;border-radius:4px;background:rgba(128,128,128,0.14);', text: pct ? `${lbl}: ${pct}` : lbl }));
+                        }
+                        panel.appendChild(qList);
+                    }
+                    const actRow = uiEl('div', { className: 'agy-acc-inline-actions' });
+                    const refB = uiEl('button', { className: 'agy-acc-inline-btn', text: '↻ Refresh', attrs: { type: 'button' } });
+                    refB.addEventListener('click', async () => {
+                        refB.disabled = true;
+                        delete lastAccRefresh[(em || '').toLowerCase()];
+                        await fetchState(true, true, em, true);
+                        toast(`✓ Refreshed ${getAccountLabelByEmail(em)}`);
+                    });
+                    actRow.appendChild(refB);
+                    const cpB = uiEl('button', { className: 'agy-acc-inline-btn', text: 'Copy', attrs: { type: 'button' } });
+                    cpB.addEventListener('click', async () => {
+                        const ok = await copyTextToClipboard(dispEm);
+                        toast(ok ? `✓ Copied ${dispEm}` : dispEm);
+                    });
+                    actRow.appendChild(cpB);
+                    const actionHref = accObj?.verify_url || accObj?.appeal_url || accObj?.action_url;
+                    if (actionHref && /^https?:\/\//i.test(actionHref)) {
+                        actRow.appendChild(uiEl('a', {
+                            className: 'agy-acc-inline-btn',
+                            style: 'text-decoration:none;display:inline-flex;align-items:center;color:#ef4444;',
+                            text: accObj?.license_status === 'tos_violation' ? 'Appeal ↗' : 'Verify ↗',
+                            attrs: { href: actionHref, target: '_blank', rel: 'noopener noreferrer' },
+                        }));
+                    }
+                    const outB = uiEl('button', { className: 'agy-acc-inline-btn danger', text: 'Log Out', attrs: { type: 'button' } });
+                    outB.addEventListener('click', async () => {
+                        if (outB.dataset.confirm !== '1') {
+                            outB.dataset.confirm = '1';
+                            outB.textContent = 'Confirm Log Out';
+                            return;
+                        }
+                        await executeLogoutAccount(em, outB);
+                    });
+                    actRow.appendChild(outB);
+                    panel.appendChild(actRow);
+                    return panel;
+                };
+                if (infoBtn) {
+                    infoBtn.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        if (!isMobileOrTouch()) {
+                            showFly(true);
+                            return;
+                        }
+                        const listEl = dd?.querySelector('.agy-acc-list');
+                        const nextEl = item.nextElementSibling;
+                        const alreadyOpen = nextEl && nextEl.classList?.contains('agy-acc-inline-panel') && nextEl.getAttribute('data-for-email') === em;
+                        listEl?.querySelectorAll('.agy-acc-inline-panel').forEach((n) => n.remove());
+                        listEl?.querySelectorAll('.agy-acc-info-btn.is-open').forEach((b) => b.classList.remove('is-open'));
+                        if (alreadyOpen) return;
+                        infoBtn.classList.add('is-open');
+                        const aObj = state.accounts?.find(x => x.email?.toLowerCase() === (em || '').toLowerCase());
+                        const detEl = buildInlineDetailsEl(aObj);
+                        item.insertAdjacentElement('afterend', detEl);
+                        if (!aObj?.quotas?.length) void fetchState(true, true, em, false);
+                    });
+                }
+                item.onmouseenter = () => { if (!dragEmail && !isMobileOrTouch()) showFly(false); };
                 item.onmouseleave = () => { scheduleFlyHide(); };
                 item.addEventListener("dragstart", (e) => { e.preventDefault(); e.stopPropagation(); });
                 item.addEventListener("pointerdown", (e) => {
-                    if (e.button !== 0 || e.target.closest(".agy-usage-flyout")) return;
+                    if (e.button !== 0 || e.target.closest(".agy-usage-flyout, .agy-acc-info-btn")) return;
                     if ((state.accounts || []).length < 2) return;
                     const onHandle = Boolean(e.target.closest(".agy-drag-handle"));
+                    if (e.pointerType === "touch" && !onHandle) return;
                     const threshold = onHandle ? 2 : 5;
                     const startY = e.clientY;
                     let activeDrag = false;
@@ -401,7 +485,7 @@ function render() {
                 });
                 item.onclick = async (e) => {
                     if (Date.now() - lastDragEndTs < 250) { e.stopPropagation(); e.preventDefault(); return; }
-                    if (e.target.closest(".agy-usage-flyout, .agy-drag-handle")) return; e.stopPropagation();
+                    if (e.target.closest(".agy-usage-flyout, .agy-drag-handle, .agy-acc-info-btn, .agy-acc-inline-panel")) return; e.stopPropagation();
                     dd.classList.remove("open"); fly?.classList.remove("visible");
                     if (em) {
                         const clickSeq = ++switchItemSeq;
@@ -499,36 +583,36 @@ function render() {
             }
             const backdrop = document.createElement('div');
             backdrop.id = 'agy-remote-oauth-backdrop';
-            backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483642;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:16px;direction:ltr;';
+            backdrop.style.cssText = 'position:fixed;inset:0;z-index:2147483640;background:rgba(0,0,0,0.62);display:flex;align-items:center;justify-content:center;padding:max(12px,env(safe-area-inset-top,12px)) 12px max(12px,env(safe-area-inset-bottom,12px));direction:ltr;';
             const card = document.createElement('div');
-            card.style.cssText = 'width:480px;max-width:95vw;background:#18181b;color:#f4f4f5;border:1px solid rgba(255,255,255,0.16);border-radius:12px;padding:16px;box-shadow:0 20px 50px rgba(0,0,0,0.55);font:12.5px/1.45 system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;';
+            card.style.cssText = 'width:480px;max-width:100%;max-height:90dvh;overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;background:var(--agy-dropdown-bg, #18181b);color:var(--agy-dropdown-text, #f4f4f5);border:1px solid var(--agy-dropdown-border, rgba(255,255,255,0.16));border-radius:12px;padding:16px;box-shadow:0 20px 50px rgba(0,0,0,0.55);font:12.5px/1.45 system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;gap:10px;';
 
             const hdr = document.createElement('div');
-            hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;';
+            hdr.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;';
             const hTitle = document.createElement('span');
             hTitle.style.cssText = 'font-weight:700;font-size:14px;';
             hTitle.textContent = `Add ${providerTitle} Account (Paste Redirect URL)`;
             const xBtn = document.createElement('button');
             xBtn.type = 'button';
             xBtn.textContent = '✕';
-            xBtn.style.cssText = 'border:none;background:transparent;color:#a1a1aa;font-size:15px;cursor:pointer;';
+            xBtn.style.cssText = 'min-width:38px;min-height:38px;border:none;background:transparent;color:var(--agy-dropdown-subtext, #a1a1aa);font-size:16px;cursor:pointer;';
             hdr.appendChild(hTitle);
             hdr.appendChild(xBtn);
             card.appendChild(hdr);
 
             const desc = document.createElement('div');
-            desc.style.cssText = 'font-size:11.5px;color:#cbd5e1;';
+            desc.style.cssText = 'font-size:12px;color:var(--agy-dropdown-subtext, #cbd5e1);overflow-wrap:anywhere;';
             desc.textContent = `1. Sign in with ${providerTitle} below. It will redirect to ${cbSample} (page will fail to load remotely). Copy that full URL from your browser address bar and paste it here:`;
             card.appendChild(desc);
 
             const btnRow = document.createElement('div');
-            btnRow.style.cssText = 'display:flex;gap:8px;align-items:center;';
+            btnRow.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;';
             const openLink = document.createElement('a');
             openLink.href = initRes.authUrl;
             openLink.target = '_blank';
             openLink.rel = 'noopener noreferrer';
             openLink.textContent = `1. Open ${providerTitle} Sign-In`;
-            openLink.style.cssText = 'flex:1;text-align:center;padding:7px 10px;border-radius:7px;background:#2563eb;color:#ffffff;font-weight:600;text-decoration:none;font-size:12px;';
+            openLink.style.cssText = 'flex:1;min-width:160px;min-height:40px;display:inline-flex;align-items:center;justify-content:center;text-align:center;padding:8px 12px;border-radius:7px;background:#2563eb;color:#ffffff;font-weight:600;text-decoration:none;font-size:12.5px;box-sizing:border-box;';
             openLink.addEventListener('click', async (ev) => {
                 ev.preventDefault();
                 try {
@@ -547,9 +631,9 @@ function render() {
             const copyAuthBtn = document.createElement('button');
             copyAuthBtn.type = 'button';
             copyAuthBtn.textContent = 'Copy Link';
-            copyAuthBtn.style.cssText = 'padding:7px 10px;border-radius:7px;border:1px solid rgba(255,255,255,0.18);background:transparent;color:#f4f4f5;font-size:12px;cursor:pointer;';
+            copyAuthBtn.style.cssText = 'min-height:40px;padding:8px 12px;border-radius:7px;border:1px solid var(--agy-dropdown-border, rgba(255,255,255,0.18));background:transparent;color:var(--agy-dropdown-text, #f4f4f5);font-size:12.5px;cursor:pointer;';
             copyAuthBtn.addEventListener('click', async () => {
-                try { await navigator.clipboard.writeText(initRes.authUrl); copyAuthBtn.textContent = 'Copied!'; } catch (_) {}
+                if (await copyTextToClipboard(initRes.authUrl)) copyAuthBtn.textContent = 'Copied!';
             });
             btnRow.appendChild(openLink);
             btnRow.appendChild(copyAuthBtn);
@@ -558,17 +642,17 @@ function render() {
             const inp = document.createElement('input');
             inp.type = 'text';
             inp.placeholder = `Paste ${cbSample}`;
-            inp.style.cssText = 'width:100%;box-sizing:border-box;padding:8px 10px;border-radius:7px;border:1px solid rgba(255,255,255,0.2);background:#27272a;color:#f4f4f5;font-size:11.5px;font-family:monospace;';
+            inp.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:7px;border:1px solid var(--agy-dropdown-border, rgba(255,255,255,0.2));background:var(--agy-input-bg, #27272a);color:var(--agy-dropdown-text, #f4f4f5);font-size:16px;font-family:monospace;';
             card.appendChild(inp);
 
             const msg = document.createElement('div');
-            msg.style.cssText = 'font-size:11.5px;min-height:16px;color:var(--agy-amber, #b45309);';
+            msg.style.cssText = 'font-size:12px;min-height:16px;color:var(--agy-amber, #b45309);overflow-wrap:anywhere;';
             card.appendChild(msg);
 
             const subBtn = document.createElement('button');
             subBtn.type = 'button';
             subBtn.textContent = '2. Complete Sign-In';
-            subBtn.style.cssText = 'padding:8px 12px;border-radius:7px;border:none;background:#16a34a;color:#ffffff;font-weight:600;font-size:12px;cursor:pointer;';
+            subBtn.style.cssText = 'min-height:42px;padding:9px 14px;border-radius:7px;border:none;background:#16a34a;color:#ffffff;font-weight:600;font-size:13px;cursor:pointer;';
             card.appendChild(subBtn);
 
             backdrop.appendChild(card);
@@ -644,9 +728,12 @@ function render() {
         }
 
         async function copyTextToClipboard(text) {
+            if (window.__AntigravitySuiteUICommon?.copyTextSafe) {
+                return window.__AntigravitySuiteUICommon.copyTextSafe(text);
+            }
             if (!text) return false;
             try {
-                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext !== false) {
                     await navigator.clipboard.writeText(String(text));
                     return true;
                 }
@@ -655,9 +742,11 @@ function render() {
                 const ta = document.createElement('textarea');
                 ta.value = String(text);
                 ta.setAttribute('readonly', '');
-                ta.style.cssText = 'position:fixed;left:-9999px;top:-9999px;opacity:0;';
+                ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;font-size:16px;';
                 document.body.appendChild(ta);
+                ta.focus();
                 ta.select();
+                ta.setSelectionRange(0, ta.value.length);
                 const ok = typeof document.execCommand === 'function' ? Boolean(document.execCommand('copy')) : false;
                 ta.remove();
                 return ok;

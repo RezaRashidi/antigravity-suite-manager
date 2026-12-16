@@ -341,6 +341,11 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (normPath == "/_suite/icon-192.png" || normPath == "/_suite/icon-512.png") {
+		if s.ServeSuiteAsset(w, r, ShareEntry{Scope: "full"}, true) {
+			return
+		}
+	}
 	sid, ok := s.verifyServerSessionRequest(r)
 	if !ok {
 		if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") && r.Method == http.MethodGet {

@@ -192,6 +192,12 @@ func readEmbeddedJoinedParts(embedDir string, order []string) string {
 func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry ShareEntry, isServer bool) bool {
 	_, _, p, _, _ := parseSharePath(r.URL.Path)
 	switch p {
+	case "/_suite/mobile.css":
+		return serveCachedSuiteBytes(w, r, p, "static", "text/css; charset=utf-8", "no-cache", func() ([]byte, bool) {
+			css, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/mobile_server.css")
+			return css, err == nil
+		})
+
 	case "/_suite/Vazirmatn-Variable.woff2":
 		if !serveCachedSuiteBytes(w, r, p, "static", "font/woff2", "public, max-age=86400", func() ([]byte, bool) {
 			raw, err := suiteassets.PatchFS.ReadFile("bin/lib/patch/rtl/Vazirmatn-Variable.woff2")
@@ -334,7 +340,7 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 					sb.WriteString("\n;\n")
 				}
 			}
-			if telJS := readEmbeddedJoinedParts("bin/lib/patch/telemetry/parts", []string{"01_core.js", "02_toast_and_abort.js", "03_usage_modal.js", "04_boot.js"}); telJS != "" {
+			if telJS := readEmbeddedJoinedParts("bin/lib/patch/telemetry/parts", []string{"01_daily_svg_chart.js", "02_usage_dashboard_modal.js", "03_speed_telemetry.js", "04_boot.js"}); telJS != "" {
 				sb.WriteString(telJS)
 				sb.WriteString("\n;\n")
 			}
@@ -377,6 +383,6 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 
 // ReadShareUIJS joins the embedded Share UI parts cleanly inside its IIFE wrapper.
 func (s *Server) ReadShareUIJS() (string, bool) {
-	out := readEmbeddedJoinedParts("bin/lib/patch/ui/share_parts", []string{"01_core_utils.js", "02_modal_lists_history.js", "03_modal_form.js", "04_modal_shell.js"})
+	out := readEmbeddedJoinedParts("bin/lib/patch/ui/share_parts", []string{"00_qr_svg.js", "01_core_utils.js", "02_modal_lists_history.js", "03_modal_form.js", "04_modal_shell.js"})
 	return out, out != ""
 }

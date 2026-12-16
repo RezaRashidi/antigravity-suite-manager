@@ -289,7 +289,7 @@ function renderControlCenterTab(info, turboState, nodes) {
                 domEl('span', { text: "Today's Usage & Tokens", style: 'font-weight:700;font-size:15.5px;' }),
                 domEl('span', { className: 'tb-badge sel', text: `${tdTot.turns || 0} turns • ${tdTot.sessions || 0} chats` }),
             ]),
-            domEl('div', { style: 'display:flex;gap:6px;flex-shrink:0;' }, [refTodayBtn, openTodayBtn]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [refTodayBtn, openTodayBtn]),
         ]),
         domEl('div', { className: 'tb-kpi-grid', style: 'margin-top:10px;' }, [
             domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:5px;text-align:left;' }, [
@@ -417,12 +417,12 @@ function renderControlCenterTab(info, turboState, nodes) {
     ]));
 
     if (!isWin) {
-        const nameIn = domEl('input', { className: 'tb-input', style: 'width:150px;', placeholder: 'Clone name (e.g. work)' });
-        const typeSel = domEl('select', { className: 'tb-input' }, [
+        const nameIn = domEl('input', { className: 'tb-input', style: 'flex:1;min-width:130px;max-width:100%;', placeholder: 'Clone name (e.g. work)' });
+        const typeSel = domEl('select', { className: 'tb-input', style: 'max-width:100%;' }, [
             domEl('option', { value: 'app', text: 'App Clone' }),
             domEl('option', { value: 'ide', text: 'IDE Clone' }),
         ]);
-        const histSel = domEl('select', { className: 'tb-input' }, [
+        const histSel = domEl('select', { className: 'tb-input', style: 'max-width:100%;flex:1;min-width:160px;' }, [
             domEl('option', { value: 'shared', text: 'Shared Chat History' }),
             domEl('option', { value: 'isolated', text: 'Isolated History & Session' }),
         ]);

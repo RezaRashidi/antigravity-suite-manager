@@ -116,7 +116,7 @@ function renderRtlTab(turboState, nodes) {
         apply.addEventListener('click', () => commitFont(inp.value));
         card.appendChild(domEl('div', { className: 'tb-row' }, [
             domEl('span', { text: lbl, style: 'font-weight:500;' }),
-            domEl('div', { style: 'display:flex;gap:6px;' }, [inp, apply]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;max-width:100%;flex:1;justify-content:flex-end;min-width:180px;' }, [inp, apply]),
         ]));
     };
     addTextRow('FA / AR Font', 'faFont', 'fa', 'Vazirmatn');
@@ -124,7 +124,7 @@ function renderRtlTab(turboState, nodes) {
     addTextRow('Code Font', 'codeFont', 'code', 'System Monospace');
 
     const addSelectRow = (lbl, key, opts) => {
-        const sel = domEl('select', { className: 'tb-input', style: 'width:180px;' }, opts.map((o) => {
+        const sel = domEl('select', { className: 'tb-input', style: 'width:min(180px,100%);max-width:100%;' }, opts.map((o) => {
             const op = domEl('option', { value: o.value, text: o.label });
             if (String(st[key] || '') === String(o.value)) op.selected = true;
             return op;
@@ -457,7 +457,7 @@ function renderPricingCard(nodes, fCtrl, fState) {
                     }, `Updated ${k} pricing`);
                     if (ok) { pricingEditModel = ''; pricingEditDraft = null; }
                 });
-                row.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr)) auto;gap:6px;align-items:end;padding-top:4px;border-top:1px dashed var(--tb-border);' }, [
+                row.appendChild(domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(96px,100%),1fr));gap:6px;align-items:end;padding-top:4px;border-top:1px dashed var(--tb-border);' }, [
                     domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Input ($)' }), eIn]),
                     domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Output ($)' }), eOut]),
                     domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Cache ($)' }), eCache]),
@@ -523,7 +523,7 @@ function renderBackupsTab(turboState, nodes) {
         domEl('div', { text: 'Create Safety Backup Archive', style: 'font-weight:700;' }),
         radioGrid,
         chosen.paths?.length ? domEl('div', { text: 'Includes: ' + chosen.paths.join('  •  '), style: 'font-size:12.5px;color:var(--tb-muted);overflow-wrap:anywhere;padding:7px 9px;border-radius:8px;background:var(--tb-sub);' }) : null,
-        domEl('div', { style: 'display:flex;gap:8px;align-items:center;' }, [lblIn, createBtn, listBtn]),
+        domEl('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;' }, [lblIn, createBtn, listBtn]),
     ]));
 
     const archCard = domEl('div', { className: 'tb-card' }, [
@@ -574,13 +574,13 @@ function renderNetworkTab(turboState, nodes) {
     const isWin = String(turboState?.turbo?.os || '').toLowerCase() === 'windows';
     const displayMode = cfg.mode === 'tun' ? 'DIRECT (TUN)' : String(cfg.mode || 'auto').toUpperCase();
     const card = domEl('div', { className: 'tb-card' }, [
-        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;' }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;' }, [
             domEl('span', { text: `Proxy Mode: ${displayMode}`, style: 'font-weight:700;font-size:15px;' }),
             domEl('span', { className: 'tb-badge', text: net.tunActive ? `TUN Active (${(net.tunNames || []).join(', ')})` : 'No TUN', style: net.tunActive ? 'color:var(--tb-green);' : '' }),
         ]),
     ]);
     const modesRow = domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' });
-    const urlIn = domEl('input', { className: 'tb-input', style: 'flex:1;', value: proxyUrlDraft !== null ? proxyUrlDraft : (cfg.url || ''), placeholder: 'http://127.0.0.1:2070 or socks5://127.0.0.1:1080', attrs: { 'data-tb-focus': 'proxy-url-in' } });
+    const urlIn = domEl('input', { className: 'tb-input', style: 'flex:1 1 200px;min-width:0;max-width:100%;', value: proxyUrlDraft !== null ? proxyUrlDraft : (cfg.url || ''), placeholder: 'http://127.0.0.1:2070 or socks5://127.0.0.1:1080', attrs: { 'data-tb-focus': 'proxy-url-in' } });
     urlIn.addEventListener('input', () => { proxyUrlDraft = urlIn.value; });
     for (const m of ['auto', 'direct', 'http', 'socks5']) {
         const isActive = m === 'direct' ? (cfg.mode === 'direct' || cfg.mode === 'tun') : (cfg.mode === m);
@@ -610,7 +610,7 @@ function renderNetworkTab(turboState, nodes) {
         showToast('Scanned local VPN/proxy ports', 'ok');
     });
     card.appendChild(modesRow);
-    card.appendChild(domEl('div', { style: 'display:flex;gap:8px;' }, [urlIn, saveBtn, scanBtn]));
+    card.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [urlIn, saveBtn, scanBtn]));
     if (Array.isArray(net.candidates) && net.candidates.length > 0) {
         for (const c of net.candidates.slice(0, 6)) {
             const useBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Use' });
@@ -661,9 +661,9 @@ function renderNetworkTab(turboState, nodes) {
 }
 
 function renderErrorsTab(nodes) {
-    const searchIn = domEl('input', { className: 'tb-input', style: 'flex:1;min-width:200px;', value: errSearchQuery, placeholder: 'Filter by Error ID (ERR-...), Corr ID (CORR-...), Cascade ID, or account/model...', attrs: { 'data-tb-focus': 'errors-search' } });
+    const searchIn = domEl('input', { className: 'tb-input', style: 'flex:1 1 180px;min-width:0;max-width:100%;', value: errSearchQuery, placeholder: 'Filter by Error ID (ERR-...), Corr ID (CORR-...), Cascade ID, or account/model...', attrs: { 'data-tb-focus': 'errors-search' } });
     searchIn.addEventListener('input', () => { errSearchQuery = searchIn.value; });
-    const catSelect = domEl('select', { className: 'tb-input', style: 'max-width:210px;' }, [
+    const catSelect = domEl('select', { className: 'tb-input', style: 'max-width:100%;min-width:0;flex:0 1 210px;' }, [
         ['no_spam', 'Hide Spam (No security_block)'],
         ['all', 'All Categories'],
         ['http_error', 'http_error'],
@@ -749,13 +749,15 @@ function renderErrorsTab(nodes) {
         cancelExpBtn.addEventListener('click', () => { diagBundleConfirm = false; renderModalBody(); });
         listChildren.push(domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:6px;' }, [
             domEl('div', { text: 'Privacy Check: Includes 7d redacted errors, daemon/App/IDE log tails, net-probe, and masked accounts (zero OAuth tokens or raw emails).', style: 'font-size:12.5px;color:var(--tb-muted);' }),
-            domEl('div', { style: 'display:flex;gap:6px;' }, [confirmGoBtn, cancelExpBtn]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [confirmGoBtn, cancelExpBtn]),
         ]));
     }
     if (diagBundleResult?.path) {
         const copyPathBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Copy ZIP Path' });
-        copyPathBtn.addEventListener('click', () => {
-            try { navigator.clipboard?.writeText(diagBundleResult.path); showToast('Copied diagnostics bundle path', 'ok', 2500); } catch (_) {}
+        copyPathBtn.addEventListener('click', async () => {
+            const copyFn = window.__AntigravitySuiteUICommon?.copyTextSafe;
+            const ok = copyFn ? await copyFn(diagBundleResult.path) : await navigator.clipboard?.writeText(diagBundleResult.path).then(() => true).catch(() => false);
+            if (ok) showToast('Copied diagnostics bundle path', 'ok', 2500);
         });
         listChildren.push(domEl('div', { className: 'tb-row', style: 'justify-content:space-between;gap:8px;flex-wrap:wrap;' }, [
             domEl('span', { text: `Saved: ${diagBundleResult.path} (${diagBundleResult.errorCount || 0} errors, ${Math.round((diagBundleResult.sizeBytes || 0) / 1024)} KB)`, style: 'font-size:12.5px;overflow-wrap:anywhere;' }),
@@ -773,18 +775,24 @@ function renderErrorsTab(nodes) {
                 ? `${er.requestedAccount} -> ${er.actualAccount}`
                 : (er.account || 'N/A');
             const copyBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Copy' });
-            copyBtn.addEventListener('click', () => {
-                try { navigator.clipboard?.writeText(JSON.stringify(er, null, 2)); showToast(`Copied ${er.errorId || 'error entry'}`, 'ok', 2500); } catch (_) {}
+            copyBtn.addEventListener('click', async () => {
+                const copyFn = window.__AntigravitySuiteUICommon?.copyTextSafe;
+                const txt = JSON.stringify(er, null, 2);
+                const ok = copyFn ? await copyFn(txt) : await navigator.clipboard?.writeText(txt).then(() => true).catch(() => false);
+                if (ok) showToast(`Copied ${er.errorId || 'error entry'}`, 'ok', 2500);
             });
             const errIdBadge = domEl('button', {
                 type: 'button',
                 text: er.errorId || 'ERR-LEGACY',
-                style: 'background:none;border:none;padding:0;cursor:pointer;font-weight:700;color:var(--tb-red);font-family:monospace;font-size:14px;text-decoration:underline;',
+                style: 'background:none;border:none;padding:4px 2px;cursor:pointer;font-weight:700;color:var(--tb-red);font-family:monospace;font-size:14px;text-decoration:underline;',
                 attrs: { title: 'Click to copy Error ID' },
             });
-            errIdBadge.addEventListener('click', () => {
+            errIdBadge.addEventListener('click', async () => {
                 const idVal = er.errorId || '';
-                if (idVal) try { navigator.clipboard?.writeText(idVal); showToast(`Copied Error ID ${idVal}`, 'ok', 2200); } catch (_) {}
+                if (!idVal) return;
+                const copyFn = window.__AntigravitySuiteUICommon?.copyTextSafe;
+                const ok = copyFn ? await copyFn(idVal) : await navigator.clipboard?.writeText(idVal).then(() => true).catch(() => false);
+                if (ok) showToast(`Copied Error ID ${idVal}`, 'ok', 2200);
             });
             const catBadge = er.category === 'empty_model_output' ? 'EMPTY OUTPUT' : (er.statusCode === 403 ? '403 VERIFY' : (er.statusCode ? `HTTP ${er.statusCode}` : (er.category || 'EVENT')));
             const metaBadges = [
@@ -931,8 +939,11 @@ function openUpdaterModal() {
     const modalScope = (typeof window !== 'undefined' && window.__AntigravityRuntimeTS?.DisposableScope)
         ? new window.__AntigravityRuntimeTS.DisposableScope()
         : null;
+    const prevBodyOverflow = document.body?.style?.overflow || '';
+    if (document.body?.style) document.body.style.overflow = 'hidden';
     const closeBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Done' });
     const closeModal = () => {
+        if (document.body?.style) document.body.style.overflow = prevBodyOverflow;
         destroyRtlFontAutocompletes();
         stopCodexOAuthPoll();
         if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
@@ -965,6 +976,7 @@ function openUpdaterModal() {
         tb.addEventListener('click', () => {
             activeTab = id;
             scrollResetPending = true;
+            try { tb.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (_) {}
             renderModalBody();
             if (id === 'errors') void fetchErrors(false);
             if (id === 'backups' && !cliBackups.length) {
@@ -986,8 +998,8 @@ function openUpdaterModal() {
                 domEl('span', { text: 'Antigravity Turbo', style: 'font-size:15px;font-weight:700;letter-spacing:-0.01em;' }),
                 seg,
             ]),
-            domEl('div', { style: 'display:flex;align-items:center;gap:8px;' }, [
-                makeGithubLinkEl('★ Star on GitHub'),
+            domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;' }, [
+                makeGithubLinkEl('★ Star'),
                 closeBtn,
             ]),
         ]),

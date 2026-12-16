@@ -281,9 +281,9 @@ function renderCustomModelsTab(turboState, nodes) {
                         domEl('label', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;cursor:pointer;' }, [
                             chk,
                             domEl('span', { text: m.displayName || m.id, style: 'font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;' }),
-                            m.displayName && m.displayName !== m.id ? domEl('span', { text: m.id, style: 'font-size:11.5px;color:var(--tb-muted);font-family:ui-monospace,monospace;' }) : null,
+                            m.displayName && m.displayName !== m.id ? domEl('span', { text: m.id, style: 'font-size:11.5px;color:var(--tb-muted);font-family:ui-monospace,monospace;overflow-wrap:anywhere;' }) : null,
                         ]),
-                        domEl('div', { style: 'display:flex;align-items:center;gap:4px;flex-shrink:0;' }, [
+                        domEl('div', { style: 'display:flex;align-items:center;gap:4px;flex-wrap:wrap;max-width:100%;' }, [
                             ctxCtrl,
                             m.supportsThinking ? domEl('span', { className: 'tb-badge', text: 'Reasoning' }) : null,
                             m.supportsVision ? domEl('span', { className: 'tb-badge', text: 'Vision' }) : null,
@@ -849,9 +849,9 @@ function renderCustomModelsTab(turboState, nodes) {
                             domEl('label', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;cursor:pointer;' }, [
                                 cb,
                                 domEl('span', { text: m.displayName || m.id, style: 'font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;' }),
-                                m.displayName && m.displayName !== m.id ? domEl('span', { text: m.id, style: 'font-size:11.5px;color:var(--tb-muted);font-family:ui-monospace,monospace;' }) : null,
+                                m.displayName && m.displayName !== m.id ? domEl('span', { text: m.id, style: 'font-size:11.5px;color:var(--tb-muted);font-family:ui-monospace,monospace;overflow-wrap:anywhere;' }) : null,
                             ]),
-                            domEl('div', { style: 'display:flex;align-items:center;gap:4px;flex-shrink:0;' }, [
+                            domEl('div', { style: 'display:flex;align-items:center;gap:4px;flex-wrap:wrap;max-width:100%;' }, [
                                 modelCtxCtrl,
                                 m.supportsThinking ? domEl('span', { className: 'tb-badge', text: 'Reasoning' }) : null,
                                 m.supportsVision ? domEl('span', { className: 'tb-badge', text: 'Vision' }) : null,

@@ -41,107 +41,136 @@ function attachShareModalForm(m) {
                 const connectHdr = el('div', 'font-size:11px;font-weight:600;line-height:1.4;', srvCfg?.enabled
                     ? `● Server Mode ACTIVE on port ${srvForm.port} — open URL below from any browser & sign in:`
                     : `○ Server Mode OFF (port ${srvForm.port}): Set Username & Password below, then click "Enable & Start Server Mode":`);
-                const liveInput = el('input', `flex:1;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: '', readonly: 'readonly' });
-                const cpSrvBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy URL', { type: 'button' });
+                const liveInput = el('input', `flex:1 1 180px;min-width:0;max-width:100%;padding:4px 7px;border-radius:5px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11px;font-family:monospace;`, [], { type: 'text', value: '', readonly: 'readonly', className: 'agy-sh-field' });
+                const cpSrvBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy URL', { type: 'button', className: 'agy-sh-btn' });
                 cpSrvBtn.addEventListener('click', async () => {
-                    try { await navigator.clipboard.writeText(liveInput.value); } catch (_) { liveInput.select(); document.execCommand('copy'); }
-                    flashBtnLabel(cpSrvBtn, 'Copied');
+                    const ok = typeof copyShareTextSafe === 'function' ? await copyShareTextSafe(liveInput.value, liveInput) : false;
+                    if (ok) flashBtnLabel(cpSrvBtn, 'Copied');
                 });
+                const srvQrSlot = el('div', 'display:none;flex-direction:column;');
+                let srvQrWidget = null;
+                let srvQrOpen = Boolean(srvCfg?.enabled);
+                const qrSrvBtn = el('button', `padding:4px 8px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;font-weight:600;cursor:pointer;`, srvQrOpen ? 'Hide QR' : 'QR', { type: 'button', className: 'agy-sh-btn', title: 'Show phone scan QR code' });
                 const ipChipsSlot = el('div', 'display:flex;gap:4px;flex-wrap:wrap;align-items:center;');
+                const lanWarnNote = el('div', `display:none;font-size:10.5px;color:${dark ? '#fbbf24' : '#b45309'};`, 'Note: Phone cannot reach 127.0.0.1 — set Bind NIC to 0.0.0.0 or a LAN IP for QR phone access.');
                 const refreshConnectPreview = () => {
                     const { primaryUrl, list } = computeConnectUrls();
                     liveInput.value = primaryUrl;
+                    const lanItem = list.find((it) => !/^http:\/\/(127\.0\.0\.1|localhost)(?::|\/|$)/i.test(it.url));
+                    const qrPreferred = computeConnectUrls().domUrl || lanItem?.url || primaryUrl;
                     connectHdr.textContent = srvCfg?.enabled
                         ? `● Server Mode ACTIVE on port ${srvForm.port} — open URL below from any browser & sign in:`
                         : `○ Server Mode OFF (port ${srvForm.port}): Set Username & Password below, then click "Enable & Start Server Mode":`;
+                    lanWarnNote.style.display = (!lanItem && !computeConnectUrls().domUrl) ? 'block' : 'none';
                     ipChipsSlot.replaceChildren();
+                    const altQrUrls = list.map((it) => ({ label: it.url.replace(/^https?:\/\//, ''), url: it.url }));
+                    if (srvQrOpen && typeof m.renderQrWidget === 'function') {
+                        srvQrWidget = m.renderQrWidget(qrPreferred, altQrUrls, { title: 'Antigravity Server Login QR', size: 128 });
+                        if (srvQrWidget) {
+                            srvQrSlot.replaceChildren(srvQrWidget);
+                            srvQrSlot.style.display = 'flex';
+                        }
+                    } else {
+                        srvQrSlot.style.display = 'none';
+                    }
                     if (list.length > 0) {
                         ipChipsSlot.appendChild(el('span', 'font-size:10px;opacity:0.78;font-weight:600;', 'Device IPs:'));
                         for (const item of list) {
-                            const ch = el('button', `padding:1px 6px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:10px;font-family:monospace;cursor:pointer;`, item.url.replace(/^http:\/\//, ''), { type: 'button', title: `Copy ${item.url}` });
+                            const ch = el('button', `padding:1px 6px;border-radius:5px;border:1px solid ${border};background:transparent;color:${fg};font-size:10px;font-family:monospace;cursor:pointer;`, item.url.replace(/^http:\/\//, ''), { type: 'button', title: `Copy & preview QR: ${item.url}`, className: 'agy-sh-chip' });
                             ch.addEventListener('click', async () => {
-                                try { await navigator.clipboard.writeText(item.url); } catch (_) {}
-                                flashBtnLabel(ch, 'Copied');
+                                liveInput.value = item.url;
+                                if (srvQrWidget && typeof srvQrWidget.__setQrUrl === 'function') srvQrWidget.__setQrUrl(item.url);
+                                if (typeof copyShareTextSafe === 'function' && await copyShareTextSafe(item.url)) flashBtnLabel(ch, 'Copied');
                             });
                             ipChipsSlot.appendChild(ch);
                         }
                     }
                 };
+                qrSrvBtn.addEventListener('click', () => {
+                    srvQrOpen = !srvQrOpen;
+                    qrSrvBtn.textContent = srvQrOpen ? 'Hide QR' : 'QR';
+                    refreshConnectPreview();
+                });
                 refreshConnectPreview();
                 connectPanel.appendChild(connectHdr);
-                connectPanel.appendChild(el('div', 'display:flex;gap:6px;align-items:center;', [liveInput, cpSrvBtn]));
+                connectPanel.appendChild(el('div', 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;', [liveInput, cpSrvBtn, qrSrvBtn]));
                 connectPanel.appendChild(ipChipsSlot);
+                connectPanel.appendChild(lanWarnNote);
+                connectPanel.appendChild(srvQrSlot);
                 if (srvCfg?.enabled) {
                     connectPanel.appendChild(m.buildConnStatusRow(srvCfg, true));
                 }
                 card.appendChild(connectPanel);
 
-                const uInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'text', value: srvForm.username, placeholder: 'admin' });
+                const uInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'text', value: srvForm.username, placeholder: 'admin', className: 'agy-sh-field' });
                 const syncUser = () => { srvForm.username = uInp.value; };
                 uInp.addEventListener('input', syncUser);
                 uInp.addEventListener('change', syncUser);
-                card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [el('span', 'width:120px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Username'), uInp]));
+                card.appendChild(el('div', '', [el('span', '', 'Username', { className: 'agy-sh-lbl' }), uInp], { className: 'agy-sh-row' }));
 
                 const isRemoteSrvSession = Boolean(window.__AGY_SHARE_GATEWAY_CONFIG__?.isServerSession);
                 let curPInp = null;
                 if (isRemoteSrvSession && srvCfg?.hasPassword) {
-                    curPInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'password', value: srvForm.currentPassword || '', placeholder: 'Required for security/credential changes' });
+                    curPInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'password', value: srvForm.currentPassword || '', placeholder: 'Required for security/credential changes', className: 'agy-sh-field' });
                     const syncCurPw = () => { srvForm.currentPassword = curPInp.value; };
                     curPInp.addEventListener('input', syncCurPw);
                     curPInp.addEventListener('change', syncCurPw);
-                    card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [el('span', 'width:120px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Current Password'), curPInp]));
+                    card.appendChild(el('div', '', [el('span', '', 'Current Password', { className: 'agy-sh-lbl' }), curPInp], { className: 'agy-sh-row' }));
                 }
-                const pInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'password', value: srvForm.password, placeholder: srvCfg?.hasPassword ? '•••••••• (blank keeps current)' : 'Min 10 characters' });
-                const pwToggleBtn = el('button', `padding:5px 9px;border-radius:6px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;flex-shrink:0;`, 'Show', { type: 'button', 'aria-label': 'Toggle password visibility' });
+                const pInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { type: 'password', value: srvForm.password, placeholder: srvCfg?.hasPassword ? '•••••••• (blank keeps current)' : 'Min 10 characters', className: 'agy-sh-field' });
+                const pwToggleBtn = el('button', `padding:5px 9px;border-radius:6px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;flex-shrink:0;`, 'Show', { type: 'button', 'aria-label': 'Toggle password visibility', className: 'agy-sh-btn' });
                 pwToggleBtn.addEventListener('click', () => {
                     const reveal = pInp.type === 'password';
                     pInp.type = reveal ? 'text' : 'password';
                     pwToggleBtn.textContent = reveal ? 'Hide' : 'Show';
                 });
-                const kbWarn = el('div', `display:none;margin-left:128px;font-size:10.5px;color:${dark ? '#fbbf24' : '#b45309'};`, 'Non-ASCII characters detected (check keyboard layout with Show).');
+                const kbWarn = el('div', `display:none;font-size:10.5px;color:${dark ? '#fbbf24' : '#b45309'};`, 'Non-ASCII characters detected (check keyboard layout with Show).', { className: 'agy-sh-kb-warn' });
                 const syncPwWarn = () => { kbWarn.style.display = /[^\x00-\x7F]/.test(pInp.value || '') ? 'block' : 'none'; };
                 const syncPw = () => { srvForm.password = pInp.value; syncPwWarn(); };
                 pInp.addEventListener('input', syncPw);
                 pInp.addEventListener('change', syncPw);
                 syncPwWarn();
                 card.appendChild(el('div', 'display:flex;flex-direction:column;gap:3px;', [
-                    el('div', 'display:flex;align-items:center;gap:6px;', [el('span', 'width:122px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Password'), pInp, pwToggleBtn]),
+                    el('div', '', [el('span', '', 'Password', { className: 'agy-sh-lbl' }), el('div', 'display:flex;align-items:center;gap:6px;flex:1;min-width:0;', [pInp, pwToggleBtn])], { className: 'agy-sh-row' }),
                     kbWarn,
                 ]));
 
-                const dInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;font-family:monospace;`, [], { type: 'text', value: srvForm.domain, placeholder: 'agy.example.com (domain behind Nginx)' });
-                const nginxBtn = el('button', `padding:7px 10px;border-radius:7px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy Nginx TLS', { type: 'button' });
+                const dInp = el('input', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;font-family:monospace;`, [], { type: 'text', value: srvForm.domain, placeholder: 'agy.example.com (domain behind Nginx)', className: 'agy-sh-field' });
+                const nginxBtn = el('button', `padding:7px 10px;border-radius:7px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Copy Nginx TLS', { type: 'button', className: 'agy-sh-btn' });
                 const syncNginxBtn = () => {
                     const hasDom = Boolean(srvForm.domain && srvForm.domain.trim());
                     nginxBtn.disabled = !hasDom;
                     nginxBtn.style.opacity = hasDom ? '1' : '0.45';
                 };
                 dInp.addEventListener('input', () => { srvForm.domain = dInp.value; syncNginxBtn(); refreshConnectPreview(); });
-                card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [el('span', 'width:120px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Nginx Domain'), dInp]));
+                card.appendChild(el('div', '', [el('span', '', 'Nginx Domain', { className: 'agy-sh-lbl' }), dInp], { className: 'agy-sh-row' }));
 
-                const srvBindSel = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11.5px;`);
+                const srvBindSel = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11.5px;`, [], { className: 'agy-sh-field' });
                 for (const item of ifaceList) {
                     const o = el('option', '', item.label || item.ip, { value: item.ip });
                     if (srvForm.bindIp === item.ip) o.selected = true;
                     srvBindSel.appendChild(o);
                 }
                 srvBindSel.addEventListener('change', () => { srvForm.bindIp = srvBindSel.value; refreshConnectPreview(); });
-                const portInp = el('input', `width:86px;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;font-family:monospace;`, [], { type: 'number', value: String(srvForm.port || 43001), min: '1024', max: '65535' });
+                const portInp = el('input', `width:86px;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;font-family:monospace;`, [], { type: 'number', value: String(srvForm.port || 43001), min: '1024', max: '65535', className: 'agy-sh-field' });
                 portInp.addEventListener('input', () => {
                     srvForm.port = Number(portInp.value || 43001);
                     formState.ports.server = srvForm.port;
                     refreshConnectPreview();
                 });
-                card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [el('span', 'width:120px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Bind NIC & Port'), srvBindSel, portInp]));
+                card.appendChild(el('div', '', [
+                    el('span', '', 'Bind NIC & Port', { className: 'agy-sh-lbl' }),
+                    el('div', 'display:flex;align-items:center;gap:6px;flex:1;min-width:0;flex-wrap:wrap;', [srvBindSel, portInp]),
+                ], { className: 'agy-sh-row' }));
 
-                const srvTtlSel = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`);
+                const srvTtlSel = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { className: 'agy-sh-field' });
                 for (const [val, lbl] of [['60', '1 Hour'], ['720', '12 Hours'], ['1440', '24 Hours'], ['10080', '7 Days'], ['43200', '30 Days']]) {
                     const o = el('option', '', lbl, { value: val });
                     if (String(srvForm.ttlMinutes) === val) o.selected = true;
                     srvTtlSel.appendChild(o);
                 }
                 srvTtlSel.addEventListener('change', () => { srvForm.ttlMinutes = Number(srvTtlSel.value); });
-                card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [el('span', 'width:120px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Session Lifetime'), srvTtlSel]));
+                card.appendChild(el('div', '', [el('span', '', 'Session Lifetime', { className: 'agy-sh-lbl' }), srvTtlSel], { className: 'agy-sh-row' }));
 
                 const cTrust = mkCheck('Behind Nginx / Reverse Proxy (Trust Loopback X-Forwarded-Proto/For/Host)', srvForm.trustProxy, (v) => { srvForm.trustProxy = v; });
                 const cStrictDom = mkCheck('Strict Nginx Domain Check (Reject direct IP Host headers)', srvForm.strictDomainOnly, (v) => { srvForm.strictDomainOnly = v; });
@@ -220,8 +249,7 @@ function attachShareModalForm(m) {
                     const dom = String(srvForm.domain || '').replace(/^https?:\/\//i, '').split('/')[0] || 'agy.example.com';
                     const p = Number(srvForm.port || 43001);
                     const snip = `server {\n    listen 443 ssl http2;\n    server_name ${dom};\n    location / {\n        proxy_pass http://127.0.0.1:${p};\n        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_set_header Host $host;\n        proxy_set_header X-Forwarded-Host $host;\n        proxy_set_header X-Real-IP $remote_addr;\n        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n        proxy_set_header X-Forwarded-Proto $scheme;\n        proxy_read_timeout 86400s;\n        proxy_buffering off;\n    }\n}`;
-                    try { await navigator.clipboard.writeText(snip); } catch (_) {}
-                    flashBtnLabel(nginxBtn, 'Copied TLS');
+                    if (typeof copyShareTextSafe === 'function' && await copyShareTextSafe(snip)) flashBtnLabel(nginxBtn, 'Copied TLS');
                 });
                 syncNginxBtn();
 
@@ -268,28 +296,29 @@ function attachShareModalForm(m) {
                     type: 'text',
                     value: formState.cascadeId,
                     placeholder: 'Open a chat or paste conversation UUID',
+                    className: 'agy-sh-field',
                 });
                 cidInput.addEventListener('input', () => { formState.cascadeId = cidInput.value.trim(); });
-                card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
-                    el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Chat UUID'),
+                card.appendChild(el('div', '', [
+                    el('span', '', 'Chat UUID', { className: 'agy-sh-lbl' }),
                     cidInput,
-                ]));
+                ], { className: 'agy-sh-row' }));
             }
 
-            const modeSelect = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`);
+            const modeSelect = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { className: 'agy-sh-field' });
             for (const [val, lbl] of [['interactive', 'Interactive (Guest can continue chat)'], ['readonly', 'Read-Only (View live only)']]) {
                 const o = el('option', '', lbl, { value: val });
                 if (formState.mode === val) o.selected = true;
                 modeSelect.appendChild(o);
             }
             if (!isFullScope) {
-                card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
-                    el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Access Mode'),
+                card.appendChild(el('div', '', [
+                    el('span', '', 'Access Mode', { className: 'agy-sh-lbl' }),
                     modeSelect,
-                ]));
+                ], { className: 'agy-sh-row' }));
             }
 
-            const accSelect = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`);
+            const accSelect = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { className: 'agy-sh-field' });
             accSelect.appendChild(el('option', '', 'Inherit Chat / Active Account', { value: '' }));
             for (const a of (data.accounts || [])) {
                 if (!a || !a.email) continue;
@@ -299,12 +328,12 @@ function attachShareModalForm(m) {
                 accSelect.appendChild(o);
             }
             accSelect.addEventListener('change', () => { formState.accountEmail = accSelect.value; });
-            card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
-                el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', isFullScope ? 'Default Account' : 'Guest Account'),
+            card.appendChild(el('div', '', [
+                el('span', '', isFullScope ? 'Default Account' : 'Guest Account', { className: 'agy-sh-lbl' }),
                 accSelect,
-            ]));
+            ], { className: 'agy-sh-row' }));
 
-            const ipSelect = el('select', `flex:1;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11.5px;`);
+            const ipSelect = el('select', `flex:1 1 160px;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:11.5px;`, [], { className: 'agy-sh-field' });
             const domHost = data.serverDomain || srvCfg?.domain || '';
             if (domHost) {
                 const doOpt = el('option', '', `https://${domHost} (Behind Nginx)`, { value: 'domain' });
@@ -318,7 +347,7 @@ function attachShareModalForm(m) {
             }
             ipSelect.addEventListener('change', () => { formState.lanIp = ipSelect.value; });
 
-            const ttlSelect = el('select', `width:120px;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`);
+            const ttlSelect = el('select', `width:120px;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;`, [], { className: 'agy-sh-field' });
             for (const [val, lbl] of [['60', '1 Hour'], ['240', '4 Hours'], ['1440', '24 Hours'], ['0', 'No Expiry']]) {
                 const o = el('option', '', lbl, { value: val });
                 if (String(formState.ttlMinutes) === val) o.selected = true;
@@ -326,19 +355,18 @@ function attachShareModalForm(m) {
             }
             ttlSelect.addEventListener('change', () => { formState.ttlMinutes = Number(ttlSelect.value); });
 
-            card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
-                el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', 'Network & Expiry'),
-                ipSelect,
-                ttlSelect,
-            ]));
+            card.appendChild(el('div', '', [
+                el('span', '', 'Network & Expiry', { className: 'agy-sh-lbl' }),
+                el('div', 'display:flex;align-items:center;gap:6px;flex:1;min-width:0;flex-wrap:wrap;', [ipSelect, ttlSelect]),
+            ], { className: 'agy-sh-row' }));
 
             const activeModeKey = isFullScope ? 'full' : 'chat';
             const modePortVal = Number(formState.ports?.[activeModeKey] || (isFullScope ? 43000 : 42999));
-            const modePortInp = el('input', `width:86px;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;font-family:monospace;`, [], { type: 'number', value: String(modePortVal), min: '1024', max: '65535' });
+            const modePortInp = el('input', `width:86px;padding:5px 8px;border-radius:6px;border:1px solid ${border};background:${inputBg};color:${fg};font-size:12px;font-family:monospace;`, [], { type: 'number', value: String(modePortVal), min: '1024', max: '65535', className: 'agy-sh-field' });
             modePortInp.addEventListener('input', () => {
                 formState.ports[activeModeKey] = Number(modePortInp.value || (isFullScope ? 43000 : 42999));
             });
-            const setPortBtn = el('button', `padding:5px 10px;border-radius:6px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Apply Port', { type: 'button' });
+            const setPortBtn = el('button', `padding:5px 10px;border-radius:6px;border:1px solid ${border};background:transparent;color:${fg};font-size:11px;cursor:pointer;`, 'Apply Port', { type: 'button', className: 'agy-sh-btn' });
             setPortBtn.addEventListener('click', async () => {
                 setPortBtn.disabled = true;
                 try {
@@ -366,12 +394,14 @@ function attachShareModalForm(m) {
                     setPortBtn.disabled = false;
                 }
             });
-            card.appendChild(el('div', 'display:flex;align-items:center;gap:8px;', [
-                el('span', 'width:115px;font-size:11.5px;opacity:0.8;flex-shrink:0;', isFullScope ? 'Full Access Port' : 'Chat Share Port'),
-                modePortInp,
-                setPortBtn,
-                el('span', 'font-size:10.5px;opacity:0.65;', `Chat :${formState.ports.chat} · Full :${formState.ports.full} · Srv :${formState.ports.server}`),
-            ]));
+            card.appendChild(el('div', '', [
+                el('span', '', isFullScope ? 'Full Access Port' : 'Chat Share Port', { className: 'agy-sh-lbl' }),
+                el('div', 'display:flex;align-items:center;gap:6px;flex:1;min-width:0;flex-wrap:wrap;', [
+                    modePortInp,
+                    setPortBtn,
+                    el('span', 'font-size:10.5px;opacity:0.65;', `Chat :${formState.ports.chat} · Full :${formState.ports.full} · Srv :${formState.ports.server}`),
+                ]),
+            ], { className: 'agy-sh-row' }));
 
             if (!isFullScope) {
                 const cFiles = mkCheck('Allow Reading Files & Diffs', formState.allowFiles, (v) => {
@@ -455,8 +485,46 @@ function attachShareModalForm(m) {
                     if (!r.ok || !j.ok) {
                         setStatus(j.error || `Failed to create share link (HTTP ${r.status}).`, clrErr);
                     } else {
-                        try { await navigator.clipboard.writeText(j.share.url); } catch (_) {}
-                        setStatus('Share link created & copied.', clrOk, 2600);
+                        const copied = typeof copyShareTextSafe === 'function' ? await copyShareTextSafe(j.share.url) : false;
+                        setStatus(copied ? 'Share link created & copied.' : 'Share link created — scan QR or copy below.', clrOk, 3200);
+                        if (m.createdBannerSlot) {
+                            const createdAlt = [];
+                            if (j.share.domainUrl && j.share.domainUrl !== j.share.url) {
+                                createdAlt.push({ label: `Nginx (${j.share.domainUrl.replace(/^https?:\/\//i, '').split('/')[0]})`, url: j.share.domainUrl });
+                            }
+                            if (Array.isArray(j.share.urls)) {
+                                for (const u of j.share.urls) {
+                                    if (u?.url) createdAlt.push({ label: `${u.ip} (${u.iface || 'lan'})`, url: u.url });
+                                }
+                            }
+                            const dismissBanner = el('button', `min-width:34px;min-height:34px;border:none;background:transparent;color:${fg};font-size:14px;cursor:pointer;opacity:0.75;`, '✕', { type: 'button', 'aria-label': 'Dismiss created link banner' });
+                            dismissBanner.addEventListener('click', () => m.createdBannerSlot.replaceChildren());
+                            const createdCard = el('div', `padding:10px;border-radius:9px;background:rgba(16,185,129,0.10);border:1px solid rgba(16,185,129,0.42);display:flex;flex-direction:column;gap:6px;`, [
+                                el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;', [
+                                    el('span', `font-weight:700;font-size:12px;color:${clrOk};`, '✓ Link Ready — Scan QR on Phone'),
+                                    dismissBanner,
+                                ]),
+                            ]);
+                            const qrBox = typeof m.renderQrWidget === 'function'
+                                ? m.renderQrWidget(j.share.url, createdAlt, { title: 'Scan Share Link on Phone', size: 144 })
+                                : null;
+                            if (qrBox) {
+                                createdCard.appendChild(qrBox);
+                                if (createdAlt.length > 0) {
+                                    const altChips = el('div', 'display:flex;gap:4px;flex-wrap:wrap;justify-content:center;');
+                                    for (const aOpt of createdAlt) {
+                                        const ab = el('button', `padding:2px 8px;border-radius:999px;border:1px solid ${border};background:transparent;color:${fg};font-size:10px;font-family:monospace;cursor:pointer;`, aOpt.label, { type: 'button', className: 'agy-sh-chip' });
+                                        ab.addEventListener('click', async () => {
+                                            if (typeof qrBox.__setQrUrl === 'function') qrBox.__setQrUrl(aOpt.url);
+                                            if (typeof copyShareTextSafe === 'function' && await copyShareTextSafe(aOpt.url)) flashBtnLabel(ab, 'Copied');
+                                        });
+                                        altChips.appendChild(ab);
+                                    }
+                                    createdCard.appendChild(altChips);
+                                }
+                            }
+                            m.createdBannerSlot.replaceChildren(createdCard);
+                        }
                         await m.fetchAndUpdateState({ preserveForm: true });
                     }
                 } catch (_) {

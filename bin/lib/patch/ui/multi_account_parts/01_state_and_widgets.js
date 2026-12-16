@@ -100,19 +100,21 @@ function findPromptComposerRect() {
 function positionAbovePromptInput(el, extraBottomOffset = 10) {
     if (!el || !el.style) return;
     const r = findPromptComposerRect();
-    const vw = Number(window.innerWidth) || 1200;
-    const vh = Number(window.innerHeight) || 800;
+    const vv = window.visualViewport;
+    const vw = Number(vv?.width || window.innerWidth) || 1200;
+    const vh = Number(vv?.height || window.innerHeight) || 800;
+    const halfW = Math.min(Math.floor(vw / 2) - 12, Math.max(96, Math.ceil((el.offsetWidth || 240) / 2) + 8));
     if (r) {
-        const cx = Math.round(Math.max(120, Math.min(vw - 120, r.left + r.width / 2)));
-        const bottom = Math.round(Math.max(24, Math.min(vh - 48, vh - r.top + extraBottomOffset)));
+        const cx = Math.round(Math.max(halfW, Math.min(vw - halfW, r.left + r.width / 2)));
+        const bottom = Math.round(Math.max(16, Math.min(vh - 48, vh - r.top + extraBottomOffset)));
         el.style.left = cx + 'px';
         el.style.right = 'auto';
-        el.style.bottom = bottom + 'px';
+        el.style.bottom = `max(${bottom}px, env(safe-area-inset-bottom, 16px))`;
         el.style.transform = 'translateX(-50%)';
     } else {
         el.style.left = '50%';
         el.style.right = 'auto';
-        el.style.bottom = (84 + extraBottomOffset) + 'px';
+        el.style.bottom = `max(${84 + extraBottomOffset}px, env(safe-area-inset-bottom, 16px))`;
         el.style.transform = 'translateX(-50%)';
     }
 }
@@ -664,12 +666,35 @@ async function doLogout(em, triggerBtn = null) {
 function updateDdPos() {
     const btn = document.getElementById("agy-acc-btn"), dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout");
     if (!btn || !dd || !dd.classList.contains("open")) return;
+    const vv = window.visualViewport;
+    const vw = Number(vv?.width || window.innerWidth) || 1024;
+    const vh = Number(vv?.height || window.innerHeight) || 768;
+    if (vw <= 520) {
+        dd.classList.add("agy-mobile-sheet");
+        dd.style.left = "8px";
+        dd.style.right = "8px";
+        dd.style.top = "auto";
+        dd.style.bottom = "max(8px, env(safe-area-inset-bottom, 8px))";
+        dd.style.width = "auto";
+        dd.style.maxHeight = Math.max(220, Math.round(vh * 0.76)) + "px";
+        fly?.classList.remove("visible");
+        return;
+    }
+    dd.classList.remove("agy-mobile-sheet");
+    dd.style.width = "";
+    dd.style.maxHeight = Math.max(220, vh - 20) + "px";
     const b = btn.getBoundingClientRect();
-    if (!b.width || !b.height || b.top < 0 || b.bottom > window.innerHeight) { dd.classList.remove("open"); fly?.classList.remove("visible"); return; }
-    const w = b.left + 332 > window.innerWidth;
-    dd.style.bottom = b.top >= 260 ? (window.innerHeight - b.top + 6) + "px" : "auto";
-    dd.style.top = b.top < 260 ? (b.bottom + 6) + "px" : "auto";
-    dd.style.left = w ? "auto" : b.left + "px"; dd.style.right = w ? (window.innerWidth - b.right) + "px" : "auto";
+    if (!b.width || !b.height) { dd.classList.remove("open"); fly?.classList.remove("visible"); return; }
+    if (b.bottom < 0 || b.top > vh) return;
+    const ddW = Math.min(332, Math.max(220, vw - 16));
+    const preferRight = b.left + ddW > vw - 8;
+    const rawLeft = preferRight ? (b.right - ddW) : b.left;
+    const clampedLeft = Math.round(Math.max(8, Math.min(vw - ddW - 8, rawLeft)));
+    const openUp = b.top >= Math.min(280, Math.round(vh * 0.55));
+    dd.style.bottom = openUp ? Math.max(8, Math.round(vh - b.top + 6)) + "px" : "auto";
+    dd.style.top = openUp ? "auto" : Math.max(8, Math.round(Math.min(vh - 140, b.bottom + 6))) + "px";
+    dd.style.left = clampedLeft + "px";
+    dd.style.right = "auto";
 }
 function isAccountVisibleInSelector(a) {
     if (!a) return false;
@@ -707,8 +732,13 @@ function buildAccItemNodes(accounts, activeEmail) {
                     uiEl('span', { className: 'agy-status-slot' }, statusEl ? [statusEl] : []),
                 ]),
             ]),
-            uiEl('div', { style: 'display:flex;align-items:center;gap:5px;flex-shrink:0;' }, [
+            uiEl('div', { style: 'display:flex;align-items:center;gap:4px;flex-shrink:0;' }, [
                 uiEl('span', { className: 'agy-acc-quota-slot', attrs: { 'data-sig': qSig } }, quotaEl ? [quotaEl] : []),
+                uiEl('button', {
+                    className: 'agy-acc-info-btn',
+                    text: 'ⓘ',
+                    attrs: { type: 'button', title: 'Quota details & account actions', 'aria-label': `Account details for ${dispEmail || em}` },
+                }),
             ]),
         ]);
     });

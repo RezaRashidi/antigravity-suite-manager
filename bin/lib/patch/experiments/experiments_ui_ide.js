@@ -320,7 +320,7 @@
                 ctxTargetBtns.set(opt.v, b);
                 ctSegs.appendChild(b);
             }
-            body.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;padding:2px 0 4px;', [
+            body.appendChild(el('div', 'display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:2px 0 4px;', [
                 el('span', 'font-size:11px;opacity:0.78;', 'Google Context Target'),
                 ctSegs,
             ]));
@@ -340,14 +340,14 @@
             const closeX = el('span', 'cursor:pointer;font-size:16px;opacity:0.7;padding:0 4px;', '✕');
             closeX.addEventListener('click', closePanel);
 
-            panel = el('div', 'display:none;position:fixed;bottom:32px;right:16px;z-index:999999;background:var(--vscode-editorWidget-background,#1e1e1e);color:var(--vscode-editorWidget-foreground,#d4d4d4);border:1px solid var(--vscode-editorWidget-border,#454545);border-radius:10px;padding:14px;width:356px;box-shadow:0 10px 30px rgba(0,0,0,0.45);font-size:12.5px;direction:ltr;font-family:var(--vscode-font-family,system-ui,sans-serif);', [
+            panel = el('div', 'display:none;position:fixed;bottom:max(16px,env(safe-area-inset-bottom,16px));right:8px;z-index:2147483580;background:var(--vscode-editorWidget-background,#1e1e1e);color:var(--vscode-editorWidget-foreground,#d4d4d4);border:1px solid var(--vscode-editorWidget-border,#454545);border-radius:10px;padding:14px;width:356px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 48px);overflow-y:auto;box-sizing:border-box;box-shadow:0 10px 30px rgba(0,0,0,0.45);font-size:12.5px;direction:ltr;font-family:var(--vscode-font-family,system-ui,sans-serif);', [
                 el('div', 'display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(128,128,128,0.2);padding-bottom:8px;margin-bottom:8px;', [
                     el('span', 'font-weight:700;font-size:12px;', 'Experiment Flags'),
                     closeX,
                 ]),
                 body,
                 restartBanner,
-                el('div', 'display:flex;justify-content:space-between;align-items:center;border-top:1px solid rgba(128,128,128,0.2);padding-top:8px;margin-top:8px;', [
+                el('div', 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;border-top:1px solid rgba(128,128,128,0.2);padding-top:8px;margin-top:8px;', [
                     enableBtn,
                     relaunchBtn,
                 ]),

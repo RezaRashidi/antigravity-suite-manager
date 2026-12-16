@@ -228,8 +228,8 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         if (highContext) {
             const dark = isDarkSurface(popNode);
             const hintCss = dark
-                ? 'margin-top:6px;padding:4px 8px;border-radius:6px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.42);color:#6ee7b7;font-size:10.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'
-                : 'margin-top:6px;padding:4px 8px;border-radius:6px;background:#d1fae5;border:1px solid #059669;color:#065f46;font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+                ? 'margin-top:6px;padding:5px 8px;border-radius:6px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.42);color:#6ee7b7;font-size:10.5px;font-weight:500;overflow-wrap:anywhere;'
+                : 'margin-top:6px;padding:5px 8px;border-radius:6px;background:#d1fae5;border:1px solid #059669;color:#065f46;font-size:10.5px;font-weight:600;overflow-wrap:anywhere;';
             popNode.appendChild(el('div', hintCss, `High Context (${fmtTok(liveCtxTok)}) — Compact Chat cuts repeat token cost`));
         }
         if (Array.isArray(d.cacheAnomalies) && d.cacheAnomalies.length > 0) {
@@ -264,11 +264,11 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         }
 
         // Context size control: global Context Target ONLY applies to Google OAuth; other providers use per-account/per-model controls
-        const ctxRow = el('div', 'margin-top:8px;padding-top:7px;border-top:1px solid var(--border,rgba(128,128,128,0.2));display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:nowrap;');
+        const ctxRow = el('div', 'margin-top:8px;padding-top:7px;border-top:1px solid var(--border,rgba(128,128,128,0.2));display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;');
         if (isCtxTargetApplicable) {
             const activeTarget = Number((d.contextTarget !== undefined ? d.contextTarget : globalThis.__SUITE_CONTEXT_TARGET) || 0);
             ctxRow.appendChild(el('span', 'font-size:10.5px;opacity:0.75;white-space:nowrap;flex-shrink:0;', 'Google Context Size'));
-            const segWrap = el('div', 'display:flex;gap:3px;flex-wrap:nowrap;justify-content:flex-end;flex-shrink:0;');
+            const segWrap = el('div', 'display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;flex:1;min-width:0;');
             for (const opt of [
                 { v: 0, l: 'Auto' },
                 { v: 128000, l: '128K' },
@@ -279,7 +279,7 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
                 { v: 1000000, l: '1M' },
             ]) {
                 const active = activeTarget === opt.v;
-                const b = el('button', `padding:2px 5px;border-radius:5px;border:1px solid ${active ? '#3b82f6' : 'var(--border,rgba(128,128,128,0.28))'};background:${active ? 'rgba(59,130,246,0.2)' : 'transparent'};color:inherit;cursor:pointer;font-size:10px;white-space:nowrap;font-weight:${active ? 600 : 400};`, opt.l, { type: 'button' });
+                const b = el('button', `padding:3px 7px;min-height:26px;border-radius:5px;border:1px solid ${active ? '#3b82f6' : 'var(--border,rgba(128,128,128,0.28))'};background:${active ? 'rgba(59,130,246,0.2)' : 'transparent'};color:inherit;cursor:pointer;font-size:10.5px;white-space:nowrap;font-weight:${active ? 600 : 400};`, opt.l, { type: 'button' });
                 b.addEventListener('click', async () => {
                     await applyContextTargetSetting(opt.v);
                     if (!lastData) lastData = {};
@@ -354,12 +354,17 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         e.stopPropagation();
         if (popOpen) { closePop(); return; }
         popOpen = true;
-        popNode = el('div', 'position:fixed;z-index:999999;width:416px;max-width:calc(100vw - 16px);max-height:76vh;overflow-y:auto;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.22)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;');
+        popNode = el('div', 'position:fixed;z-index:2147483580;width:416px;max-width:calc(100vw - 16px);max-height:min(76dvh,calc(100dvh - 24px));overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.22)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;');
         document.body.appendChild(popNode);
         renderPop();
         const r = pill.getBoundingClientRect();
-        popNode.style.left = Math.max(8, Math.min(window.innerWidth - 424, r.left)) + 'px';
-        popNode.style.top = Math.max(8, r.top - popNode.offsetHeight - 8) + 'px';
+        const vw = window.visualViewport?.width || window.innerWidth || 1024;
+        const vh = window.visualViewport?.height || window.innerHeight || 768;
+        const popW = Math.min(popNode.offsetWidth || 416, vw - 16);
+        const popH = Math.min(popNode.offsetHeight || 260, vh - 16);
+        popNode.style.left = Math.max(8, Math.min(vw - popW - 8, r.left)) + 'px';
+        const topAbove = r.top - popH - 8;
+        popNode.style.top = (topAbove >= 8 ? topAbove : Math.max(8, Math.min(vh - popH - 8, r.bottom + 8))) + 'px';
     });
     _suiteFeaturesScope.on(document, 'click', (e) => { if (popOpen && popNode && !popNode.contains(e.target) && !pill.contains(e.target)) closePop(); });
 

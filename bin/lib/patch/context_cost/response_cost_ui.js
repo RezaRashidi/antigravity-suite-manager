@@ -121,9 +121,9 @@
         const hdrMeta = [fmtUsd(costUsd), `${steps} ${steps === 1 ? 'req' : 'reqs'}`];
         if (toolsCount > 0) hdrMeta.push(`${toolsCount} ${toolsCount === 1 ? 'tool' : 'tools'}`);
         if (turn.promptWallMs > 0) hdrMeta.push(fmtMs(turn.promptWallMs));
-        container.appendChild(el('div', `display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid ${clrBorder};`, [
-            el('span', 'font-weight:600;font-size:12px;white-space:nowrap;', 'Prompt Cost Details'),
-            el('span', `font-variant-numeric:tabular-nums;font-weight:700;font-size:11.5px;color:${clrAccent};white-space:nowrap;`, hdrMeta.join(' · ')),
+        container.appendChild(el('div', `display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:4px 8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid ${clrBorder};`, [
+            el('span', 'font-weight:600;font-size:12px;', 'Prompt Cost Details'),
+            el('span', `font-variant-numeric:tabular-nums;font-weight:700;font-size:11.5px;color:${clrAccent};overflow-wrap:anywhere;`, hdrMeta.join(' · ')),
         ]));
 
         const addRow = (label, value, bold, valColor) => {
@@ -302,11 +302,13 @@
         function positionPop(pop, btn) {
             if (!pop || !btn) return;
             const r = btn.getBoundingClientRect();
-            const w = pop.offsetWidth || 336;
-            const h = pop.offsetHeight || 220;
-            const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left - w + r.width));
+            const vw = window.visualViewport?.width || window.innerWidth || 1024;
+            const vh = window.visualViewport?.height || window.innerHeight || 768;
+            const w = Math.min(pop.offsetWidth || 336, vw - 16);
+            const h = Math.min(pop.offsetHeight || 220, vh - 16);
+            const left = Math.max(8, Math.min(vw - w - 8, r.left - w + r.width));
             const topAbove = r.top - h - 8;
-            const top = topAbove >= 8 ? topAbove : Math.min(window.innerHeight - h - 8, r.bottom + 8);
+            const top = topAbove >= 8 ? topAbove : Math.min(vh - h - 8, r.bottom + 8);
             pop.style.left = left + 'px';
             pop.style.top = Math.max(8, top) + 'px';
         }
@@ -414,7 +416,7 @@
                         closePop();
                         activeBtn = costBtn;
                         activeToolbar = toolbar;
-                        activePop = el('div', 'position:fixed;z-index:999999;width:392px;max-width:calc(100vw - 16px);max-height:min(500px,calc(100vh - 28px));overflow-y:auto;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.24)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;', null, { className: 'suite-turn-cost-popover' });
+                        activePop = el('div', 'position:fixed;z-index:2147483580;width:392px;max-width:calc(100vw - 16px);max-height:min(500px,calc(100dvh - 28px));overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,var(--card,#18181b));color:var(--vscode-editorWidget-foreground,var(--foreground,#f4f4f5));border:1px solid var(--card-border,var(--border,rgba(128,128,128,0.24)));box-shadow:0 12px 30px rgba(0,0,0,0.45);font-size:12px;direction:ltr;', null, { className: 'suite-turn-cost-popover' });
                         document.body.appendChild(activePop);
                         renderActivePop();
                         await ensureUsageForPop(costBtn);
@@ -591,11 +593,13 @@
             e.stopPropagation();
             if (popOpen) { closePop(); return; }
             popOpen = true;
-            popEl = el('div', 'position:fixed;z-index:999999;width:270px;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,#1e1e1e);color:var(--vscode-editorWidget-foreground,#e4e4e7);border:1px solid var(--vscode-editorWidget-border,rgba(255,255,255,0.16));box-shadow:0 10px 28px rgba(0,0,0,0.45);font-size:12px;direction:ltr;');
+            popEl = el('div', 'position:fixed;z-index:2147483580;width:270px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 28px);overflow-y:auto;overscroll-behavior:contain;box-sizing:border-box;padding:10px 12px;border-radius:10px;background:var(--vscode-editorWidget-background,#1e1e1e);color:var(--vscode-editorWidget-foreground,#e4e4e7);border:1px solid var(--vscode-editorWidget-border,rgba(255,255,255,0.16));box-shadow:0 10px 28px rgba(0,0,0,0.45);font-size:12px;direction:ltr;');
             document.body.appendChild(popEl);
             renderPop();
             const rect = pill.getBoundingClientRect();
-            popEl.style.left = Math.max(8, Math.min(window.innerWidth - 278, rect.left)) + 'px';
+            const vw = window.visualViewport?.width || window.innerWidth || 1024;
+            const popW = Math.min(popEl.offsetWidth || 270, vw - 16);
+            popEl.style.left = Math.max(8, Math.min(vw - popW - 8, rect.left)) + 'px';
             popEl.style.top = Math.max(8, rect.top - popEl.offsetHeight - 8) + 'px';
         });
         _suiteFeaturesScope.on(document, 'click', (e) => { if (popOpen && popEl && !popEl.contains(e.target) && !pill.contains(e.target)) closePop(); });

@@ -78,7 +78,7 @@ function renderCodexTab(turboState, nodes) {
         domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [cLoginBtn, cImpBtn]),
     ];
     if (codexOAuthSession) {
-        const cbIn = domEl('input', { className: 'tb-input', value: codexCbDraft, style: 'flex:1;min-width:220px;font-family:monospace;font-size:12px;', placeholder: `Paste http://localhost:${codexOAuthSession.redirectPort || 1455}/auth/callback?code=...&state=...`, attrs: { 'data-tb-focus': 'codex-cb-in' } });
+        const cbIn = domEl('input', { className: 'tb-input', value: codexCbDraft, style: 'flex:1 1 200px;min-width:0;max-width:100%;font-family:monospace;font-size:12px;', placeholder: `Paste http://localhost:${codexOAuthSession.redirectPort || 1455}/auth/callback?code=...&state=...`, attrs: { 'data-tb-focus': 'codex-cb-in' } });
         cbIn.addEventListener('input', () => { codexCbDraft = cbIn.value; });
         const cbOpenBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Open URL' });
         cbOpenBtn.addEventListener('click', async () => {
@@ -95,7 +95,11 @@ function renderCodexTab(turboState, nodes) {
             showToast(r?.error || 'Could not open browser URL', 'err');
         });
         const cbCopyBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Copy Link' });
-        cbCopyBtn.addEventListener('click', () => void navigator.clipboard?.writeText(codexOAuthSession.authUrl).then(() => showToast('Copied', 'ok')).catch(() => {}));
+        cbCopyBtn.addEventListener('click', async () => {
+            const copyFn = window.__AntigravitySuiteUICommon?.copyTextSafe;
+            const ok = copyFn ? await copyFn(codexOAuthSession.authUrl) : await navigator.clipboard?.writeText(codexOAuthSession.authUrl).then(() => true).catch(() => false);
+            if (ok) showToast('Copied', 'ok');
+        });
         const cbDoneBtn = domEl('button', { className: 'tb-btn', type: 'button', text: 'Complete Sign-In' });
         cbDoneBtn.addEventListener('click', async () => {
             const val = cbIn.value.trim();
@@ -116,8 +120,8 @@ function renderCodexTab(turboState, nodes) {
         });
         cardNodes.push(domEl('div', { style: 'display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:10px;border:1px solid var(--tb-border);' }, [
             domEl('div', { text: `Waiting for ChatGPT callback on localhost:${codexOAuthSession.redirectPort || 1455}...`, style: 'font-size:12.5px;color:var(--tb-accent);font-weight:600;' }),
-            domEl('div', { style: 'display:flex;gap:8px;' }, [cbOpenBtn, cbCopyBtn]),
-            domEl('div', { style: 'display:flex;gap:8px;align-items:center;' }, [cbIn, cbDoneBtn]),
+            domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [cbOpenBtn, cbCopyBtn]),
+            domEl('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;' }, [cbIn, cbDoneBtn]),
         ]));
     }
     nodes.push(domEl('div', { className: 'tb-card' }, cardNodes));
@@ -189,8 +193,8 @@ function renderCodexTab(turboState, nodes) {
         });
         nodes.push(domEl('div', { className: 'tb-card' }, [
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;' }, [
-                domEl('div', { style: 'flex:1 1 240px;min-width:200px;' }, [
-                    domEl('div', { text: a.display_email || a.label || a.email, style: 'font-weight:700;font-size:14.5px;' }),
+                domEl('div', { style: 'flex:1 1 200px;min-width:0;max-width:100%;' }, [
+                    domEl('div', { text: a.display_email || a.label || a.email, style: 'font-weight:700;font-size:14.5px;overflow-wrap:anywhere;' }),
                     domEl('div', { text: `${a.plan || 'ChatGPT Codex'}  •  ${qStr}`, style: 'font-size:12.5px;color:var(--tb-muted);margin-top:2px;' }),
                     domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;' }, [
                         domEl('span', { text: 'Context:', style: 'font-size:11.5px;color:var(--tb-muted);' }),
@@ -213,9 +217,9 @@ function renderGeminiKeyTab(turboState, nodes) {
             renderModalBody();
         }).catch(() => {});
     }
-    const lblIn = domEl('input', { className: 'tb-input', value: gemDraftLabel, style: 'min-width:160px;flex:1;', placeholder: 'Label (e.g. Work Gemini Key)', attrs: { 'data-tb-focus': 'gem-label-in' } });
-    const keyIn = domEl('input', { className: 'tb-input', type: 'password', value: gemDraftKey, style: 'min-width:220px;flex:2;', placeholder: 'Gemini API Key (AIza... / AQ...)', attrs: { 'data-tb-focus': 'gem-key-in' } });
-    const baseIn = domEl('input', { className: 'tb-input', value: gemDraftBase, style: 'min-width:180px;flex:1;', placeholder: 'Optional Base URL (default Google)', attrs: { 'data-tb-focus': 'gem-base-in' } });
+    const lblIn = domEl('input', { className: 'tb-input', value: gemDraftLabel, style: 'min-width:0;flex:1 1 160px;max-width:100%;', placeholder: 'Label (e.g. Work Gemini Key)', attrs: { 'data-tb-focus': 'gem-label-in' } });
+    const keyIn = domEl('input', { className: 'tb-input', type: 'password', value: gemDraftKey, style: 'min-width:0;flex:2 1 200px;max-width:100%;', placeholder: 'Gemini API Key (AIza... / AQ...)', attrs: { 'data-tb-focus': 'gem-key-in' } });
+    const baseIn = domEl('input', { className: 'tb-input', value: gemDraftBase, style: 'min-width:0;flex:1 1 180px;max-width:100%;', placeholder: 'Optional Base URL (default Google)', attrs: { 'data-tb-focus': 'gem-base-in' } });
     const gemCtxIn = buildContextWindowControl({
         value: gemDraftContextWindow || 0,
         defaultLabel: 'Model Default (1M)',
