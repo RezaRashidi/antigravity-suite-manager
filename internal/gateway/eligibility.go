@@ -218,6 +218,7 @@ var serverLayerExperimentIDs = []string{
 	"enable-speed-telemetry",
 	"enable-orchestrator-model-selection",
 	"enable-thinking-stall-watchdog",
+	"enable-notifications-settings",
 }
 
 func resolveServerExperimentBool(flags map[string]any, id string) bool {

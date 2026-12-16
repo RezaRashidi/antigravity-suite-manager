@@ -158,7 +158,19 @@ func readTranscriptTailReply(brainDir, appDataDir, cid string) string {
 		lines := bytes.Split(raw, []byte("\n"))
 		for i := len(lines) - 1; i >= 0; i-- {
 			line := bytes.TrimSpace(lines[i])
-			if len(line) == 0 || !bytes.Contains(line, []byte("PLANNER_RESPONSE")) {
+			if len(line) == 0 {
+				continue
+			}
+			// Never leak a previous turn's reply when the newest prompt has not produced a response yet.
+			if bytes.Contains(line, []byte("USER_INPUT")) {
+				var uRow struct {
+					Type string `json:"type"`
+				}
+				if json.Unmarshal(line, &uRow) == nil && uRow.Type == "USER_INPUT" {
+					break
+				}
+			}
+			if !bytes.Contains(line, []byte("PLANNER_RESPONSE")) {
 				continue
 			}
 			var row struct {
@@ -175,10 +187,10 @@ func readTranscriptTailReply(brainDir, appDataDir, cid string) string {
 	return ""
 }
 
-func detectConvColumns(ctx context.Context, db *sql.DB) (hasParent, hasDepth, hasAppDir bool) {
+func detectConvColumns(ctx context.Context, db *sql.DB) (hasParent, hasDepth, hasAppDir, hasKilled, hasRawSummary bool) {
 	rows, err := db.QueryContext(ctx, `PRAGMA table_info(conversation_summaries)`)
 	if err != nil {
-		return false, false, false
+		return false, false, false, false, false
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -193,10 +205,14 @@ func detectConvColumns(ctx context.Context, db *sql.DB) (hasParent, hasDepth, ha
 				hasDepth = true
 			case "app_data_dir":
 				hasAppDir = true
+			case "killed":
+				hasKilled = true
+			case "raw_summary":
+				hasRawSummary = true
 			}
 		}
 	}
-	return hasParent, hasDepth, hasAppDir
+	return hasParent, hasDepth, hasAppDir, hasKilled, hasRawSummary
 }
 
 func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
@@ -215,10 +231,18 @@ func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
 	}
 	defer db.Close()
 
-	hasParent, hasDepth, hasAppDir := detectConvColumns(ctx, db)
+	hasParent, hasDepth, hasAppDir, hasKilled, hasRawSummary := detectConvColumns(ctx, db)
 	appCol := "''"
 	if hasAppDir {
 		appCol = "COALESCE(app_data_dir,'')"
+	}
+	killedCol := "0"
+	if hasKilled {
+		killedCol = "COALESCE(killed,0)"
+	}
+	rawCol := "NULL"
+	if hasRawSummary {
+		rawCol = "raw_summary"
 	}
 	var conds []string
 	if hasParent {
@@ -232,8 +256,8 @@ func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
 		whereSQL = " WHERE " + strings.Join(conds, " AND ")
 	}
 	query := fmt.Sprintf(
-		`SELECT conversation_id, COALESCE(title,''), COALESCE(preview,''), COALESCE(status,''), COALESCE(not_fully_idle,0), %s FROM conversation_summaries%s`,
-		appCol, whereSQL,
+		`SELECT conversation_id, COALESCE(title,''), COALESCE(preview,''), COALESCE(status,''), COALESCE(not_fully_idle,0), %s, %s, %s FROM conversation_summaries%s`,
+		appCol, killedCol, rawCol, whereSQL,
 	)
 
 	rows, err := db.QueryContext(ctx, query)
@@ -247,8 +271,9 @@ func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
 	now := time.Now()
 	for rows.Next() {
 		var cid, title, preview, status, appDir string
-		var notIdle int
-		if err := rows.Scan(&cid, &title, &preview, &status, &notIdle, &appDir); err != nil || cid == "" {
+		var notIdle, killed int
+		var rawSummary []byte
+		if err := rows.Scan(&cid, &title, &preview, &status, &notIdle, &appDir, &killed, &rawSummary); err != nil || cid == "" {
 			continue
 		}
 		cur := convStateSnapshot{Status: status, NotFullyIdle: notIdle}
@@ -261,6 +286,10 @@ func (w *convWatcher) pollOnce(ctx context.Context) (int, error) {
 		wasActive := had && (old.Status == "CASCADE_RUN_STATUS_RUNNING" || old.NotFullyIdle == 1)
 		nowIdle := status == "CASCADE_RUN_STATUS_IDLE" && notIdle == 0
 		if wasActive && nowIdle {
+			sumKilled, sumInterrupted, termReason := extractSummaryTerminationFlags(rawSummary)
+			if killed != 0 || sumKilled || sumInterrupted || termReason == userCanceledTerminationReason || IsCascadeUserCanceled(cid, 30*time.Second) {
+				continue
+			}
 			if last, ok := w.lastNotif[cid]; ok && now.Sub(last) < 15*time.Second {
 				continue
 			}

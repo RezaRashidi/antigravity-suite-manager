@@ -341,7 +341,7 @@ func (s *Server) serveShareRequest(w http.ResponseWriter, r *http.Request, scope
 			s.limiter.RecordFailure(ip)
 			if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/html") {
 				csrfTok := issueLoginCSRFToken(w, r, IsRequestOverHTTPS(r, cfg.TrustProxy))
-				w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+				w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusUnauthorized)
 				_ = loginPageTmpl.Execute(w, map[string]any{"Title": "Antigravity Share", "Heading": "Enter Share Password", "Token": token, "CSRF": csrfTok})

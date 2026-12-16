@@ -17,11 +17,11 @@ var (
 	reMetaTitle    = regexp.MustCompile(`(?is)<title>[^<]*</title>`)
 )
 
-const cleanSvgIconDataURI = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2338bdf8'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Cpath d='M32 14L48 50H40L32 31L24 50H16L32 14Z' fill='url(%23g)'/%3E%3C/svg%3E`
-
 func sanitizeHTMLHeadForBrowser(htmlTxt string, entry *ShareEntry) string {
 	title := "Antigravity"
+	favHref := "/_suite/favicon.png?v=" + pwaIconVersion()
 	if entry != nil {
+		favHref = officialFaviconDataURI()
 		if t := strings.TrimSpace(redact.Text(entry.Title)); t != "" && entry.Scope != "full" {
 			title = t + " · Antigravity Share"
 		} else if t != "" && entry.Scope == "full" {
@@ -29,7 +29,13 @@ func sanitizeHTMLHeadForBrowser(htmlTxt string, entry *ShareEntry) string {
 		}
 	}
 	out := reViewportMeta.ReplaceAllString(htmlTxt, "")
-	out = reIconLink.ReplaceAllString(out, `<link rel="icon" type="image/svg+xml" href="`+cleanSvgIconDataURI+`" />`)
+	iconTag := `<link rel="icon" type="image/png" href="` + favHref + `" />` +
+		`<link rel="shortcut icon" type="image/png" href="` + favHref + `" />`
+	if reIconLink.MatchString(out) {
+		out = reIconLink.ReplaceAllString(out, iconTag)
+	} else if strings.Contains(out, "</head>") {
+		out = strings.Replace(out, "</head>", iconTag+"\n</head>", 1)
+	}
 	out = reMetaTitle.ReplaceAllString(out, "<title>"+html.EscapeString(title)+"</title>")
 	if entry != nil && entry.Scope != "full" {
 		out = reHTMLCsrf.ReplaceAllString(out, `"csrfToken":"guest-proxy-session"`)
@@ -85,122 +91,6 @@ if (typeof AudioWorkletNode === 'undefined' && typeof window !== 'undefined') {
 }`
 }
 
-func buildServerNotificationJS() string {
-	return `
-(function(){
-  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
-  function b64uToUint8(b64u) {
-    var pad = '='.repeat((4 - b64u.length % 4) % 4);
-    var b64 = (b64u + pad).replace(/-/g, '+').replace(/_/g, '/');
-    var raw = atob(b64);
-    var out = new Uint8Array(raw.length);
-    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-    return out;
-  }
-  function bufToB64u(buf) {
-    var bytes = new Uint8Array(buf);
-    var bin = '';
-    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  }
-  var swPromise = null;
-  function ensureSW() {
-    if (!swPromise) {
-      swPromise = navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function(){ return null; });
-    }
-    return swPromise;
-  }
-  var syncing = false;
-  var hasPushSub = false;
-  function clearUnreadBadge() {
-    try { if (navigator.clearAppBadge) navigator.clearAppBadge().catch(function(){}); } catch (_) {}
-    try {
-      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
-        navigator.serviceWorker.controller.postMessage({ type: 'agy-clear-badge' });
-      }
-    } catch (_) {}
-  }
-  function syncPushSubscription() {
-    if (syncing || !('Notification' in window) || Notification.permission !== 'granted' || !('PushManager' in window)) return;
-    syncing = true;
-    ensureSW().then(function(){
-      return Promise.all([
-        navigator.serviceWorker.ready,
-        fetch('/api/server/push/vapid-key', { credentials: 'same-origin' }).then(function(r){ return r.ok ? r.json() : null; })
-      ]);
-    }).then(function(res){
-      var reg = res[0], meta = res[1];
-      if (!reg || !reg.pushManager || !meta || !meta.publicKey) return null;
-      var appKey = b64uToUint8(meta.publicKey);
-      return reg.pushManager.getSubscription().then(function(existing){
-        if (existing) {
-          var ek = existing.options && existing.options.applicationServerKey ? bufToB64u(existing.options.applicationServerKey) : '';
-          if (!ek || ek === meta.publicKey) return existing;
-          return existing.unsubscribe().catch(function(){ return false; }).then(function(){
-            return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
-          });
-        }
-        return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
-      });
-    }).then(function(sub){
-      if (!sub || !sub.toJSON) return;
-      hasPushSub = true;
-      var j = sub.toJSON();
-      if (!j || !j.endpoint || !j.keys || !j.keys.p256dh || !j.keys.auth) return;
-      return fetch('/api/server/push/subscribe', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpoint: j.endpoint, keys: j.keys })
-      });
-    }).catch(function(){}).then(function(){ syncing = false; });
-  }
-  ensureSW();
-  if ('Notification' in window) {
-    var NativeNotif = window.Notification;
-    if (typeof NativeNotif.requestPermission === 'function') {
-      var origReq = NativeNotif.requestPermission.bind(NativeNotif);
-      NativeNotif.requestPermission = function(cb) {
-        return Promise.resolve(origReq(cb)).then(function(perm){
-          if (perm === 'granted') syncPushSubscription();
-          return perm;
-        });
-      };
-    }
-    var WrappedNotif = function(title, opts) {
-      // Suppress foreground duplicate toasts once server Web Push is active.
-      if (hasPushSub) {
-        return { close: function(){}, addEventListener: function(){}, removeEventListener: function(){} };
-      }
-      try {
-        return new NativeNotif(title, opts);
-      } catch (_) {
-        ensureSW().then(function(){ return navigator.serviceWorker.ready; }).then(function(reg){
-          if (reg && reg.showNotification) return reg.showNotification(title, opts || {});
-        }).catch(function(){});
-        return { close: function(){}, addEventListener: function(){}, removeEventListener: function(){} };
-      }
-    };
-    WrappedNotif.prototype = NativeNotif.prototype;
-    Object.defineProperty(WrappedNotif, 'permission', { get: function(){ return NativeNotif.permission; } });
-    WrappedNotif.requestPermission = NativeNotif.requestPermission;
-    try { window.Notification = WrappedNotif; } catch (_) {}
-    if (NativeNotif.permission === 'granted') syncPushSubscription();
-  }
-  clearUnreadBadge();
-  window.addEventListener('focus', clearUnreadBadge);
-  document.addEventListener('visibilitychange', function(){ if (!document.hidden) clearUnreadBadge(); });
-  if (navigator.permissions && navigator.permissions.query) {
-    navigator.permissions.query({ name: 'notifications' }).then(function(st){
-      if (st) {
-        st.onchange = function(){ if (st.state === 'granted') syncPushSubscription(); };
-      }
-    }).catch(function(){});
-  }
-  window.__agySyncPushSubscription = syncPushSubscription;
-})();`
-}
-
 func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 	tags := []string{
 		mobileViewportMetaTag,
@@ -216,12 +106,13 @@ func buildSuiteAssetTags(entry *ShareEntry, isServerSess bool) string {
 			`<script defer src="/_suite/experiments.js"></script>`,
 		}
 		if isServerSess {
+			iv := pwaIconVersion()
 			front = append(front,
 				`<meta name="mobile-web-app-capable" content="yes" />`,
 				`<meta name="apple-mobile-web-app-capable" content="yes" />`,
 				`<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
 				`<meta name="theme-color" content="#0f172a" />`,
-				`<link rel="apple-touch-icon" href="/_suite/icon-192.png" />`,
+				`<link rel="apple-touch-icon" href="/_suite/icon-192.png?v=`+iv+`" />`,
 				`<link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials" />`,
 				`<script defer src="/_suite/auto_updater.js"></script>`,
 			)
@@ -348,7 +239,7 @@ try {
 })();`
 		extraServerJS := ""
 		if isServerSess {
-			extraServerJS = buildServerNotificationJS()
+			extraServerJS = buildBootSplashJS() + buildServerNotificationJS()
 		}
 		return "<script>(function(){\n'use strict';\nwindow.__AGY_ROUTER_HOST__ = window.location.origin;\nwindow.__AGY_SHARE_GATEWAY_CONFIG__ = " +
 			string(gwCfgJSON) + ";" + bootTokJS + buildBrowserPolyfillJS() + buildTitleGuardJS("Antigravity", false) + buildMobileShellJS() + remoteHelperJS + extraServerJS +

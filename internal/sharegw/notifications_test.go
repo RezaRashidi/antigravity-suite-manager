@@ -24,12 +24,14 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"golang.org/x/crypto/hkdf"
+	"google.golang.org/protobuf/encoding/protowire"
 	_ "modernc.org/sqlite"
 )
 
@@ -253,6 +255,15 @@ func TestServerModeNotificationsAndGuestIsolation(t *testing.T) {
 		if icRes.StatusCode != http.StatusOK || err != nil || cfg.Width != ic.dim || cfg.Height != ic.dim {
 			t.Fatalf("icon %s invalid: status=%d err=%v cfg=%+v", ic.path, icRes.StatusCode, err, cfg)
 		}
+	}
+	if !strings.Contains(string(swBody), "agy-open-conversation") || strings.Contains(string(swBody), "focused.navigate(") {
+		t.Fatalf("/sw.js notificationclick must use SPA postMessage instead of forced focused.navigate")
+	}
+	favRes := doReq(srvGW.URL, "/_suite/favicon.png", "", "")
+	favCfg, favErr := png.DecodeConfig(favRes.Body)
+	_ = favRes.Body.Close()
+	if favRes.StatusCode != http.StatusOK || favErr != nil || favCfg.Width != 192 || favCfg.Height != 192 {
+		t.Fatalf("/_suite/favicon.png invalid: status=%d err=%v cfg=%+v", favRes.StatusCode, favErr, favCfg)
 	}
 
 	vkRes := doReq(srvGW.URL, "/api/server/push/vapid-key", serverSessionCookieName, rawSID)
@@ -654,4 +665,176 @@ func TestNotifyWatcherSkipsSubagentExtractsTranscriptAndBadge(t *testing.T) {
 	if len(received) != 1 || received[0].Title != "سلام" || !strings.Contains(received[0].Body, "Deploy complete! Check") || received[0].Body == received[0].Title {
 		t.Fatalf("unexpected decrypted push payload: %+v", received)
 	}
+}
+
+func TestConvWatcher_SuppressesCanceledAndOldTranscript(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	tmpRoot := t.TempDir()
+	t.Setenv("HOME", tmpRoot)
+
+	// 1. readTranscriptTailReply must STOP at latest USER_INPUT and never return an earlier turn's reply
+	brainDir := filepath.Join(tmpRoot, "brain")
+	logDir := filepath.Join(brainDir, "cid-stale", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	trLines := strings.Join([]string{
+		`{"type":"USER_INPUT","content":"first"}`,
+		`{"type":"PLANNER_RESPONSE","content":"OLD_REPLY_SHOULD_NOT_LEAK"}`,
+		`{"type":"USER_INPUT","content":"second"}`,
+		`{"type":"PLANNER_RESPONSE","thinking":"aborted before output"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(trLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readTranscriptTailReply(brainDir, "", "cid-stale"); got != "" {
+		t.Fatalf("expected empty tail reply after unresponded USER_INPUT, got %q", got)
+	}
+
+	// 2. Manual cancel (killed=1, protobuf termReason=2, interrupted=true, MarkCascadeUserCanceled) must push 0 notifications
+	pm := newPushManager()
+	pm.statePath = filepath.Join(tmpRoot, "server_push.json")
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSec := make([]byte, 16)
+	_, _ = rand.Read(authSec)
+	var pushed atomic.Int32
+	pushMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pushed.Add(1)
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer pushMock.Close()
+	pm.httpClient = pushMock.Client()
+	_, _ = pm.Subscribe(context.Background(), PushSubscription{
+		Endpoint: pushMock.URL + "/push/sub1",
+		P256dh:   base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes()),
+		Auth:     base64.RawURLEncoding.EncodeToString(authSec),
+	})
+
+	var pbCanceled []byte
+	pbCanceled = protowire.AppendTag(pbCanceled, 28, protowire.VarintType)
+	pbCanceled = protowire.AppendVarint(pbCanceled, userCanceledTerminationReason)
+
+	var pbInterrupted []byte
+	pbInterrupted = protowire.AppendTag(pbInterrupted, 25, protowire.VarintType)
+	pbInterrupted = protowire.AppendVarint(pbInterrupted, 1)
+
+	dbPath := filepath.Join(tmpRoot, "conversation_summaries.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id text PRIMARY KEY,
+		title text,
+		preview text,
+		status text,
+		not_fully_idle numeric,
+		killed integer DEFAULT 0,
+		raw_summary blob,
+		parent_conversation_id text DEFAULT '',
+		nesting_depth integer DEFAULT 0,
+		app_data_dir text DEFAULT ''
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		id  string
+		k   int
+		raw []byte
+	}{
+		{"cid-killed", 1, nil},
+		{"cid-pb-cancel", 0, pbCanceled},
+		{"cid-pb-interrupted", 0, pbInterrupted},
+		{"cid-mem-cancel", 0, nil},
+	} {
+		if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES (?, 'Chat', 'prev', 'CASCADE_RUN_STATUS_RUNNING', 1, ?, ?, '', 0, '')`, row.id, row.k, row.raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	MarkCascadeUserCanceled("cid-mem-cancel")
+
+	watcher := newConvWatcher(pm, dbPath)
+	watcher.brainDir = brainDir
+	if _, err := watcher.pollOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(15 * time.Millisecond)
+	if _, err := db.Exec(`UPDATE conversation_summaries SET status='CASCADE_RUN_STATUS_IDLE', not_fully_idle=0`); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(dbPath, future, future)
+	sent, err := watcher.pollOnce(context.Background())
+	if err != nil || sent != 0 || pushed.Load() != 0 {
+		t.Fatalf("expected 0 pushes on canceled turns, got sent=%d pushed=%d err=%v", sent, pushed.Load(), err)
+	}
+}
+
+func TestPushSettings_MobileDefaultSilentAndMute(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", t.TempDir())
+	restore := netprobe.EnableTestLoopback()
+	defer restore()
+
+	pm := newPushManager()
+	pm.statePath = filepath.Join(t.TempDir(), "server_push.json")
+	uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	authSec := make([]byte, 16)
+	_, _ = rand.Read(authSec)
+
+	var msgs []PushMessage
+	var mu sync.Mutex
+	pushMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawBody, _ := io.ReadAll(r.Body)
+		plain := decryptRFC8291ForTest(t, uaPriv, authSec, rawBody)
+		var m PushMessage
+		_ = json.Unmarshal(plain, &m)
+		mu.Lock()
+		msgs = append(msgs, m)
+		mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	}))
+	defer pushMock.Close()
+	pm.httpClient = pushMock.Client()
+
+	ep := pushMock.URL + "/push/mobile1"
+	mobUA := "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Mobile Safari/537.36"
+	if _, err := pm.Subscribe(context.Background(), PushSubscription{
+		Endpoint:  ep,
+		P256dh:    base64.RawURLEncoding.EncodeToString(uaPriv.PublicKey().Bytes()),
+		Auth:      base64.RawURLEncoding.EncodeToString(authSec),
+		UserAgent: mobUA,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	view, err := pm.GetSettings(ep, mobUA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.Enabled || !view.IsMobile || !view.DeviceSilent || !view.SilentMobile || view.DeviceMuted {
+		t.Fatalf("expected mobile default silent=true, muted=false, enabled=true; got %+v", view)
+	}
+
+	pm.SendAll(context.Background(), PushMessage{Title: "Hello", Body: "Mobile silent check", Tag: "t1"})
+	mu.Lock()
+	if len(msgs) != 1 || msgs[0].Silent == nil || !*msgs[0].Silent {
+		mu.Unlock()
+		t.Fatalf("expected silent=true push on mobile default, got %+v", msgs)
+	}
+	msgs = nil
+	mu.Unlock()
+
+	muted := true
+	if _, err := pm.UpdateSettings(ep, mobUA, nil, nil, nil, &muted, nil); err != nil {
+		t.Fatal(err)
+	}
+	pm.SendAll(context.Background(), PushMessage{Title: "Muted", Body: "Should skip", Tag: "t2"})
+	mu.Lock()
+	if len(msgs) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected 0 pushes while deviceMuted=true, got %+v", msgs)
+	}
+	mu.Unlock()
 }

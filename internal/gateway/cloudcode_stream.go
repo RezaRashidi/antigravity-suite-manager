@@ -13,6 +13,7 @@ import (
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/errlog"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
 
@@ -92,6 +93,9 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 	for attempt := 0; attempt < 4; attempt++ {
 		if r.Context().Err() != nil {
 			abortReason = r.Context().Err().Error()
+			if isClientCanceled(r.Context(), r.Context().Err(), wd) {
+				sharegw.MarkCascadeUserCanceled(meta.CascadeID)
+			}
 			return true, r.Context().Err()
 		}
 		retry, done, aErr := func() (retry bool, done bool, err error) {
@@ -156,6 +160,11 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 
 			resp, err := client.Do(upReq)
 			if err != nil {
+				if isClientCanceled(r.Context(), err, wd) {
+					sharegw.MarkCascadeUserCanceled(meta.CascadeID)
+					abortReason = err.Error()
+					return false, true, err
+				}
 				isStaleNet := isTransientHTTP2Err(err) || (r.Context().Err() == nil && errors.Is(err, context.DeadlineExceeded))
 				if !resetRetried && isStaleNet {
 					resetRetried = true
@@ -189,6 +198,10 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			dec, dErr := OpenDecodedBody(resp)
 			if dErr != nil {
 				_ = resp.Body.Close()
+				if isClientCanceled(r.Context(), dErr, wd) {
+					abortReason = dErr.Error()
+					return false, true, dErr
+				}
 				if !disableHTTP2 && isTransientHTTP2Err(dErr) {
 					disableHTTP2 = true
 					return true, false, nil
@@ -423,6 +436,11 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				}
 				if readErr != nil {
 					abortReason = readErr.Error()
+					if isClientCanceled(r.Context(), readErr, wd) {
+						sharegw.MarkCascadeUserCanceled(meta.CascadeID)
+						finishStream(abortReason)
+						return false, true, readErr
+					}
 					logGatewayDialOrProxyError(r.Context(), r.URL.Path, acctEmail, meta.Model, meta.CascadeID, readErr)
 					d.pool.MarkCooldown(strings.ToLower(acctEmail), 15*time.Second)
 					finishStream(abortReason)

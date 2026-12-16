@@ -113,6 +113,15 @@ const EXPERIMENT_CATALOG = [
         requiresRestart: false,
         defaultEnabled: true,
     },
+    {
+        id: 'enable-notifications-settings',
+        label: 'Notifications & Sound Settings',
+        description: 'Expose Antigravity native Notifications & Agent Sound controls inside Settings',
+        group: 'ui',
+        layer: 'both',
+        requiresRestart: false,
+        defaultEnabled: true,
+    },
 
     // Group 2: Conversation Forking
     {

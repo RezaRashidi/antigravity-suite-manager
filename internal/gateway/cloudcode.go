@@ -14,7 +14,35 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/egress"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 )
+
+type clientReqCtxKey struct{}
+
+func withClientRequestCtx(ctx, clientCtx context.Context) context.Context {
+	return context.WithValue(ctx, clientReqCtxKey{}, clientCtx)
+}
+
+func clientRequestCtx(ctx context.Context) context.Context {
+	if ctx == nil {
+		return nil
+	}
+	if c, ok := ctx.Value(clientReqCtxKey{}).(context.Context); ok {
+		return c
+	}
+	return nil
+}
+
+// isClientCanceled distinguishes user/client request cancellation from internal Stall Watchdog aborts.
+func isClientCanceled(ctx context.Context, err error, wd *StreamWatchdog) bool {
+	if wd != nil && wd.Reason() != "" {
+		return false
+	}
+	if cCtx := clientRequestCtx(ctx); cCtx != nil && cCtx.Err() != nil {
+		return true
+	}
+	return errors.Is(err, context.Canceled) && ctx != nil && ctx.Err() != nil
+}
 
 const (
 	defaultCloudCodeOrigin = "https://daily-cloudcode-pa.googleapis.com"
@@ -151,7 +179,8 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		_ = accounts.SetChatBinding(reqMeta.CascadeID, primaryEmail, reqMeta.Model)
 	}
 
-	streamCtx, streamCancel := context.WithCancel(r.Context())
+	clientCtx := r.Context()
+	streamCtx, streamCancel := context.WithCancel(clientCtx)
 	defer streamCancel()
 	var wd *StreamWatchdog
 	if isGen {
@@ -163,7 +192,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		wd = startStreamWatchdogForActive(streamCtx, streamCancel, d.activeStreamCount())
 		defer wd.Stop()
 	}
-	r = r.WithContext(streamCtx)
+	r = r.WithContext(withClientRequestCtx(streamCtx, clientCtx))
 
 	candidates := d.orderedAccountCandidatesForModel(store, primaryRec, reqMeta.Model)
 	if len(candidates) == 0 {
@@ -202,7 +231,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	lastEmail := primaryEmail
 	primaryTierRank := inferAccountTierRank(primaryRec)
 	for i, cand := range candidates {
-		if i >= 12 {
+		if i >= 12 || isClientCanceled(r.Context(), nil, wd) {
 			break
 		}
 		acctRef := rawRecordToAccountRef(cand)
@@ -223,6 +252,10 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 			}
 			wrote, aErr := d.executeAdapterAsCloudCode(w, r, acctRef, candReq, isSSE, wd)
 			if aErr != nil {
+				if isClientCanceled(r.Context(), aErr, wd) {
+					sharegw.MarkCascadeUserCanceled(candReq.CascadeID)
+					return
+				}
 				lastErr = aErr
 				if i == 0 {
 					primaryErr = aErr
@@ -265,8 +298,12 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		}
 		candBody := rewriteCloudCodeRequestBodyFast(rawBody, &env, cand, store, subModelOverride, isGen)
 		done, gErr := d.forwardGoogleRaw(w, r, cand, primaryEmail, candBody, reqPath, isModelList, isSSE, store, candReq, wd)
+		if isClientCanceled(r.Context(), gErr, wd) {
+			sharegw.MarkCascadeUserCanceled(candReq.CascadeID)
+			return
+		}
 		if done {
-			if i > 0 && isGen && !strings.EqualFold(primaryEmail, acctRef.Email) {
+			if i > 0 && isGen && gErr == nil && !strings.EqualFold(primaryEmail, acctRef.Email) {
 				rebind := shouldRebindTierSafe(primaryErr, primaryTierRank, acctRef.TierRank)
 				if !isBgUtility && candReq.CascadeID != "" && rebind && (!distributed || persistDistBinding) {
 					_ = accounts.SetChatBinding(candReq.CascadeID, acctRef.Email, candReq.Model)
@@ -392,6 +429,9 @@ func (d *DaemonServer) orderedAccountCandidatesForModel(store *accounts.CachedSt
 }
 
 func shouldRebindAfterFailover(primaryErr error) bool {
+	if errors.Is(primaryErr, context.Canceled) || errors.Is(primaryErr, context.DeadlineExceeded) {
+		return false
+	}
 	var upErr *UpstreamHTTPError
 	if errors.As(primaryErr, &upErr) && (upErr.Decision.StatusCode >= 500 || upErr.Decision.StatusCode == http.StatusRequestTimeout) {
 		return false

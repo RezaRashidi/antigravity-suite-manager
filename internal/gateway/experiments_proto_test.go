@@ -49,6 +49,7 @@ func TestInjectExperimentsOverridesProtoSchema(t *testing.T) {
 		"enable-cost-accumulator",
 		"enable-context-usage-indicator",
 		"enable-orchestrator-model-selection",
+		"enable-notifications-settings",
 	} {
 		entry, exists := found[wantBool]
 		if !exists || entry["boolValue"] != true {

@@ -341,7 +341,11 @@ func (s *Server) serveServerSessionRequest(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (normPath == "/_suite/icon-192.png" || normPath == "/_suite/icon-512.png" || normPath == "/_suite/badge-96.png") {
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && normPath == "/favicon.ico" {
+		s.servePWAFavicon(w, r, 64)
+		return
+	}
+	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && (normPath == "/_suite/icon-192.png" || normPath == "/_suite/icon-512.png" || normPath == "/_suite/badge-96.png" || normPath == "/_suite/favicon.png") {
 		if s.ServeSuiteAsset(w, r, ShareEntry{Scope: "full"}, true) {
 			return
 		}

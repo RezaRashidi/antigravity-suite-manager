@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 )
 
 func TestOrderedCandidates_PaidProBeforeFree(t *testing.T) {
@@ -295,5 +297,118 @@ func TestBackgroundUtilityAnd429CapAndFreeLicenseGuard(t *testing.T) {
 	rawFree, _ := os.ReadFile(filepath.Join(accDir, "free@example.com.json"))
 	if strings.Contains(string(rawFree), `"no_license"`) {
 		t.Fatalf("free account must NOT be blacklisted with no_license for Paid model 403: %s", string(rawFree))
+	}
+}
+
+func TestShouldRebindTierSafe_RejectsCanceledAndDeadlineExceeded(t *testing.T) {
+	if shouldRebindTierSafe(context.Canceled, 2, 2) {
+		t.Fatalf("context.Canceled must NEVER rebind chat")
+	}
+	if shouldRebindTierSafe(context.DeadlineExceeded, 2, 2) {
+		t.Fatalf("context.DeadlineExceeded must NOT rebind chat")
+	}
+}
+
+func TestClientCancelDoesNotCooldownOrFailover(t *testing.T) {
+	tmp := t.TempDir()
+	accDir := filepath.Join(tmp, "accounts")
+	if err := os.MkdirAll(accDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", tmp)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+
+	acct1JSON := `{"email":"user1@example.com","provider":"google_oauth","access_token":"tok1","refresh_token":"ref1","expiry_timestamp":4102444800,"tier":"Paid Pro","tier_id":"g1-pro-tier","license_status":"ok"}`
+	acct2JSON := `{"email":"user2@example.com","provider":"google_oauth","access_token":"tok2","refresh_token":"ref2","expiry_timestamp":4102444800,"tier":"Paid Pro","tier_id":"g1-pro-tier","license_status":"ok"}`
+	_ = os.WriteFile(filepath.Join(accDir, "user1@example.com.json"), []byte(acct1JSON), 0o600)
+	_ = os.WriteFile(filepath.Join(accDir, "user2@example.com.json"), []byte(acct2JSON), 0o600)
+	_ = os.WriteFile(filepath.Join(accDir, "bindings.json"), []byte(`{"__active_account":"user1@example.com","cid-user-cancel":{"account":"user1@example.com","model":"gemini-4-hydrogen-high"}}`), 0o600)
+	accounts.InvalidateCache()
+
+	var tries atomic.Int32
+	started := make(chan struct{})
+	stopMock := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tries.Add(1)
+		if r.Header.Get("Authorization") != "Bearer tok1" {
+			t.Errorf("unexpected failover attempt with %q after client cancel", r.Header.Get("Authorization"))
+		}
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-stopMock:
+		}
+	}))
+	defer func() {
+		close(stopMock)
+		srv.CloseClientConnections()
+		srv.Close()
+	}()
+
+	d := NewDaemonServer(DaemonOptions{UpstreamOrigin: srv.URL})
+	d.upstreamClient = srv.Client()
+	handlerDone := make(chan struct{})
+	innerH := d.Handler()
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		innerH.ServeHTTP(w, r)
+	}))
+	defer func() {
+		httpSrv.CloseClientConnections()
+		httpSrv.Close()
+	}()
+
+	reqCtx, cancel := context.WithCancel(context.Background())
+	body := strings.NewReader(`{"cascadeId":"cid-user-cancel","model":"gemini-4-hydrogen-high","request":{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}}`)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, httpSrv.URL+"/v1internal:streamGenerateContent", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	doneCh := make(chan error, 1)
+	go func() {
+		resp, err := httpSrv.Client().Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		doneCh <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for upstream attempt")
+	}
+	cancel()
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for canceled HTTP request to unwind")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for daemon handler to finish recording cancel")
+	}
+
+	if tries.Load() != 1 {
+		t.Fatalf("expected exactly 1 upstream try on manual client cancel (no failover), got %d", tries.Load())
+	}
+	rawAcc1, _ := os.ReadFile(filepath.Join(accDir, "user1@example.com.json"))
+	if strings.Contains(string(rawAcc1), "unhealthy_until") || strings.Contains(string(rawAcc1), "rate_limit_error") {
+		t.Fatalf("client cancel must NOT mark account unhealthy or cooled down: %s", string(rawAcc1))
+	}
+	rawBind, _ := os.ReadFile(filepath.Join(accDir, "bindings.json"))
+	if !strings.Contains(string(rawBind), `"user1@example.com"`) {
+		t.Fatalf("client cancel unexpectedly rebound conversation: %s", string(rawBind))
+	}
+	if !sharegw.IsCascadeUserCanceled("cid-user-cancel", 5*time.Second) {
+		t.Fatalf("expected cid-user-cancel to be recorded as user-canceled")
 	}
 }

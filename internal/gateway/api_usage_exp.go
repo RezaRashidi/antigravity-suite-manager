@@ -10,6 +10,7 @@ import (
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/safefs"
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/sharegw"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/usage"
 )
 
@@ -238,6 +239,9 @@ func (d *DaemonServer) handleUsageAbortStream(w http.ResponseWriter, r *http.Req
 		return
 	}
 	cid := strField(m, "cascadeId")
+	if cid != "" {
+		sharegw.MarkCascadeUserCanceled(cid)
+	}
 	aborted := d.abortStreams(cid)
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "aborted": aborted, "cascadeId": cid})
 }

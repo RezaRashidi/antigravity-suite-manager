@@ -37,30 +37,40 @@ type PushSubscription struct {
 	Auth      string `json:"auth"`
 	UserAgent string `json:"userAgent,omitempty"`
 	CreatedAt string `json:"createdAt,omitempty"`
+	IsMobile  bool   `json:"isMobile,omitempty"`
+	Muted     bool   `json:"muted,omitempty"`
+	Silent    *bool  `json:"silent,omitempty"`
 }
 
 // PushMessage defines notification content pushed via Web Push.
 type PushMessage struct {
-	Title string `json:"title"`
-	Body  string `json:"body"`
-	URL   string `json:"url"`
-	Tag   string `json:"tag,omitempty"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+	URL    string `json:"url"`
+	Tag    string `json:"tag,omitempty"`
+	Silent *bool  `json:"silent,omitempty"`
 }
 
 type pushDiskDoc struct {
 	VAPIDPublicKey  string             `json:"vapidPublicKey"`
 	VAPIDPrivateKey string             `json:"vapidPrivateKey"`
+	Enabled         *bool              `json:"enabled,omitempty"`
+	SilentMobile    *bool              `json:"silentMobile,omitempty"`
+	SilentDesktop   *bool              `json:"silentDesktop,omitempty"`
 	Subscriptions   []PushSubscription `json:"subscriptions"`
 }
 
 type pushManager struct {
-	mu         sync.RWMutex
-	loaded     bool
-	pubB64     string
-	privKey    *ecdsa.PrivateKey
-	subs       []PushSubscription
-	httpClient *http.Client
-	statePath  string
+	mu            sync.RWMutex
+	loaded        bool
+	pubB64        string
+	privKey       *ecdsa.PrivateKey
+	enabled       *bool
+	silentMobile  *bool
+	silentDesktop *bool
+	subs          []PushSubscription
+	httpClient    *http.Client
+	statePath     string
 }
 
 func newPushManager() *pushManager {
@@ -97,6 +107,9 @@ func (pm *pushManager) ensureLoadedLocked() error {
 				if priv, pubB64, kErr := ecdsaKeyFromRawScalar(privBytes); kErr == nil {
 					pm.privKey = priv
 					pm.pubB64 = pubB64
+					pm.enabled = doc.Enabled
+					pm.silentMobile = doc.SilentMobile
+					pm.silentDesktop = doc.SilentDesktop
 					pm.subs = append([]PushSubscription{}, doc.Subscriptions...)
 					pm.loaded = true
 					return nil
@@ -130,6 +143,9 @@ func (pm *pushManager) saveLocked() error {
 	doc := pushDiskDoc{
 		VAPIDPublicKey:  pm.pubB64,
 		VAPIDPrivateKey: base64.RawURLEncoding.EncodeToString(ecdhPriv.Bytes()),
+		Enabled:         pm.enabled,
+		SilentMobile:    pm.silentMobile,
+		SilentDesktop:   pm.silentDesktop,
 		Subscriptions:   pm.subs,
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
@@ -189,8 +205,13 @@ func (pm *pushManager) Subscribe(ctx context.Context, sub PushSubscription) (int
 		return 0, err
 	}
 	sub.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	sub.IsMobile = sub.IsMobile || isMobileUserAgent(sub.UserAgent)
 	for i := range pm.subs {
 		if pm.subs[i].Endpoint == sub.Endpoint {
+			sub.Muted = pm.subs[i].Muted
+			if sub.Silent == nil {
+				sub.Silent = pm.subs[i].Silent
+			}
 			pm.subs[i] = sub
 			return len(pm.subs), pm.saveLocked()
 		}
@@ -232,16 +253,27 @@ func (pm *pushManager) SendAll(ctx context.Context, msg PushMessage) (sent, remo
 	if msg.URL == "" || !strings.HasPrefix(msg.URL, "/") {
 		msg.URL = "/"
 	}
-	payload, _ := json.Marshal(msg)
 
 	pm.mu.Lock()
 	if err := pm.ensureLoadedLocked(); err != nil {
 		pm.mu.Unlock()
 		return 0, 0, 1
 	}
+	if !pm.resolveGlobalEnabledLocked() {
+		pm.mu.Unlock()
+		return 0, 0, 0
+	}
 	priv := pm.privKey
 	pubB64 := pm.pubB64
 	subs := append([]PushSubscription{}, pm.subs...)
+	subSilent := make([]bool, len(subs))
+	for i, s := range subs {
+		if msg.Silent != nil {
+			subSilent[i] = *msg.Silent
+		} else {
+			subSilent[i] = pm.effectiveSubSilentLocked(s)
+		}
+	}
 	pm.mu.Unlock()
 	if len(subs) == 0 {
 		return 0, 0, 0
@@ -249,12 +281,19 @@ func (pm *pushManager) SendAll(ctx context.Context, msg PushMessage) (sent, remo
 
 	cli := pm.client()
 	var expired []string
-	for _, sub := range subs {
+	for idx, sub := range subs {
+		if sub.Muted {
+			continue
+		}
 		if err := validatePushSubscription(ctx, sub); err != nil {
 			failed++
 			continue
 		}
-		body, err := encryptWebPush(sub.P256dh, sub.Auth, payload)
+		devMsg := msg
+		sVal := subSilent[idx]
+		devMsg.Silent = &sVal
+		devPayload, _ := json.Marshal(devMsg)
+		body, err := encryptWebPush(sub.P256dh, sub.Auth, devPayload)
 		if err != nil {
 			failed++
 			continue
@@ -389,6 +428,9 @@ func (s *Server) handleServerPushAPI(w http.ResponseWriter, r *http.Request, tri
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "count": count})
+
+	case "/api/server/push/settings":
+		pm.handleSettingsHTTP(w, r)
 
 	case "/api/server/push/test":
 		if r.Method != http.MethodPost {

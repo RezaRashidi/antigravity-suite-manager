@@ -253,20 +253,18 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
         const liveCtxTok = Number(d.currentContextTokens ?? d.lastTurnContext ?? 0);
         const highContext = liveCtxTok >= Math.min(160000, Math.round(compactCtxCap * 0.72));
         if (highContext) {
-            const dark = isDarkSurface(popNode);
-            const hintCss = dark
-                ? 'margin-top:6px;padding:5px 8px;border-radius:6px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.42);color:#6ee7b7;font-size:10.5px;font-weight:500;overflow-wrap:anywhere;'
-                : 'margin-top:6px;padding:5px 8px;border-radius:6px;background:#d1fae5;border:1px solid #059669;color:#065f46;font-size:10.5px;font-weight:600;overflow-wrap:anywhere;';
-            popNode.appendChild(el('div', hintCss, `High Context (${fmtTok(liveCtxTok)}) — Compact Chat cuts repeat token cost`));
+            popNode.appendChild(el('div', `margin-top:6px;padding:4px 8px;border-radius:8px;background:${secBg};border:1px solid ${borderClr};display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10.5px;`, [
+                el('span', `color:${mutClr};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, `High Context (${fmtTok(liveCtxTok)})`),
+                el('span', `color:${clrOk};font-weight:500;white-space:nowrap;flex-shrink:0;`, 'Compact saves cost'),
+            ], { title: 'Compact Chat cuts repeat token cost' }));
         }
         if (Array.isArray(d.cacheAnomalies) && d.cacheAnomalies.length > 0) {
             const lastA = d.cacheAnomalies[d.cacheAnomalies.length - 1];
-            const dark = isDarkSurface(popNode);
-            const alertCss = dark
-                ? 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(245,158,11,0.22);border:1px solid rgba(245,158,11,0.48);color:#fde68a;font-size:10.5px;font-weight:500;'
-                : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#fef3c7;border:1px solid #d97706;color:#78350f;font-size:10.5px;font-weight:600;';
-            const prefix = lastA.cause === 'compaction' ? 'Post-Compact Cache Reset' : 'Cold Cache Miss';
-            popNode.appendChild(el('div', alertCss, `${prefix}: ${lastA.prevHitPct}% -> ${lastA.hitPct}% (-${lastA.dropPct}%)`));
+            const prefix = lastA.cause === 'compaction' ? 'Compact Cache Reset' : 'Cold Cache Miss';
+            popNode.appendChild(el('div', `margin-top:4px;padding:4px 8px;border-radius:8px;background:${secBg};border:1px solid ${borderClr};display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:10.5px;`, [
+                el('span', `color:${mutClr};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, prefix),
+                el('span', `color:${clrWarn};font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap;flex-shrink:0;`, `${lastA.prevHitPct}% -> ${lastA.hitPct}% (-${lastA.dropPct}%)`),
+            ]));
         }
         if (d.lastTurnRateQuality === 'buffered' && !d.tokPerSec && d.e2eTokPerSec > 0) {
             const dark = isDarkSurface(popNode);

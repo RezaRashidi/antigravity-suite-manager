@@ -303,7 +303,7 @@
             cst.id = 'suite-cost-pop-style';
             cst.textContent = [
                 '@keyframes suite-cost-in{from{opacity:0;transform:translateY(4px) scale(0.985);}to{opacity:1;transform:none;}}',
-                '.suite-turn-cost-popover{animation:suite-cost-in 140ms cubic-bezier(0.16,1,0.3,1) both;transform-origin:bottom right;scrollbar-width:none;-webkit-font-smoothing:antialiased;}',
+                '.suite-turn-cost-popover{animation:suite-cost-in 140ms cubic-bezier(0.16,1,0.3,1) both;transform-origin:bottom left;scrollbar-width:none;-webkit-font-smoothing:antialiased;}',
                 '.suite-turn-cost-popover::-webkit-scrollbar{display:none;}',
                 '.suite-turn-cost-popover.suite-pop-closing{opacity:0 !important;transform:translateY(3px) scale(0.985) !important;pointer-events:none !important;transition:opacity 110ms cubic-bezier(0.16,1,0.3,1),transform 110ms cubic-bezier(0.16,1,0.3,1) !important;}',
                 '.suite-turn-cost-popover button{transition:background-color 130ms ease,filter 130ms ease;}',
@@ -335,7 +335,7 @@
             const vh = window.visualViewport?.height || window.innerHeight || 768;
             const w = Math.min(pop.offsetWidth || 336, vw - 16);
             const h = Math.min(pop.offsetHeight || 220, vh - 16);
-            const left = Math.max(8, Math.min(vw - w - 8, r.left - w + r.width));
+            const left = Math.max(8, Math.min(vw - w - 8, r.left));
             const topAbove = r.top - h - 8;
             const top = topAbove >= 8 ? topAbove : Math.min(vh - h - 8, r.bottom + 8);
             pop.style.left = Math.round(left) + 'px';

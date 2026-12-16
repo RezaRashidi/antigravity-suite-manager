@@ -2,11 +2,16 @@ package sharegw
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 
 	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
@@ -43,7 +48,7 @@ self.addEventListener('message', function (event) {
 });
 
 self.addEventListener('push', function (event) {
-  var data = { title: 'Antigravity', body: 'Agent needs attention or completed a task.', url: '/', tag: 'agy-server-update' };
+  var data = { title: 'Antigravity', body: 'Agent needs attention or completed a task.', url: '/', tag: 'agy-server-update', silent: true };
   if (event.data) {
     try {
       var parsed = event.data.json();
@@ -52,6 +57,7 @@ self.addEventListener('push', function (event) {
         if (typeof parsed.body === 'string' && parsed.body) data.body = parsed.body;
         if (typeof parsed.url === 'string' && parsed.url) data.url = parsed.url;
         if (typeof parsed.tag === 'string' && parsed.tag) data.tag = parsed.tag;
+        if (typeof parsed.silent === 'boolean') data.silent = parsed.silent;
       }
     } catch (_) {
       try {
@@ -79,9 +85,10 @@ self.addEventListener('push', function (event) {
         self.registration.showNotification(data.title, {
           body: data.body,
           tag: data.tag,
-          icon: '/_suite/icon-192.png',
+          icon: '/_suite/icon-192.png?v=' + __ICON_VER__,
           badge: '/_suite/badge-96.png',
-          renotify: true,
+          silent: Boolean(data.silent),
+          renotify: !data.silent,
           data: { url: data.url }
         }),
         updateAppBadge(unreadCount + 1)
@@ -93,11 +100,16 @@ self.addEventListener('push', function (event) {
 self.addEventListener('notificationclick', function (event) {
   event.notification.close();
   var rawUrl = (event.notification && event.notification.data && event.notification.data.url) || '/';
+  var targetPath = '/';
   var targetHref = self.location.origin + '/';
+  var cascadeId = '';
   try {
     var u = new URL(rawUrl, self.location.origin);
     if (u.origin === self.location.origin) {
+      targetPath = u.pathname + u.search + u.hash;
       targetHref = u.href;
+      var m = /^\/c\/([^/?#]+)/.exec(u.pathname);
+      if (m && m[1]) cascadeId = decodeURIComponent(m[1]);
     }
   } catch (_) {}
 
@@ -105,19 +117,31 @@ self.addEventListener('notificationclick', function (event) {
     updateAppBadge(0).then(function () {
       return self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     }).then(function (list) {
+      var sameWin = null;
+      var anyWin = null;
       for (var i = 0; i < list.length; i++) {
         var c = list[i];
         if (!c || typeof c.focus !== 'function') continue;
-        if (c.url === targetHref) return c.focus();
-      }
-      for (var j = 0; j < list.length; j++) {
-        var c2 = list[j];
-        if (!c2 || typeof c2.focus !== 'function') continue;
-        return c2.focus().then(function (focused) {
-          if (focused && typeof focused.navigate === 'function' && targetHref !== self.location.origin + '/') {
-            return focused.navigate(targetHref);
+        if (!anyWin && c.url.indexOf(self.location.origin) === 0) anyWin = c;
+        try {
+          var cu = new URL(c.url);
+          if (cu.origin === self.location.origin && cu.pathname === new URL(targetHref).pathname) {
+            sameWin = c;
+            break;
           }
-          return focused;
+        } catch (_) {}
+      }
+      var picked = sameWin || anyWin;
+      if (picked) {
+        return picked.focus().then(function (focused) {
+          var client = focused || picked;
+          try {
+            client.postMessage({ type: 'agy-open-conversation', cascadeId: cascadeId, url: targetPath });
+          } catch (_) {}
+          return client;
+        }).catch(function () {
+          try { picked.postMessage({ type: 'agy-open-conversation', cascadeId: cascadeId, url: targetPath }); } catch (_) {}
+          return picked;
         });
       }
       if (self.clients.openWindow) {
@@ -129,7 +153,9 @@ self.addEventListener('notificationclick', function (event) {
 });
 `
 
-const serverManifestJSON = `{
+func buildManifestJSON() string {
+	v := pwaIconVersion()
+	return fmt.Sprintf(`{
   "id": "/",
   "name": "Antigravity Server",
   "short_name": "Antigravity",
@@ -143,39 +169,54 @@ const serverManifestJSON = `{
   "prefer_related_applications": false,
   "icons": [
     {
-      "src": "/_suite/icon-192.png",
+      "src": "/_suite/icon-192.png?v=%s",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/_suite/icon-192.png",
+      "src": "/_suite/icon-192.png?v=%s",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "maskable"
     },
     {
-      "src": "/_suite/icon-512.png",
+      "src": "/_suite/icon-512.png?v=%s",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/_suite/icon-512.png",
+      "src": "/_suite/icon-512.png?v=%s",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
     }
   ]
 }
-`
+`, v, v, v, v)
+}
 
 var (
-	iconCacheMu  sync.Mutex
-	iconCache    = map[int][]byte{}
-	badgeCacheMu sync.Mutex
-	badgeCache   = map[int][]byte{}
+	iconCacheMu    sync.Mutex
+	iconCache      = map[int][]byte{}
+	badgeCacheMu   sync.Mutex
+	badgeCache     = map[int][]byte{}
+	faviconCacheMu sync.Mutex
+	faviconCache   = map[int][]byte{}
+	faviconURIMu   sync.Mutex
+	faviconURIStr  string
+	iconVerOnce    sync.Once
+	iconVerStr     string
 )
+
+func pwaIconVersion() string {
+	iconVerOnce.Do(func() {
+		sum := sha256.Sum256(suiteassets.MasterIconPNG)
+		iconVerStr = hex.EncodeToString(sum[:6])
+	})
+	return iconVerStr
+}
 
 // renderPWABadgePNG produces a transparent-background white silhouette icon for Android status-bar notification badges.
 func renderPWABadgePNG(size int) []byte {
@@ -321,6 +362,94 @@ func renderPWAIconPNG(size int) []byte {
 	return out
 }
 
+// renderPWAFaviconPNG produces a transparent-background downsampled official Antigravity icon for favicons & splash.
+func renderPWAFaviconPNG(size int) []byte {
+	faviconCacheMu.Lock()
+	defer faviconCacheMu.Unlock()
+	if cached, ok := faviconCache[size]; ok {
+		return cached
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, size, size))
+	if len(suiteassets.MasterIconPNG) > 0 {
+		if src, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG)); err == nil {
+			sb := src.Bounds()
+			sw, sh := sb.Dx(), sb.Dy()
+			pad := int(math.Round(float64(size) * 0.06))
+			dw, dh := size-2*pad, size-2*pad
+			if sw > 0 && sh > 0 && dw > 0 && dh > 0 {
+				for dy := 0; dy < dh; dy++ {
+					sy0 := sb.Min.Y + (dy*sh)/dh
+					sy1 := min(sb.Max.Y, max(sy0+1, sb.Min.Y+((dy+1)*sh+dh-1)/dh))
+					for dx := 0; dx < dw; dx++ {
+						sx0 := sb.Min.X + (dx*sw)/dw
+						sx1 := min(sb.Max.X, max(sx0+1, sb.Min.X+((dx+1)*sw+dw-1)/dw))
+						var rSum, gSum, bSum, aSum, cnt uint64
+						for sy := sy0; sy < sy1; sy++ {
+							for sx := sx0; sx < sx1; sx++ {
+								r, g, b, a := src.At(sx, sy).RGBA()
+								rSum += uint64(r >> 8)
+								gSum += uint64(g >> 8)
+								bSum += uint64(b >> 8)
+								aSum += uint64(a >> 8)
+								cnt++
+							}
+						}
+						if cnt == 0 || aSum == 0 {
+							continue
+						}
+						a8 := uint8(math.Min(255, math.Round(float64(aSum)/float64(cnt))))
+						alpha := float64(aSum) / float64(cnt*255)
+						if alpha <= 0 {
+							continue
+						}
+						sr := uint8(math.Min(255, math.Round(float64(rSum)/float64(cnt)/alpha)))
+						sg := uint8(math.Min(255, math.Round(float64(gSum)/float64(cnt)/alpha)))
+						sbCol := uint8(math.Min(255, math.Round(float64(bSum)/float64(cnt)/alpha)))
+						img.SetNRGBA(pad+dx, pad+dy, color.NRGBA{R: sr, G: sg, B: sbCol, A: a8})
+					}
+				}
+			}
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	out := buf.Bytes()
+	faviconCache[size] = out
+	return out
+}
+
+func officialFaviconDataURI() string {
+	faviconURIMu.Lock()
+	defer faviconURIMu.Unlock()
+	if faviconURIStr != "" {
+		return faviconURIStr
+	}
+	raw := renderPWAFaviconPNG(64)
+	faviconURIStr = "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)
+	return faviconURIStr
+}
+
+func writeCachedPNG(w http.ResponseWriter, r *http.Request, data []byte) {
+	sum := sha256.Sum256(data)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("ETag", etag)
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && strings.Contains(inm, etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(data)
+}
+
+func buildServiceWorkerJS() string {
+	return strings.ReplaceAll(serverServiceWorkerJS, "__ICON_VER__", fmt.Sprintf("%q", pwaIconVersion()))
+}
+
 func (s *Server) serveServiceWorkerJS(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -333,7 +462,7 @@ func (s *Server) serveServiceWorkerJS(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write([]byte(serverServiceWorkerJS))
+	_, _ = w.Write([]byte(buildServiceWorkerJS()))
 }
 
 func (s *Server) serveWebManifest(w http.ResponseWriter, r *http.Request) {
@@ -343,27 +472,17 @@ func (s *Server) serveWebManifest(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodHead {
 		return
 	}
-	_, _ = w.Write([]byte(serverManifestJSON))
+	_, _ = w.Write([]byte(buildManifestJSON()))
 }
 
 func (s *Server) servePWABadge(w http.ResponseWriter, r *http.Request, size int) {
-	data := renderPWABadgePNG(size)
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
-	}
-	_, _ = w.Write(data)
+	writeCachedPNG(w, r, renderPWABadgePNG(size))
 }
 
 func (s *Server) servePWAIcon(w http.ResponseWriter, r *http.Request, size int) {
-	data := renderPWAIconPNG(size)
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
-	}
-	_, _ = w.Write(data)
+	writeCachedPNG(w, r, renderPWAIconPNG(size))
+}
+
+func (s *Server) servePWAFavicon(w http.ResponseWriter, r *http.Request, size int) {
+	writeCachedPNG(w, r, renderPWAFaviconPNG(size))
 }

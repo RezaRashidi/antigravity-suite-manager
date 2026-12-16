@@ -276,6 +276,14 @@ func (s *Server) ServeSuiteAsset(w http.ResponseWriter, r *http.Request, entry S
 		s.servePWABadge(w, r, 96)
 		return true
 
+	case "/_suite/favicon.png":
+		if !isServer {
+			http.Error(w, `{"error":"Forbidden outside server mode"}`, http.StatusForbidden)
+			return true
+		}
+		s.servePWAFavicon(w, r, 192)
+		return true
+
 	case "/_suite/multi_account.css":
 		return serveCachedSuiteBytes(w, r, p, "static", "text/css; charset=utf-8", "no-cache", func() ([]byte, bool) {
 			css, _ := suiteassets.PatchFS.ReadFile("bin/lib/patch/ui/styles.css")

@@ -200,8 +200,11 @@ test('flyout mounts on body sibling, renders native model-quota-panel SVG rings,
 
     const speedSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/03_speed_telemetry.js'), 'utf8');
     assert.ok(speedSrc.includes('suite-speed-pop-style') && speedSrc.includes('suite-pop-closing') && speedSrc.includes('cubic-bezier(0.16,1,0.3,1)'));
+    assert.ok(speedSrc.includes('Compact saves cost') && !speedSrc.includes('border:1px solid #059669'), 'High Context notice should be compact muted Antigravity badge');
     const costSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/context_cost/response_cost_ui.js'), 'utf8');
     assert.ok(costSrc.includes('suite-cost-pop-style') && costSrc.includes('suite-pop-closing') && costSrc.includes('border-radius:9999px'));
+    assert.ok(costSrc.includes('transform-origin:bottom left') && costSrc.includes('Math.min(vw - w - 8, r.left)'), 'Prompt Cost Details should anchor left and open to the right above button');
+    assert.match(selCss, /rgba\(0,\s*0,\s*0,\s*0\.55\)/, 'Account Selector scroll fade should use soft 0.55 mask');
     const dashSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/02_usage_dashboard_modal.js'), 'utf8');
     assert.ok(dashSrc.includes('suite-dash-in') && dashSrc.includes('suite-dash-closing') && dashSrc.includes('border-radius:16px'));
 });

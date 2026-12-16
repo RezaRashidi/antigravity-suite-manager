@@ -35,10 +35,11 @@ type sharesDiskDoc struct {
 }
 
 var loginPageTmpl = template.Must(template.New("shareLogin").Parse(
-	`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><link rel="icon" href="data:,"><title>{{.Title}}</title></head>` +
+	`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">{{if .ServerMode}}<link rel="icon" type="image/png" href="/_suite/favicon.png"><link rel="apple-touch-icon" href="/_suite/icon-192.png"><link rel="manifest" href="/_suite/manifest.webmanifest" crossorigin="use-credentials">{{else}}<link rel="icon" href="data:,">{{end}}<title>{{.Title}}</title></head>` +
 		`<body style="font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;min-height:100dvh;margin:0;padding:max(16px,env(safe-area-inset-top,16px)) max(12px,env(safe-area-inset-right,12px)) max(16px,env(safe-area-inset-bottom,16px)) max(12px,env(safe-area-inset-left,12px));box-sizing:border-box">` +
 		`<form method="POST" action="/_auth/login" autocomplete="off" style="background:#1e293b;padding:24px;border-radius:12px;width:min(340px,calc(100vw - 24px));max-width:100%;box-sizing:border-box">` +
-		`<h2 style="margin-top:0;font-size:18px">{{.Heading}}</h2>` +
+		`{{if .ServerMode}}<div style="text-align:center;margin-bottom:10px"><img src="/_suite/favicon.png" alt="" width="38" height="38" style="display:inline-block"></div>{{end}}` +
+		`<h2 style="margin-top:0;font-size:18px;{{if .ServerMode}}text-align:center;{{end}}">{{.Heading}}</h2>` +
 		`{{if .Error}}<p style="color:#f87171;font-size:13px">{{.Error}}</p>{{end}}` +
 		`<input type="hidden" name="token" value="{{.Token}}">` +
 		`<input type="hidden" name="next" value="{{.Next}}">` +
