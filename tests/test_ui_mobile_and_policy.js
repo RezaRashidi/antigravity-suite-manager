@@ -191,7 +191,9 @@ test('flyout mounts on body sibling, renders native model-quota-panel SVG rings,
 
     // Verify muted gray Primary star, 2px ultra-light hairline scrollbar, exact Antigravity radii & telemetry/cost/audit animations
     assert.match(stateSrc, /color:var\(--agy-dropdown-subtext\);opacity:0\.65/);
+    assert.match(selRenderFull, /className:\s*'agy-acc-list'[^}]*data-overlay-scrollbar-track/);
     assert.match(selCss, /\.agy-acc-list::-webkit-scrollbar\s*\{[^}]*width:\s*2px\s*!important;/);
+    assert.match(selCss, /\.agy-acc-list:hover::-webkit-scrollbar/);
     assert.match(selCss, /\.agy-acc-list::-webkit-scrollbar-thumb\s*\{[^}]*rgba\(128,\s*128,\s*128,\s*0\.14\)\s*!important;/);
     assert.match(turboCore, /\.tb-seg\s*\{[^}]*border-radius:\s*9999px;/);
     assert.match(turboCore, /\.tb-btn\s*\{[^}]*border-radius:\s*8px;/);

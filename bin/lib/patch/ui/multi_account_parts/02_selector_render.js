@@ -143,7 +143,7 @@ function render() {
                         },
                     }, [buildRefreshSvgEl(Boolean(inFlightRefresh), true)]),
                 ]),
-                uiEl('div', { className: 'agy-acc-list' }, buildAccItemNodes(state.accounts, active.email)),
+                uiEl('div', { className: 'agy-acc-list', attrs: { 'data-overlay-scrollbar-track': '' } }, buildAccItemNodes(state.accounts, active.email)),
                 uiEl('div', { id: 'agy-provider-menu', style: 'display:none;flex-direction:column;gap:4px;padding:6px;margin:4px 8px 0;border-radius:8px;background:rgba(128,128,128,0.10);border:1px solid rgba(128,128,128,0.18);' }, [
                     state?.patches_enabled?.codex !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'OpenAI Codex (ChatGPT)', attrs: { type: 'button', 'data-provider-tab': 'codex' } }) : null,
                     state?.patches_enabled?.gemini_key !== false ? uiEl('button', { className: 'agy-acc-btn-action', style: 'justify-content:flex-start;width:100%;padding:5px 8px;', text: 'Gemini API Key', attrs: { type: 'button', 'data-provider-tab': 'gemini_key' } }) : null,

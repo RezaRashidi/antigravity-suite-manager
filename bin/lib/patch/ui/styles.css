@@ -318,6 +318,8 @@ body.dark .agy-status-badge-sm.tone-err,
     padding-right: 1px;
 }
 #agy-acc-dd .agy-acc-list::-webkit-scrollbar,
+#agy-acc-dd .agy-acc-list:hover::-webkit-scrollbar,
+.agy-acc-list:hover::-webkit-scrollbar,
 .agy-acc-list::-webkit-scrollbar {
     width: 2px !important;
     height: 2px !important;
@@ -334,7 +336,7 @@ body.dark .agy-status-badge-sm.tone-err,
 }
 #agy-acc-dd .agy-acc-list::-webkit-scrollbar-thumb:hover,
 .agy-acc-list::-webkit-scrollbar-thumb:hover {
-    background: rgba(128, 128, 128, 0.26) !important;
+    background: rgba(128, 128, 128, 0.22) !important;
 }
 @supports not selector(::-webkit-scrollbar) {
     #agy-acc-dd .agy-acc-list,
