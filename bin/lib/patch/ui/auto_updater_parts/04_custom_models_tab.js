@@ -3,8 +3,8 @@ function renderCustomModelsTab(turboState, nodes) {
     if (!customModelsData) {
         void loadCustomModelsData();
         nodes.push(domEl('div', { className: 'tb-card' }, [
-            domEl('div', { text: 'Custom Models (URL Discovery & Account Pool)', style: 'font-weight:700;font-size:15px;' }),
-            domEl('div', { text: 'Loading saved custom endpoints and provider presets...', style: 'font-size:13px;color:var(--tb-muted);' }),
+            domEl('div', { text: 'Custom Models (URL Discovery & Account Pool)', style: 'font-weight:700;font-size:13.5px;' }),
+            domEl('div', { text: 'Loading saved custom endpoints and provider presets...', style: 'font-size:12px;color:var(--tb-muted);' }),
         ]));
         return;
     }
@@ -45,8 +45,8 @@ function renderCustomModelsTab(turboState, nodes) {
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
             domEl('div', null, [
-                domEl('div', { text: 'Custom Models (URL Loader & Account Manager)', style: 'font-weight:700;font-size:15px;' }),
-                domEl('div', { text: 'Connect an endpoint URL to auto-fetch models, pick enabled models, and use or edit it as a dedicated chat account.', style: 'font-size:13px;color:var(--tb-muted);margin-top:2px;' }),
+                domEl('div', { text: 'Custom Models (URL Loader & Account Manager)', style: 'font-weight:700;font-size:13.5px;' }),
+                domEl('div', { text: 'Connect an endpoint URL to auto-fetch models, pick enabled models, and use or edit it as a dedicated chat account.', style: 'font-size:11.5px;color:var(--tb-muted);margin-top:2px;' }),
             ]),
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [codexJumpBtn, refCmBtn]),
         ]),
@@ -167,7 +167,7 @@ function renderCustomModelsTab(turboState, nodes) {
 
     const step1Children = [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-            domEl('div', { text: '1. Connect Custom URL & Auto-Load Models', style: 'font-weight:700;font-size:14.5px;' }),
+            domEl('div', { text: '1. Connect Custom URL & Auto-Load Models', style: 'font-weight:700;font-size:13px;' }),
         ]),
         domEl('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;' }, [
             domEl('div', { className: 'tb-field' }, [domEl('span', { className: 'tb-field-lbl', text: 'Provider Preset' }), pSel]),
@@ -206,7 +206,7 @@ function renderCustomModelsTab(turboState, nodes) {
             });
         };
 
-        const titleEl = domEl('div', { style: 'font-weight:700;font-size:14.5px;' });
+        const titleEl = domEl('div', { style: 'font-weight:700;font-size:13px;' });
         const chipAll = domEl('button', { className: 'tb-chip', type: 'button' });
         const chipEn = domEl('button', { className: 'tb-chip', type: 'button' });
         const chipDis = domEl('button', { className: 'tb-chip', type: 'button' });
@@ -545,7 +545,7 @@ function renderCustomModelsTab(turboState, nodes) {
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;' }, [
                 domEl('div', { style: 'flex:1 1 260px;min-width:220px;' }, [
                     domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
-                        domEl('span', { text: ep.label || ep.email, style: 'font-weight:700;font-size:14.5px;' }),
+                        domEl('span', { text: ep.label || ep.email, style: 'font-weight:700;font-size:13px;' }),
                         domEl('span', { className: 'tb-badge', text: String(ep.api_format || 'openai').toUpperCase() }),
                         countBadge,
                         isEpActive ? domEl('span', { className: 'tb-badge', style: 'background:rgba(52,199,89,0.16);color:var(--tb-green);', text: 'Active' }) : null,
@@ -939,7 +939,7 @@ function renderCustomModelsTab(turboState, nodes) {
         const legChildren = [
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
                 domEl('div', { style: 'min-width:0;flex:1;' }, [
-                    domEl('div', { text: `${m.displayName || m.name} (Legacy Entry)`, style: 'font-weight:700;font-size:14px;' }),
+                    domEl('div', { text: `${m.displayName || m.name} (Legacy Entry)`, style: 'font-weight:700;font-size:13px;' }),
                     domEl('div', { text: `${m.externalModelName || m.name}  •  ${m.apiUrl || ''}`, style: 'font-size:12px;color:var(--tb-muted);' }),
                 ]),
                 domEl('div', { style: 'display:flex;gap:6px;' }, [togBtn, delBtn]),

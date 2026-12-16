@@ -151,19 +151,19 @@ function renderAccountsTab(turboState, nodes) {
             ' (including per-provider Chat Title & Utility model settings) inside their own sidebar menus.',
         ]),
         domEl('div', { className: 'tb-kpi-grid' }, [
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:5px;' }, [
-                domEl('div', { text: 'Antigravity App Active', style: 'font-size:13px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: activeAppDisp, style: 'font-weight:700;font-size:14.5px;overflow-wrap:anywhere;' }),
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:3px;' }, [
+                domEl('div', { text: 'Antigravity App Active', style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: activeAppDisp, style: 'font-weight:700;font-size:13px;overflow-wrap:anywhere;' }),
                 domEl('span', { className: 'tb-badge sel', text: isSharedScope ? 'Shared w/ IDE (:41999)' : 'App Only' }),
             ]),
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:5px;' }, [
-                domEl('div', { text: 'Antigravity IDE Active', style: 'font-size:13px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: activeIdeDisp, style: 'font-weight:700;font-size:14.5px;overflow-wrap:anywhere;' }),
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:3px;' }, [
+                domEl('div', { text: 'Antigravity IDE Active', style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: activeIdeDisp, style: 'font-weight:700;font-size:13px;overflow-wrap:anywhere;' }),
                 domEl('span', { className: 'tb-badge sel', text: isSharedScope ? 'Shared w/ App (:41999)' : 'IDE Only' }),
             ]),
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:5px;' }, [
-                domEl('div', { text: '★ Startup Default (Fallback)', style: 'font-size:13px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: primEmail, style: 'font-weight:700;font-size:14.5px;overflow-wrap:anywhere;' }),
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:3px;' }, [
+                domEl('div', { text: '★ Startup Default (Fallback)', style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: primEmail, style: 'font-weight:700;font-size:13px;overflow-wrap:anywhere;' }),
                 domEl('span', { className: 'tb-badge', text: policy === 'smart' ? 'Smart Quota Failover' : 'Strict Manual' }),
             ]),
         ]),
@@ -273,8 +273,8 @@ function renderAccountsTab(turboState, nodes) {
         nodes.push(domEl('div', { className: 'tb-card' }, [
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
                 domEl('div', { style: 'display:flex;flex-direction:column;gap:4px;' }, [
-                    domEl('div', { style: 'display:flex;align-items:center;gap:7px;flex-wrap:wrap;' }, [
-                        domEl('span', { text: `#${idx + 1}  ${shownName}`, style: `font-weight:700;font-size:14.5px;${isAct ? 'color:var(--tb-accent);' : ''}` }),
+                    domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
+                        domEl('span', { text: `#${idx + 1}  ${shownName}`, style: `font-weight:700;font-size:13px;${isAct ? 'color:var(--tb-accent);' : ''}` }),
                         prov !== 'google_oauth' ? domEl('span', { className: 'tb-badge', text: provPill + (a.key_suffix ? ` ••••${a.key_suffix}` : '') }) : null,
                         a.paid_metered ? domEl('span', { className: 'tb-badge', text: 'Metered' }) : null,
                         (isSharedScope && isAppAct && isIdeAct) ? domEl('span', { className: 'tb-badge sel', text: '✓ Active in App & IDE (Shared)' }) : null,

@@ -108,7 +108,7 @@ func newDetachedSelfUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 						_, appPatched, appOut, _, _, _ := patcher.SummarizeTargetPatches(patcher.InspectTarget("app", appDir))
 						if appPatched > 0 && (!alreadyUpToDate || appOut > 0 || force) {
 							writeStatus(true, "patching", "Syncing App patches with updated engine...", "", 84, targetVer, false, false)
-							c := exec.CommandContext(ctx, newExe, "patch", "--target", "app", "--app-dir", appDir)
+							c := exec.CommandContext(ctx, newExe, buildSelfUpdatePatchArgs("app", appDir)...)
 							if out, pErr := c.CombinedOutput(); pErr != nil {
 								msg := fmt.Sprintf("App patch sync failed: %v (%s)", pErr, strings.TrimSpace(string(out)))
 								writeStatus(false, "error", "", msg, 84, targetVer, false, false)
@@ -122,7 +122,7 @@ func newDetachedSelfUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 						_, idePatched, ideOut, _, _, _ := patcher.SummarizeTargetPatches(patcher.InspectTarget("ide", ideDir))
 						if idePatched > 0 && (!alreadyUpToDate || ideOut > 0 || force) {
 							writeStatus(true, "patching", "Syncing IDE patches with updated engine...", "", 92, targetVer, patchedApp, false)
-							c := exec.CommandContext(ctx, newExe, "patch", "--target", "ide", "--ide-dir", ideDir)
+							c := exec.CommandContext(ctx, newExe, buildSelfUpdatePatchArgs("ide", ideDir)...)
 							if out, pErr := c.CombinedOutput(); pErr != nil {
 								msg := fmt.Sprintf("IDE patch sync failed: %v (%s)", pErr, strings.TrimSpace(string(out)))
 								writeStatus(false, "error", "", msg, 92, targetVer, patchedApp, false)
@@ -146,4 +146,17 @@ func newDetachedSelfUpdateCmd(appDirOv, ideDirOv *string) *cobra.Command {
 	cmd.Flags().BoolVar(&patchInstalled, "patch-installed", true, "Re-sync already-patched App/IDE installations using updated engine")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Write dry status without downloading or modifying binaries")
 	return cmd
+}
+
+func buildSelfUpdatePatchArgs(target, dir string) []string {
+	t := "app"
+	dirFlag := "--app-dir"
+	if target == "ide" {
+		t = "ide"
+		dirFlag = "--ide-dir"
+	}
+	if strings.TrimSpace(dir) == "" {
+		return []string{"patch", t}
+	}
+	return []string{"patch", t, dirFlag, dir}
 }

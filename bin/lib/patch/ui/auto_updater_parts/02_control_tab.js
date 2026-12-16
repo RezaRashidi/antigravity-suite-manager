@@ -176,15 +176,15 @@ function renderControlCenterTab(info, turboState, nodes) {
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
             domEl('div', {}, [
-                domEl('div', { text: 'System & Updates Overview', style: 'font-weight:700;font-size:15.5px;' }),
-                domEl('div', { text: `Active Account: ${getTurboAccountNameByEmail(lastAccState?.active_default) || '-'} • Proxy: ${String(turboState?.proxyConfig?.mode || 'auto').toUpperCase()}`, style: 'font-size:13px;color:var(--tb-muted);margin-top:2px;' }),
+                domEl('div', { text: 'System & Updates Overview', style: 'font-weight:700;font-size:13.5px;' }),
+                domEl('div', { text: `Active Account: ${getTurboAccountNameByEmail(lastAccState?.active_default) || '-'} • Proxy: ${String(turboState?.proxyConfig?.mode || 'auto').toUpperCase()}`, style: 'font-size:11.5px;color:var(--tb-muted);margin-top:2px;' }),
             ]),
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [updAllPatchesBtn, checkAllBtn, scBtn, guiBtn, shareBtn, starLink]),
         ]),
         domEl('div', { className: 'tb-kpi-grid' }, [
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:4px;' }, [
-                domEl('div', { text: 'Antigravity App', style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: turboState?.app?.installed === false ? 'Not Installed' : `v${appU.currentVersion || turboState?.app?.version || '?'}`, style: 'font-weight:700;font-size:15px;' }),
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:3px;' }, [
+                domEl('div', { text: 'Antigravity App', style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: turboState?.app?.installed === false ? 'Not Installed' : `v${appU.currentVersion || turboState?.app?.version || '?'}`, style: 'font-weight:700;font-size:14px;' }),
                 domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
                     domEl('span', {
                         className: 'tb-badge',
@@ -215,9 +215,9 @@ function renderControlCenterTab(info, turboState, nodes) {
                     })() : null,
                 ]),
             ]),
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:4px;' }, [
-                domEl('div', { text: 'Antigravity IDE', style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: turboState?.ide?.installed === false ? 'Not Installed' : `v${ideU.currentVersion || turboState?.ide?.version || '?'}`, style: 'font-weight:700;font-size:15px;' }),
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:3px;' }, [
+                domEl('div', { text: 'Antigravity IDE', style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: turboState?.ide?.installed === false ? 'Not Installed' : `v${ideU.currentVersion || turboState?.ide?.version || '?'}`, style: 'font-weight:700;font-size:14px;' }),
                 domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
                     domEl('span', {
                         className: 'tb-badge',
@@ -248,9 +248,9 @@ function renderControlCenterTab(info, turboState, nodes) {
                     })() : null,
                 ]),
             ]),
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:4px;' }, [
-                domEl('div', { text: 'Turbo Engine', style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: `v${turboState?.turbo?.version || '?'}`, style: 'font-weight:700;font-size:15px;' }),
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:3px;' }, [
+                domEl('div', { text: 'Turbo Engine', style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: `v${turboState?.turbo?.version || '?'}`, style: 'font-weight:700;font-size:14px;' }),
                 domEl('span', {
                     className: 'tb-badge',
                     text: turboState?.turbo?.updateAvailable
@@ -312,7 +312,7 @@ function renderControlCenterTab(info, turboState, nodes) {
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
             domEl('div', { style: 'min-width:0;flex:1;' }, [
                 domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-                    domEl('span', { text: 'Turbo & Server Engine', style: 'font-weight:700;font-size:15px;' }),
+                    domEl('span', { text: 'Turbo & Server Engine', style: 'font-weight:700;font-size:13.5px;' }),
                     domEl('span', { className: 'tb-badge', text: `v${curTurboVer}` }),
                     domEl('span', {
                         className: turboHasUpd ? 'tb-badge sel' : 'tb-badge',
@@ -323,7 +323,7 @@ function renderControlCenterTab(info, turboState, nodes) {
                 ]),
                 domEl('div', {
                     text: `OS: ${turboMeta.os || '-'}${turboMeta.arch ? '/' + turboMeta.arch : ''} • Latest: v${latTurboVer}${turboMeta.repoVersion ? ' • Repo: v' + turboMeta.repoVersion : ''} — Updates server binaries, syncs patches & reconnects automatically.`,
-                    style: 'font-size:12.5px;color:var(--tb-muted);margin-top:3px;overflow-wrap:anywhere;',
+                    style: 'font-size:11.5px;color:var(--tb-muted);margin-top:2px;overflow-wrap:anywhere;',
                 }),
             ]),
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [suCheckBtn, suUpdateBtn, restartSrvBtn]),
@@ -364,27 +364,27 @@ function renderControlCenterTab(info, turboState, nodes) {
     ];
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-            domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-                domEl('span', { text: "Today's Usage & Tokens", style: 'font-weight:700;font-size:15.5px;' }),
+            domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
+                domEl('span', { text: "Today's Usage & Tokens", style: 'font-weight:700;font-size:13.5px;' }),
                 domEl('span', { className: 'tb-badge sel', text: `${tdTot.turns || 0} turns • ${tdTot.sessions || 0} chats` }),
             ]),
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [refTodayBtn, openTodayBtn]),
         ]),
-        domEl('div', { className: 'tb-kpi-grid', style: 'margin-top:10px;' }, [
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:5px;text-align:left;' }, [
-                domEl('div', { text: 'Total Tokens', style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: tdTok > 0 ? fmtTokCompact(tdTok) : '0', style: 'font-weight:700;font-size:16.5px;color:var(--tb-accent);line-height:1.2;' }),
-                domEl('div', { text: `In ${fmtTokCompact(tdTot.inputTokens || 0)} • Out ${fmtTokCompact(tdTot.outputTokens || 0)}`, style: 'font-size:12px;font-weight:600;color:var(--tb-muted);line-height:1.3;' }),
+        domEl('div', { className: 'tb-kpi-grid', style: 'margin-top:6px;' }, [
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:3px;text-align:left;' }, [
+                domEl('div', { text: 'Total Tokens', style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: tdTok > 0 ? fmtTokCompact(tdTok) : '0', style: 'font-weight:700;font-size:14px;color:var(--tb-accent);line-height:1.2;' }),
+                domEl('div', { text: `In ${fmtTokCompact(tdTot.inputTokens || 0)} • Out ${fmtTokCompact(tdTot.outputTokens || 0)}`, style: 'font-size:11.5px;font-weight:600;color:var(--tb-muted);line-height:1.3;' }),
             ]),
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:5px;text-align:left;' }, [
-                domEl('div', { text: 'Cache & Est. Cost', style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: `$${Number(tdTot.costUsd || 0).toFixed(4)}`, style: 'font-weight:700;font-size:16.5px;color:var(--tb-green);line-height:1.2;' }),
-                domEl('div', { text: `Cache ${fmtTokCompact(tdTot.cacheReadTokens || 0)} (${tdHitPct}% hit)`, style: 'font-size:12px;font-weight:600;color:var(--tb-green);line-height:1.3;' }),
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:3px;text-align:left;' }, [
+                domEl('div', { text: 'Cache & Est. Cost', style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: `$${Number(tdTot.costUsd || 0).toFixed(4)}`, style: 'font-weight:700;font-size:14px;color:var(--tb-green);line-height:1.2;' }),
+                domEl('div', { text: `Cache ${fmtTokCompact(tdTot.cacheReadTokens || 0)} (${tdHitPct}% hit)`, style: 'font-size:11.5px;font-weight:600;color:var(--tb-green);line-height:1.3;' }),
             ]),
-            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:5px;text-align:left;' }, [
-                domEl('div', { text: `Top Model (${tdAccs.length} acct${tdAccs.length === 1 ? '' : 's'})`, style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
-                domEl('div', { text: tdTopModel, style: 'font-weight:700;font-size:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;' }),
-                domEl('div', { text: tdTopModelTok, style: 'font-size:12px;font-weight:600;color:var(--tb-accent);line-height:1.3;' }),
+            domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;justify-content:space-between;gap:3px;text-align:left;' }, [
+                domEl('div', { text: `Top Model (${tdAccs.length} acct${tdAccs.length === 1 ? '' : 's'})`, style: 'font-size:11.5px;color:var(--tb-muted);font-weight:500;' }),
+                domEl('div', { text: tdTopModel, style: 'font-weight:700;font-size:13.5px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;' }),
+                domEl('div', { text: tdTopModelTok, style: 'font-size:11.5px;font-weight:600;color:var(--tb-accent);line-height:1.3;' }),
             ]),
         ]),
         tdBadges.length ? domEl('div', { style: 'display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;' }, tdBadges) : null,
@@ -415,12 +415,12 @@ function renderControlCenterTab(info, turboState, nodes) {
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
             domEl('div', { style: 'min-width:0;flex:1;' }, [
-                domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-                    domEl('span', { text: 'LAN Chat Share & Server Mode', style: 'font-weight:700;font-size:15px;' }),
+                domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
+                    domEl('span', { text: 'LAN Chat Share & Server Mode', style: 'font-weight:700;font-size:13.5px;' }),
                     srvOn ? domEl('span', { className: 'tb-badge sel', text: 'Server Mode ON' }) : null,
                     shareTotal > 0 ? domEl('span', { className: 'tb-badge sel', text: `${shareTotal} Active` }) : null,
                 ]),
-                domEl('div', { text: shareMeta, style: 'font-size:13px;color:var(--tb-muted);margin-top:3px;' }),
+                domEl('div', { text: shareMeta, style: 'font-size:11.5px;color:var(--tb-muted);margin-top:2px;' }),
             ]),
             shareCardBtn,
         ]),
@@ -477,10 +477,10 @@ function renderControlCenterTab(info, turboState, nodes) {
                 domEl('div', { style: 'min-width:0;flex:1;' }, [
                     domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
                         domEl('span', { className: 'tb-badge', text: kind.toUpperCase() }),
-                        domEl('span', { text: `${title}  •  ${isInst ? `v${verStr || '?'}` : 'Not Installed'}${latestLabel}`, style: 'font-weight:600;font-size:14.5px;' }),
+                        domEl('span', { text: `${title}  •  ${isInst ? `v${verStr || '?'}` : 'Not Installed'}${latestLabel}`, style: 'font-weight:600;font-size:13px;' }),
                         instStatusPill,
                     ]),
-                    domEl('div', { text: isInst ? dirPath : `Not installed on this machine — click Install ${kind.toUpperCase()} to set up`, style: 'font-size:13px;color:var(--tb-muted);overflow-wrap:anywhere;margin-top:4px;' }),
+                    domEl('div', { text: isInst ? dirPath : `Not installed on this machine — click Install ${kind.toUpperCase()} to set up`, style: 'font-size:11.5px;color:var(--tb-muted);overflow-wrap:anywhere;margin-top:3px;' }),
                 ]),
                 domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;flex-shrink:0;' }, [pBtn, actionBtn, updEngineBtn]),
             ]),
@@ -489,8 +489,8 @@ function renderControlCenterTab(info, turboState, nodes) {
         return cardEl;
     };
     nodes.push(domEl('div', { className: 'tb-card' }, [
-        domEl('div', { text: 'Installed Apps & Profiles', style: 'font-weight:700;font-size:15px;' }),
-        domEl('div', { text: 'Click a card to select its scope for Patches, Updates & Troubleshooting.', style: 'font-size:12.5px;color:var(--tb-muted);' }),
+        domEl('div', { text: 'Installed Apps & Profiles', style: 'font-weight:700;font-size:13.5px;' }),
+        domEl('div', { text: 'Click a card to select its scope for Patches, Updates & Troubleshooting.', style: 'font-size:11.5px;color:var(--tb-muted);' }),
         renderInstCard('Antigravity App (Primary)', 'app', turboState?.app?.dir, appU.currentVersion || turboState?.app?.version, turboState?.app?.installed),
         renderInstCard('Antigravity IDE (Primary)', 'ide', turboState?.ide?.dir, ideU.currentVersion || turboState?.ide?.version, turboState?.ide?.installed),
     ]));

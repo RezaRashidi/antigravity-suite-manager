@@ -512,8 +512,8 @@ function renderBackupsTab(turboState, nodes) {
             type: 'button',
             className: `tb-radio-card${chosen.id === cat.id ? ' selected' : ''}`,
         }, [
-            domEl('div', { text: cat.label, style: 'font-weight:700;font-size:14px;' }),
-            domEl('div', { text: cat.summary, style: 'font-size:13px;color:var(--tb-muted);line-height:1.35;' }),
+            domEl('div', { text: cat.label, style: 'font-weight:700;font-size:13px;' }),
+            domEl('div', { text: cat.summary, style: 'font-size:11.5px;color:var(--tb-muted);line-height:1.35;' }),
         ]);
         rc.addEventListener('click', () => { selectedBackupCat = cat.id; renderModalBody(); });
         radioGrid.appendChild(rc);
@@ -575,7 +575,7 @@ function renderNetworkTab(turboState, nodes) {
     const displayMode = cfg.mode === 'tun' ? 'DIRECT (TUN)' : String(cfg.mode || 'auto').toUpperCase();
     const card = domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;' }, [
-            domEl('span', { text: `Proxy Mode: ${displayMode}`, style: 'font-weight:700;font-size:15px;' }),
+            domEl('span', { text: `Proxy Mode: ${displayMode}`, style: 'font-weight:700;font-size:13.5px;' }),
             domEl('span', { className: 'tb-badge', text: net.tunActive ? `TUN Active (${(net.tunNames || []).join(', ')})` : 'No TUN', style: net.tunActive ? 'color:var(--tb-green);' : '' }),
         ]),
     ]);
@@ -653,8 +653,8 @@ function renderNetworkTab(turboState, nodes) {
         });
     }
     nodes.push(domEl('div', { className: 'tb-card' }, [
-        domEl('div', { text: 'Network & AI Speed Benchmark', style: 'font-weight:700;font-size:15px;' }),
-        domEl('div', { text: 'Test endpoint RTT through your active proxy/direct connection or measure full AI TTFT speed.', style: 'font-size:12.5px;color:var(--tb-muted);' }),
+        domEl('div', { text: 'Network & AI Speed Benchmark', style: 'font-weight:700;font-size:13.5px;' }),
+        domEl('div', { text: 'Test endpoint RTT through your active proxy/direct connection or measure full AI TTFT speed.', style: 'font-size:11.5px;color:var(--tb-muted);' }),
         domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [latBtn, fullBenchBtn]),
         benchOutputText ? domEl('pre', { className: 'tb-pre', text: benchOutputText }) : null,
     ]));
@@ -784,7 +784,7 @@ function renderErrorsTab(nodes) {
             const errIdBadge = domEl('button', {
                 type: 'button',
                 text: er.errorId || 'ERR-LEGACY',
-                style: 'background:none;border:none;padding:4px 2px;cursor:pointer;font-weight:700;color:var(--tb-red);font-family:monospace;font-size:14px;text-decoration:underline;',
+                style: 'background:none;border:none;padding:2px;cursor:pointer;font-weight:700;color:var(--tb-red);font-family:monospace;font-size:12.5px;text-decoration:underline;',
                 attrs: { title: 'Click to copy Error ID' },
             });
             errIdBadge.addEventListener('click', async () => {
@@ -807,7 +807,7 @@ function renderErrorsTab(nodes) {
             listCard.appendChild(domEl('div', { className: 'tb-row', style: 'align-items:flex-start;background:rgba(242,139,130,0.12);border-color:rgba(242,139,130,0.55);' }, [
                 domEl('div', { style: 'display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;' }, [
                     domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, metaBadges),
-                    domEl('div', { text: `[${chainTxt}] ${er.error || ''}`, style: 'font-size:14px;color:var(--tb-red);overflow-wrap:anywhere;' }),
+                    domEl('div', { text: `[${chainTxt}] ${er.error || ''}`, style: 'font-size:12.5px;color:var(--tb-red);overflow-wrap:anywhere;' }),
                 ]),
                 copyBtn,
             ]));
@@ -1005,9 +1005,9 @@ function openUpdaterModal() {
         attrs: { role: 'dialog', 'aria-modal': 'true', tabindex: '-1' },
     }, [
         domEl('div', { className: 'tb-hdr' }, [
-            domEl('div', { style: 'display:flex;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-                buildBoltSvg(16),
-                domEl('span', { text: 'Antigravity Turbo', style: 'font-size:15px;font-weight:700;letter-spacing:-0.01em;' }),
+            domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+                buildBoltSvg(14),
+                domEl('span', { text: 'Antigravity Turbo', style: 'font-size:13.5px;font-weight:700;letter-spacing:-0.01em;' }),
                 seg,
             ]),
             domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end;' }, [

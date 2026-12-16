@@ -238,3 +238,11 @@ test('Restart Server requires two-step confirmation before POST /api/turbo/daemo
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(requests.filter((u) => u.endsWith('/api/turbo/daemon-restart')).length, 1, 'confirmed click must POST /api/turbo/daemon-restart');
 });
+
+test('Turbo modal CSS maintains compact IDE-grade sizing scale', () => {
+    const cssSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/01_core_theme_and_api.js'), 'utf8');
+    assert.ok(cssSrc.includes('width:860px;max-width:100%;height:620px;'), 'sheet dimensions should be 860x620');
+    assert.ok(cssSrc.includes('font-size:13px;direction:ltr;'), 'modal base font should be compact 13px');
+    assert.ok(cssSrc.includes('.tb-sidebar{width:178px;'), 'sidebar width should be compact 178px');
+    assert.ok(cssSrc.includes('.tb-btn{border:none;background:var(--tb-primary-btn);color:#FFFFFF;border-radius:7px;padding:5px 11px;font-size:12px;'), 'buttons should use compact 5px 11px / 12px scale');
+});

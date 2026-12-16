@@ -73,8 +73,8 @@ function renderCodexTab(turboState, nodes) {
     });
 
     const cardNodes = [
-        domEl('div', { text: 'OpenAI Codex (ChatGPT Subscription OAuth)', style: 'font-weight:700;font-size:15px;' }),
-        domEl('div', { text: 'Connect ChatGPT Plus/Pro/Free OAuth accounts on localhost:1455 or import ~/.codex/auth.json with automatic 5h/weekly quota tracking.', style: 'font-size:13px;color:var(--tb-muted);' }),
+        domEl('div', { text: 'OpenAI Codex (ChatGPT Subscription OAuth)', style: 'font-weight:700;font-size:13.5px;' }),
+        domEl('div', { text: 'Connect ChatGPT Plus/Pro/Free OAuth accounts on localhost:1455 or import ~/.codex/auth.json with automatic 5h/weekly quota tracking.', style: 'font-size:11.5px;color:var(--tb-muted);' }),
         domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [cLoginBtn, cImpBtn]),
     ];
     if (codexOAuthSession) {
@@ -194,8 +194,8 @@ function renderCodexTab(turboState, nodes) {
         nodes.push(domEl('div', { className: 'tb-card' }, [
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;' }, [
                 domEl('div', { style: 'flex:1 1 200px;min-width:0;max-width:100%;' }, [
-                    domEl('div', { text: a.display_email || a.label || a.email, style: 'font-weight:700;font-size:14.5px;overflow-wrap:anywhere;' }),
-                    domEl('div', { text: `${a.plan || 'ChatGPT Codex'}  •  ${qStr}`, style: 'font-size:12.5px;color:var(--tb-muted);margin-top:2px;' }),
+                    domEl('div', { text: a.display_email || a.label || a.email, style: 'font-weight:700;font-size:13px;overflow-wrap:anywhere;' }),
+                    domEl('div', { text: `${a.plan || 'ChatGPT Codex'}  •  ${qStr}`, style: 'font-size:11.5px;color:var(--tb-muted);margin-top:2px;' }),
                     domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;' }, [
                         domEl('span', { text: 'Context:', style: 'font-size:11.5px;color:var(--tb-muted);' }),
                         ctxCtrl,
@@ -281,8 +281,8 @@ function renderGeminiKeyTab(turboState, nodes) {
     ]) : null;
 
     nodes.push(domEl('div', { className: 'tb-card' }, [
-        domEl('div', { text: 'Gemini Developer API Key (Native BYOK)', style: 'font-weight:700;font-size:15px;' }),
-        domEl('div', { text: 'Add Google AI Studio / Gemini Developer API keys, verify live model access, and configure Native Language Server BYOK sync.', style: 'font-size:13px;color:var(--tb-muted);' }),
+        domEl('div', { text: 'Gemini Developer API Key (Native BYOK)', style: 'font-weight:700;font-size:13.5px;' }),
+        domEl('div', { text: 'Add Google AI Studio / Gemini Developer API keys, verify live model access, and configure Native Language Server BYOK sync.', style: 'font-size:11.5px;color:var(--tb-muted);' }),
         domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [lblIn, keyIn, baseIn]),
         domEl('div', { style: 'display:flex;gap:14px;flex-wrap:wrap;align-items:center;' }, [
             domEl('label', { style: 'display:inline-flex;gap:6px;align-items:center;font-size:12.5px;cursor:pointer;' }, [paidChk, 'Metered/Paid Key']),
@@ -343,8 +343,8 @@ function renderGeminiKeyTab(turboState, nodes) {
         nodes.push(domEl('div', { className: 'tb-card' }, [
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;' }, [
                 domEl('div', { style: 'flex:1 1 240px;min-width:200px;' }, [
-                    domEl('div', { text: `${a.display_email || a.label || a.email}${a.key_suffix ? ` (••••${a.key_suffix})` : ''}`, style: 'font-weight:700;font-size:14.5px;' }),
-                    domEl('div', { text: `${(a.available_models || []).length || a.model_count || 0} Gemini models  •  ${a.paid_metered ? 'Paid/Metered' : 'Free Tier'}`, style: 'font-size:12.5px;color:var(--tb-muted);margin-top:2px;' }),
+                    domEl('div', { text: `${a.display_email || a.label || a.email}${a.key_suffix ? ` (••••${a.key_suffix})` : ''}`, style: 'font-weight:700;font-size:13px;' }),
+                    domEl('div', { text: `${(a.available_models || []).length || a.model_count || 0} Gemini models  •  ${a.paid_metered ? 'Paid/Metered' : 'Free Tier'}`, style: 'font-size:11.5px;color:var(--tb-muted);margin-top:2px;' }),
                     domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;' }, [
                         domEl('span', { text: 'Context:', style: 'font-size:11.5px;color:var(--tb-muted);' }),
                         keyCtxCtrl,
