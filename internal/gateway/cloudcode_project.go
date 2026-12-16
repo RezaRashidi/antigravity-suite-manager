@@ -376,6 +376,7 @@ func (d *DaemonServer) handleGeminiNative(w http.ResponseWriter, r *http.Request
 			if !wroteHeaders {
 				w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("X-Accel-Buffering", "no")
 				w.WriteHeader(http.StatusOK)
 				wroteHeaders = true
 			}
@@ -397,6 +398,7 @@ func (d *DaemonServer) handleGeminiNative(w http.ResponseWriter, r *http.Request
 		if !wroteHeaders {
 			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("X-Accel-Buffering", "no")
 			w.WriteHeader(http.StatusOK)
 		}
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))

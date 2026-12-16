@@ -826,6 +826,7 @@ let lastModalPollSig = '';
 function computeModalPollSig(isDark) {
     const curTgt = getViewTarget();
     const st = getTargetStatus(curTgt);
+    const suSt = getSelfUpdateStatus();
     const accSig = (lastAccState?.accounts || []).map((a) => `${a.email || ''}:${a.license_status || ''}:${a.is_primary ? 1 : 0}:${(a.quotas || []).length}`).join(',');
     return [
         activeTab,
@@ -833,6 +834,16 @@ function computeModalPollSig(isDark) {
         isDark ? '1' : '0',
         lastInfo?.currentVersion || '',
         lastInfo?.latestVersion || '',
+        lastTurboState?.turbo?.version || '',
+        lastTurboState?.turbo?.latestVersion || '',
+        lastTurboState?.turbo?.updateAvailable ? '1' : '0',
+        suSt?.stage || '',
+        suSt?.progress || '',
+        suSt?.updating ? '1' : '0',
+        suSt?.error || '',
+        serverReconnectState?.active ? '1' : '0',
+        serverReconnectState?.attempt || 0,
+        serverReconnectState?.error || '',
         st?.stage || '',
         st?.progress || '',
         st?.updating ? '1' : '0',
@@ -946,6 +957,7 @@ function openUpdaterModal() {
         if (document.body?.style) document.body.style.overflow = prevBodyOverflow;
         destroyRtlFontAutocompletes();
         stopCodexOAuthPoll();
+        stopSelfUpdatePoll();
         if (errAutoTimer) { clearInterval(errAutoTimer); errAutoTimer = null; errAutoEnabled = false; }
         lastModalPollSig = '';
         if (modalScope) modalScope.dispose();
@@ -1049,6 +1061,7 @@ function startLifecycle() {
         window.addEventListener('pagehide', () => {
             stopFastPoll();
             stopCodexOAuthPoll();
+            stopSelfUpdateTimers();
             _updaterLifecycleScope.dispose();
         }, { once: true });
     } else {

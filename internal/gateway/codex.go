@@ -282,6 +282,7 @@ func (a *OpenAIAdapter) doStreamPost(ctx context.Context, acct AccountRef, endpo
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
+	httpReq.Header.Set("Accept-Encoding", "identity")
 	key := acct.APIKey
 	if key == "" {
 		key = acct.AccessToken

@@ -163,7 +163,7 @@ function mountSpeedTelemetry(isEnabledFn) {
             ['TTFT (latest / P50)', `${fmtMs(d.ttftMs)}${d.ttftMedianMs ? ` / P50 ${fmtMs(d.ttftMedianMs)}` : ''}`],
             ['Last Prompt Dur.', d.lastTurnPromptWallMs ? `${(d.lastTurnPromptWallMs / 1000).toFixed(1)}s (AI ${((d.lastTurnDurationMs || 0) / 1000).toFixed(1)}s${d.lastTurnToolExecMs > 0 ? ` · Tools ${(d.lastTurnToolExecMs / 1000).toFixed(1)}s` : ''}${d.lastTurnToolsCount > 0 ? ` · ${d.lastTurnToolsCount} tools` : ''})` : (d.lastTurnDurationMs ? `${(d.lastTurnDurationMs / 1000).toFixed(1)}s` : '-')],
             ['Stream Decode (Out+Think)', decSpeed ? `${decSpeed} t/s` : '-', '', 'Post-TTFT generation rate including thinking tokens (buffered bursts excluded)'],
-            ['Wall E2E (w/ TTFT)', d.e2eTokPerSec ? `${d.tokPerSec ? d.e2eTokPerSec : '~' + d.e2eTokPerSec} t/s${d.lastTurnRateQuality === 'buffered' ? ' (buffered)' : ''}` : '-', '', 'End-to-end throughput across total request duration including TTFT'],
+            ['Wall E2E (w/ TTFT)', d.e2eTokPerSec ? `${d.tokPerSec ? d.e2eTokPerSec : '~' + d.e2eTokPerSec} t/s${d.lastTurnRateQuality === 'buffered' ? ' (buffered)' : ''}` : '-', '', d.lastTurnRateQuality === 'buffered' ? 'Buffered burst detected: upstream server/thinking held chunks before flushing together, so inflated decode rate is hidden and safe end-to-end throughput (with TTFT) is shown.' : 'End-to-end throughput across total request duration including TTFT'],
             d.stallMs > 0 ? ['Thinking/Stall', `${fmtMs(d.stallMs)} pause (kept)`, '', 'In-stream server thinking pauses >2.5s kept inside stream duration'] : null,
             d.watchdogExtendedMs > 0 ? ['Watchdog Mode', `Adaptive ${Math.round(d.watchdogExtendedMs / 1000)}s (cache kept)`, '', 'Same-account adaptive watchdog preserves prompt cache'] : null,
             d.quarantinedCount > 0 ? ['Filtered Samples', `${d.quarantinedCount} short/outlier excluded`] : null,
@@ -240,6 +240,13 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
                 : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#fef3c7;border:1px solid #d97706;color:#78350f;font-size:10.5px;font-weight:600;';
             const prefix = lastA.cause === 'compaction' ? 'Post-Compact Cache Reset' : 'Cold Cache Miss';
             popNode.appendChild(el('div', alertCss, `${prefix}: ${lastA.prevHitPct}% -> ${lastA.hitPct}% (-${lastA.dropPct}%)`));
+        }
+        if (d.lastTurnRateQuality === 'buffered' && !d.tokPerSec && d.e2eTokPerSec > 0) {
+            const dark = isDarkSurface(popNode);
+            const bufCss = dark
+                ? 'margin-top:6px;padding:5px 7px;border-radius:6px;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.40);color:#fcd34d;font-size:10.5px;line-height:1.35;'
+                : 'margin-top:6px;padding:5px 7px;border-radius:6px;background:#fef3c7;border:1px solid #d97706;color:#78350f;font-size:10.5px;line-height:1.35;';
+            popNode.appendChild(el('div', bufCss, 'Buffered burst: upstream/thinking held chunks until flush — safe ~E2E rate (with TTFT) shown instead of inflated decode speed.', { 'data-suite-buffered-note': '1' }));
         }
         if (Array.isArray(d.subagents) && d.subagents.length > 0) {
             const subSum = d.subagentSummary || {};
@@ -587,7 +594,11 @@ const compactCtxCap = (isCtxTargetApplicable ? Number((d.contextTarget !== undef
             if (t.toolsCount > 0) tipParts.push(`Tools: ${t.toolsCount}`);
             if (t.promptWallMs > 0) tipParts.push(`Prompt Total: ${(t.promptWallMs / 1000).toFixed(1)}s`);
             if (t.toolWaitMs > 0) tipParts.push(`Server pauses (>2.5s): ${(t.toolWaitMs / 1000).toFixed(1)}s`);
-            if (t.rateQuality && t.rateQuality !== 'ok') tipParts.push(`Sample: ${t.rateQuality}`);
+            if (t.rateQuality === 'buffered') {
+                tipParts.push('Buffered burst: chunks flushed together after pre-TTFT thinking or upstream hold — showing safe ~E2E speed instead of inflated decode');
+            } else if (t.rateQuality && t.rateQuality !== 'ok') {
+                tipParts.push(`Sample: ${t.rateQuality}`);
+            }
             badge.title = tipParts.join(' | ');
         }
         if (didMutate && scroller) {

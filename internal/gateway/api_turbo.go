@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 
@@ -30,6 +29,7 @@ func (d *DaemonServer) registerTurboRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/turbo/failover-policy", d.handleTurboFailoverPolicy)
 	mux.HandleFunc("/api/turbo/releases", d.handleTurboReleases)
 	mux.HandleFunc("/api/turbo/self-update", d.handleTurboSelfUpdate)
+	mux.HandleFunc("/api/turbo/daemon-restart", d.handleTurboDaemonRestart)
 	mux.HandleFunc("/api/turbo/apply", d.handleTurboApply)
 	mux.HandleFunc("/api/turbo/checksums", d.handleTurboChecksums)
 	mux.HandleFunc("/api/turbo/shortcut", d.handleTurboShortcut)
@@ -97,7 +97,7 @@ func (d *DaemonServer) handleTurboState(w http.ResponseWriter, r *http.Request) 
 		"version":         version.Current(),
 		"turboAvailable":  exe != "",
 		"turboBin":        exe,
-		"turbo":           map[string]any{"version": version.Current(), "installed": exe != "", "os": runtime.GOOS},
+		"turbo":           d.buildTurboSelfMeta(r.Context(), exe, force),
 		"app":             appInfo,
 		"ide":             ideInfo,
 		"patches":         map[string]any{"app": appPatches, "ide": idePatches},
@@ -179,45 +179,6 @@ func (d *DaemonServer) handleTurboReleases(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "target": tgt, "releases": rels})
-}
-
-func (d *DaemonServer) handleTurboSelfUpdate(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		res, err := d.admin().CheckSelfUpdate(r.Context())
-		if err != nil {
-			writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		out := map[string]any{"ok": true, "check": res}
-		if b, mErr := json.Marshal(res); mErr == nil {
-			var parsed map[string]any
-			if json.Unmarshal(b, &parsed) == nil {
-				out["updateAvailable"] = parsed["updateAvailable"]
-				out["latestVersion"] = parsed["latestVersion"]
-				out["currentVersion"] = parsed["currentVersion"]
-			}
-		}
-		writeJSONDaemon(w, http.StatusOK, out)
-		return
-	}
-	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
-		writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "dryTest": true})
-		return
-	}
-	res, err := d.admin().ApplySelfUpdate(r.Context())
-	if err != nil {
-		_, _ = errlog.Log(errlog.Record{
-			Source:   "go_daemon",
-			Category: "updater_error",
-			Phase:    "updater",
-			CorrID:   CorrelationIDFromContext(r.Context()),
-			Path:     r.URL.Path,
-			Error:    err.Error(),
-		}, errlog.Options{})
-		writeJSONDaemon(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "result": res})
 }
 
 func (d *DaemonServer) handleTurboApply(w http.ResponseWriter, r *http.Request) {

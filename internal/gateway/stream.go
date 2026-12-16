@@ -26,6 +26,33 @@ func PromptCacheKey(cascadeID, provider, model string) string {
 	return "agy-" + hex.EncodeToString(sum[:12])
 }
 
+const minOutboundGzipBytes = 16 * 1024
+
+// CompressOutboundRequestBody gzip-compresses large JSON request payloads when smaller than raw input.
+func CompressOutboundRequestBody(rawReader io.Reader, rawLen int64) ([]byte, bool) {
+	if rawReader == nil || rawLen < minOutboundGzipBytes {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	buf.Grow(int(rawLen / 4))
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, false
+	}
+	if _, err := io.Copy(gw, rawReader); err != nil {
+		_ = gw.Close()
+		return nil, false
+	}
+	if err := gw.Close(); err != nil {
+		return nil, false
+	}
+	compressed := buf.Bytes()
+	if int64(len(compressed)) >= rawLen {
+		return nil, false
+	}
+	return compressed, true
+}
+
 // OpenDecodedBody unwraps Content-Encoding (gzip, deflate) safely over a streaming io.Reader without O(N^2) buffering.
 func OpenDecodedBody(resp *http.Response) (io.ReadCloser, error) {
 	if resp == nil || resp.Body == nil {

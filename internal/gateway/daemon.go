@@ -109,6 +109,11 @@ type DaemonServer struct {
 	hostExitCh   chan struct{}
 	adminOps     AdminOps
 	defaultAdmin cliAdminOps
+
+	selfUpdateMu      sync.Mutex
+	selfUpdateRunning bool
+	selfUpdateCache   *selfCheckCacheEntry
+	restartInFlight   atomic.Bool
 }
 
 // readPersistedSessionToken reuses an existing router_session.json capability token across daemon restarts
@@ -379,10 +384,25 @@ func (d *DaemonServer) Handler() http.Handler {
 
 // Start binds to 127.0.0.1:port, writes 0600 router_session.json, and serves until ctx cancellation.
 func (d *DaemonServer) Start(ctx context.Context) (string, error) {
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", d.port))
+	var (
+		ln  net.Listener
+		err error
+	)
+	attempts := 1
+	if d.port > 0 {
+		attempts = 10
+	}
+	for i := 0; i < attempts; i++ {
+		ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", d.port))
+		if err == nil || ctx.Err() != nil {
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
 	if err != nil {
 		return "", err
 	}
+	d.markBootedAfterRestart()
 	d.port = ln.Addr().(*net.TCPAddr).Port
 	accounts.SetLocalDaemonActive(true)
 	sessPath := filepath.Join(paths.ConfigDir(), "router_session.json")

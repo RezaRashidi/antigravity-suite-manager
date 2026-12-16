@@ -70,6 +70,7 @@ func buildRootCmd() *cobra.Command {
 		newReleasesCmd(),
 		newChecksumsCmd(&ideDirOv),
 		newSelfUpdateCmd(),
+		newDetachedSelfUpdateCmd(&appDirOv, &ideDirOv),
 		newShortcutCmd(&appDirOv, &ideDirOv),
 		newFontsCmd(),
 		newNetProbeCmd(),

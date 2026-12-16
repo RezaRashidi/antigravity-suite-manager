@@ -156,6 +156,9 @@
         if (spdBits.length > 0) {
             const qSuffix = turn.rateQuality && turn.rateQuality !== 'ok' ? ` (${turn.rateQuality})` : '';
             addRow('Speed (Dec / E2E)', spdBits.join(' · ') + qSuffix, false, '');
+            if (turn.rateQuality === 'buffered') {
+                addRow('Buffered Burst', 'Held pre-TTFT/upstream — safe ~E2E shown', false, clrWarn);
+            }
         }
 
         addRow('Input (uncached)', `${fmtTok(uncachedIn)} tok`, false, '');
@@ -235,7 +238,7 @@
                 const sIn = Number(ss.inputTokens || 0) + Number(ss.cacheReadTokens || 0);
                 const sOut = Number(ss.outputTokens || 0);
                 const sThk = Number(ss.thoughtsTokens || 0);
-                const sSpd = ss.tokPerSec > 0 ? `${ss.tokPerSec}t/s` : (ss.e2eTokPerSec > 0 ? `~${ss.e2eTokPerSec}e2e` : '');
+                const sSpd = ss.tokPerSec > 0 ? `${ss.tokPerSec}t/s` : (ss.e2eTokPerSec > 0 ? `~${ss.e2eTokPerSec}e2e${ss.rateQuality === 'buffered' ? ' (buffered)' : ''}` : '');
                 const sDur = ss.durationMs > 0 ? fmtMs(ss.durationMs) : (ss.streamMs > 0 ? fmtMs(ss.streamMs) : '');
                 const sTime = ss.tsMs > 0 ? new Date(ss.tsMs).toLocaleTimeString([], { hour12: false }) : '';
                 const sTools = Array.isArray(ss.tools) && ss.tools.length > 0 ? ss.tools.join(', ') : '';

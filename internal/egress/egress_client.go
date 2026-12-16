@@ -208,8 +208,8 @@ func buildTransportWithResolved(proxyRaw string, useAuto bool, autoPFn func(*htt
 	tr := &http.Transport{
 		DialContext:           safeDial,
 		ForceAttemptHTTP2:     !disableHTTP2,
-		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   8,
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       45 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,

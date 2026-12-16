@@ -220,6 +220,7 @@ func (a *GeminiBYOKAdapter) StreamGenerate(ctx context.Context, acct AccountRef,
 		return UsageStats{}, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept-Encoding", "identity")
 	httpReq.Header.Set("x-goog-api-key", acct.APIKey)
 	applyCustomHeaders(httpReq, acct.CustomHeaders)
 

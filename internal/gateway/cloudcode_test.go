@@ -426,3 +426,90 @@ func TestGoogleOAuthInferredProviderAndNoCrossProviderPinball(t *testing.T) {
 		t.Fatalf("expected deduplicated seq=1 and latestSeq=1, got %+v", evResp)
 	}
 }
+
+func TestSSEStreamDisablesGzipBufferingAndSetsNoAccelBuffering(t *testing.T) {
+	setupIsolatedGatewayEnv(t)
+	var sseAcceptEnc, unaryAcceptEnc string
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "streamGenerateContent") {
+			sseAcceptEnc = r.Header.Get("Accept-Encoding")
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n")
+			return
+		}
+		unaryAcceptEnc = r.Header.Get("Accept-Encoding")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"currentTier":{"id":"g1-pro-tier"}}`)
+	}))
+	defer upSrv.Close()
+
+	accDir := os.Getenv("ANTIGRAVITY_ACCOUNTS_DIR")
+	_ = os.WriteFile(filepath.Join(accDir, "user1@example.com.json"), []byte(`{"email":"user1@example.com","is_primary":true,"license_status":"ok","access_token":"tok-1","expiry":4102444800000,"project_id":"proj-1"}`), 0o600)
+	accounts.InvalidateCache()
+
+	d := NewDaemonServer(DaemonOptions{UpstreamOrigin: upSrv.URL, HTTPClient: upSrv.Client()})
+	h := d.Handler()
+
+	sseRes := doDaemonReq(t, h, http.MethodPost, "/v1internal:streamGenerateContent?alt=sse", "", map[string]any{
+		"model":   "gemini-2.5-pro",
+		"request": map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "hi"}}}}},
+	}, nil)
+	if sseRes.Code != http.StatusOK {
+		t.Fatalf("SSE stream request failed: %d %s", sseRes.Code, sseRes.Body.String())
+	}
+	if sseAcceptEnc != "identity" {
+		t.Fatalf("expected SSE upstream Accept-Encoding=identity to prevent gzip buffering, got %q", sseAcceptEnc)
+	}
+	if sseRes.Header().Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("expected X-Accel-Buffering=no on SSE response, got %q", sseRes.Header().Get("X-Accel-Buffering"))
+	}
+
+	unaryRes := doDaemonReq(t, h, http.MethodPost, "/v1internal:loadCodeAssist", "", map[string]any{"metadata": map[string]any{}}, nil)
+	if unaryRes.Code != http.StatusOK {
+		t.Fatalf("unary RPC failed: %d %s", unaryRes.Code, unaryRes.Body.String())
+	}
+	if !strings.Contains(unaryAcceptEnc, "gzip") {
+		t.Fatalf("expected unary JSON RPC to retain gzip Accept-Encoding, got %q", unaryAcceptEnc)
+	}
+}
+
+func TestSSELargeRequestCompressesOutboundAndFallsBackOn415(t *testing.T) {
+	setupIsolatedGatewayEnv(t)
+	var seenEncs []string
+	var seenUncompressedLen int
+	upSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ce := r.Header.Get("Content-Encoding")
+		seenEncs = append(seenEncs, ce)
+		if ce == "gzip" {
+			// Reject gzip on first call to verify automatic uncompressed fallback.
+			w.WriteHeader(http.StatusUnsupportedMediaType)
+			_, _ = io.WriteString(w, `{"error":"gzip unsupported"}`)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		seenUncompressedLen = len(raw)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}}\n\n")
+	}))
+	defer upSrv.Close()
+
+	accDir := os.Getenv("ANTIGRAVITY_ACCOUNTS_DIR")
+	_ = os.WriteFile(filepath.Join(accDir, "user1@example.com.json"), []byte(`{"email":"user1@example.com","is_primary":true,"license_status":"ok","access_token":"tok-1","expiry":4102444800000,"project_id":"proj-1"}`), 0o600)
+	accounts.InvalidateCache()
+
+	d := NewDaemonServer(DaemonOptions{UpstreamOrigin: upSrv.URL, HTTPClient: upSrv.Client()})
+	bigText := strings.Repeat("hello world context ", 1200)
+	res := doDaemonReq(t, d.Handler(), http.MethodPost, "/v1internal:streamGenerateContent?alt=sse", "", map[string]any{
+		"model":   "gemini-2.5-pro",
+		"request": map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": bigText}}}}},
+	}, nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("expected 200 after gzip->raw fallback, got %d: %s", res.Code, res.Body.String())
+	}
+	if len(seenEncs) != 2 || seenEncs[0] != "gzip" || seenEncs[1] != "" {
+		t.Fatalf("expected [\"gzip\", \"\"], got %#v", seenEncs)
+	}
+	if seenUncompressedLen < 20000 {
+		t.Fatalf("expected full uncompressed fallback payload, got %d bytes", seenUncompressedLen)
+	}
+}

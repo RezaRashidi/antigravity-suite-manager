@@ -411,6 +411,8 @@ func (a *AnthropicAdapter) postStreamWith400Fallback(ctx context.Context, acct A
 			return nil, err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Accept", "text/event-stream")
+		httpReq.Header.Set("Accept-Encoding", "identity")
 		httpReq.Header.Set("anthropic-version", "2023-06-01")
 		if acct.APIKey != "" {
 			httpReq.Header.Set("x-api-key", acct.APIKey)

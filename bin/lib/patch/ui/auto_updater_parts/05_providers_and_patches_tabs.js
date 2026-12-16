@@ -387,24 +387,38 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
         disabled: Boolean(ideSt.updating),
     });
     updIdeBtn.addEventListener('click', () => void triggerApply('full', { target: 'ide', force: false }));
-    const selfBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Self-Update Turbo' });
-    selfBtn.addEventListener('click', async () => {
-        selfBtn.disabled = true;
-        const r = await postTurbo('self-update', {});
-        selfBtn.disabled = false;
-        showToast(r.ok ? `Turbo Engine: v${r.latestVersion || r.currentVersion || 'OK'}` : (r.error || 'Self-update failed'), r.ok ? 'ok' : 'err');
+    const turboMeta = turboState?.turbo || {};
+    const suSt = getSelfUpdateStatus();
+    const suBusy = Boolean(suSt?.updating || serverReconnectState?.active);
+    const selfBtn = domEl('button', {
+        className: turboMeta.updateAvailable ? 'tb-btn' : 'tb-btn sec',
+        type: 'button',
+        disabled: suBusy,
+        text: suSt?.updating
+            ? `Updating Turbo (${Math.max(4, Number(suSt.progress || 5))}%)`
+            : (turboMeta.updateAvailable ? `Update Turbo -> v${turboMeta.latestVersion} & Restart` : 'Self-Update & Restart Turbo'),
     });
+    selfBtn.addEventListener('click', () => {
+        void triggerTurboSelfUpdate({ force: !turboMeta.updateAvailable, restart: true, patchInstalled: true });
+    });
+    const srvRestartBtn = confirmTwiceBtn('patches_daemon_restart', 'Restart Server', 'Confirm Server Restart', 'tb-btn sec', () => triggerDaemonRestart());
+    if (suBusy) srvRestartBtn.disabled = true;
 
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
             domEl('div', {}, [
                 domEl('div', { text: `App: v${upds.app?.currentVersion || '?'} (Latest v${upds.app?.latestVersion || '?'})  •  IDE: v${upds.ide?.currentVersion || '?'} (Latest v${upds.ide?.latestVersion || '?'})`, style: 'font-weight:700;' }),
-                domEl('div', { text: `Turbo Engine v${turboState?.turbo?.version || '?'} • Outdated patches: App ${upds.app?.outdatedPatches?.length || 0}, IDE ${upds.ide?.outdatedPatches?.length || 0}`, style: 'font-size:13px;color:var(--tb-muted);' }),
+                domEl('div', { text: `Turbo Engine v${turboState?.turbo?.version || '?'}${turboMeta.updateAvailable ? ' (Latest v' + turboMeta.latestVersion + ')' : ''} • Outdated patches: App ${upds.app?.outdatedPatches?.length || 0}, IDE ${upds.ide?.outdatedPatches?.length || 0}`, style: 'font-size:13px;color:var(--tb-muted);' }),
             ]),
-            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [checkBtn, updAppBtn, updIdeBtn, selfBtn]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [checkBtn, updAppBtn, updIdeBtn, selfBtn, srvRestartBtn]),
         ]),
     ]));
 
+    if (serverReconnectState) {
+        nodes.push(renderServerReconnectCard(serverReconnectState));
+    } else if (suSt?.updating) {
+        nodes.push(renderProgressBannerCard('turbo', suSt));
+    }
     for (const tk of ['app', 'ide']) {
         const tst = getTargetStatus(tk);
         if (tst?.updating) nodes.push(renderProgressBannerCard(tk, tst));

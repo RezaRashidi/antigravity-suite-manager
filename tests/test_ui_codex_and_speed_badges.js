@@ -53,9 +53,13 @@ test('multi-account selector formats Codex OAuth usernames without full email do
 
 test('speed telemetry script omits literal unknown model and falls back to e2e ~t/s', () => {
     const speedSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/03_speed_telemetry.js'), 'utf8');
+    const costSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/context_cost/response_cost_ui.js'), 'utf8');
     assert.ok(speedSrc.includes('e2eTokPerSec'));
     assert.ok(speedSrc.includes('~${t.e2eTokPerSec} t/s'));
     assert.ok(speedSrc.includes('~${d.e2eTokPerSec} t/s'));
+    assert.ok(speedSrc.includes('data-suite-buffered-note'));
+    assert.ok(speedSrc.includes('Buffered burst:'));
+    assert.ok(costSrc.includes("addRow('Buffered Burst'"));
     assert.ok(speedSrc.includes("String(t.model).toLowerCase() !== 'unknown'"));
     assert.ok(!speedSrc.includes('tok/s'));
 });

@@ -158,7 +158,7 @@ func TestServerModeStealthNginxSessionHashAndTurboAccess(t *testing.T) {
 		}
 	}
 
-	for _, p := range []string{"/api/turbo/state", "/api/updater/check", "/api/share/server/config"} {
+	for _, p := range []string{"/api/turbo/state", "/api/turbo/self-update", "/api/turbo/self-update?status=1", "/api/updater/check", "/api/share/server/config"} {
 		res, err := cli.Get(gw.URL + p)
 		if err != nil {
 			t.Fatalf("GET %s failed: %v", p, err)
@@ -169,8 +169,31 @@ func TestServerModeStealthNginxSessionHashAndTurboAccess(t *testing.T) {
 		}
 	}
 
-	// Guest Full Share must STILL be denied /_suite/auto_updater.js and /api/turbo/*
+	// Server Mode must also allow POST /api/turbo/daemon-restart & POST /api/turbo/self-update (ANTIGRAVITY_TEST=1 dry-run)
+	for _, p := range []string{"/api/turbo/self-update", "/api/turbo/daemon-restart"} {
+		req, _ := http.NewRequest(http.MethodPost, gw.URL+p, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		res, err := cli.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s failed: %v", p, err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 for Server Mode POST %s, got %d", p, res.StatusCode)
+		}
+	}
+
+	// Guest Full Share must STILL be denied /_suite/auto_updater.js and /api/turbo/self-update + /api/turbo/daemon-restart
 	fullEntry := ShareEntry{Token: "full-only", Scope: "full", AllowShare: true}
+	for _, p := range []string{"/api/turbo/self-update", "/api/turbo/daemon-restart"} {
+		rrGuest := httptest.NewRecorder()
+		if handled := srv.tryHandleGatewayAPI(rrGuest, httptest.NewRequest(http.MethodPost, p, strings.NewReader("{}")), p, fullEntry, false); !handled {
+			t.Fatalf("expected %s to be handled (and rejected) for guest session", p)
+		}
+		if rrGuest.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for guest POST %s, got %d", p, rrGuest.Code)
+		}
+	}
 	rrSuite := httptest.NewRecorder()
 	srv.ServeSuiteAsset(rrSuite, httptest.NewRequest(http.MethodGet, "/_suite/auto_updater.js", nil), fullEntry, false)
 	if rrSuite.Code != http.StatusForbidden {

@@ -77,7 +77,14 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 		}()
 	}
 
-	disableHTTP2 := false
+	disableHTTP2 := isSSE
+	gzipRejected := r.Header.Get("Content-Encoding") != "" || !isGenRPC
+	var gzipPayload []byte
+	if !gzipRejected && reqBody.Len() >= minOutboundGzipBytes {
+		if gz, ok := CompressOutboundRequestBody(reqBody.Reader(), reqBody.Len()); ok {
+			gzipPayload = gz
+		}
+	}
 	resetRetried := false
 	origAuthRetried := false
 	transient5xxTries := 0
@@ -104,8 +111,11 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 					cancelReq()
 				}
 			}()
+			useGzipReq := !gzipRejected && len(gzipPayload) > 0
 			var bodyReader io.Reader
-			if reqBody.Len() > 0 {
+			if useGzipReq {
+				bodyReader = bytes.NewReader(gzipPayload)
+			} else if reqBody.Len() > 0 {
 				bodyReader = reqBody.Reader()
 			}
 			upReq, err := http.NewRequestWithContext(reqCtx, r.Method, targetURL, bodyReader)
@@ -113,7 +123,13 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				abortReason = err.Error()
 				return false, true, err
 			}
-			if reqBody.Len() > 0 {
+			if useGzipReq {
+				upReq.ContentLength = int64(len(gzipPayload))
+				upReq.GetBody = func() (io.ReadCloser, error) {
+					return io.NopCloser(bytes.NewReader(gzipPayload)), nil
+				}
+				upReq.Header.Set("Content-Encoding", "gzip")
+			} else if reqBody.Len() > 0 {
 				upReq.ContentLength = reqBody.Len()
 				upReq.GetBody = func() (io.ReadCloser, error) {
 					return io.NopCloser(reqBody.Reader()), nil
@@ -131,7 +147,12 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				upReq.Header.Set("X-Aicode-Account-Track", "consumer")
 			}
 			upReq.Header.Set("User-Agent", normalizeAntigravityUA(r.Header.Get("User-Agent")))
-			upReq.Header.Set("Accept-Encoding", "gzip, deflate")
+			if isSSE {
+				// Prevent upstream GFE/proxies from gzip-buffering SSE chunks into bursts.
+				upReq.Header.Set("Accept-Encoding", "identity")
+			} else {
+				upReq.Header.Set("Accept-Encoding", "gzip, deflate")
+			}
 
 			resp, err := client.Do(upReq)
 			if err != nil {
@@ -182,6 +203,10 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 			}()
 			if resp.StatusCode >= 400 {
 				errRaw, _ := io.ReadAll(io.LimitReader(dec, 64*1024))
+				if useGzipReq && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnsupportedMediaType) {
+					gzipRejected = true
+					return true, false, nil
+				}
 				if transient5xxTries < 2 && shouldRetryTransient5xx(resp.StatusCode) {
 					delay := 400 * time.Millisecond
 					if transient5xxTries == 1 {
@@ -330,6 +355,7 @@ func (d *DaemonServer) forwardGoogleRaw(w http.ResponseWriter, r *http.Request, 
 				if isSSE {
 					w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 					w.Header().Set("Cache-Control", "no-cache")
+					w.Header().Set("X-Accel-Buffering", "no")
 				}
 				w.WriteHeader(resp.StatusCode)
 				wroteHeaders = true

@@ -251,10 +251,89 @@ function renderControlCenterTab(info, turboState, nodes) {
             domEl('div', { className: 'tb-row', style: 'flex-direction:column;align-items:flex-start;gap:4px;' }, [
                 domEl('div', { text: 'Turbo Engine', style: 'font-size:12.5px;color:var(--tb-muted);font-weight:500;' }),
                 domEl('div', { text: `v${turboState?.turbo?.version || '?'}`, style: 'font-weight:700;font-size:15px;' }),
-                domEl('span', { className: 'tb-badge', text: `Router ${lastAccState?.router_online ? 'Online' : 'Standby'}`, style: 'color:var(--tb-accent);' }),
+                domEl('span', {
+                    className: 'tb-badge',
+                    text: turboState?.turbo?.updateAvailable
+                        ? `Update -> v${turboState.turbo.latestVersion}`
+                        : `Router ${lastAccState?.router_online ? 'Online' : 'Standby'}`,
+                    style: turboState?.turbo?.updateAvailable ? 'color:var(--tb-accent);' : 'color:var(--tb-green);',
+                }),
             ]),
         ]),
     ]));
+
+    // Turbo & Server Engine card (exclusively in Turbo Control Center)
+    const turboMeta = turboState?.turbo || {};
+    const suSt = getSelfUpdateStatus();
+    const suBusy = Boolean(suSt?.updating || serverReconnectState?.active);
+    const svcInfo = turboMeta.service || {};
+    const svcModeLabel = (svcInfo.supported && svcInfo.active)
+        ? 'systemd Service (Active)'
+        : (svcInfo.supported && svcInfo.installed ? 'systemd Installed (Direct Run)' : (isServerSession ? 'Direct Server Daemon' : 'Local Sidecar Daemon'));
+    const curTurboVer = turboMeta.version || turboState?.version || '?';
+    const latTurboVer = turboMeta.latestVersion || curTurboVer;
+    const turboHasUpd = Boolean(turboMeta.updateAvailable);
+
+    const suCheckBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: '↻ Check', disabled: suBusy });
+    suCheckBtn.addEventListener('click', async () => {
+        suCheckBtn.disabled = true;
+        await checkTurboSelfUpdateNow(true);
+        suCheckBtn.disabled = false;
+    });
+    const suUpdateBtn = turboHasUpd
+        ? domEl('button', {
+            className: 'tb-btn',
+            type: 'button',
+            disabled: suBusy,
+            text: suSt?.updating ? `Updating (${Math.max(4, Number(suSt.progress || 5))}%)` : `Update & Restart -> v${latTurboVer}`,
+        })
+        : confirmTwiceBtn(
+            'turbo_self_update_force',
+            suSt?.updating ? `Updating (${Math.max(4, Number(suSt.progress || 5))}%)` : 'Rebuild / Re-Sync Engine',
+            'Confirm Update & Restart',
+            'tb-btn sec',
+            () => triggerTurboSelfUpdate({ force: true, restart: true, patchInstalled: true }),
+        );
+    if (turboHasUpd) {
+        suUpdateBtn.addEventListener('click', () => void triggerTurboSelfUpdate({ force: false, restart: true, patchInstalled: true }));
+    } else if (suBusy) {
+        suUpdateBtn.disabled = true;
+    }
+    const restartSrvBtn = confirmTwiceBtn(
+        'turbo_daemon_restart',
+        'Restart Server',
+        'Confirm Server Restart',
+        'tb-btn sec',
+        () => triggerDaemonRestart(),
+    );
+    if (suBusy) restartSrvBtn.disabled = true;
+
+    nodes.push(domEl('div', { className: 'tb-card', attrs: { 'data-tb-section': 'turbo-server-engine' } }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
+            domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+                    domEl('span', { text: 'Turbo & Server Engine', style: 'font-weight:700;font-size:15px;' }),
+                    domEl('span', { className: 'tb-badge', text: `v${curTurboVer}` }),
+                    domEl('span', {
+                        className: turboHasUpd ? 'tb-badge sel' : 'tb-badge',
+                        text: turboHasUpd ? `Update -> v${latTurboVer}` : 'Up to date',
+                        style: turboHasUpd ? '' : 'color:var(--tb-green);',
+                    }),
+                    domEl('span', { className: 'tb-badge', text: svcModeLabel }),
+                ]),
+                domEl('div', {
+                    text: `OS: ${turboMeta.os || '-'}${turboMeta.arch ? '/' + turboMeta.arch : ''} • Latest: v${latTurboVer}${turboMeta.repoVersion ? ' • Repo: v' + turboMeta.repoVersion : ''} — Updates server binaries, syncs patches & reconnects automatically.`,
+                    style: 'font-size:12.5px;color:var(--tb-muted);margin-top:3px;overflow-wrap:anywhere;',
+                }),
+            ]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [suCheckBtn, suUpdateBtn, restartSrvBtn]),
+        ]),
+    ]));
+    if (serverReconnectState) {
+        nodes.push(renderServerReconnectCard(serverReconnectState));
+    } else if (suSt?.updating) {
+        nodes.push(renderProgressBannerCard('turbo', suSt));
+    }
     for (const tk of ['app', 'ide']) {
         const tst = getTargetStatus(tk);
         if (tst?.updating) nodes.push(renderProgressBannerCard(tk, tst));

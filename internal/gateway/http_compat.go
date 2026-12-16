@@ -99,6 +99,7 @@ func (d *DaemonServer) collectCompatNonStream(r *http.Request, primary AccountRe
 func startCompatSSEHeaders(w http.ResponseWriter) http.Flusher {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	fl, _ := w.(http.Flusher)
 	return fl

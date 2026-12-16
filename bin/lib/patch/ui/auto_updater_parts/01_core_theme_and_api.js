@@ -51,6 +51,10 @@ let lastInfo = null;
 let lastTurboState = null;
 let lastAccState = null;
 let lastTargetStatuses = { app: null, ide: null };
+let lastSelfUpdateStatus = null;
+let selfUpdatePollTimer = null;
+let serverReconnectTimer = null;
+let serverReconnectState = null;
 const turboUiBootMs = Date.now();
 let pendingRestartTargets = { app: false, ide: false };
 let dismissedRestartAt = { app: '', ide: '' };
@@ -544,11 +548,13 @@ function computeBadgeSignature() {
     );
     const appUpd = Boolean(info?.updateAvailable || upds?.app?.updateAvailable);
     const ideUpd = Boolean(upds?.ide?.updateAvailable);
+    const turboUpd = Boolean(lastTurboState?.turbo?.updateAvailable);
     const patchUpd = Boolean(info?.patchUpdateAvailable || upds?.app?.patchUpdateAvailable || upds?.ide?.patchUpdateAvailable);
-    if (!appUpd && !ideUpd && !patchUpd && !pendingRestart) return '';
+    if (!appUpd && !ideUpd && !turboUpd && !patchUpd && !pendingRestart) return '';
     const appV = appUpd ? String(upds?.app?.latestVersion || info?.latestVersion || '1') : '';
     const ideV = ideUpd ? String(upds?.ide?.latestVersion || '1') : '';
-    return `a:${appV}|i:${ideV}|p:${patchUpd ? 1 : 0}|r:${pendingRestart ? 1 : 0}`;
+    const turboV = turboUpd ? String(lastTurboState?.turbo?.latestVersion || '1') : '';
+    return `a:${appV}|i:${ideV}|t:${turboV}|p:${patchUpd ? 1 : 0}|r:${pendingRestart ? 1 : 0}`;
 }
 
 function markBadgeSeen() {
@@ -565,12 +571,13 @@ function updateButtonVisual() {
     if (!btn) return;
     const info = lastInfo;
     const st = info && info.status;
+    const suSt = getSelfUpdateStatus();
     const badgeSig = computeBadgeSignature();
     const isUnseenUpdate = Boolean(badgeSig && badgeSig !== seenBadgeSig);
     btn.classList.remove('has-update', 'updating');
-    if (st && st.updating) {
+    if ((st && st.updating) || suSt?.updating || serverReconnectState?.active) {
         btn.classList.add('updating');
-        btn.title = st.message || 'Turbo update in progress...';
+        btn.title = serverReconnectState?.message || suSt?.message || st?.message || 'Turbo update in progress...';
         return;
     }
     if (isUnseenUpdate) {
@@ -617,6 +624,286 @@ function getTargetStatus(t) {
         || lastTurboState?.updaters?.[k]?.status
         || (getViewTarget() === k ? lastInfo?.status : null)
         || {};
+}
+
+function getSelfUpdateStatus() {
+    return lastSelfUpdateStatus || lastTurboState?.turbo?.status || {};
+}
+
+function stopSelfUpdatePoll() {
+    if (selfUpdatePollTimer) { clearInterval(selfUpdatePollTimer); selfUpdatePollTimer = null; }
+}
+
+function stopServerReconnectWatch() {
+    if (serverReconnectTimer) { clearInterval(serverReconnectTimer); serverReconnectTimer = null; }
+}
+
+function stopSelfUpdateTimers() {
+    stopSelfUpdatePoll();
+    stopServerReconnectWatch();
+}
+
+function renderServerReconnectCard(recState) {
+    const st = recState || {};
+    const active = Boolean(st.active);
+    const pct = active ? Math.min(92, 20 + Number(st.attempt || 0) * 3) : (st.error ? 100 : 100);
+    const reloadBtn = domEl('button', {
+        className: 'tb-btn' + (st.error ? '' : ' sec'),
+        type: 'button',
+        text: 'Reload Now',
+    });
+    reloadBtn.addEventListener('click', () => {
+        try { window.location.reload(); } catch (_) {}
+    });
+    const retryBtn = st.error ? domEl('button', {
+        className: 'tb-btn sec',
+        type: 'button',
+        text: 'Retry Probe',
+    }) : null;
+    if (retryBtn) {
+        retryBtn.addEventListener('click', () => {
+            startServerReconnectWatch({ expectedVersion: st.expectedVersion, label: 'Checking server connection...' });
+        });
+    }
+    return domEl('div', {
+        className: 'tb-card',
+        style: st.error
+            ? 'border-color:rgba(239,68,68,0.55);background:rgba(239,68,68,0.08);'
+            : 'border-color:rgba(59,130,246,0.55);background:rgba(59,130,246,0.08);',
+    }, [
+        domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
+            domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', {
+                    text: st.error
+                        ? 'Server reconnect timed out'
+                        : (st.message || 'Restarting Antigravity server & reconnecting...'),
+                    style: 'font-weight:700;',
+                }),
+                domEl('div', {
+                    text: st.error
+                        ? st.error
+                        : `Waiting for /healthz (${Number(st.attempt || 0)}/45s) — Server Mode session stays signed in.`,
+                    style: 'font-size:12.5px;color:var(--tb-muted);margin-top:2px;',
+                }),
+            ]),
+            domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [retryBtn, reloadBtn]),
+        ]),
+        domEl('div', { style: 'height:6px;border-radius:999px;background:var(--tb-sub);overflow:hidden;margin-top:8px;' }, [
+            domEl('div', { style: `height:100%;width:${pct}%;background:${st.error ? 'var(--tb-red)' : 'var(--tb-accent)'};transition:width 0.25s ease;` }),
+        ]),
+    ]);
+}
+
+function startServerReconnectWatch(opts = {}) {
+    stopSelfUpdatePoll();
+    stopServerReconnectWatch();
+    serverReconnectState = {
+        active: true,
+        startedAt: Date.now(),
+        attempt: 0,
+        expectedVersion: String(opts.expectedVersion || ''),
+        message: String(opts.label || 'Restarting Antigravity server & reconnecting...'),
+        error: '',
+    };
+    updateButtonVisual();
+    renderModalBody();
+
+    let probeBusy = false;
+    const probe = async () => {
+        if (probeBusy || !serverReconnectState?.active) return;
+        probeBusy = true;
+        try {
+            serverReconnectState.attempt += 1;
+            const elapsedMs = Date.now() - serverReconnectState.startedAt;
+            if (elapsedMs > 45000 || serverReconnectState.attempt > 45) {
+                stopServerReconnectWatch();
+                serverReconnectState.active = false;
+                serverReconnectState.error = 'Server did not respond within 45s. Check daemon/systemd status and reload manually.';
+                updateButtonVisual();
+                renderModalBody();
+                return;
+            }
+            if (serverReconnectState.attempt >= 2) {
+                const ac = typeof AbortController === 'function' ? new AbortController() : null;
+                const tid = ac ? setTimeout(() => { try { ac.abort(); } catch (_) {} }, 1800) : null;
+                let hOk = false;
+                try {
+                    const hRes = await agyFetch(getRouterBase() + '/healthz', { cache: 'no-store', ...(ac ? { signal: ac.signal } : {}) });
+                    hOk = Boolean(hRes && hRes.ok);
+                } catch (_) {
+                    hOk = false;
+                } finally {
+                    if (tid) clearTimeout(tid);
+                }
+                if (hOk) {
+                    try {
+                        const stRes = await agyFetch(getRouterBase() + '/api/turbo/state?target=' + encodeURIComponent(getViewTarget()), { cache: 'no-store' });
+                        if (stRes && stRes.ok) {
+                            const stJson = await stRes.json().catch(() => null);
+                            if (stJson && stJson.ok) {
+                                lastTurboState = stJson;
+                                if (stJson.turbo?.status) lastSelfUpdateStatus = stJson.turbo.status;
+                            }
+                            stopServerReconnectWatch();
+                            const newVer = stJson?.turbo?.version || stJson?.version || serverReconnectState.expectedVersion || '';
+                            serverReconnectState = null;
+                            updateButtonVisual();
+                            showToast(newVer ? `Server online (v${newVer})` : 'Server reconnected', 'ok', 4000);
+                            renderModalBody();
+                            if (isRemoteServerBrowser || isServerSession) {
+                                setTimeout(() => { try { window.location.reload(); } catch (_) {} }, 450);
+                            } else {
+                                void fetchCheck(true);
+                            }
+                            return;
+                        }
+                    } catch (_) {}
+                }
+            }
+            renderModalBody({ fromPoll: true });
+        } finally {
+            probeBusy = false;
+        }
+    };
+    serverReconnectTimer = setInterval(() => { void probe(); }, 1000);
+}
+
+async function fetchSelfUpdateStatusOnly() {
+    const prevUpdating = Boolean(getSelfUpdateStatus()?.updating);
+    const prevPct = Number(getSelfUpdateStatus()?.progress || 0);
+    try {
+        const res = await agyFetch(getRouterBase() + '/api/turbo/self-update?status=1', { cache: 'no-store' });
+        if (!res || !res.ok) {
+            if (prevUpdating && prevPct >= 75) {
+                startServerReconnectWatch({ label: 'Server restarting — reconnecting...' });
+            }
+            return;
+        }
+        const data = await parseJSONSafe(res);
+        if (!data || !data.status) return;
+        lastSelfUpdateStatus = data.status;
+        if (lastTurboState?.turbo) {
+            lastTurboState.turbo.status = data.status;
+            if (data.service) lastTurboState.turbo.service = data.service;
+        }
+        const st = data.status;
+        if (st.stage === 'restarting' || st.restarting === true) {
+            startServerReconnectWatch({ expectedVersion: st.targetVersion || '', label: st.message || 'Updated — restarting server...' });
+            return;
+        }
+        if (!st.updating) {
+            stopSelfUpdatePoll();
+            updateButtonVisual();
+            renderModalBody();
+            if (st.error) showToast(st.error, 'err');
+            else if (st.message) showToast(st.message, 'ok');
+            void fetchCheck(true);
+            return;
+        }
+        updateButtonVisual();
+        renderModalBody({ fromPoll: true });
+    } catch (_) {
+        if (prevUpdating && prevPct >= 75) {
+            startServerReconnectWatch({ label: 'Connection closed during restart — reconnecting...' });
+        }
+    }
+}
+
+function syncSelfUpdatePoll() {
+    if (getSelfUpdateStatus()?.updating) {
+        if (!selfUpdatePollTimer) {
+            selfUpdatePollTimer = setInterval(() => {
+                if (!document.hidden) void fetchSelfUpdateStatusOnly();
+            }, 1000);
+        }
+    } else {
+        stopSelfUpdatePoll();
+    }
+}
+
+async function checkTurboSelfUpdateNow(showNotice = true) {
+    try {
+        const res = await agyFetch(getRouterBase() + '/api/turbo/self-update?force=1', { cache: 'no-store' });
+        const data = (await parseJSONSafe(res)) || {};
+        if (!res || !res.ok || !data.ok) {
+            if (showNotice) showToast(data?.error || `Self-update check failed (HTTP ${res?.status || '?'})`, 'err');
+            return data;
+        }
+        if (!lastTurboState) lastTurboState = {};
+        if (!lastTurboState.turbo) lastTurboState.turbo = {};
+        Object.assign(lastTurboState.turbo, {
+            version: data.version || lastTurboState.turbo.version,
+            updateAvailable: Boolean(data.updateAvailable),
+            releaseAvailable: Boolean(data.releaseAvailable),
+            latestVersion: data.latestVersion || data.version || lastTurboState.turbo.latestVersion,
+            repoVersion: data.repoVersion || lastTurboState.turbo.repoVersion,
+            releaseUrl: data.releaseUrl || lastTurboState.turbo.releaseUrl,
+            service: data.service || lastTurboState.turbo.service,
+            status: data.status || lastTurboState.turbo.status,
+        });
+        if (data.status) lastSelfUpdateStatus = data.status;
+        updateButtonVisual();
+        renderModalBody();
+        if (showNotice) {
+            showToast(
+                data.updateAvailable
+                    ? `Turbo update available: v${data.latestVersion}`
+                    : `Turbo Engine is up to date (v${data.latestVersion || data.version || '?'})`,
+                'ok'
+            );
+        }
+        return data;
+    } catch (err) {
+        if (showNotice) showToast(err?.message || 'Self-update check failed', 'err');
+        return { ok: false, error: err?.message || 'Request failed' };
+    }
+}
+
+async function triggerTurboSelfUpdate(opts = {}) {
+    const body = {
+        force: Boolean(opts.force),
+        restart: opts.restart !== false,
+        patchInstalled: opts.patchInstalled !== false,
+    };
+    const r = await postTurbo('self-update', body);
+    if (!r.ok) {
+        if (r.status === 409) {
+            syncSelfUpdatePoll();
+            void fetchSelfUpdateStatusOnly();
+        }
+        showToast(r.error || 'Self-update failed', 'err');
+        renderModalBody();
+        return r;
+    }
+    if (r.dryTest) {
+        showToast(`Self-update dry test ready (v${r.version || '?'})`, 'ok');
+        renderModalBody();
+        return r;
+    }
+    lastSelfUpdateStatus = r.status || { updating: true, stage: 'starting', progress: 4, message: 'Starting Antigravity Turbo self-update...' };
+    if (lastTurboState?.turbo) lastTurboState.turbo.status = lastSelfUpdateStatus;
+    updateButtonVisual();
+    syncSelfUpdatePoll();
+    renderModalBody();
+    showToast('Updating Turbo Engine & syncing patches...', 'info');
+    return r;
+}
+
+async function triggerDaemonRestart() {
+    const r = await postTurbo('daemon-restart', {});
+    if (!r.ok) {
+        showToast(r.error || 'Server restart failed', 'err');
+        return r;
+    }
+    if (r.dryTest) {
+        showToast(`Daemon restart test (${r.method || 'exec'}) OK`, 'ok');
+        return r;
+    }
+    startServerReconnectWatch({
+        expectedVersion: r.version || lastTurboState?.turbo?.version || '',
+        label: `Restarting server (${r.method || 'daemon'}) & reconnecting...`,
+    });
+    return r;
 }
 
 function renderProgressBannerCard(targetKey, st) {
@@ -725,6 +1012,7 @@ async function fetchCheck(force) {
                 lastTurboState = await turboRes.json();
                 if (lastTurboState?.updaters?.app?.status) lastTargetStatuses.app = lastTurboState.updaters.app.status;
                 if (lastTurboState?.updaters?.ide?.status) lastTargetStatuses.ide = lastTurboState.updaters.ide.status;
+                if (lastTurboState?.turbo?.status) lastSelfUpdateStatus = lastTurboState.turbo.status;
             } catch (_) {}
         }
         if (accRes && accRes.ok) {
@@ -828,6 +1116,7 @@ async function fetchStatusOnly() {
 }
 
 function syncFastPoll() {
+    syncSelfUpdatePoll();
     if (lastInfo?.status?.updating || lastTargetStatuses.app?.updating || lastTargetStatuses.ide?.updating) {
         if (!fastStatusTimer) fastStatusTimer = setInterval(() => { if (!document.hidden) void fetchStatusOnly(); }, 1600);
     } else {
