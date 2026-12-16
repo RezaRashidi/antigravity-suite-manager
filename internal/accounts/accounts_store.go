@@ -359,6 +359,10 @@ func ReadRouterPolicy() RouterPolicy {
 		BackgroundModelRouting: BackgroundModelRouting{
 			Mode: "google",
 		},
+		WorkloadDistribution: WorkloadDistribution{
+			ImageMode:  "off",
+			ClaudeMode: "off",
+		},
 	}
 	p := filepath.Join(AccountsDir(), "router_policy.json")
 	raw, err := os.ReadFile(p)
@@ -378,11 +382,17 @@ func ReadRouterPolicy() RouterPolicy {
 		pol.BackgroundModelRouting.AccountID = strings.TrimSpace(parsed.BackgroundModelRouting.AccountID)
 		pol.BackgroundModelRouting.ByProvider = sanitizeBackgroundRuleMap(parsed.BackgroundModelRouting.ByProvider)
 		pol.BackgroundModelRouting.ByAccount = sanitizeBackgroundRuleMap(parsed.BackgroundModelRouting.ByAccount)
+		if parsed.WorkloadDistribution.ImageMode == "round_robin" {
+			pol.WorkloadDistribution.ImageMode = "round_robin"
+		}
+		if parsed.WorkloadDistribution.ClaudeMode == "per_chat" || parsed.WorkloadDistribution.ClaudeMode == "per_request" {
+			pol.WorkloadDistribution.ClaudeMode = parsed.WorkloadDistribution.ClaudeMode
+		}
 	}
 	return pol
 }
 
-// WriteRouterPolicy persists router failover & background routing settings and syncs live router if online.
+// WriteRouterPolicy persists router failover, background routing & workload distribution settings and syncs live router.
 func WriteRouterPolicy(pol RouterPolicy) error {
 	if pol.FailoverPolicy != "manual" {
 		pol.FailoverPolicy = "smart"
@@ -394,6 +404,12 @@ func WriteRouterPolicy(pol RouterPolicy) error {
 	pol.BackgroundModelRouting.AccountID = strings.TrimSpace(pol.BackgroundModelRouting.AccountID)
 	pol.BackgroundModelRouting.ByProvider = sanitizeBackgroundRuleMap(pol.BackgroundModelRouting.ByProvider)
 	pol.BackgroundModelRouting.ByAccount = sanitizeBackgroundRuleMap(pol.BackgroundModelRouting.ByAccount)
+	if pol.WorkloadDistribution.ImageMode != "round_robin" {
+		pol.WorkloadDistribution.ImageMode = "off"
+	}
+	if pol.WorkloadDistribution.ClaudeMode != "per_chat" && pol.WorkloadDistribution.ClaudeMode != "per_request" {
+		pol.WorkloadDistribution.ClaudeMode = "off"
+	}
 	if err := writeJSONFileAtomic(filepath.Join(AccountsDir(), "router_policy.json"), pol); err != nil {
 		return err
 	}
@@ -401,6 +417,7 @@ func WriteRouterPolicy(pol RouterPolicy) error {
 		"failoverPolicy":         pol.FailoverPolicy,
 		"allowPaidKeyFailover":   pol.AllowPaidKeyFailover,
 		"backgroundModelRouting": pol.BackgroundModelRouting,
+		"workloadDistribution":   pol.WorkloadDistribution,
 	}, 2500*time.Millisecond)
 	return nil
 }

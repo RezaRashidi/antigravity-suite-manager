@@ -205,7 +205,7 @@ function renderFlagsAndUsageTab(turboState, nodes) {
             renderModalBody();
         });
         expCard.appendChild(domEl('div', { className: 'tb-row' }, [
-            domEl('div', { style: 'min-width:0;flex:1;' }, [
+            domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                 domEl('div', { text: it.label + (it.requiresRestart ? ' (Restart)' : ''), style: 'font-weight:600;' }),
                 it.description ? domEl('div', { text: it.description, style: 'font-size:13px;color:var(--tb-muted);' }) : null,
             ]),
@@ -426,7 +426,7 @@ function renderPricingCard(nodes, fCtrl, fState) {
                 });
             }
             row.appendChild(domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;' }, [
-                domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                     domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
                         domEl('span', { text: r.name || k, style: 'font-weight:600;font-size:13px;' }),
                         domEl('span', { text: k, style: 'font-family:monospace;font-size:11.5px;color:var(--tb-muted);' }),
@@ -805,7 +805,7 @@ function renderErrorsTab(nodes) {
                 domEl('span', { text: er.localTime || er.ts || '', style: 'font-size:13px;color:var(--tb-red);' }),
             ];
             listCard.appendChild(domEl('div', { className: 'tb-row', style: 'align-items:flex-start;background:rgba(242,139,130,0.12);border-color:rgba(242,139,130,0.55);' }, [
-                domEl('div', { style: 'display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;' }, [
+                domEl('div', { style: 'display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 220px;max-width:100%;' }, [
                     domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, metaBadges),
                     domEl('div', { text: `[${chainTxt}] ${er.error || ''}`, style: 'font-size:12.5px;color:var(--tb-red);overflow-wrap:anywhere;' }),
                 ]),

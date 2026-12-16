@@ -134,8 +134,16 @@ func (s *AppState) layoutOverviewCard(
 	} else if ideOutdated > 0 || ideMissing > 0 {
 		ideTone = pal.Amber
 	}
-	totalOutdated := appOutdated + ideOutdated
-	totalMissing := appMissing + ideMissing
+	totalOutdated := 0
+	totalMissing := 0
+	if appInfo.Installed {
+		totalOutdated += appOutdated
+		totalMissing += appMissing
+	}
+	if ideInfo.Installed {
+		totalOutdated += ideOutdated
+		totalMissing += ideMissing
+	}
 	anyUnpatched := (appInfo.Installed && appPatched == 0) || (ideInfo.Installed && idePatched == 0)
 	updPatchLbl := "Check Patch Updates"
 	updPatchAccent := false

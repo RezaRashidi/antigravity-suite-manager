@@ -69,7 +69,9 @@ func (s *Server) GetServerConfigView() ServerConfigView {
 	now := time.Now().UnixMilli()
 	conns := make([]ConnectionInfo, 0, len(s.srvSessions))
 	ips := make([]string, 0, len(s.srvSessions))
+	seenIP := make(map[string]bool, len(s.srvSessions))
 	liveWS := 0
+	activeConnected := 0
 	var lastIP string
 	var lastSeen int64
 	for _, ss := range s.srvSessions {
@@ -95,8 +97,12 @@ func (s *Server) GetServerConfigView() ServerConfigView {
 			LastSeenAt:  ss.LastSeenAt,
 			CreatedAt:   ss.CreatedAt,
 		})
-		if ss.LastIP != "" {
-			ips = append(ips, ss.LastIP)
+		if isConn {
+			activeConnected++
+			if ss.LastIP != "" && !seenIP[ss.LastIP] {
+				seenIP[ss.LastIP] = true
+				ips = append(ips, ss.LastIP)
+			}
 		}
 		if ss.LastSeenAt >= lastSeen {
 			lastSeen = ss.LastSeenAt
@@ -116,7 +122,7 @@ func (s *Server) GetServerConfigView() ServerConfigView {
 		StrictDomainOnly: cfg.StrictDomainOnly,
 		LockFirstDevice:  cfg.LockFirstDevice,
 		ActiveSessions:   len(conns),
-		IsConnected:      liveWS > 0 || len(conns) > 0,
+		IsConnected:      liveWS > 0 || activeConnected > 0,
 		LiveWSCount:      liveWS,
 		LastIP:           lastIP,
 		LastSeenAt:       lastSeen,

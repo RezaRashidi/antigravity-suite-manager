@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tidwall/gjson"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -858,5 +860,93 @@ func TestEdgeHTML403DoesNotPoisonAccountAndClearsTransientHTTPError(t *testing.T
 	}
 	if tosAfter == nil || tosAfter.LicenseStatus != "tos_violation" {
 		t.Fatalf("expected tos account to preserve tos_violation, got %+v", tosAfter)
+	}
+}
+
+func TestImageQuotaFamilyParsedAndPreserved(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	em := "imagequota@example.com"
+	rawDoc, _ := json.Marshal(map[string]any{
+		"email":          em,
+		"provider":       "google_oauth",
+		"license_status": "ok",
+		"token": map[string]any{
+			"access_token":     "ya29.img",
+			"refresh_token":    "1//img",
+			"expiry_timestamp": time.Now().Add(time.Hour).Unix(),
+		},
+	})
+	if err := os.WriteFile(filepath.Join(dir, sanitizeAccountFilename(em)+".json"), rawDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	InvalidateCache()
+
+	if fam := quotaFamilyForModel("gemini-nano-banana-3"); fam != "image" {
+		t.Fatalf("quotaFamilyForModel(nano-banana) = %q, want image", fam)
+	}
+	if fam := quotaFamilyForModel("gemini-3.1-flash-image"); fam != "image" {
+		t.Fatalf("quotaFamilyForModel(3.1-flash-image) = %q, want image", fam)
+	}
+	if fam := quotaFamilyForModel("gemini-2.5-flash"); fam != "gemini" {
+		t.Fatalf("quotaFamilyForModel(2.5-flash) = %q, want gemini", fam)
+	}
+
+	modelsJSON := `{
+		"models": {
+			"gemini-2.5-flash": {"quotaInfo": {"remainingFraction": 0.9, "resetTime": "2099-01-01T00:00:00Z"}},
+			"claude-sonnet-4-6": {"quotaInfo": {"remainingFraction": 0.8, "resetTime": "2099-01-01T00:00:00Z"}},
+			"gemini-nano-banana-3": {"quotaInfo": {"remainingFraction": 0.25, "resetTime": "2099-01-02T00:00:00Z"}},
+			"gemini-3.1-flash-image": {"quotaInfo": {"remainingFraction": 0.25, "resetTime": "2099-01-02T00:00:00Z"}}
+		}
+	}`
+	buckets := ParseModelsToQuotaBuckets(gjson.Parse(modelsJSON).Get("models"))
+	byFam := map[string]QuotaBucket{}
+	for _, b := range buckets {
+		byFam[b.Family] = b
+	}
+	if byFam["image"].Percent != 25 || byFam["gemini"].Percent != 90 || byFam["claude"].Percent != 80 {
+		t.Fatalf("expected independent image=25 gemini=90 claude=80 buckets, got %+v", byFam)
+	}
+
+	accZeroImg := Account{
+		Email: em,
+		Quotas: []QuotaBucket{
+			{Family: "gemini", Fraction: 0.9, Percent: 90},
+			{Family: "image", Fraction: 0, Percent: 0},
+		},
+	}
+	if !IsModelFamilyExhausted(accZeroImg, "gemini-nano-banana-3") || IsModelFamilyExhausted(accZeroImg, "gemini-2.5-flash") {
+		t.Fatalf("expected 0%% image exhausted independently from 90%% gemini")
+	}
+
+	// Verify RefreshGoogleQuota retains image quota when retrieveUserQuotaSummary omits image group.
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body string
+		switch r.URL.Path {
+		case "/v1internal:loadCodeAssist":
+			body = `{"cloudaicompanionProject":"proj-img","currentTier":{"id":"free-tier","name":"Free"}}`
+		case "/v1internal:fetchAvailableModels":
+			body = modelsJSON
+		default:
+			body = `{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.9}]},{"displayName":"Claude","buckets":[{"window":"5h","remainingFraction":0.8}]}]}`
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	rec := GetCachedStore().ByID[em]
+	if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+		t.Fatalf("RefreshGoogleQuota: %v", err)
+	}
+	got := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if got == nil {
+		t.Fatalf("account missing after refresh")
+	}
+	foundImage := false
+	for _, q := range got.Quotas {
+		if q.Family == "image" && q.Percent == 25 {
+			foundImage = true
+		}
+	}
+	if !foundImage {
+		t.Fatalf("expected image=25%% preserved after RefreshGoogleQuota, got %+v", got.Quotas)
 	}
 }

@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/netprobe"
 	"golang.org/x/crypto/hkdf"
 	_ "modernc.org/sqlite"
@@ -453,4 +454,64 @@ func TestWebPushEncryptionSSRFAndWatcher(t *testing.T) {
 		t.Fatalf("410 prune mismatch: sent=%d removed=%d failed=%d count=%d", sent, removed, failed, pm.SubscriptionCount())
 	}
 	_ = bytes.Equal
+}
+
+func TestServerConfigConnectedIPsDedupeAndMasterPWAIcon(t *testing.T) {
+	t.Setenv("ANTIGRAVITY_TEST", "1")
+	t.Setenv("HOME", t.TempDir())
+
+	srv := NewServer(DefaultConfig())
+	now := time.Now().UnixMilli()
+	srv.mu.Lock()
+	srv.srvSessions["s1"] = ServerSessionInfo{ID: "s1", LastIP: "203.0.113.10", HTTPActiveUntil: now + 60_000, ExpiresAt: now + 300_000}
+	srv.srvSessions["s2"] = ServerSessionInfo{ID: "s2", LastIP: "203.0.113.10", HTTPActiveUntil: now + 60_000, ExpiresAt: now + 300_000}
+	srv.srvSessions["s3"] = ServerSessionInfo{ID: "s3", LastIP: "198.51.100.7", HTTPActiveUntil: now - 5_000, ExpiresAt: now + 300_000}
+	srv.mu.Unlock()
+
+	view := srv.GetServerConfigView()
+	if !view.IsConnected {
+		t.Fatalf("expected IsConnected=true with active HTTP sessions")
+	}
+	if len(view.ConnectedIPs) != 1 || view.ConnectedIPs[0] != "203.0.113.10" {
+		t.Fatalf("expected deduplicated ConnectedIPs [203.0.113.10], got %+v", view.ConnectedIPs)
+	}
+
+	srv.mu.Lock()
+	srv.srvSessions["s1"] = ServerSessionInfo{ID: "s1", LastIP: "203.0.113.10", HTTPActiveUntil: now - 1_000, ExpiresAt: now + 300_000}
+	srv.srvSessions["s2"] = ServerSessionInfo{ID: "s2", LastIP: "203.0.113.10", HTTPActiveUntil: now - 1_000, ExpiresAt: now + 300_000}
+	srv.mu.Unlock()
+	idleView := srv.GetServerConfigView()
+	if idleView.IsConnected || len(idleView.ConnectedIPs) != 0 {
+		t.Fatalf("expected idle view disconnected with 0 IPs, got IsConnected=%v IPs=%+v", idleView.IsConnected, idleView.ConnectedIPs)
+	}
+
+	if len(suiteassets.MasterIconPNG) == 0 {
+		t.Fatalf("expected embedded MasterIconPNG bytes")
+	}
+	for _, dim := range []int{192, 512} {
+		raw := renderPWAIconPNG(dim)
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("png.Decode(%d): %v", dim, err)
+		}
+		if img.Bounds().Dx() != dim || img.Bounds().Dy() != dim {
+			t.Fatalf("unexpected icon dims %v, want %dx%d", img.Bounds(), dim, dim)
+		}
+		cr, cg, cb, ca := img.At(2, 2).RGBA()
+		if uint8(cr>>8) != 0x0f || uint8(cg>>8) != 0x17 || uint8(cb>>8) != 0x2a || uint8(ca>>8) != 0xff {
+			t.Fatalf("corner background color mismatch (%d,%d,%d,%d)", cr>>8, cg>>8, cb>>8, ca>>8)
+		}
+		brightPixels := 0
+		for y := dim / 4; y < (3*dim)/4; y += 2 {
+			for x := dim / 4; x < (3*dim)/4; x += 2 {
+				r, g, b, _ := img.At(x, y).RGBA()
+				if r>>8 > 180 && g>>8 > 180 && b>>8 > 180 {
+					brightPixels++
+				}
+			}
+		}
+		if brightPixels < 50 {
+			t.Fatalf("icon %d appears blank/missing MasterIconPNG bright pixels: %d", dim, brightPixels)
+		}
+	}
 }

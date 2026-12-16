@@ -128,6 +128,9 @@ function render() {
             const hasNonGoogle = (state.accounts || []).some((a) => (a?.provider || 'google_oauth') !== 'google_oauth');
             const ddHeaderTitle = hasNonGoogle ? 'Accounts' : 'Google Accounts';
             const ddEl = uiEl('div', { id: 'agy-acc-dd', className: 'agy-acc-dropdown' }, [
+                uiEl('div', { className: 'agy-sheet-handle-bar' }, [
+                    uiEl('span', { className: 'agy-sheet-handle-pill' }),
+                ]),
                 uiEl('div', { className: 'agy-acc-header' }, [
                     uiEl('span', { text: ddHeaderTitle }),
                     uiEl('button', {
@@ -180,7 +183,69 @@ function render() {
             }
         }
         const btn = document.getElementById("agy-acc-btn"), dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout");
-        if (btn && dd) btn.onclick = (e) => { e.stopPropagation(); if (!dd.classList.toggle("open")) return fly?.classList.remove("visible"); updateDdPos(); };
+        if (dd) syncSelectorTheme(dd, fly);
+        if (btn && dd) btn.onclick = (e) => {
+            e.stopPropagation();
+            if (dd.classList.contains("open")) {
+                closeAccDropdown();
+                return;
+            }
+            dd.classList.add("open");
+            updateDdPos();
+        };
+        if (dd && typeof dd.addEventListener === 'function' && !dd.dataset.agySwipeBound) {
+            dd.dataset.agySwipeBound = '1';
+            let swArmed = false, swDragging = false, swStartY = 0, swStartX = 0, swStartAt = 0;
+            dd.addEventListener('touchstart', (ev) => {
+                if (!dd.classList.contains('agy-mobile-sheet') || ev.touches.length !== 1) return;
+                if (ev.target?.closest?.('.agy-drag-handle')) return;
+                const listEl = dd.querySelector('.agy-acc-list');
+                const inTopChrome = Boolean(ev.target?.closest?.('.agy-sheet-handle-bar, .agy-acc-header, .agy-acc-footer'));
+                const atListTop = Boolean(listEl && (!listEl.contains(ev.target) || listEl.scrollTop <= 0));
+                if (!inTopChrome && !atListTop) return;
+                swArmed = true;
+                swDragging = false;
+                swStartY = ev.touches[0].clientY;
+                swStartX = ev.touches[0].clientX;
+                swStartAt = Date.now();
+            }, { passive: true });
+            dd.addEventListener('touchmove', (ev) => {
+                if (!swArmed || ev.touches.length !== 1) return;
+                const dy = ev.touches[0].clientY - swStartY;
+                const dx = ev.touches[0].clientX - swStartX;
+                if (!swDragging) {
+                    if (Math.abs(dy) < 6 && Math.abs(dx) < 6) return;
+                    if (dy <= 0 || Math.abs(dx) > Math.abs(dy)) { swArmed = false; return; }
+                    swDragging = true;
+                    dd.style.transition = 'none';
+                }
+                const clamped = Math.max(0, dy);
+                dd.style.transform = `translateY(${clamped}px)`;
+                const bd = document.getElementById('agy-acc-backdrop');
+                if (bd) bd.style.opacity = String(Math.max(0.15, 1 - clamped / 320));
+                if (ev.cancelable) ev.preventDefault();
+            }, { passive: false });
+            const finishSwipe = (ev) => {
+                if (!swDragging) { swArmed = false; return; }
+                const endY = ev.changedTouches && ev.changedTouches[0] ? ev.changedTouches[0].clientY : swStartY;
+                const dy = Math.max(0, endY - swStartY);
+                const vel = dy / Math.max(1, Date.now() - swStartAt);
+                swArmed = false;
+                swDragging = false;
+                if (dy > 90 || (dy > 28 && vel > 0.5)) {
+                    dd.style.transition = 'transform 180ms ease-out';
+                    dd.style.transform = 'translateY(100%)';
+                    setTimeout(() => closeAccDropdown(), 180);
+                } else {
+                    dd.style.transition = 'transform 200ms cubic-bezier(0.2, 0.9, 0.3, 1)';
+                    dd.style.transform = 'translateY(0)';
+                    const bd = document.getElementById('agy-acc-backdrop');
+                    if (bd) bd.style.opacity = '';
+                }
+            };
+            dd.addEventListener('touchend', finishSwipe, { passive: true });
+            dd.addEventListener('touchcancel', finishSwipe, { passive: true });
+        }
         let dragEmail = null;
         const clearFlyTimer = () => {
             if (fly && fly._agyHoverTimer) {

@@ -100,6 +100,7 @@ func (d *DaemonServer) handleAccountState(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSONDaemon(w, http.StatusOK, map[string]any{
 		"ok":              true,
+		"router_online":   true,
 		"accounts":        snap.Accounts,
 		"bindings":        snap.Bindings,
 		"policy":          snap.RouterPolicy,
@@ -397,6 +398,7 @@ func (d *DaemonServer) handlePolicyUpdate(w http.ResponseWriter, r *http.Request
 			"failoverPolicy":         pol.FailoverPolicy,
 			"allowPaidKeyFailover":   pol.AllowPaidKeyFailover,
 			"backgroundModelRouting": pol.BackgroundModelRouting,
+			"workloadDistribution":   pol.WorkloadDistribution,
 		})
 		return
 	}
@@ -422,6 +424,7 @@ func (d *DaemonServer) handlePolicyUpdate(w http.ResponseWriter, r *http.Request
 		"failoverPolicy":         updated.FailoverPolicy,
 		"allowPaidKeyFailover":   updated.AllowPaidKeyFailover,
 		"backgroundModelRouting": updated.BackgroundModelRouting,
+		"workloadDistribution":   updated.WorkloadDistribution,
 	})
 }
 

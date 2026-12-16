@@ -278,7 +278,7 @@ function renderCustomModelsTab(turboState, nodes) {
                         },
                     });
                     rows.push(domEl('div', { className: 'tb-model-row' }, [
-                        domEl('label', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;cursor:pointer;' }, [
+                        domEl('label', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 180px;max-width:100%;cursor:pointer;' }, [
                             chk,
                             domEl('span', { text: m.displayName || m.id, style: 'font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;' }),
                             m.displayName && m.displayName !== m.id ? domEl('span', { text: m.id, style: 'font-size:11.5px;color:var(--tb-muted);font-family:ui-monospace,monospace;overflow-wrap:anywhere;' }) : null,
@@ -585,7 +585,7 @@ function renderCustomModelsTab(turboState, nodes) {
                 style: 'padding:10px 12px;border-radius:10px;border:1px solid rgba(242,139,130,0.55);background:rgba(242,139,130,0.10);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;',
                 attrs: { 'data-cm-delete-confirm': ep.email },
             }, [
-                domEl('div', { style: 'font-size:12.5px;color:var(--tb-fg);min-width:0;flex:1;' }, [
+                domEl('div', { style: 'font-size:12.5px;color:var(--tb-fg);min-width:0;flex:1 1 220px;max-width:100%;' }, [
                     domEl('span', { text: `Delete provider "${ep.label || ep.email}"? `, style: 'font-weight:700;color:var(--tb-red);' }),
                     'Removes this endpoint account and its saved model configuration.',
                 ]),
@@ -846,7 +846,7 @@ function renderCustomModelsTab(turboState, nodes) {
                             },
                         });
                         items.push(domEl('div', { className: 'tb-model-row' }, [
-                            domEl('label', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1;cursor:pointer;' }, [
+                            domEl('label', { style: 'display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 180px;max-width:100%;cursor:pointer;' }, [
                                 cb,
                                 domEl('span', { text: m.displayName || m.id, style: 'font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;' }),
                                 m.displayName && m.displayName !== m.id ? domEl('span', { text: m.id, style: 'font-size:11.5px;color:var(--tb-muted);font-family:ui-monospace,monospace;overflow-wrap:anywhere;' }) : null,
@@ -938,7 +938,7 @@ function renderCustomModelsTab(turboState, nodes) {
         delBtn.addEventListener('click', () => { cmArmedDeleteId = armedLegDel ? '' : legKey; renderModalBody(); });
         const legChildren = [
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-                domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                     domEl('div', { text: `${m.displayName || m.name} (Legacy Entry)`, style: 'font-weight:700;font-size:13px;' }),
                     domEl('div', { text: `${m.externalModelName || m.name}  •  ${m.apiUrl || ''}`, style: 'font-size:12px;color:var(--tb-muted);' }),
                 ]),

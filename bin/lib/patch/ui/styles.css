@@ -968,7 +968,79 @@ select.agy-proxy-input option {
         display: inline-flex;
     }
 }
-@media (max-width: 520px) {
+.agy-acc-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.42);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+    z-index: 2147483570 !important;
+    display: none;
+    transition: opacity 0.18s ease;
+}
+.agy-acc-backdrop.open {
+    display: block;
+}
+.agy-sheet-handle-bar {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 10px 0 6px;
+    cursor: grab;
+    flex-shrink: 0;
+}
+.agy-sheet-handle-pill {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--agy-dropdown-subtext, #9ca3af);
+    opacity: 0.42;
+}
+.agy-acc-dropdown.agy-theme-dark,
+.agy-usage-flyout.agy-theme-dark {
+    --agy-dropdown-bg: #1e1f22;
+    --agy-dropdown-border: rgba(255, 255, 255, 0.12);
+    --agy-dropdown-shadow: 0 12px 30px rgba(0, 0, 0, 0.7);
+    --agy-dropdown-text: #f3f4f6;
+    --agy-dropdown-subtext: #9ca3af;
+    --agy-dropdown-hover: rgba(255, 255, 255, 0.06);
+    --agy-dropdown-header: #9ca3af;
+    --agy-dropdown-selected: rgba(59, 130, 246, 0.18);
+    --agy-quota-track: rgba(255, 255, 255, 0.12);
+    --agy-foreground: #f3f4f6;
+    --agy-btn-action-hover: rgba(255, 255, 255, 0.06);
+    --agy-btn-action-text: #9ca3af;
+    --agy-green: #34d399;
+    --agy-amber: #fbbf24;
+    --agy-red: #f87171;
+    --agy-blue: #60a5fa;
+    --agy-accent: #38bdf8;
+    --agy-gold: #eab308;
+    color-scheme: dark;
+}
+.agy-acc-dropdown.agy-theme-light,
+.agy-usage-flyout.agy-theme-light {
+    --agy-dropdown-bg: #ffffff;
+    --agy-dropdown-border: #d1d5db;
+    --agy-dropdown-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.14), 0 8px 10px -6px rgba(0, 0, 0, 0.08);
+    --agy-dropdown-text: #111827;
+    --agy-dropdown-subtext: #4b5563;
+    --agy-dropdown-hover: #f3f4f6;
+    --agy-dropdown-header: #374151;
+    --agy-dropdown-selected: rgba(37, 99, 235, 0.10);
+    --agy-quota-track: #e5e7eb;
+    --agy-foreground: #111827;
+    --agy-btn-action-hover: rgba(0, 0, 0, 0.06);
+    --agy-btn-action-text: #4b5563;
+    --agy-green: #047857;
+    --agy-amber: #b45309;
+    --agy-red: #b91c1c;
+    --agy-blue: #1d4ed8;
+    --agy-accent: #0284c7;
+    --agy-gold: #a16207;
+    color-scheme: light;
+}
+@media (max-width: 640px) {
     .agy-acc-pill-btn {
         min-height: 34px;
         height: auto;
@@ -979,21 +1051,31 @@ select.agy-proxy-input option {
     }
     .agy-acc-dropdown,
     .agy-acc-dropdown.agy-mobile-sheet {
-        left: 8px !important;
-        right: 8px !important;
+        left: 0 !important;
+        right: 0 !important;
         top: auto !important;
-        bottom: max(8px, env(safe-area-inset-bottom, 8px)) !important;
-        width: auto !important;
-        max-width: none !important;
-        max-height: 76dvh !important;
-        border-radius: 14px !important;
-        padding: 6px 0 max(6px, env(safe-area-inset-bottom, 6px)) !important;
+        bottom: 0 !important;
+        width: 100% !important;
+        max-width: 100vw !important;
+        max-height: 82dvh !important;
+        border-radius: 20px 20px 0 0 !important;
+        border-left: none !important;
+        border-right: none !important;
+        border-bottom: none !important;
+        box-shadow: 0 -10px 36px rgba(0, 0, 0, 0.22) !important;
+        padding: 0 0 max(12px, env(safe-area-inset-bottom, 12px)) !important;
+        touch-action: pan-y;
+        will-change: transform;
+    }
+    .agy-acc-dropdown.agy-mobile-sheet .agy-sheet-handle-bar {
+        display: flex;
     }
     .agy-acc-list {
         max-height: none;
+        padding: 4px 0;
     }
     .agy-acc-header {
-        padding: 8px 12px 6px;
+        padding: 4px 16px 8px;
     }
     .agy-acc-header-refresh-btn,
     .agy-acc-info-btn {
@@ -1001,18 +1083,24 @@ select.agy-proxy-input option {
         height: 36px;
     }
     .agy-acc-item {
-        min-height: 44px;
+        min-height: 48px;
         padding: 8px 12px;
+        border-radius: 12px;
+        margin: 2px 8px;
     }
     .agy-drag-handle {
         padding: 8px 6px;
         font-size: 13px;
     }
+    .agy-acc-footer {
+        padding: 6px 10px 2px;
+    }
     .agy-acc-btn-action {
         min-height: 40px;
         height: auto;
         font-size: 12px;
-        padding: 6px 8px;
+        padding: 6px 10px;
+        border-radius: 10px;
     }
     .agy-vpn-banner {
         left: 10px;

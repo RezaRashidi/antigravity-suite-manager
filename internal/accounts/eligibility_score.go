@@ -33,6 +33,20 @@ func HasRemainingQuota(a Account) bool {
 	return false
 }
 
+func isImageQuotaModelID(low string) bool {
+	return low == "image" ||
+		strings.Contains(low, "nano-banana") ||
+		strings.Contains(low, "imagen") ||
+		strings.Contains(low, "-image") ||
+		strings.Contains(low, "_image") ||
+		strings.Contains(low, "image-gen")
+}
+
+// IsModelFamilyExhausted reports whether the account's quota family for model is exhausted.
+func IsModelFamilyExhausted(a Account, model string) bool {
+	return familyQuotaExhausted(a, model)
+}
+
 func quotaFamilyForModel(model string) string {
 	low := strings.ToLower(strings.TrimSpace(model))
 	switch {
@@ -42,7 +56,9 @@ func quotaFamilyForModel(model string) string {
 		return "claude"
 	case strings.Contains(low, "argon"):
 		return "argon"
-	case strings.Contains(low, "gemini") || strings.Contains(low, "nano-banana"):
+	case isImageQuotaModelID(low):
+		return "image"
+	case strings.Contains(low, "gemini"):
 		return "gemini"
 	case strings.Contains(low, "gpt") || strings.Contains(low, "codex"):
 		return "codex"

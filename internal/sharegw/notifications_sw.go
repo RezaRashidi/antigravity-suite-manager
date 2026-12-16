@@ -8,6 +8,8 @@ import (
 	"math"
 	"net/http"
 	"sync"
+
+	suiteassets "github.com/RezaRashidi/antigravity-suite-manager"
 )
 
 const serverServiceWorkerJS = `'use strict';
@@ -133,6 +135,64 @@ var (
 	iconCache   = map[int][]byte{}
 )
 
+func compositeBoxDownsampledMaster(dst *image.NRGBA, src image.Image, padPx int) {
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	db := dst.Bounds()
+	dw := db.Dx() - 2*padPx
+	dh := db.Dy() - 2*padPx
+	if sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 {
+		return
+	}
+	for dy := 0; dy < dh; dy++ {
+		sy0 := sb.Min.Y + (dy*sh)/dh
+		sy1 := sb.Min.Y + ((dy+1)*sh+dh-1)/dh
+		if sy1 <= sy0 {
+			sy1 = sy0 + 1
+		}
+		if sy1 > sb.Max.Y {
+			sy1 = sb.Max.Y
+		}
+		for dx := 0; dx < dw; dx++ {
+			sx0 := sb.Min.X + (dx*sw)/dw
+			sx1 := sb.Min.X + ((dx+1)*sw+dw-1)/dw
+			if sx1 <= sx0 {
+				sx1 = sx0 + 1
+			}
+			if sx1 > sb.Max.X {
+				sx1 = sb.Max.X
+			}
+			var rSum, gSum, bSum, aSum, cnt uint64
+			for sy := sy0; sy < sy1; sy++ {
+				for sx := sx0; sx < sx1; sx++ {
+					r, g, b, a := src.At(sx, sy).RGBA()
+					rSum += uint64(r >> 8)
+					gSum += uint64(g >> 8)
+					bSum += uint64(b >> 8)
+					aSum += uint64(a >> 8)
+					cnt++
+				}
+			}
+			if cnt == 0 || aSum == 0 {
+				continue
+			}
+			alpha := float64(aSum) / float64(cnt*255)
+			// RGBA() returns alpha-premultiplied values; recover non-premultiplied src RGB safely.
+			sr := math.Min(255, float64(rSum)/float64(cnt)/alpha)
+			sg := math.Min(255, float64(gSum)/float64(cnt)/alpha)
+			sbCol := math.Min(255, float64(bSum)/float64(cnt)/alpha)
+			cur := dst.NRGBAAt(padPx+dx, padPx+dy)
+			inv := 1.0 - alpha
+			dst.SetNRGBA(padPx+dx, padPx+dy, color.NRGBA{
+				R: uint8(math.Round(sr*alpha + float64(cur.R)*inv)),
+				G: uint8(math.Round(sg*alpha + float64(cur.G)*inv)),
+				B: uint8(math.Round(sbCol*alpha + float64(cur.B)*inv)),
+				A: 255,
+			})
+		}
+	}
+}
+
 func renderPWAIconPNG(size int) []byte {
 	iconCacheMu.Lock()
 	defer iconCacheMu.Unlock()
@@ -140,32 +200,23 @@ func renderPWAIconPNG(size int) []byte {
 		return cached
 	}
 	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	fSize := float64(size)
+	bg := color.NRGBA{R: 15, G: 23, B: 42, A: 255}
 	for y := 0; y < size; y++ {
-		ny := float64(y)/fSize - 0.5
 		for x := 0; x < size; x++ {
-			nx := float64(x)/fSize - 0.5
-			rBg := uint8(15)
-			gBg := uint8(23)
-			bBg := uint8(42)
-			// Subtle radial halo + stylized delta chevron inside safe maskable area
-			d := math.Hypot(nx, ny)
-			if d < 0.34 && math.Abs(nx) < (ny+0.26)*0.72 && math.Abs(nx) > (ny-0.02)*0.45 && ny < 0.24 {
-				t := (ny + 0.26) / 0.50
-				if t < 0 {
-					t = 0
-				} else if t > 1 {
-					t = 1
-				}
-				rBg = uint8(56*(1-t) + 37*t)
-				gBg = uint8(189*(1-t) + 99*t)
-				bBg = uint8(248*(1-t) + 235*t)
-			} else if d < 0.42 {
-				fade := (0.42 - d) / 0.42
-				gBg = uint8(23 + fade*18)
-				bBg = uint8(42 + fade*34)
+			img.SetNRGBA(x, y, bg)
+		}
+	}
+	if len(suiteassets.MasterIconPNG) > 0 {
+		if src, err := png.Decode(bytes.NewReader(suiteassets.MasterIconPNG)); err == nil {
+			// Render centered at ~72% size to respect Android maskable icon safe zone.
+			pad := int(math.Round(float64(size) * 0.14))
+			compositeBoxDownsampledMaster(img, src, pad)
+			var buf bytes.Buffer
+			if png.Encode(&buf, img) == nil {
+				out := buf.Bytes()
+				iconCache[size] = out
+				return out
 			}
-			img.SetNRGBA(x, y, color.NRGBA{R: rBg, G: gBg, B: bBg, A: 255})
 		}
 	}
 	var buf bytes.Buffer

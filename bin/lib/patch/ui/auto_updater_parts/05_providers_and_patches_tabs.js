@@ -449,7 +449,7 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
         updOutBtn.addEventListener('click', () => triggerApply('patches'));
         nodes.push(domEl('div', { className: 'tb-card', style: 'border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);' }, [
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-                domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                     domEl('div', { text: `${outdatedVisible.length} Outdated ${target.toUpperCase()} Patch(es) Available`, style: 'font-weight:700;color:var(--tb-amber);' }),
                     domEl('div', { text: outdatedVisible.map((p) => `${p.label || p.id} (v${p.installedVersion} -> v${p.latestVersion})`).join('  •  '), style: 'font-size:12.5px;color:var(--tb-fg);margin-top:2px;' }),
                 ]),
@@ -533,7 +533,7 @@ function renderPatchesAndUpdatesTab(info, turboState, nodes) {
             attrs: { 'data-patch-confirm': pc.patchId },
         }, [
             domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-                domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                     domEl('div', { text: pc.title, style: 'font-weight:700;color:var(--tb-amber);' }),
                     domEl('div', { text: pc.message, style: 'font-size:12.5px;color:var(--tb-fg);margin-top:2px;' }),
                 ]),

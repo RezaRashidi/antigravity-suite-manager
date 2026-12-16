@@ -114,6 +114,8 @@ type DaemonServer struct {
 	selfUpdateRunning bool
 	selfUpdateCache   *selfCheckCacheEntry
 	restartInFlight   atomic.Bool
+	imageRR           atomic.Uint64
+	claudeRR          atomic.Uint64
 }
 
 // readPersistedSessionToken reuses an existing router_session.json capability token across daemon restarts

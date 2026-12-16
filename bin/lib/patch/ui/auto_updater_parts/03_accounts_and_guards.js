@@ -5,6 +5,13 @@ function renderAccountsTab(turboState, nodes) {
     const bgRouting = policyObj.backgroundModelRouting && typeof policyObj.backgroundModelRouting === 'object'
         ? policyObj.backgroundModelRouting
         : { mode: 'google', modelId: '' };
+    const wlDist = policyObj.workloadDistribution && typeof policyObj.workloadDistribution === 'object'
+        ? policyObj.workloadDistribution
+        : {};
+    const imageDistMode = wlDist.imageMode === 'round_robin' ? 'round_robin' : 'off';
+    const claudeDistMode = (wlDist.claudeMode === 'per_chat' || wlDist.claudeMode === 'per_request')
+        ? wlDist.claudeMode
+        : 'off';
     const accList = lastAccState?.accounts || [];
     const activeEmail = lastAccState?.active_default || '';
     const isSharedScope = (typeof lastAccState?.shared_app_ide === 'boolean')
@@ -133,6 +140,60 @@ function renderAccountsTab(turboState, nodes) {
         renderModalBody();
     });
 
+    let wlUpdating = false;
+    async function saveWorkloadDist(patch, okMsg) {
+        if (wlUpdating) return;
+        wlUpdating = true;
+        const nextWl = { imageMode: imageDistMode, claudeMode: claudeDistMode, ...patch };
+        let r = await postMultiAccount('failover-policy', { workloadDistribution: nextWl });
+        if (!r || !r.ok) {
+            r = await postTurbo('failover-policy', { workloadDistribution: nextWl });
+        }
+        wlUpdating = false;
+        if (!r || !r.ok) {
+            showToast(r?.error || 'Could not update workload distribution', 'err');
+            return;
+        }
+        if (lastAccState) {
+            lastAccState.policy = {
+                ...(lastAccState.policy || {}),
+                workloadDistribution: r.workloadDistribution || nextWl,
+            };
+        }
+        showToast(okMsg, 'ok');
+        renderModalBody();
+    }
+    const imgOffBtn = domEl('button', {
+        className: imageDistMode === 'off' ? 'tb-btn' : 'tb-btn sec',
+        type: 'button',
+        text: 'Default',
+        onclick: () => saveWorkloadDist({ imageMode: 'off' }, 'Image requests now follow active/bound account'),
+    });
+    const imgRrBtn = domEl('button', {
+        className: imageDistMode === 'round_robin' ? 'tb-btn' : 'tb-btn sec',
+        type: 'button',
+        text: 'Round-Robin',
+        onclick: () => saveWorkloadDist({ imageMode: 'round_robin' }, 'Image generation now distributes round-robin across accounts'),
+    });
+    const claudeOffBtn = domEl('button', {
+        className: claudeDistMode === 'off' ? 'tb-btn' : 'tb-btn sec',
+        type: 'button',
+        text: 'Default',
+        onclick: () => saveWorkloadDist({ claudeMode: 'off' }, 'Claude Sonnet/Opus now follow active/bound account'),
+    });
+    const claudeChatBtn = domEl('button', {
+        className: claudeDistMode === 'per_chat' ? 'tb-btn' : 'tb-btn sec',
+        type: 'button',
+        text: 'Per Chat',
+        onclick: () => saveWorkloadDist({ claudeMode: 'per_chat' }, 'New Claude Sonnet/Opus chats now rotate across accounts'),
+    });
+    const claudeReqBtn = domEl('button', {
+        className: claudeDistMode === 'per_request' ? 'tb-btn' : 'tb-btn sec',
+        type: 'button',
+        text: 'Per Request',
+        onclick: () => saveWorkloadDist({ claudeMode: 'per_request' }, 'Every Claude Sonnet/Opus request now rotates across accounts'),
+    });
+
     const primAcc = accList.find((x) => x.is_primary);
     const primEmail = primAcc ? (getTurboAccountDisplayName(primAcc) || '-') : '-';
     const activeAppDisp = getTurboAccountNameByEmail(activeAppEmail) || 'None';
@@ -171,6 +232,25 @@ function renderAccountsTab(turboState, nodes) {
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;' }, [paidFailBtn]),
             domEl('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;' }, [smartBtn, manBtn, smartSwitchBtn, refBtn]),
         ]),
+        domEl('div', { className: 'tb-row', style: 'justify-content:space-between;gap:10px;flex-wrap:wrap;' }, [
+            domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
+                domEl('div', { text: 'Workload Distribution (Cross-Account)', style: 'font-weight:600;font-size:13px;' }),
+                domEl('div', { text: 'Spread Image Generation & Claude Sonnet/Opus across eligible Google accounts without affecting chat state.', style: 'font-size:12px;color:var(--tb-muted);' }),
+            ]),
+            domEl('div', { style: 'display:flex;gap:12px;flex-wrap:wrap;align-items:center;' }, [
+                domEl('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;' }, [
+                    domEl('span', { text: 'Image Gen:', style: 'font-size:12px;color:var(--tb-muted);font-weight:600;' }),
+                    imgOffBtn,
+                    imgRrBtn,
+                ]),
+                domEl('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;align-items:center;' }, [
+                    domEl('span', { text: 'Claude (Sonnet/Opus):', style: 'font-size:12px;color:var(--tb-muted);font-weight:600;' }),
+                    claudeOffBtn,
+                    claudeChatBtn,
+                    claudeReqBtn,
+                ]),
+            ]),
+        ]),
     ]));
 
     accList.forEach((a, idx) => {
@@ -183,7 +263,7 @@ function renderAccountsTab(turboState, nodes) {
         const isBad = a.license_status === 'verify_required' || a.license_status === 'auth_failed' || a.license_status === 'no_license' || a.license_status === 'tos_violation' || a.license_status === 'google_blocked';
         const badgeClr = isBad || a.rate_limit_error ? 'var(--tb-red)' : (a.license_status === 'exhausted' ? 'var(--tb-amber)' : 'var(--tb-green)');
         const stText = a.rate_limit_error ? `HTTP 429 (${a.rate_limit_error.model || 'quota'})` : (a.license_status || 'healthy').toUpperCase();
-        const qSummary = (a.quotas || []).slice(0, 3).map((q) => {
+        const qSummary = (a.quotas || []).slice(0, 5).map((q) => {
             const p = typeof q.percent === 'number' ? q.percent : Math.round((q.fraction ?? 1) * 100);
             return `${String(q.family || '').toUpperCase()}:${p}%`;
         }).join(' • ');
@@ -338,7 +418,7 @@ function renderAddonPatchGuard(turboState, patchId, addonLabel, nodes) {
     });
     nodes.push(domEl('div', { className: 'tb-card', style: 'border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-            domEl('div', { style: 'min-width:0;flex:1;' }, [
+            domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                 domEl('div', { text: `${addonLabel} Patch Inactive on ${target.toUpperCase()}`, style: 'font-weight:700;color:var(--tb-amber);' }),
                 domEl('div', { text: `${step1}  •  ${step2}`, style: 'font-size:12.5px;color:var(--tb-muted);margin-top:3px;' }),
             ]),

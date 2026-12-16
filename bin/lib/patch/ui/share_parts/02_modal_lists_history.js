@@ -33,13 +33,16 @@ function attachShareModalLists(m) {
             const labelText = connected ? '● Connected' : '○ Offline';
             wrap.appendChild(el('span', `padding:1px 7px;border-radius:999px;background:${badgeBg};border:1px solid ${badgeBorder};color:${dotColor};font-weight:600;`, labelText));
 
-            const connIps = Array.isArray(item.connectedIps) ? item.connectedIps.filter(Boolean) : [];
-            const conns = Array.isArray(item.connections) ? item.connections : [];
+            const connIps = Array.from(new Set(Array.isArray(item.connectedIps) ? item.connectedIps.filter(Boolean) : []));
+            const conns = Array.isArray(item.connections) ? item.connections : (Array.isArray(item.sessions) ? item.sessions : []);
             if (connected) {
                 const activeConns = conns.filter((c) => c.isConnected);
                 if (activeConns.length > 0) {
+                    const seenConn = new Set();
                     for (const c of activeConns) {
-                        const txt = `${c.ip}${c.ua ? ` · ${c.ua}` : ''}${c.liveWsCount > 0 ? ' (WS)' : ''}`;
+                        const txt = `${c.ip || ''}${c.ua ? ` · ${c.ua}` : ''}${c.liveWsCount > 0 ? ' (WS)' : ''}`.trim();
+                        if (!txt || seenConn.has(txt)) continue;
+                        seenConn.add(txt);
                         wrap.appendChild(el('span', `padding:1px 6px;border-radius:5px;border:1px solid ${badgeBorder};font-family:monospace;font-size:10px;`, txt));
                     }
                 } else {

@@ -663,24 +663,89 @@ async function doLogout(em, triggerBtn = null) {
     }
     toast(`✓ Logged out ${disp}`);
 }
+function detectSelectorDarkTheme() {
+    try {
+        const pref = typeof localStorage !== 'undefined' ? localStorage.getItem('agy_turbo_theme') : '';
+        if (pref === 'dark') return true;
+        if (pref === 'light') return false;
+        const wb = typeof document.querySelector === 'function' ? document.querySelector('.monaco-workbench') : null;
+        if (wb) {
+            if (wb.classList?.contains('vs') && !wb.classList?.contains('vs-dark') && !wb.classList?.contains('hc-black')) return false;
+            if (wb.classList?.contains('vs-dark') || wb.classList?.contains('hc-black')) return true;
+        }
+        const rootEl = document.documentElement, bodyEl = document.body;
+        if (rootEl?.classList?.contains('light') || bodyEl?.classList?.contains('light') || rootEl?.getAttribute?.('data-theme') === 'light' || bodyEl?.getAttribute?.('data-theme') === 'light') return false;
+        if (rootEl?.classList?.contains('dark') || bodyEl?.classList?.contains('dark') || rootEl?.getAttribute?.('data-theme') === 'dark' || bodyEl?.getAttribute?.('data-theme') === 'dark') return true;
+        const mainSample = typeof document.querySelector === 'function' ? document.querySelector('#root, #app, main') : null;
+        for (const el of [bodyEl, rootEl, wb, mainSample].filter(Boolean)) {
+            const bg = typeof getComputedStyle === 'function' ? getComputedStyle(el).backgroundColor : '';
+            const m = bg && bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/i);
+            if (m && (m[4] === undefined || Number(m[4]) > 0.1)) {
+                return (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255 < 0.5;
+            }
+        }
+    } catch (_) {}
+    return typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false;
+}
+function syncSelectorTheme(dd, fly) {
+    const dark = detectSelectorDarkTheme();
+    for (const el of [dd, fly]) {
+        if (!el || !el.classList) continue;
+        el.classList.toggle('agy-theme-dark', dark);
+        el.classList.toggle('agy-theme-light', !dark);
+    }
+}
+function setAccBackdropOpen(open) {
+    if (typeof document === 'undefined' || !document.body) return;
+    let bd = document.getElementById('agy-acc-backdrop');
+    if (open && !bd) {
+        bd = document.createElement('div');
+        bd.id = 'agy-acc-backdrop';
+        bd.className = 'agy-acc-backdrop';
+        bd.onclick = (e) => { e.stopPropagation(); closeAccDropdown(); };
+        document.body.appendChild(bd);
+    }
+    if (bd) {
+        bd.style.opacity = '';
+        bd.classList.toggle('open', Boolean(open));
+    }
+}
+function closeAccDropdown() {
+    const dd = document.getElementById("agy-acc-dd");
+    const fly = document.getElementById("agy-flyout");
+    if (dd) {
+        dd.classList.remove("open");
+        dd.style.transform = "";
+        dd.style.transition = "";
+    }
+    fly?.classList.remove("visible");
+    setAccBackdropOpen(false);
+}
 function updateDdPos() {
     const btn = document.getElementById("agy-acc-btn"), dd = document.getElementById("agy-acc-dd"), fly = document.getElementById("agy-flyout");
     if (!btn || !dd || !dd.classList.contains("open")) return;
+    if (typeof syncSelectorTheme === 'function') syncSelectorTheme(dd, fly);
     const vv = window.visualViewport;
     const vw = Number(vv?.width || window.innerWidth) || 1024;
     const vh = Number(vv?.height || window.innerHeight) || 768;
-    if (vw <= 520) {
+    if (vw <= 640) {
         dd.classList.add("agy-mobile-sheet");
-        dd.style.left = "8px";
-        dd.style.right = "8px";
+        dd.style.left = "0";
+        dd.style.right = "0";
         dd.style.top = "auto";
-        dd.style.bottom = "max(8px, env(safe-area-inset-bottom, 8px))";
-        dd.style.width = "auto";
-        dd.style.maxHeight = Math.max(220, Math.round(vh * 0.76)) + "px";
+        dd.style.bottom = "0";
+        dd.style.width = "100%";
+        dd.style.transform = "";
+        dd.style.transition = "";
+        dd.style.maxHeight = Math.max(240, Math.round(vh * 0.82)) + "px";
         fly?.classList.remove("visible");
+        if (typeof setAccBackdropOpen === 'function') setAccBackdropOpen(true);
         return;
     }
     dd.classList.remove("agy-mobile-sheet");
+    if (typeof setAccBackdropOpen === 'function') setAccBackdropOpen(false);
+    dd.style.transform = "";
+    dd.style.transition = "";
     dd.style.width = "";
     dd.style.maxHeight = Math.max(220, vh - 20) + "px";
     const b = btn.getBoundingClientRect();

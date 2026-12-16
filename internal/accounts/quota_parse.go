@@ -36,6 +36,8 @@ type loadCodeAssistInfo struct {
 func inferBucketFamilyFromText(txt string) string {
 	low := strings.ToLower(txt)
 	switch {
+	case isImageQuotaModelID(low):
+		return "image"
 	case strings.Contains(low, "gemini") || strings.Contains(low, "argon"):
 		return "gemini"
 	case strings.Contains(low, "claude") || strings.Contains(low, "gpt") || strings.Contains(low, "oss"):
@@ -230,7 +232,9 @@ func ParseModelsToQuotaBuckets(models gjson.Result) []QuotaBucket {
 		}
 		idLow := strings.ToLower(id)
 		fam := "gemini"
-		if strings.Contains(idLow, "claude") || strings.Contains(idLow, "gpt") || strings.Contains(idLow, "oss") {
+		if isImageQuotaModelID(idLow) {
+			fam = "image"
+		} else if strings.Contains(idLow, "claude") || strings.Contains(idLow, "gpt") || strings.Contains(idLow, "oss") {
 			fam = "claude"
 		}
 		ent := entry{frac: frac, resetTime: resetTS}
@@ -243,7 +247,7 @@ func ParseModelsToQuotaBuckets(models gjson.Result) []QuotaBucket {
 	})
 
 	var out []QuotaBucket
-	for _, fam := range []string{"gemini", "claude"} {
+	for _, fam := range []string{"gemini", "claude", "image"} {
 		list := prim[fam]
 		if len(list) == 0 {
 			list = fb[fam]

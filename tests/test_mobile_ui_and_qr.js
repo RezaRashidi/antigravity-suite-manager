@@ -192,7 +192,7 @@ function assertFinderPattern(grid, size, r0, c0) {
     }
 }
 
-test('Account Selector updateDdPos becomes bottom sheet <=520px and clamps left/right edges >520px', () => {
+test('Account Selector updateDdPos becomes bottom sheet <=640px and clamps left/right edges >640px', () => {
     const src = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/multi_account_parts/01_state_and_widgets.js'), 'utf8');
     const fnMatch = src.match(/function updateDdPos\(\)\s*\{[\s\S]*?\n\}/);
     assert.ok(fnMatch, 'updateDdPos function must exist in 01_state_and_widgets.js');
@@ -224,10 +224,11 @@ test('Account Selector updateDdPos becomes bottom sheet <=520px and clamps left/
     ]) {
         const dd = runAtViewport(vw, vh, rect);
         assert.ok(dd.classList.contains('agy-mobile-sheet'), `expected bottom sheet on ${vw}px`);
-        assert.equal(dd.style.left, '8px');
-        assert.equal(dd.style.right, '8px');
+        assert.equal(dd.style.left, '0');
+        assert.equal(dd.style.right, '0');
         assert.equal(dd.style.top, 'auto');
-        assert.ok(dd.style.bottom.includes('safe-area-inset-bottom'), 'mobile sheet must honor safe-area-inset-bottom');
+        assert.equal(dd.style.bottom, '0');
+        assert.equal(dd.style.width, '100%');
     }
 
     const tabletLeft = runAtViewport(700, 640, { left: 45, right: 150, top: 560, bottom: 588, width: 105, height: 28 });

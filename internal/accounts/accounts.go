@@ -52,11 +52,18 @@ type BackgroundModelRouting struct {
 	ByAccount  map[string]BackgroundProviderRule `json:"byAccount,omitempty"`
 }
 
-// RouterPolicy stores failover and background routing rules from router_policy.json.
+// WorkloadDistribution controls cross-account load spreading for specialized model groups.
+type WorkloadDistribution struct {
+	ImageMode  string `json:"imageMode"`
+	ClaudeMode string `json:"claudeMode"`
+}
+
+// RouterPolicy stores failover, background routing, and workload distribution rules from router_policy.json.
 type RouterPolicy struct {
 	FailoverPolicy         string                 `json:"failoverPolicy"`
 	AllowPaidKeyFailover   bool                   `json:"allowPaidKeyFailover"`
 	BackgroundModelRouting BackgroundModelRouting `json:"backgroundModelRouting"`
+	WorkloadDistribution   WorkloadDistribution   `json:"workloadDistribution"`
 }
 
 // DiscoveredModel describes a model fetched from a Custom Endpoint URL and whether it is enabled.

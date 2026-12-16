@@ -125,13 +125,15 @@ function renderControlCenterTab(info, turboState, nodes) {
     const ideTotalCnt = idePatches.length;
     const appPatchedCnt = appPatches.filter((p) => p.installed).length;
     const idePatchedCnt = idePatches.filter((p) => p.installed).length;
-    const appOutdatedCnt = appPatches.filter((p) => p.installed && p.outdated).length;
-    const ideOutdatedCnt = idePatches.filter((p) => p.installed && p.outdated).length;
-    const appMissingCnt = appPatches.filter((p) => !p.installed).length;
-    const ideMissingCnt = idePatches.filter((p) => !p.installed).length;
+    const appInstalled = turboState?.app?.installed !== false;
+    const ideInstalled = Boolean(turboState?.ide?.installed);
+    const appOutdatedCnt = appInstalled ? appPatches.filter((p) => p.installed && p.outdated).length : 0;
+    const ideOutdatedCnt = ideInstalled ? idePatches.filter((p) => p.installed && p.outdated).length : 0;
+    const appMissingCnt = appInstalled ? appPatches.filter((p) => !p.installed).length : 0;
+    const ideMissingCnt = ideInstalled ? idePatches.filter((p) => !p.installed).length : 0;
     const totalOutdatedCnt = appOutdatedCnt + ideOutdatedCnt;
     const totalMissingCnt = appMissingCnt + ideMissingCnt;
-    const anyUnpatchedCC = (turboState?.app?.installed && appPatchedCnt === 0) || (turboState?.ide?.installed && idePatchedCnt === 0);
+    const anyUnpatchedCC = (appInstalled && appPatchedCnt === 0) || (ideInstalled && idePatchedCnt === 0);
     const isWin = String(turboState?.turbo?.os || '').toLowerCase() === 'windows';
 
     const updAllLabel = anyUnpatchedCC
@@ -310,7 +312,7 @@ function renderControlCenterTab(info, turboState, nodes) {
 
     nodes.push(domEl('div', { className: 'tb-card', attrs: { 'data-tb-section': 'turbo-server-engine' } }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-            domEl('div', { style: 'min-width:0;flex:1;' }, [
+            domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                 domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
                     domEl('span', { text: 'Turbo & Server Engine', style: 'font-weight:700;font-size:13.5px;' }),
                     domEl('span', { className: 'tb-badge', text: `v${curTurboVer}` }),
@@ -414,7 +416,7 @@ function renderControlCenterTab(info, turboState, nodes) {
     }
     nodes.push(domEl('div', { className: 'tb-card' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-            domEl('div', { style: 'min-width:0;flex:1;' }, [
+            domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                 domEl('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' }, [
                     domEl('span', { text: 'LAN Chat Share & Server Mode', style: 'font-weight:700;font-size:13.5px;' }),
                     srvOn ? domEl('span', { className: 'tb-badge sel', text: 'Server Mode ON' }) : null,
@@ -474,7 +476,7 @@ function renderControlCenterTab(info, turboState, nodes) {
         const latestLabel = tgtUpd.latestVersion ? ` • Latest v${tgtUpd.latestVersion}` : '';
         const cardEl = domEl('div', { className: `tb-radio-card${selected ? ' selected' : ''}` }, [
             domEl('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;flex-wrap:wrap;' }, [
-                domEl('div', { style: 'min-width:0;flex:1;' }, [
+                domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                     domEl('div', { style: 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;' }, [
                         domEl('span', { className: 'tb-badge', text: kind.toUpperCase() }),
                         domEl('span', { text: `${title}  •  ${isInst ? `v${verStr || '?'}` : 'Not Installed'}${latestLabel}`, style: 'font-weight:600;font-size:13px;' }),

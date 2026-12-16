@@ -1,0 +1,89 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.resolve(__dirname, '..');
+
+test('control center tab guards missing/outdated patch counts by installed flags', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/02_control_tab.js'), 'utf8');
+    assert.match(src, /const appInstalled = turboState\?\.app\?\.installed !== false;/);
+    assert.match(src, /const ideInstalled = Boolean\(turboState\?\.ide\?\.installed\);/);
+    assert.match(src, /const ideOutdatedCnt = ideInstalled \? idePatches\.filter/);
+    assert.match(src, /const ideMissingCnt = ideInstalled \? idePatches\.filter/);
+});
+
+test('turbo mobile CSS keeps badges readable and uses wrapping flex basis', () => {
+    const core = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/01_core_theme_and_api.js'), 'utf8');
+    assert.match(core, /\.tb-badge\{[^}]*word-break:normal;/);
+    const mobileRuleMatch = core.match(/@media \(max-width:640px\)\{([^']+)'/);
+    assert.ok(mobileRuleMatch, 'expected @media (max-width:640px) block');
+    assert.ok(!mobileRuleMatch[1].includes('overflow-wrap:anywhere'), 'mobile CSS should not break words letter-by-letter');
+    assert.match(core, /flex:1 1 220px;max-width:100%;/);
+});
+
+test('account selector CSS enforces light/dark overrides after system media query and rounded mobile sheet', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
+    const sysDarkIdx = css.indexOf('@media (prefers-color-scheme: dark)');
+    const lightClassIdx = css.indexOf('.agy-acc-dropdown.agy-theme-light');
+    assert.ok(sysDarkIdx >= 0, 'missing system dark media query');
+    assert.ok(lightClassIdx > sysDarkIdx, '.agy-acc-dropdown.agy-theme-light must follow system dark media query');
+    assert.match(css, /\.agy-acc-dropdown\.agy-mobile-sheet\s*\{[^}]*border-radius:\s*20px 20px 0 0(?:\s*!important)?;/);
+    assert.match(css, /\.agy-sheet-handle-pill\s*\{/);
+});
+
+test('share server UI deduplicates connected IPs and accounts UI exposes workload distribution modes', () => {
+    const shareUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/share_parts/02_modal_lists_history.js'), 'utf8');
+    assert.match(shareUi, /new Set\(/);
+    assert.match(shareUi, /seenConn/);
+
+    const vm = require('node:vm');
+    const mkNode = (tag) => {
+        const node = { tag, style: {}, children: [], attrs: {}, textContent: '', listeners: {} };
+        node.appendChild = (ch) => { node.children.push(ch); return ch; };
+        node.setAttribute = (k, v) => { node.attrs[k] = v; };
+        node.addEventListener = (k, fn) => { node.listeners[k] = fn; };
+        node.replaceChildren = (...a) => { node.children = a; };
+        return node;
+    };
+    const m = {
+        formState: { tab: 'server', ports: {} }, srvForm: {}, fg: '#111', muted: '#666', border: '#ccc',
+        inputBg: '#fff', bg: '#fff', dark: false, statusMsg: mkNode('div'), modal: mkNode('div'),
+        tabBarSlot: mkNode('div'), formSlot: mkNode('div'), listSlot: mkNode('div'),
+        setStatus: () => {}, flashBtnLabel: () => {}, fmtRel: () => 'now', fmtTime: () => '12:00',
+    };
+    const ctx = vm.createContext({
+        window: {},
+        el: (tag, _css, ch, attrs) => {
+            const n = mkNode(tag);
+            if (typeof ch === 'string') n.textContent = ch;
+            else if (Array.isArray(ch)) n.children.push(...ch.filter(Boolean));
+            if (attrs) Object.assign(n.attrs, attrs);
+            return n;
+        },
+    });
+    vm.runInContext(`${shareUi}\nattachShareModalLists`, ctx)(m);
+    const rowConns = m.buildConnStatusRow({
+        isConnected: true,
+        connectedIps: ['203.0.113.10', '203.0.113.10'],
+        connections: [
+            { ip: '203.0.113.10', ua: 'Chrome', liveWsCount: 1, isConnected: true },
+            { ip: '203.0.113.10', ua: 'Chrome', liveWsCount: 1, isConnected: true },
+        ],
+    }, true);
+    assert.equal(rowConns.children.length, 2, 'expected status pill + 1 deduplicated connection chip');
+    const rowFallback = m.buildConnStatusRow({
+        isConnected: true,
+        connectedIps: ['203.0.113.10', '203.0.113.10', '203.0.113.10'],
+        sessions: [],
+        liveWsCount: 2,
+    }, true);
+    assert.equal(rowFallback.children[1].textContent, '203.0.113.10 (WS)');
+
+    const accUi = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/auto_updater_parts/03_accounts_and_guards.js'), 'utf8');
+    for (const mode of ['round_robin', 'per_chat', 'per_request', 'workloadDistribution']) {
+        assert.ok(accUi.includes(mode), `missing ${mode} in 03_accounts_and_guards.js`);
+    }
+});

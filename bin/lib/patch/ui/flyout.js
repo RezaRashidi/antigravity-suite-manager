@@ -464,7 +464,8 @@
             const gemini = uq.filter(q => q.family === 'gemini');
             const argon = uq.filter(q => q.family === 'argon');
             const claude = uq.filter(q => q.family === 'claude');
-            const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude' && q.family !== 'codex_5h' && q.family !== 'codex_7d');
+            const imageGen = uq.filter(q => q.family === 'image');
+            const other = uq.filter(q => q.family !== 'gemini' && q.family !== 'argon' && q.family !== 'claude' && q.family !== 'image' && q.family !== 'codex_5h' && q.family !== 'codex_7d');
             const claudeExhausted = claude.some(q => q.fraction === 0);
             if (acc.refresh_error) {
                 const warn = buildAlertEl('alert-warning', 'Not Refreshed (Cached)', String(acc.refresh_error));
@@ -476,6 +477,7 @@
             if (gemini.length) nodes.push(buildGroupEl('Gemini Models', gemini, codexBuckets.length > 0));
             if (argon.length && !gemini.length) nodes.push(buildGroupEl('Gemini 4 Argon', argon, true));
             if (claude.length) nodes.push(buildGroupEl('Claude and GPT models', claude, true));
+            if (imageGen.length) nodes.push(buildGroupEl('Image Generation (Nano Banana)', imageGen, true));
             if (claudeExhausted) {
                 nodes.push(domEl('div', {
                     style: 'font-size:11px;color:var(--agy-amber, #b45309);background:rgba(245,158,11,0.12);padding:5px 8px;border-radius:5px;margin-top:6px;border:1px solid rgba(245,158,11,0.25);line-height:1.3;',

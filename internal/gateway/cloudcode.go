@@ -136,13 +136,18 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 	if subModelOverride != "" {
 		reqMeta.Model = subModelOverride
 	}
+	distributed := false
+	persistDistBinding := false
+	if isGen && !isBgUtility && subModelOverride == "" {
+		primaryRec, distributed, persistDistBinding = d.resolveDistributedPrimary(store, reqMeta.Model, reqMeta.CascadeID, primaryRec)
+	}
 	if primaryRec != nil && primaryRec.Email != "" {
 		primaryEmail = primaryRec.Email
 	}
 	if handleEligibilitySyntheticRPC(w, reqPath, primaryRec) {
 		return
 	}
-	if reqMeta.CascadeID != "" && primaryEmail != "" && isGen && !isBgUtility {
+	if reqMeta.CascadeID != "" && primaryEmail != "" && isGen && !isBgUtility && (!distributed || persistDistBinding) {
 		_ = accounts.SetChatBinding(reqMeta.CascadeID, primaryEmail, reqMeta.Model)
 	}
 
@@ -263,7 +268,7 @@ func (d *DaemonServer) handleCloudCodeRPC(w http.ResponseWriter, r *http.Request
 		if done {
 			if i > 0 && isGen && !strings.EqualFold(primaryEmail, acctRef.Email) {
 				rebind := shouldRebindTierSafe(primaryErr, primaryTierRank, acctRef.TierRank)
-				if !isBgUtility && candReq.CascadeID != "" && rebind {
+				if !isBgUtility && candReq.CascadeID != "" && rebind && (!distributed || persistDistBinding) {
 					_ = accounts.SetChatBinding(candReq.CascadeID, acctRef.Email, candReq.Model)
 				}
 				logGatewayRoutingDecision(r.Context(), candReq.CascadeID, candReq.Model, primaryEmail, acctRef.Email, i+1, rebind, primaryTierRank, acctRef.TierRank)

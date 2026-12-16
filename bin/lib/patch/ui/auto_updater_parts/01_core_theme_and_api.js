@@ -413,7 +413,7 @@ function ensureStyles() {
         '.tb-switch:disabled{opacity:0.45;cursor:wait;}',
         '.tb-switch-knob{position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#FFFFFF;box-shadow:0 1px 2px rgba(0,0,0,0.28);transition:transform .15s;}',
         '.tb-switch[aria-checked="true"] .tb-switch-knob{transform:translateX(16px);}',
-        '.tb-badge{display:inline-flex;align-items:center;font-size:11px;padding:2px 7px;border-radius:999px;font-weight:600;background:var(--tb-track);color:var(--tb-muted);white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.3;max-width:100%;}',
+        '.tb-badge{display:inline-flex;align-items:center;font-size:11px;padding:2px 7px;border-radius:999px;font-weight:600;background:var(--tb-track);color:var(--tb-muted);white-space:normal;overflow-wrap:anywhere;word-break:normal;line-height:1.3;max-width:100%;}',
         '.tb-badge.sel{background:var(--tb-primary-btn);color:#FFFFFF;}',
         '.tb-badge.warn{background:rgba(245,158,11,0.16);color:var(--tb-amber);}',
         '.tb-field{display:flex;flex-direction:column;gap:3px;min-width:0;}',
@@ -428,7 +428,7 @@ function ensureStyles() {
         '.tb-note.err{border-color:rgba(242,139,130,0.45);background:rgba(242,139,130,0.10);color:var(--tb-red);}',
         '.tb-pre{margin:0;padding:8px 10px;border-radius:8px;background:var(--tb-sub);border:1px solid var(--tb-border);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.45;max-height:200px;overflow:auto;white-space:pre-wrap;word-break:break-word;}',
         '@media (max-width:740px){.tb-split{flex-direction:column;}.tb-sidebar{width:100%;flex-direction:row;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:none;border-right:none;border-bottom:1px solid var(--tb-border);max-height:none;padding:6px 8px;gap:4px;scroll-snap-type:x proximity;}.tb-sidebar::-webkit-scrollbar{display:none;}.tb-nav-btn{flex-shrink:0;scroll-snap-align:center;padding:5px 10px;font-size:12px;min-height:30px;}.tb-kpi-grid{grid-template-columns:repeat(auto-fit,minmax(160px,1fr));}.tb-grid2{grid-template-columns:1fr;}.tb-row,.tb-div-row,.tb-hdr{flex-wrap:wrap;}}',
-        '@media (max-width:640px){#suite-turbo-modal-backdrop{padding:0;}#suite-turbo-modal-sheet{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);}.tb-hdr{padding:8px 10px;gap:6px;}.tb-hdr-star{font-size:11.5px;padding:4px 8px;}.tb-btn{white-space:normal;min-height:32px;padding:6px 10px;font-size:12px;}.tb-input,select.tb-input{font-size:16px !important;min-height:36px;}.tb-chip{min-height:28px;padding:4px 9px;}.tb-switch{width:40px;height:22px;}.tb-switch-knob{top:3px;left:3px;width:16px;height:16px;}.tb-switch[aria-checked="true"] .tb-switch-knob{transform:translateX(18px);}.tb-seg{max-width:100%;flex-wrap:wrap;}.tb-kpi-grid{grid-template-columns:1fr;}.tb-body{padding:10px;}}',
+        '@media (max-width:640px){#suite-turbo-modal-backdrop{padding:0;}#suite-turbo-modal-sheet{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);}.tb-hdr{padding:8px 10px;gap:6px;}.tb-hdr-star{font-size:11.5px;padding:4px 8px;}.tb-btn{white-space:normal;min-height:32px;padding:6px 10px;font-size:12px;}.tb-input,select.tb-input{font-size:16px !important;min-height:36px;}.tb-chip{min-height:28px;padding:4px 9px;}.tb-switch{width:40px;height:22px;}.tb-switch-knob{top:3px;left:3px;width:16px;height:16px;}.tb-switch[aria-checked="true"] .tb-switch-knob{transform:translateX(18px);}.tb-seg{max-width:100%;flex-wrap:wrap;}.tb-kpi-grid{grid-template-columns:1fr;}.tb-card{padding:10px;}.tb-badge{white-space:normal;word-break:normal;overflow-wrap:break-word;}.tb-body{padding:10px;}}',
     ].join('');
     (document.head || document.documentElement).appendChild(st);
 }
@@ -672,7 +672,7 @@ function renderServerReconnectCard(recState) {
             : 'border-color:rgba(59,130,246,0.55);background:rgba(59,130,246,0.08);',
     }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;' }, [
-            domEl('div', { style: 'min-width:0;flex:1;' }, [
+            domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                 domEl('div', {
                     text: st.error
                         ? 'Server reconnect timed out'
@@ -989,7 +989,7 @@ function renderRestartBannerCard(targetKey, st) {
     });
     return domEl('div', { className: 'tb-card', style: 'border-color:rgba(245,158,11,0.55);background:rgba(245,158,11,0.10);' }, [
         domEl('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;' }, [
-            domEl('div', { style: 'min-width:0;flex:1;' }, [
+            domEl('div', { style: 'min-width:0;flex:1 1 220px;max-width:100%;' }, [
                 domEl('div', { text: `${label} updated — restart required`, style: 'font-weight:700;color:var(--tb-amber);' }),
                 domEl('div', { text: st?.message || `Update or patches finished for ${label}. Restart to load changes.`, style: 'font-size:12.5px;color:var(--tb-fg);margin-top:2px;' }),
             ]),
