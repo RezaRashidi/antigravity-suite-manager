@@ -116,11 +116,23 @@ function setup(baseWin, hubWcv, curtainView, win, url) {
 		t.Fatalf("legacy Node router MUST NOT be packed")
 	}
 
+	mainJS, err := asarutil.ReadFile(asarPath, "dist/main.js")
+	if err != nil {
+		t.Fatalf("missing packed main.js: %v", err)
+	}
+	if !strings.Contains(string(mainJS), "AGY_STDIO_EPIPE_GUARD_START") || !strings.Contains(string(mainJS), "'EPIPE'") {
+		t.Fatalf("expected EPIPE guard in dist/main.js")
+	}
+
 	if err := UnpatchApp(appDir); err != nil {
 		t.Fatalf("UnpatchApp failed: %v", err)
 	}
 	if _, err := asarutil.ReadFile(asarPath, "dist/agy_turbo_client.js"); err == nil {
 		t.Fatalf("expected agy_turbo_client.js removed after unpatch")
+	}
+	origMainJS, err := asarutil.ReadFile(asarPath, "dist/main.js")
+	if err != nil || strings.Contains(string(origMainJS), "AGY_STDIO_EPIPE_GUARD_START") {
+		t.Fatalf("expected EPIPE guard removed from dist/main.js after unpatch")
 	}
 }
 

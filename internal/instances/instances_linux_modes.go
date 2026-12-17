@@ -354,6 +354,7 @@ func writeLauncherScript(dst, home, profDir, engDir, kind, wmClass, desktopPath,
 		b.WriteString("export ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS=\"0\"\n")
 		b.WriteString("export ANTIGRAVITY_ROUTER_PORT=\"41999\"\n")
 	}
+	b.WriteString("[ ! -t 1 ] && exec >/dev/null\n[ ! -t 2 ] && exec 2>/dev/null\n")
 	fmt.Fprintf(&b, "exec %s/%s --password-store=basic --user-data-dir=\"${PROFILE}/.config/%s\" --class=%s --name=%s \"$@\"\n",
 		qEng, binName, udataSub, qWM, qWM)
 	return safefs.WriteFileAtomic(dst, []byte(b.String()), 0o755)

@@ -65,6 +65,9 @@ func TestInstancesLifecycleCreateListModesAndRemove(t *testing.T) {
 	if !strings.Contains(string(launcherBytes), `ANTIGRAVITY_PROFILE_ISOLATED_ACCOUNTS="1"`) {
 		t.Fatalf("expected isolated accounts env in launcher:\n%s", string(launcherBytes))
 	}
+	if !strings.Contains(string(launcherBytes), `[ ! -t 1 ] && exec >/dev/null`) || !strings.Contains(string(launcherBytes), `[ ! -t 2 ] && exec 2>/dev/null`) {
+		t.Fatalf("expected non-tty stdio guard in launcher:\n%s", string(launcherBytes))
+	}
 
 	// Switch back to shared modes.
 	if err := SetHistoryMode("work", "shared"); err != nil {

@@ -17,6 +17,7 @@ var (
 	reDevUIStartEnd         = regexp.MustCompile(`[ \t]*/\* SUITE_DEV_UI_START \*/[\s\S]*?/\* SUITE_DEV_UI_END \*/\r?\n?`)
 	reDevUIEnvStartEnd      = regexp.MustCompile(`[ \t]*/\* SUITE_DEV_UI_ENV_START \*/[\s\S]*?/\* SUITE_DEV_UI_ENV_END \*/\r?\n?`)
 	reAutoUpdaterApp        = regexp.MustCompile(`[ \t]*/\* ANTIGRAVITY_SUITE_AUTO_UPDATER_START \*/[\s\S]*?/\* ANTIGRAVITY_SUITE_AUTO_UPDATER_END \*/\r?\n?`)
+	reStdioEpipeBlock       = regexp.MustCompile(`/\* AGY_STDIO_EPIPE_GUARD_START \*/[\s\S]*?/\* AGY_STDIO_EPIPE_GUARD_END \*/\r?\n?`)
 	reRouterBootBlock       = regexp.MustCompile(`/\* AGY_ROUTER_BOOT_START \*/[\s\S]*?/\* AGY_ROUTER_BOOT_END \*/\r?\n?`)
 	reRouterWaitBlock       = regexp.MustCompile(`[ \t]*/\* AGY_ROUTER_WAIT_START \*/[\s\S]*?/\* AGY_ROUTER_WAIT_END \*/\r?\n?`)
 	reAiCodeEnvBlock        = regexp.MustCompile(`[ \t]*/\* AGY_AICODE_ENDPOINT_START \*/[\s\S]*?/\* AGY_AICODE_ENDPOINT_END \*/\r?\n?`)
@@ -195,6 +196,25 @@ func patchAppSelector(distDir, ver string) error {
 			code += "\n/* AGY_MULTI_ACCOUNT_PRELOAD_START */\nconst multiAccountAPI = { getState: () => electron_1.ipcRenderer.invoke('multi-account:get-state'), bindCascade: (c, e, m) => electron_1.ipcRenderer.invoke('multi-account:bind-cascade', c, e, m), setActiveAccount: (e) => electron_1.ipcRenderer.invoke('multi-account:set-active-account', e), setPrimary: (e) => electron_1.ipcRenderer.invoke('multi-account:set-primary', e), reorder: (o) => electron_1.ipcRenderer.invoke('multi-account:reorder', o), removeAccount: (e) => electron_1.ipcRenderer.invoke('multi-account:remove-account', e), startLogin: () => electron_1.ipcRenderer.invoke('multi-account:start-login'), log: (m) => electron_1.ipcRenderer.invoke('multi-account:log', m), relaunchApp: () => electron_1.ipcRenderer.invoke('suite:relaunch-app'), restartLanguageServer: (opts) => electron_1.ipcRenderer.invoke('multi-account:restart-language-server', opts), nativeGeminiKey: (payload) => electron_1.ipcRenderer.invoke('multi-account:native-gemini-key', payload) };\nelectron_1.contextBridge.exposeInMainWorld('antigravityMultiAccount', multiAccountAPI);\n/* AGY_MULTI_ACCOUNT_PRELOAD_END */\n"
 		}
 		if err := os.WriteFile(preloadPath, []byte(code), 0o644); err != nil {
+			return err
+		}
+	}
+
+	mainPath := filepath.Join(distDir, "main.js")
+	if raw, err := os.ReadFile(mainPath); err == nil {
+		code := reStdioEpipeBlock.ReplaceAllString(string(raw), "")
+		guard := "/* AGY_STDIO_EPIPE_GUARD_START */\ntry {\n    for (const __s of [process.stdout, process.stderr]) {\n        if (__s && typeof __s.on === 'function' && !__s._agyEpipeGuarded) {\n            __s._agyEpipeGuarded = true;\n            __s.on('error', (err) => {\n                if (err && (err.code === 'EPIPE' || err.errno === -32 || err.code === 'ERR_STREAM_DESTROYED')) return;\n                setImmediate(() => { throw err; });\n            });\n        }\n    }\n} catch (_) {}\n/* AGY_STDIO_EPIPE_GUARD_END */\n"
+		if strings.HasPrefix(code, `"use strict";`) {
+			idx := strings.IndexByte(code, '\n')
+			if idx != -1 {
+				code = code[:idx+1] + guard + code[idx+1:]
+			} else {
+				code = code + "\n" + guard
+			}
+		} else {
+			code = guard + code
+		}
+		if err := os.WriteFile(mainPath, []byte(code), 0o644); err != nil {
 			return err
 		}
 	}
