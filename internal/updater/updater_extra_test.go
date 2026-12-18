@@ -232,7 +232,7 @@ func TestUpdaterHostAllowlistHeaderStripAndSizeLimit(t *testing.T) {
 	if err := validateUpdateFetchURL(context.Background(), "https://evil.example.com/release.bin"); err == nil {
 		t.Fatal("expected non-GitHub HTTPS host to be rejected")
 	}
-	if err := validateUpdateFetchURL(context.Background(), "https://github.com/RezaRashidi/antigravity-suite-manager/releases"); err != nil {
+	if err := validateUpdateFetchURL(context.Background(), "https://github.com/RezaRashidi/antigravity-turbo/releases"); err != nil {
 		// Note: DNS lookup might fail in offline test environments; only assert allowlist rejection for non-GitHub hosts.
 		if err.Error() == `refusing non-GitHub update host "github.com"` {
 			t.Fatalf("github.com must be in allowlist: %v", err)

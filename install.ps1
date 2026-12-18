@@ -9,7 +9,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "",
-    [string]$Repo = "RezaRashidi/antigravity-suite-manager",
+    [string]$Repo = "RezaRashidi/antigravity-turbo",
     [switch]$NoDesktop,
     [switch]$NoMenu,
     [switch]$NoLaunch,

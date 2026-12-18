@@ -21,26 +21,26 @@ Upgrade **Google Antigravity** and **Antigravity IDE** on **Linux** and **Window
 ### ⬇️ Download from GitHub Releases
 
 <p>
-  <a href="https://github.com/RezaRashidi/antigravity-suite-manager/releases/latest/download/antigravity-turbo-linux-amd64">
+  <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/antigravity-turbo-linux-amd64">
     <img src="https://img.shields.io/badge/Linux%20x64-Download-E95420?style=for-the-badge&logo=ubuntu&logoColor=white" alt="Linux x64">
   </a>
-  <a href="https://github.com/RezaRashidi/antigravity-suite-manager/releases/latest/download/antigravity-turbo-linux-arm64">
+  <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/antigravity-turbo-linux-arm64">
     <img src="https://img.shields.io/badge/Linux%20ARM64-Download-0F766E?style=for-the-badge&logo=raspberrypi&logoColor=white" alt="Linux ARM64">
   </a>
-  <a href="https://github.com/RezaRashidi/antigravity-suite-manager/releases/latest/download/antigravity-turbo-windows-amd64.exe">
+  <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/antigravity-turbo-windows-amd64.exe">
     <img src="https://img.shields.io/badge/Windows%20x64-Download-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows x64">
   </a>
-  <a href="https://github.com/RezaRashidi/antigravity-suite-manager/releases/latest/download/antigravity-turbo-windows-arm64.exe">
+  <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/antigravity-turbo-windows-arm64.exe">
     <img src="https://img.shields.io/badge/Windows%20ARM64-Download-6366F1?style=for-the-badge&logo=arm&logoColor=white" alt="Windows ARM64">
   </a>
 </p>
 
 <p>
-  <a href="https://github.com/RezaRashidi/antigravity-suite-manager/releases/latest">
-    <img src="https://img.shields.io/github/v/release/RezaRashidi/antigravity-suite-manager?style=flat-square&logo=github&label=Latest%20Release&color=111827" alt="Latest Release">
+  <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest">
+    <img src="https://img.shields.io/github/v/release/RezaRashidi/antigravity-turbo?style=flat-square&logo=github&label=Latest%20Release&color=111827" alt="Latest Release">
   </a>
   &nbsp;
-  <a href="https://github.com/RezaRashidi/antigravity-suite-manager/releases/latest/download/SHA256SUMS.txt">
+  <a href="https://github.com/RezaRashidi/antigravity-turbo/releases/latest/download/SHA256SUMS.txt">
     <img src="https://img.shields.io/badge/SHA256SUMS.txt-Checksums-475569?style=flat-square&logo=gnuprivacyguard&logoColor=white" alt="SHA256 Checksums">
   </a>
   &nbsp;

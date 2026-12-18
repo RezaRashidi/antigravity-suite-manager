@@ -96,6 +96,8 @@ func FindSuiteRepoDir() string {
 	home := paths.HomeDir()
 	cands := []string{
 		strings.TrimSpace(os.Getenv("ANTIGRAVITY_SUITE_DIR")),
+		filepath.Join(home, ".antigravity-turbo"),
+		filepath.Join(home, "antigravity-turbo"),
 		filepath.Join(home, ".antigravity-suite-manager"),
 		filepath.Join(home, "antigravity-suite-manager"),
 		filepath.Join(home, "PhpstormProjects", "antigravity-suite-manager"),

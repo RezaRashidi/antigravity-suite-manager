@@ -475,7 +475,7 @@ func TestRunAsyncQueuesConcurrentJobsSequentially(t *testing.T) {
 
 func TestGithubStarLinkAndExternalURLSafety(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_TEST", "1")
-	if !strings.HasPrefix(updater.RepoURL, "https://github.com/RezaRashidi/antigravity-suite-manager") {
+	if !strings.HasPrefix(updater.RepoURL, "https://github.com/RezaRashidi/antigravity-turbo") {
 		t.Fatalf("unexpected RepoURL: %q", updater.RepoURL)
 	}
 	if err := openExternalURL(updater.RepoURL); err != nil {

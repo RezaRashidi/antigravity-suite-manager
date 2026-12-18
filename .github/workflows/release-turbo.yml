@@ -249,7 +249,7 @@ jobs:
           trap 'rm -f /tmp/codesign.pfx' EXIT
           echo "$WIN_CODESIGN_PFX_BASE64" | base64 -d > /tmp/codesign.pfx
           for f in release-assets/antigravity-turbo-windows-*.exe; do
-            osslsigncode sign -pkcs12 /tmp/codesign.pfx -pass "$WIN_CODESIGN_PASSWORD" -n "Antigravity Turbo" -i "https://github.com/RezaRashidi/antigravity-suite-manager" -t "https://timestamp.digicert.com" -in "$f" -out "${f}.signed"
+            osslsigncode sign -pkcs12 /tmp/codesign.pfx -pass "$WIN_CODESIGN_PASSWORD" -n "Antigravity Turbo" -i "https://github.com/RezaRashidi/antigravity-turbo" -t "https://timestamp.digicert.com" -in "$f" -out "${f}.signed"
             mv -f "${f}.signed" "$f"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -295,7 +295,7 @@ jobs:
           trap 'rm -f /tmp/codesign.pfx' EXIT
           echo "$WIN_CODESIGN_PFX_BASE64" | base64 -d > /tmp/codesign.pfx
           for f in release-assets/antigravity-turbo-windows-*.exe; do
-            osslsigncode sign -pkcs12 /tmp/codesign.pfx -pass "$WIN_CODESIGN_PASSWORD" -n "Antigravity Turbo" -i "https://github.com/RezaRashidi/antigravity-suite-manager" -t "https://timestamp.digicert.com" -in "$f" -out "${f}.signed"
+            osslsigncode sign -pkcs12 /tmp/codesign.pfx -pass "$WIN_CODESIGN_PASSWORD" -n "Antigravity Turbo" -i "https://github.com/RezaRashidi/antigravity-turbo" -t "https://timestamp.digicert.com" -in "$f" -out "${f}.signed"
             mv -f "${f}.signed" "$f"
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

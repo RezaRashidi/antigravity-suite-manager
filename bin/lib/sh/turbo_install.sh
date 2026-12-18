@@ -2,7 +2,7 @@
 # Shared Antigravity Turbo (Go GUI/CLI) installer, updater, and legacy migrator
 
 turbo_repo_slug() {
-    echo "${ANTIGRAVITY_REPO_SLUG:-RezaRashidi/antigravity-suite-manager}"
+    echo "${ANTIGRAVITY_REPO_SLUG:-RezaRashidi/antigravity-turbo}"
 }
 
 turbo_release_base_url() {

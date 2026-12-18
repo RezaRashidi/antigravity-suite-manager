@@ -37,7 +37,7 @@ function getTurboAccountShortName(em) {
     const disp = getTurboAccountNameByEmail(em);
     return disp.includes('@') ? disp.split('@')[0] : disp;
 }
-const GITHUB_REPO_URL = 'https://github.com/RezaRashidi/antigravity-suite-manager';
+const GITHUB_REPO_URL = 'https://github.com/RezaRashidi/antigravity-turbo';
 const detectTarget = () => {
     if (window.__AGY_UPDATER_TARGET__ === 'ide' || window.__AGY_UPDATER_TARGET__ === 'app') return window.__AGY_UPDATER_TARGET__;
     if (window.__ANTIGRAVITY_SUITE_IDE_EXPERIMENTS_LOADED__ || window.__antigravityMountIdeExperiments) return 'ide';

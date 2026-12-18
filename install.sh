@@ -71,10 +71,10 @@ if [ -d "${INSTALL_REPO_DIR}/.git" ]; then
     git -C "$INSTALL_REPO_DIR" clean -fd 2>/dev/null || true
     git -C "$INSTALL_REPO_DIR" reset --hard origin/main 2>/dev/null || git -C "$INSTALL_REPO_DIR" pull --ff-only 2>/dev/null || true
 elif command -v git >/dev/null 2>&1; then
-    git clone --depth=1 https://github.com/RezaRashidi/antigravity-suite-manager.git "$INSTALL_REPO_DIR"
+    git clone --depth=1 https://github.com/RezaRashidi/antigravity-turbo.git "$INSTALL_REPO_DIR"
 else
     mkdir -p "$INSTALL_REPO_DIR"
-    curl -fsSL https://github.com/RezaRashidi/antigravity-suite-manager/archive/refs/heads/main.tar.gz | tar -xz -C "$INSTALL_REPO_DIR" --strip-components=1
+    curl -fsSL https://github.com/RezaRashidi/antigravity-turbo/archive/refs/heads/main.tar.gz | tar -xz -C "$INSTALL_REPO_DIR" --strip-components=1
 fi
 
 mkdir -p "$TARGET_BIN" "$TARGET_ICONS" "$TARGET_CONF"
