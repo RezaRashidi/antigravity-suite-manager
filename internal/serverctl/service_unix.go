@@ -164,3 +164,22 @@ func runSystemctl(args ...string) (string, error) {
 	err := cmd.Run()
 	return strings.TrimSpace(buf.String()), err
 }
+
+const needrestartConfPath = "/etc/needrestart/conf.d/99-antigravity-server.conf"
+const needrestartConfBody = "# Keep Antigravity Server Mode alive across routine apt/unattended-upgrade runs\n$nrconf{override_rc}->{qr(^antigravity-server)} = 0;\n"
+
+// EnsureNeedrestartIgnored configures Linux needrestart (when running as root)
+// not to stop/restart antigravity-server.service automatically during apt upgrades.
+func EnsureNeedrestartIgnored() {
+	if runtime.GOOS != "linux" || os.Getenv("ANTIGRAVITY_TEST") == "1" || os.Geteuid() != 0 {
+		return
+	}
+	st, err := os.Stat(filepath.Dir(needrestartConfPath))
+	if err != nil || !st.IsDir() {
+		return
+	}
+	if existing, err := os.ReadFile(needrestartConfPath); err == nil && string(existing) == needrestartConfBody {
+		return
+	}
+	_ = safefs.WriteFileAtomic(needrestartConfPath, []byte(needrestartConfBody), 0o644)
+}

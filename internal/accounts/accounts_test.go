@@ -367,3 +367,51 @@ func TestRemovedAccountStaysSuppressedAcrossNativeSyncUntilNewLogin(t *testing.T
 		t.Fatalf("expected fresh login with new token fingerprint to re-import, got imp=%d err=%v", imp, err)
 	}
 }
+
+func TestEnsureHeadlessNativeTokenMirror(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("REAL_HOME", tmp)
+	t.Setenv("ANTIGRAVITY_HOME", tmp)
+	cfgDir := filepath.Join(tmp, ".config", "antigravity")
+	accDir := filepath.Join(cfgDir, "accounts")
+	gemDir := filepath.Join(tmp, ".gemini")
+	_ = os.MkdirAll(accDir, 0o700)
+	_ = os.MkdirAll(gemDir, 0o700)
+	t.Setenv("ANTIGRAVITY_CONFIG_DIR", cfgDir)
+	t.Setenv("ANTIGRAVITY_ACCOUNTS_DIR", accDir)
+
+	unifiedPath := filepath.Join(gemDir, "jetski-standalone-oauth-token-unified")
+	targetPath := filepath.Join(gemDir, "jetski-standalone-oauth-token")
+	tok1 := `{"token":{"access_token":"ya29.mirror1","token_type":"Bearer","refresh_token":"1//mirror1","expiry":"2027-02-01T00:00:00Z"},"auth_method":"consumer","unified":{},"id_token_email":"mirror@example.com","writer_id":"w1"}`
+	if err := os.WriteFile(unifiedPath, []byte(tok1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if !EnsureHeadlessNativeTokenMirror() {
+		t.Fatal("expected EnsureHeadlessNativeTokenMirror to create missing jetski-standalone-oauth-token")
+	}
+	got1, err := os.ReadFile(targetPath)
+	if err != nil || string(got1) != tok1 {
+		t.Fatalf("mirrored token mismatch: err=%v got=%q", err, string(got1))
+	}
+	// Second run without changes is a no-op.
+	if EnsureHeadlessNativeTokenMirror() {
+		t.Fatal("expected second mirror call with identical token to be a no-op")
+	}
+
+	// Suppressed (explicitly removed) account must NOT be resurrected into targetPath.
+	if _, err := SyncNativeAccounts(); err != nil {
+		t.Fatalf("SyncNativeAccounts failed: %v", err)
+	}
+	if err := Remove("mirror@example.com"); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+	_ = os.Remove(targetPath)
+	if EnsureHeadlessNativeTokenMirror() {
+		t.Fatal("expected suppressed unified token not to be mirrored after Remove")
+	}
+	if _, err := os.Stat(targetPath); !os.IsNotExist(err) {
+		t.Fatalf("expected targetPath absent for suppressed token, got err=%v", err)
+	}
+}

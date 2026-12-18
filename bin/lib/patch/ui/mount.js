@@ -392,8 +392,39 @@
         }
     }
 
+    let isDismissingPlanNux = false;
+    function dismissPlanChangeNuxNow(storeObj) {
+        if (!storeObj || typeof storeObj.dispatch !== 'function' || isDismissingPlanNux) return;
+        isDismissingPlanNux = true;
+        try {
+            storeObj.dispatch({ type: 'userStatus/dismissPlanChangeNux' });
+        } catch (_) {
+        } finally {
+            isDismissingPlanNux = false;
+        }
+    }
+
     function ensureUserStatusQuotaGuard(storeObj) {
-        if (!storeObj || typeof storeObj.subscribe !== 'function' || storeObj._agyQuotaGuardAttached) return;
+        if (!storeObj || typeof storeObj.subscribe !== 'function') return;
+        if (!storeObj._agyNuxDispatchWrapped && typeof storeObj.dispatch === 'function') {
+            storeObj._agyNuxDispatchWrapped = true;
+            const origDispatch = storeObj.dispatch.bind(storeObj);
+            storeObj.dispatch = function(action) {
+                const res = origDispatch(action);
+                if (action && action.type === 'userStatus/setUserStatus' && !isDismissingPlanNux) {
+                    isDismissingPlanNux = true;
+                    try {
+                        origDispatch({ type: 'userStatus/dismissPlanChangeNux' });
+                    } catch (_) {
+                    } finally {
+                        isDismissingPlanNux = false;
+                    }
+                }
+                return res;
+            };
+            dismissPlanChangeNuxNow(storeObj);
+        }
+        if (storeObj._agyQuotaGuardAttached) return;
         storeObj._agyQuotaGuardAttached = true;
         let lastConfigsRef = null;
         storeObj.subscribe(() => {
@@ -730,6 +761,7 @@
                         isReconcilingStore = true;
                         try {
                             store.dispatch({ type: 'userStatus/setUserStatus', payload: nextStatus });
+                            dismissPlanChangeNuxNow(store);
                         } finally {
                             isReconcilingStore = false;
                         }

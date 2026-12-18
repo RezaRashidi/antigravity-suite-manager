@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/paths"
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/proc"
 )
@@ -19,6 +20,7 @@ func SuperviseHeadlessApp(ctx context.Context, appDir string) {
 	if os.Getenv("ANTIGRAVITY_TEST") == "1" {
 		return
 	}
+	EnsureNeedrestartIgnored()
 	backoff := 3 * time.Second
 	for {
 		select {
@@ -44,6 +46,7 @@ func SuperviseHeadlessApp(ctx context.Context, appDir string) {
 				continue
 			}
 		}
+		accounts.EnsureHeadlessNativeTokenMirror()
 		bin, args := buildHeadlessAppCommand(appInfo.Executable)
 		cmd := exec.Command(bin, args...)
 		prepareSupervisorCmd(cmd)

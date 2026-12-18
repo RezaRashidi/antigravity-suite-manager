@@ -168,4 +168,105 @@ test('restores per-chat account and model on switch and persists in-chat changes
     assert(lastBind, 'Binding call must be recorded when model changes');
     assert.strictEqual(lastBind.body.model, 'Gemini 3.8 Flash (High)', 'Model update must be sent to router bind API');
 });
+
+test('immediately dismisses userStatus PLAN_CHANGED_NUX toast on attach and setUserStatus without recursion', () => {
+    const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'bin', 'lib', 'patch', 'ui', 'mount.js'), 'utf8');
+    const NUX_SYM = Symbol('pendingPlanChangeNux');
+    const dispatchedTypes = [];
+    let state = {
+        userStatus: {
+            email: 'user1@example.com',
+            userTier: { id: 'free-tier', name: 'Free' },
+            [NUX_SYM]: { tierId: 'g1-pro-tier', planName: 'Google AI Pro' },
+            cascadeModelConfigData: { clientModelConfigs: [{ label: 'Gemini 4 Hydrogen' }] },
+        },
+    };
+    const listeners = [];
+    const store = {
+        getState: () => state,
+        subscribe: (fn) => { listeners.push(fn); return () => {}; },
+        dispatch: (action) => {
+            dispatchedTypes.push(action.type);
+            if (action.type === 'userStatus/setUserStatus') {
+                const prev = state.userStatus;
+                const next = { ...action.payload };
+                if (prev.email === next.email && prev.userTier?.id !== next.userTier?.id) {
+                    next[NUX_SYM] = { tierId: next.userTier?.id, planName: next.userTier?.name };
+                }
+                state = { ...state, userStatus: next };
+            } else if (action.type === 'userStatus/dismissPlanChangeNux') {
+                if (state.userStatus[NUX_SYM] !== undefined) {
+                    const next = { ...state.userStatus };
+                    delete next[NUX_SYM];
+                    state = { ...state, userStatus: next };
+                }
+            }
+            for (const fn of listeners) fn();
+            return action;
+        },
+    };
+    const pillEl = {
+        id: 'antigravity-account-pill',
+        dataset: {},
+        className: '',
+        innerHTML: '',
+        parentElement: null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+    };
+    const windowObj = {
+        __AGY_ROUTER_HOST__: 'http://127.0.0.1:41999',
+        __AGY_INITIAL_STATE__: { accounts: [{ email: 'user1@example.com', is_primary: true }], bindings: {}, active_default: 'user1@example.com' },
+        __antigravityFindTarget: () => null,
+        innerWidth: 1200,
+        innerHeight: 800,
+        addEventListener: () => {},
+        dispatchEvent: () => {},
+    };
+    const timers = [];
+    const sandbox = {
+        window: windowObj,
+        document: {
+            body: { contains: () => true },
+            activeElement: null,
+            getElementById: () => null,
+            createElement: () => pillEl,
+            addEventListener: () => {},
+        },
+        localStorage: { getItem: () => null },
+        CustomEvent: function (type, init) { this.type = type; this.detail = init?.detail; },
+        fetch: () => Promise.resolve({ ok: true, json: async () => windowObj.__AGY_INITIAL_STATE__ }),
+        setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); timers.push(t); return t; },
+        clearTimeout,
+        setInterval: () => 0,
+        MutationObserver: function () { this.observe = () => {}; this.disconnect = () => {}; },
+        history: {},
+        Promise,
+        Set,
+        Date,
+        JSON,
+    };
+    try {
+        vm.runInNewContext(uiSrc, sandbox);
+        assert.strictEqual(typeof windowObj.__antigravityEnsureQuotaGuard, 'function');
+
+        windowObj.__antigravityEnsureQuotaGuard(store);
+        assert.strictEqual(state.userStatus[NUX_SYM], undefined, 'Initial pendingPlanChangeNux must be dismissed on guard attach');
+
+        dispatchedTypes.length = 0;
+        store.dispatch({
+            type: 'userStatus/setUserStatus',
+            payload: {
+                email: 'user1@example.com',
+                userTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+                cascadeModelConfigData: { clientModelConfigs: [{ label: 'Gemini 4 Hydrogen' }] },
+            },
+        });
+        assert.strictEqual(state.userStatus[NUX_SYM], undefined, 'pendingPlanChangeNux must be cleared immediately after setUserStatus');
+        assert.strictEqual(state.userStatus.userTier.id, 'g1-pro-tier');
+        assert.deepStrictEqual(dispatchedTypes, ['userStatus/setUserStatus', 'userStatus/dismissPlanChangeNux']);
+    } finally {
+        for (const t of timers) clearTimeout(t);
+    }
+});
 });

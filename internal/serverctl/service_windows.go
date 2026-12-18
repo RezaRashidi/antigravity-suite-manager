@@ -44,3 +44,6 @@ func UninstallUserService() (string, error) {
 func ControlUserService(_ string) (string, error) {
 	return "", fmt.Errorf("systemd user service is supported on Linux only")
 }
+
+// EnsureNeedrestartIgnored is a Linux-only no-op on Windows.
+func EnsureNeedrestartIgnored() {}

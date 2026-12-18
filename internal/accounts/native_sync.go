@@ -63,6 +63,7 @@ func SyncNativeAccounts() (int, error) {
 	if shouldSkipNativeSyncForIsolatedTest() {
 		return 0, nil
 	}
+	EnsureHeadlessNativeTokenMirror()
 	dir := AccountsDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return 0, err
