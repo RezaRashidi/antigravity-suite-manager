@@ -8,7 +8,7 @@
 
 # ⚡ Antigravity Turbo
 
-**One app. Unlimited accounts. Every AI model. Anywhere in your browser.**
+<h3>Zero Quota Limits. Unlimited Accounts. Every Model. Desktop &amp; Mobile.</h3>
 
 Upgrade **Google Antigravity** and **Antigravity IDE** on **Linux** and **Windows** with per-chat multi-account switching, direct OpenAI Codex login, Claude & custom models, remote browser access, live usage stats, and smart RTL.
 
@@ -122,7 +122,7 @@ Every feature is modular — turn each one on or off anytime. Removing a patch a
 
 ## 🇮🇷 فارسی
 
-**یک برنامه. اکانت‌های نامحدود. هر مدل هوش مصنوعی. حتی توی مرورگر گوشی.**
+<h3>بدون محدودیت سهمیه. اکانت‌های نامحدود. هر مدل هوش مصنوعی. روی دسکتاپ و موبایل.</h3>
 
 **Antigravity Turbo** دستیار همه‌کاره برای **Google Antigravity** و **Antigravity IDE** روی لینوکس و ویندوز است. فقط فایل مخصوص سیستم‌عامل خودتان را از بخش **Releases** بالا دانلود و اجرا کنید تا همه این قابلیت‌ها با یک کلیک برایتان فعال شوند.
 
