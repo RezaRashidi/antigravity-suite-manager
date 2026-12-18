@@ -11,6 +11,8 @@
     --agy-dropdown-hover: rgba(10, 10, 12, 0.045);
     --agy-dropdown-header: var(--muted-foreground, #6b7280);
     --agy-dropdown-selected: rgba(10, 10, 12, 0.06);
+    --agy-input-bg: var(--secondary, #f9fafb);
+    --agy-input-border: var(--border, #d1d5db);
     --agy-quota-track: rgba(10, 10, 12, 0.12);
     --agy-foreground: var(--foreground, #0a0a0c);
     --agy-btn-action-bg: transparent;
@@ -37,6 +39,8 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
     --agy-dropdown-hover: rgba(255, 255, 255, 0.06);
     --agy-dropdown-header: #9ca3af;
     --agy-dropdown-selected: rgba(59, 130, 246, 0.18);
+    --agy-input-bg: #14161a;
+    --agy-input-border: rgba(255, 255, 255, 0.2);
     --agy-quota-track: rgba(255, 255, 255, 0.12);
     --agy-foreground: #f3f4f6;
     --agy-btn-action-bg: transparent;
@@ -63,6 +67,8 @@ html.dark, body.dark, [data-theme="dark"], .dark, body.vs-dark, .vs-dark, body.h
         --agy-dropdown-hover: rgba(255, 255, 255, 0.06);
         --agy-dropdown-header: #9ca3af;
         --agy-dropdown-selected: rgba(59, 130, 246, 0.18);
+        --agy-input-bg: #14161a;
+        --agy-input-border: rgba(255, 255, 255, 0.2);
         --agy-quota-track: rgba(255, 255, 255, 0.12);
         --agy-foreground: #f3f4f6;
         --agy-btn-action-bg: transparent;
@@ -91,6 +97,8 @@ body.hc-light, .hc-light {
     --agy-dropdown-hover: #f3f4f6;
     --agy-dropdown-header: #374151;
     --agy-dropdown-selected: rgba(37, 99, 235, 0.1);
+    --agy-input-bg: #f9fafb;
+    --agy-input-border: #d1d5db;
     --agy-quota-track: #e5e7eb;
     --agy-foreground: #111827;
     --agy-btn-action-bg: transparent;
@@ -1008,6 +1016,10 @@ body.dark .agy-status-badge-sm.tone-err,
     color: var(--agy-dropdown-text, #1f2937);
     box-shadow: var(--agy-dropdown-shadow, 0 8px 24px rgba(0, 0, 0, 0.18));
     font: 12.5px/1.35 system-ui, -apple-system, sans-serif;
+}
+#agy-remote-oauth-backdrop input::placeholder {
+    color: var(--agy-dropdown-subtext, #6b7280);
+    opacity: 0.85;
 }
 .agy-vpn-msg-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .agy-vpn-title { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; color: var(--agy-dropdown-text, #1f2937); }

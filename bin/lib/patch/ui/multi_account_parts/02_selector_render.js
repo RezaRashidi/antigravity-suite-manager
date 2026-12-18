@@ -800,7 +800,7 @@ function render() {
             const inp = document.createElement('input');
             inp.type = 'text';
             inp.placeholder = `Paste ${cbSample}`;
-            inp.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:7px;border:1px solid var(--agy-dropdown-border, rgba(255,255,255,0.2));background:var(--agy-input-bg, #27272a);color:var(--agy-dropdown-text, #f4f4f5);font-size:16px;font-family:monospace;';
+            inp.style.cssText = 'width:100%;box-sizing:border-box;padding:10px 12px;border-radius:7px;border:1px solid var(--agy-input-border, var(--agy-dropdown-border, #d1d5db));background:var(--agy-input-bg, #f9fafb);color:var(--agy-dropdown-text, #111827);font-size:16px;font-family:monospace;';
             card.appendChild(inp);
 
             const msg = document.createElement('div');

@@ -210,3 +210,24 @@ test('flyout mounts on body sibling, renders native model-quota-panel SVG rings,
     const dashSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/telemetry/parts/02_usage_dashboard_modal.js'), 'utf8');
     assert.ok(dashSrc.includes('suite-dash-in') && dashSrc.includes('suite-dash-closing') && dashSrc.includes('border-radius:16px'));
 });
+
+test('remote OAuth modal input defines --agy-input-bg across light/dark root themes and avoids dark fallback', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/styles.css'), 'utf8');
+    const rootIdx = css.indexOf(':root {');
+    const darkIdx = css.indexOf('html.dark,');
+    const mediaIdx = css.indexOf('@media (prefers-color-scheme: dark)');
+    const lightIdx = css.indexOf('html.light,');
+    assert.ok(rootIdx >= 0 && darkIdx > rootIdx && mediaIdx > darkIdx && lightIdx > mediaIdx);
+    const rootBlock = css.slice(rootIdx, darkIdx);
+    const darkBlock = css.slice(darkIdx, mediaIdx);
+    const mediaBlock = css.slice(mediaIdx, lightIdx);
+    const lightBlock = css.slice(lightIdx, css.indexOf('.agy-acc-pill-container'));
+    for (const [name, block] of [['root', rootBlock], ['dark', darkBlock], ['media-dark', mediaBlock], ['light', lightBlock]]) {
+        assert.ok(block.includes('--agy-input-bg:'), `${name} block must define --agy-input-bg`);
+        assert.ok(block.includes('--agy-input-border:'), `${name} block must define --agy-input-border`);
+    }
+    assert.ok(css.includes('#agy-remote-oauth-backdrop input::placeholder'));
+    const selSrc = fs.readFileSync(path.join(ROOT, 'bin/lib/patch/ui/multi_account_parts/02_selector_render.js'), 'utf8');
+    assert.ok(!selSrc.includes('var(--agy-input-bg, #27272a)'), 'remote OAuth input must not fall back to dark #27272a');
+    assert.ok(selSrc.includes('var(--agy-input-bg, #f9fafb)'));
+});
