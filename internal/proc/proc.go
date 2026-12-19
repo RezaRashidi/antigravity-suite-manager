@@ -13,13 +13,16 @@ import (
 	"github.com/shirou/gopsutil/v4/process"
 )
 
-// Exists checks whether a process with the given PID is still running.
+// Exists checks whether a live (non-zombie) process with the given PID is still running.
 func Exists(pid int32) bool {
 	if pid <= 0 {
 		return false
 	}
 	ok, err := process.PidExists(pid)
-	return err == nil && ok
+	if err != nil || !ok {
+		return false
+	}
+	return !isZombiePID(pid)
 }
 
 // WaitExit blocks until pid exits or timeout elapses.
@@ -201,23 +204,47 @@ func RestartTarget(target, installDir string, extraArgs []string) error {
 	return Relaunch(0, exe, preservedArgs)
 }
 
-// Relaunch waits for waitPID to exit (up to 15s) and launches execPath detached with args.
+func cleanRelaunchExecPath(execPath string) string {
+	s := strings.TrimSpace(execPath)
+	for strings.HasSuffix(strings.ToLower(s), " (deleted)") {
+		s = strings.TrimSpace(s[:len(s)-len(" (deleted)")])
+	}
+	if s == "" {
+		return ""
+	}
+	return filepath.Clean(s)
+}
+
+func envWithoutKey(env []string, dropKey string) []string {
+	prefix := strings.ToUpper(dropKey) + "="
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if strings.HasPrefix(strings.ToUpper(entry), prefix) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// Relaunch waits for waitPID to exit (up to 25s) and launches execPath detached with args.
 func Relaunch(waitPID int32, execPath string, args []string) error {
 	if waitPID > 0 {
-		if !WaitExit(waitPID, 15*time.Second) {
+		if !WaitExit(waitPID, 25*time.Second) {
 			return fmt.Errorf("process %d did not exit within timeout", waitPID)
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(250 * time.Millisecond)
 	}
-	if strings.TrimSpace(execPath) == "" {
+	cleanExec := cleanRelaunchExecPath(execPath)
+	if cleanExec == "" {
 		return fmt.Errorf("executable path required")
 	}
-	cleanExec := filepath.Clean(execPath)
 	cmd := exec.Command(cleanExec, args...)
+	cmd.Env = envWithoutKey(os.Environ(), "ELECTRON_RUN_AS_NODE")
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
-	configureDetached(cmd)
+	ConfigureDetached(cmd)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

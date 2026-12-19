@@ -45,32 +45,50 @@ function scheduleCleanRelaunch(app, opts = {}) {
     const delayMs = Number(opts.delayMs || 60);
     const killTimeoutMs = Number(opts.killTimeoutMs || 2000);
     const args = process.argv.slice(1).filter((a) => typeof a === 'string' && !a.startsWith('--type='));
+    // Strip Linux " (deleted)" suffix so relaunch works after an in-place app update replaces the binary.
+    const cleanExecPath = String(process.execPath || '').replace(/\s*\(deleted\)\s*$/i, '').trim() || process.execPath;
+    const childEnv = { ...process.env };
+    delete childEnv.ELECTRON_RUN_AS_NODE;
     const turboBin = resolveTurboForRelaunch();
     const script = [
         'pid="$1"; bin="$2"; shift 2;',
-        'i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 60 ]; do sleep 0.1; i=$((i+1)); done;',
+        'i=0; while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done;',
         'sleep 0.25;',
         'exec "$bin" "$@" >/dev/null 2>&1',
     ].join(' ');
 
-    try {
-        const child = turboBin
-            ? spawn(turboBin, ['relaunch', '--pid', String(process.pid), '--exec', process.execPath, '--', ...args], {
-                detached: true,
-                stdio: 'ignore',
-                env: { ...process.env },
-                windowsHide: true,
-            })
-            : (process.platform === 'win32'
-                ? spawn(process.execPath, args, { detached: true, stdio: 'ignore', env: { ...process.env } })
-                : spawn('bash', ['-c', script, 'suite-relaunch', String(process.pid), process.execPath, ...args], {
+    const spawnShellFallback = () => {
+        try {
+            const fb = process.platform === 'win32'
+                ? spawn(cleanExecPath, args, { detached: true, stdio: 'ignore', env: childEnv })
+                : spawn('bash', ['-c', script, 'suite-relaunch', String(process.pid), cleanExecPath, ...args], {
                     detached: true,
                     stdio: 'ignore',
-                    env: { ...process.env },
-                }));
-        child.unref();
+                    env: childEnv,
+                });
+            fb.unref();
+            return true;
+        } catch (_) {
+            try { app.relaunch({ execPath: cleanExecPath, args }); } catch (_) {}
+            return false;
+        }
+    };
+
+    try {
+        if (turboBin) {
+            const child = spawn(turboBin, ['relaunch', '--pid', String(process.pid), '--exec', cleanExecPath, '--', ...args], {
+                detached: true,
+                stdio: 'ignore',
+                env: childEnv,
+                windowsHide: true,
+            });
+            child.on('error', () => { spawnShellFallback(); });
+            child.unref();
+        } else {
+            spawnShellFallback();
+        }
     } catch (_) {
-        try { app.relaunch(); } catch (_) {}
+        spawnShellFallback();
     }
 
     try {

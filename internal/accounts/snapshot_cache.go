@@ -194,7 +194,7 @@ func buildCachedStore(accDir, stamp string) *CachedStore {
 		if acc.RateLimitError != nil && acc.RateLimitError.ExpiresAtMs > 0 && nowMs >= acc.RateLimitError.ExpiresAtMs {
 			acc.RateLimitError = nil
 		}
-		if acc.UnhealthyUntil != "" && isUnhealthyExpired(acc.UnhealthyUntil, now) {
+		if acc.UnhealthyUntil != "" && isUnhealthyExpired(acc.UnhealthyUntil, now) && !isStickyRestrictionStatus(acc.LicenseStatus) {
 			clearSnapshotAccountHealth(&acc)
 		}
 		if acc.Provider != "" && acc.Provider != "google_oauth" && acc.LicenseStatus == "ok" && strings.HasPrefix(acc.RefreshError, "Refresh failed") {

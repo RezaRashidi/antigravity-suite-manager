@@ -145,3 +145,57 @@ console.log('OK');
 		t.Fatalf("v2.41 Jdb VM execution failed: err=%v out=%s", err, string(out))
 	}
 }
+
+func TestPatchDefaultNoProjectV242Handlers(t *testing.T) {
+	v242 := strings.Join([]string{
+		`function lLc(){return({goToNewConversation:a,turnOnMagicWorkspace:b,projectId:c,newConversationDefault:d})=>{d==="noProject"?a("outside-of-project"):d==="lastWorkspace"&&c&&c!=="outside-of-project"?a(c):(a(c),b())}}`,
+		`var iMc=({goToNewConversation:a,projectId:b,newConversationDefault:c})=>{a(c==="lastWorkspace"&&b?b:"outside-of-project")},nMc=({goToNewConversation:a,projectId:b})=>{a(b)},oMc=null;`,
+		`projectsCustomizations:{feature:{openNewConversation:({goToNewConversation:V,` + "\n" + `projectId:Y})=>{V(Y)},magicWorkspaceEnabled:!1}}`,
+		`applyFirst:[{runtimeGating:{userCohort:["google"]},feature:{openNewConversation:({goToNewConversation:c,projectId:d})=>{c(d)}}}]`,
+	}, "\n")
+
+	patched, cnt := PatchDefaultNoProject(v242)
+	if cnt != 5 {
+		t.Fatalf("expected 5 replacements for v2.42.0 openNewConversation handlers, got %d\n%s", cnt, patched)
+	}
+	if strings.Contains(patched, `=>{V(Y)}`) || strings.Contains(patched, `=>{c(d)}`) || strings.Contains(patched, `=>{a(b)}`) {
+		t.Fatalf("unpatched projectId pass-through remained:\n%s", patched)
+	}
+	if strings.Contains(patched, `c==="lastWorkspace"`) || strings.Contains(patched, `d==="lastWorkspace"`) {
+		t.Fatalf("unpatched lastWorkspace fallback remained:\n%s", patched)
+	}
+	if again, cntAgain := PatchDefaultNoProject(patched); cntAgain != 0 || again != patched {
+		t.Fatalf("expected idempotent v2.42.0 PatchDefaultNoProject, got cnt=%d", cntAgain)
+	}
+
+	if _, err := exec.LookPath("node"); err != nil {
+		return
+	}
+	snippet := `
+const vm = require('vm');
+const calls = [];
+const go = (p) => calls.push(p);
+const turnOn = () => calls.push('MAGIC');
+const src = ` + func() string { b, _ := json.Marshal(patched); return string(b) }() + `;
+const parts = src.split('\n');
+const ctx = { calls, go, turnOn, lLc: null, iMc: null, nMc: null };
+vm.runInNewContext(parts[0] + '\n' + parts[1], ctx);
+ctx.lLc()({ goToNewConversation: go, turnOnMagicWorkspace: turnOn, projectId: 'proj-1', newConversationDefault: 'lastWorkspace' });
+ctx.iMc({ goToNewConversation: go, projectId: 'proj-1', newConversationDefault: 'lastWorkspace' });
+ctx.nMc({ goToNewConversation: go, projectId: 'proj-1' });
+const appLine = parts[2] + '\n' + parts[3];
+const appHandler = vm.runInNewContext('({' + appLine.slice(appLine.indexOf('openNewConversation:'), -1) + ').openNewConversation', ctx);
+const googleHandler = vm.runInNewContext('({' + parts[4].slice(parts[4].indexOf('openNewConversation:'), -2) + ').openNewConversation', ctx);
+appHandler({ goToNewConversation: go, projectId: 'proj-1' });
+googleHandler({ goToNewConversation: go, projectId: 'proj-1' });
+if (calls.length !== 5 || calls.some((c) => c !== 'outside-of-project')) {
+  console.error('FAIL calls:', calls);
+  process.exit(1);
+}
+console.log('OK');
+`
+	out, err := exec.Command("node", "-e", snippet).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "OK") {
+		t.Fatalf("v2.42.0 VM check failed: err=%v out=%s", err, string(out))
+	}
+}

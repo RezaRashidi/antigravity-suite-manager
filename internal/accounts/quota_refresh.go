@@ -302,7 +302,11 @@ func RefreshGoogleQuota(ctx context.Context, client *http.Client, rec *RawAccoun
 							pDec.ActionURL = pDec.AppealURL
 							pDec.ActionLabel = nonEmptyOr(pDec.ActionLabel, "Submit Appeal")
 							activeRestriction = pDec
+						} else {
+							preserveExistingTOS = true
 						}
+					} else if pCode != http.StatusOK {
+						preserveExistingTOS = true
 					}
 				}
 			}

@@ -369,6 +369,10 @@ func buildTOSProbeBody(project, modelID string) []byte {
 	return raw
 }
 
+func isStickyRestrictionStatus(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), "tos_violation")
+}
+
 func isUnhealthyExpired(until string, now time.Time) bool {
 	u := strings.TrimSpace(until)
 	if u == "" {

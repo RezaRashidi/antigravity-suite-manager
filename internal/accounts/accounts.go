@@ -230,7 +230,7 @@ func ReadDiskSnapshot() Snapshot {
 		if acc.RateLimitError != nil && acc.RateLimitError.ExpiresAtMs > 0 && time.Now().UnixMilli() >= acc.RateLimitError.ExpiresAtMs {
 			acc.RateLimitError = nil
 		}
-		if acc.UnhealthyUntil != "" && isUnhealthyExpired(acc.UnhealthyUntil, time.Now()) {
+		if acc.UnhealthyUntil != "" && isUnhealthyExpired(acc.UnhealthyUntil, time.Now()) && !isStickyRestrictionStatus(acc.LicenseStatus) {
 			clearSnapshotAccountHealth(&acc)
 		}
 		if acc.Provider != "" && acc.Provider != "google_oauth" && acc.LicenseStatus == "ok" && strings.HasPrefix(acc.RefreshError, "Refresh failed") {

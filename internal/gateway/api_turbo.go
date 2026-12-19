@@ -338,11 +338,25 @@ func (d *DaemonServer) handleTurboRelaunch(w http.ResponseWriter, r *http.Reques
 		writeJSONDaemon(w, http.StatusNotFound, map[string]any{"ok": false, "error": strings.ToUpper(target) + " executable not found"})
 		return
 	}
+	// Run restart via a detached antigravity-turbo helper so stopping Electron (and --auto-exit daemon) never aborts relaunch.
+	if turboExe := d.admin().TurboExecutable(); strings.TrimSpace(turboExe) != "" {
+		args := []string{"relaunch", "--target", target}
+		if strings.TrimSpace(installDir) != "" {
+			args = append(args, "--dir", installDir)
+		}
+		cmd := exec.Command(turboExe, args...)
+		proc.ConfigureDetached(cmd)
+		if err := cmd.Start(); err == nil {
+			go func() { _ = cmd.Wait() }()
+			writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "target": target, "restarting": true, "detached": true})
+			return
+		}
+	}
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		_ = proc.RestartTarget(target, installDir, nil)
 	}()
-	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "target": target, "restarting": true})
+	writeJSONDaemon(w, http.StatusOK, map[string]any{"ok": true, "target": target, "restarting": true, "detached": false})
 }
 
 func (d *DaemonServer) handleTurboLogs(w http.ResponseWriter, r *http.Request) {

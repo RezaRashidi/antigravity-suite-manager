@@ -49,8 +49,11 @@ func replaceWindowSlice(source, marker string, re *regexp.Regexp, replacer func(
 						groups[g] = slice[s:e]
 					}
 				}
-				b.WriteString(replacer(groups))
-				count++
+				repl := replacer(groups)
+				b.WriteString(repl)
+				if repl != groups[0] {
+					count++
+				}
 				last = loc[1]
 			}
 			b.WriteString(slice[last:])
@@ -172,9 +175,53 @@ func PatchDefaultNoProject(source string) (string, int) {
 	openNewConvoRe := regexp.MustCompile(`(openNewConversation:\(\{goToNewConversation:(` + ident + `),turnOnMagicWorkspace:` + ident + `,projectId:` + ident + `,newConversationDefault:` + ident + `\}\)=>\{)[^}]+\}`)
 	var c1 int
 	out, c1 = replaceWindowSlice(out, "turnOnMagicWorkspace:", openNewConvoRe, func(g []string) string {
-		return g[1] + g[2] + `("outside-of-project")}`
+		want := g[1] + g[2] + `("outside-of-project")}`
+		if g[0] == want {
+			return g[0]
+		}
+		return want
 	}, 120, 260)
 	count += c1
+
+	lLcRe := regexp.MustCompile(`(function ` + ident + `\(\)\{return\(\{goToNewConversation:(` + ident + `),` + ws + `turnOnMagicWorkspace:` + ident + `,` + ws + `projectId:` + ident + `,` + ws + `newConversationDefault:` + ident + `\}\)=>\{)[^}]*(?:"noProject"|"lastWorkspace")[^}]*\}\}`)
+	var c1b int
+	out, c1b = replaceWindowSlice(out, "turnOnMagicWorkspace:", lLcRe, func(g []string) string {
+		return g[1] + g[2] + `("outside-of-project")}}`
+	}, 120, 280)
+	count += c1b
+
+	openNewProjRe := regexp.MustCompile(`(openNewConversation:\(\{goToNewConversation:(` + ident + `),` + ws + `projectId:(` + ident + `)\}\)=>\{)(` + ident + `)\((` + ident + `)\)\}`)
+	out = openNewProjRe.ReplaceAllStringFunc(out, func(m string) string {
+		g := openNewProjRe.FindStringSubmatch(m)
+		if len(g) < 6 || g[2] != g[4] || g[3] != g[5] {
+			return m
+		}
+		repl := g[1] + g[2] + `("outside-of-project")}`
+		if repl != m {
+			count++
+		}
+		return repl
+	})
+
+	nMcRe := regexp.MustCompile(`(,\s*` + ident + `=\(\{goToNewConversation:(` + ident + `),` + ws + `projectId:(` + ident + `)\}\)=>\{)(` + ident + `)\((` + ident + `)\)\}`)
+	var c1d int
+	out, c1d = replaceWindowSlice(out, `"outside-of-project")},`, nMcRe, func(g []string) string {
+		if g[2] != g[4] || g[3] != g[5] {
+			return g[0]
+		}
+		return g[1] + g[2] + `("outside-of-project")}`
+	}, 4, 96)
+	count += c1d
+
+	iMcRe := regexp.MustCompile(`(\(\{goToNewConversation:(` + ident + `),` + ws + `projectId:(` + ident + `),` + ws + `newConversationDefault:(` + ident + `)\}\)=>\{)(` + ident + `)\((` + ident + `)==="lastWorkspace"&&(` + ident + `)\?(` + ident + `):"outside-of-project"\)\}`)
+	var c1e int
+	out, c1e = replaceWindowSlice(out, `==="lastWorkspace"`, iMcRe, func(g []string) string {
+		if g[2] != g[5] || g[4] != g[6] || g[3] != g[7] || g[3] != g[8] {
+			return g[0]
+		}
+		return g[1] + g[2] + `("outside-of-project")}`
+	}, 140, 120)
+	count += c1e
 
 	kdrRe := regexp.MustCompile(`(\((` + ident + `),(` + ident + `),(` + ident + `),(` + ident + `),(` + ident + `),(` + ident + `)\)=>\{if\((` + ident + `)\)return (` + ident + `);if\()(` + ident + `)&&(` + ident + `)(\)return ` + ident + `\(` + ident + `\);if\((` + ident + `)\)\{let ` + ident + `=(` + ident + `)\.find\()`)
 	var c2 int

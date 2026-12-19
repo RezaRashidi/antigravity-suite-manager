@@ -242,18 +242,51 @@ func newShortcutCmd(appDirOv, ideDirOv *string) *cobra.Command {
 	return cmd
 }
 
+func appendRelaunchLog(msg string) {
+	p := filepath.Join(paths.ConfigDir(), "logs", "daemon.log")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "%s [relaunch] %s\n", time.Now().Format("2006/01/02 15:04:05"), msg)
+}
+
 func newRelaunchCmd() *cobra.Command {
 	var rlPid int
-	var rlExec string
+	var rlExec, rlTarget, rlDir string
 	cmd := &cobra.Command{
-		Use:   "relaunch --pid N --exec PATH -- [args...]",
-		Short: "Wait for exiting process PID and cleanly launch replacement instance",
+		Use:   "relaunch [--pid N --exec PATH -- [args...]] | [--target app|ide --dir PATH]",
+		Short: "Wait for exiting process PID or stop target, then cleanly launch replacement instance",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return proc.Relaunch(int32(rlPid), rlExec, args)
+			if strings.TrimSpace(rlTarget) != "" {
+				t := "app"
+				if strings.EqualFold(strings.TrimSpace(rlTarget), "ide") {
+					t = "ide"
+				}
+				time.Sleep(150 * time.Millisecond)
+				if err := proc.RestartTarget(t, rlDir, args); err != nil {
+					appendRelaunchLog(fmt.Sprintf("RestartTarget(%s, %s) failed: %v", t, rlDir, err))
+					return err
+				}
+				appendRelaunchLog(fmt.Sprintf("RestartTarget(%s, %s) launched replacement", t, rlDir))
+				return nil
+			}
+			if err := proc.Relaunch(int32(rlPid), rlExec, args); err != nil {
+				appendRelaunchLog(fmt.Sprintf("Relaunch(pid=%d, exec=%s) failed: %v", rlPid, rlExec, err))
+				return err
+			}
+			appendRelaunchLog(fmt.Sprintf("Relaunch(pid=%d, exec=%s) launched replacement", rlPid, rlExec))
+			return nil
 		},
 	}
 	cmd.Flags().IntVar(&rlPid, "pid", 0, "PID to wait on before spawning")
 	cmd.Flags().StringVar(&rlExec, "exec", "", "Executable path to launch")
+	cmd.Flags().StringVar(&rlTarget, "target", "", "Target to stop and relaunch in detached mode (app or ide)")
+	cmd.Flags().StringVar(&rlDir, "dir", "", "Optional install directory for --target")
 	return cmd
 }
 

@@ -11,9 +11,12 @@ func IsAccountEligible(a Account) bool {
 	if a.RateLimitError != nil && (a.RateLimitError.ExpiresAtMs == 0 || now.UnixMilli() < a.RateLimitError.ExpiresAtMs) {
 		return false
 	}
+	if isStickyRestrictionStatus(a.LicenseStatus) {
+		return false
+	}
 	if !isUnhealthyExpired(a.UnhealthyUntil, now) {
 		switch a.LicenseStatus {
-		case "verify_required", "auth_failed", "no_license", "exhausted", "tos_violation", "google_blocked":
+		case "verify_required", "auth_failed", "no_license", "exhausted", "google_blocked":
 			return false
 		}
 	}

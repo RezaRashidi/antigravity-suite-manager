@@ -45,3 +45,13 @@ func TestDetachedSelfUpdateDryRunWritesStatus(t *testing.T) {
 		t.Fatalf("expected self_update_status.json to be written, err=%v", err)
 	}
 }
+
+func TestRelaunchTargetFlagsAreValid(t *testing.T) {
+	root := buildRootCmd()
+	args := []string{"relaunch", "--target", "app", "--dir", "/tmp/mock-app"}
+	if cmd, rem, err := root.Find(args); err != nil || cmd == nil || cmd.Name() != "relaunch" {
+		t.Fatalf("root.Find(%#v) failed: cmd=%v rem=%v err=%v", args, cmd, rem, err)
+	} else if err := cmd.ParseFlags(rem); err != nil {
+		t.Fatalf("relaunch.ParseFlags(%#v) failed: %v", rem, err)
+	}
+}

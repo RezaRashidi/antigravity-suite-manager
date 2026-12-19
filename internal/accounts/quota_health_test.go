@@ -950,3 +950,75 @@ func TestImageQuotaFamilyParsedAndPreserved(t *testing.T) {
 		t.Fatalf("expected image=25%% preserved after RefreshGoogleQuota, got %+v", got.Quotas)
 	}
 }
+
+func TestTOSViolationStickyAfterUnhealthyUntilExpiry(t *testing.T) {
+	dir := setupTempAccountsDir(t)
+	em := "tos-sticky@example.com"
+	expiredUntil := time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)
+	doc := map[string]any{
+		"email":            em,
+		"provider":         "google_oauth",
+		"license_status":   "tos_violation",
+		"license_message":  "This service has been disabled in this account for violation of Terms of Service.",
+		"error_badge":      "TOS DISABLED",
+		"reason_code":      "TOS_VIOLATION",
+		"appeal_url":       "https://antigravity.google.com/appeal",
+		"action_url":       "https://antigravity.google.com/appeal",
+		"action_label":     "Submit Appeal",
+		"tier":             "Paid Pro",
+		"tier_type":        "Paid Pro",
+		"unhealthy_source": "quota",
+		"unhealthy_at":     time.Now().Add(-8 * time.Hour).UTC().Format(time.RFC3339),
+		"unhealthy_until":  expiredUntil,
+		"quotas":           []map[string]any{{"family": "gemini", "window": "5h", "fraction": 0.9, "percent": 90}},
+		"token": map[string]any{
+			"access_token":  "live-access-tok",
+			"refresh_token": "live-refresh-tok",
+			"expires_at":    time.Now().Add(time.Hour).UnixMilli(),
+		},
+	}
+	raw, _ := json.Marshal(doc)
+	if err := os.WriteFile(filepath.Join(dir, sanitizeAccountFilename(em)+".json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	diskAcc := findSnapAccount(ReadDiskSnapshot().Accounts, em)
+	if diskAcc == nil || diskAcc.LicenseStatus != "tos_violation" || diskAcc.ErrorBadge != "TOS DISABLED" || diskAcc.AppealURL == "" {
+		t.Fatalf("expected ReadDiskSnapshot to keep sticky tos_violation after UnhealthyUntil expiry, got %+v", diskAcc)
+	}
+	cachedAcc := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+	if cachedAcc == nil || cachedAcc.LicenseStatus != "tos_violation" || cachedAcc.ErrorBadge != "TOS DISABLED" {
+		t.Fatalf("expected GetCachedStore to keep sticky tos_violation after UnhealthyUntil expiry, got %+v", cachedAcc)
+	}
+	if IsAccountEligible(*diskAcc) {
+		t.Fatalf("expected IsAccountEligible=false for expired-cooldown tos_violation account")
+	}
+
+	// Non-200 probe (e.g. HTTP 503 or non-TOS edge 403) must NOT clear tos_violation.
+	for _, probeStatus := range []int{http.StatusServiceUnavailable, http.StatusForbidden} {
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			status := http.StatusOK
+			body := `{}`
+			switch r.URL.Path {
+			case "/v1internal:loadCodeAssist":
+				body = `{"cloudaicompanionProject":"proj-1","paidTier":{"id":"g1-pro-tier"}}`
+			case "/v1internal:fetchAvailableModels":
+				body = `{"models":{"gemini-2.5-flash":{"displayName":"Gemini 2.5 Flash"}}}`
+			case "/v1internal:retrieveUserQuotaSummary":
+				body = `{"groups":[{"displayName":"Gemini","buckets":[{"window":"5h","remainingFraction":0.9}]}]}`
+			case "/v1internal:generateContent":
+				status = probeStatus
+				body = `<html>Error</html>`
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})}
+		rec := GetCachedStore().ByID[em]
+		if err := RefreshGoogleQuota(context.Background(), client, rec, true); err != nil {
+			t.Fatalf("RefreshGoogleQuota probe=%d: %v", probeStatus, err)
+		}
+		after := findSnapAccount(GetCachedStore().Snapshot.Accounts, em)
+		if after == nil || after.LicenseStatus != "tos_violation" || after.ErrorBadge != "TOS DISABLED" {
+			t.Fatalf("expected probe=%d to preserve tos_violation, got %+v", probeStatus, after)
+		}
+	}
+}

@@ -228,7 +228,7 @@ func devUIMainCacheHash(binPath string, size, mtime int64, prefs map[string]any,
 	fbBytes, _ := json.Marshal(fbCfg)
 	rawRates, _ := os.ReadFile(filepath.Join(paths.ConfigDir(), "model_prices.json"))
 	h := sha256.New()
-	fmt.Fprintf(h, "v2-nux-safe|%s|%d|%d|", binPath, size, mtime)
+	fmt.Fprintf(h, "v3-noproject|%s|%d|%d|", binPath, size, mtime)
 	_, _ = h.Write(expBytes)
 	_, _ = h.Write([]byte("|"))
 	_, _ = h.Write(fbBytes)
