@@ -2,6 +2,7 @@ package proc
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -32,8 +33,8 @@ func TestExistsWaitExitAndRelaunchValidation(t *testing.T) {
 	if WaitExit(pid, 10*time.Millisecond) {
 		t.Fatalf("expected WaitExit on live self PID to return false on short timeout")
 	}
-	if got := cleanRelaunchExecPath("/opt/Antigravity-x64/antigravity (deleted)"); got != "/opt/Antigravity-x64/antigravity" {
-		t.Fatalf("expected (deleted) suffix stripped, got %q", got)
+	if got, want := cleanRelaunchExecPath("/opt/Antigravity-x64/antigravity (deleted)"), filepath.FromSlash("/opt/Antigravity-x64/antigravity"); got != want {
+		t.Fatalf("expected (deleted) suffix stripped (%q), got %q", want, got)
 	}
 	filtered := envWithoutKey([]string{"DISPLAY=:0", "ELECTRON_RUN_AS_NODE=1", "HOME=/tmp"}, "ELECTRON_RUN_AS_NODE")
 	for _, e := range filtered {
