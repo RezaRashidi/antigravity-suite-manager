@@ -55,6 +55,9 @@ func (s *Store) ensureDiskCacheLoaded() {
 		return
 	}
 	s.mu.Lock()
+	if s.parentOf == nil {
+		s.parentOf = map[string]string{}
+	}
 	for cid, ss := range doc.Entries {
 		if ss == nil || ss.CascadeID == "" {
 			continue
@@ -71,6 +74,11 @@ func (s *Store) ensureDiskCacheLoaded() {
 		ss.Turns = nil
 		if _, exists := s.scanned[cid]; !exists {
 			s.scanned[cid] = ss
+		}
+		for _, sc := range ss.SubCIDs {
+			if sc != "" && sc != cid {
+				s.parentOf[sc] = cid
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -100,6 +108,35 @@ type brainScanTask struct {
 	rtSize   int64
 	subCIDs  []string
 	prevStep *transcriptStepCache
+}
+
+func resolveBoundAccount(cid string, bindings, parentOf map[string]string) string {
+	if b := strings.TrimSpace(bindings[cid]); b != "" && !strings.EqualFold(b, "unbound") {
+		return b
+	}
+	seen := map[string]bool{cid: true}
+	cur := cid
+	for depth := 0; depth < 16; depth++ {
+		parent := parentOf[cur]
+		if parent == "" || seen[parent] {
+			break
+		}
+		seen[parent] = true
+		if b := strings.TrimSpace(bindings[parent]); b != "" && !strings.EqualFold(b, "unbound") {
+			return b
+		}
+		cur = parent
+	}
+	return "unbound"
+}
+
+type brainDirCandidate struct {
+	cid     string
+	tPath   string
+	mtimeMs int64
+	size    int64
+	rtSize  int64
+	subCIDs []string
 }
 
 func timingPresentOnDisk(disk []RouterTimingRecord, mt RouterTimingRecord) bool {
@@ -165,7 +202,8 @@ func (s *Store) SyncBrain() (map[string]AccountMeta, map[string]string) {
 
 	seen := make(map[string]bool, len(entries))
 	kept := make(map[string]*ScannedSession, len(entries))
-	var tasks []brainScanTask
+	cands := make([]brainDirCandidate, 0, len(entries))
+	parentOf := make(map[string]string, len(entries))
 
 	for _, ent := range entries {
 		if !ent.IsDir() {
@@ -182,23 +220,39 @@ func (s *Store) SyncBrain() (map[string]AccountMeta, map[string]string) {
 		if rSt, rErr := os.Stat(filepath.Join(bDir, cid, ".system_generated", "logs", "router_timings.jsonl")); rErr == nil {
 			rtSize = rSt.Size()
 		}
-		bound := bindings[cid]
-		if bound == "" {
-			bound = "unbound"
-		}
-		accMeta := lookupAccountMeta(metaMap, bound)
-		accKey := strings.ToLower(bound) + ":" + accMeta.Provider
-		cur := prevSnap[cid]
 		mtimeMs := tSt.ModTime().UnixMilli()
 		size := tSt.Size()
-		if !forceCopy[cid] && cur != nil && cur.MtimeMs == mtimeMs && cur.Size == size && cur.RtSize == rtSize && cur.AccKey == accKey {
-			kept[cid] = cur
+		cur := prevSnap[cid]
+		var subCIDs []string
+		if !forceCopy[cid] && cur != nil && cur.MtimeMs == mtimeMs && cur.Size == size && cur.RtSize == rtSize {
+			subCIDs = cur.SubCIDs
+		} else {
+			subCIDs = readSubagentIDs(filepath.Join(bDir, cid))
+		}
+		for _, sc := range subCIDs {
+			if sc != "" && sc != cid {
+				parentOf[sc] = cid
+			}
+		}
+		cands = append(cands, brainDirCandidate{
+			cid: cid, tPath: tPath, mtimeMs: mtimeMs, size: size, rtSize: rtSize, subCIDs: subCIDs,
+		})
+	}
+
+	var tasks []brainScanTask
+	for _, c := range cands {
+		bound := resolveBoundAccount(c.cid, bindings, parentOf)
+		accMeta := lookupAccountMeta(metaMap, bound)
+		accKey := strings.ToLower(bound) + ":" + accMeta.Provider
+		cur := prevSnap[c.cid]
+		if !forceCopy[c.cid] && cur != nil && cur.MtimeMs == c.mtimeMs && cur.Size == c.size && cur.RtSize == c.rtSize && cur.AccKey == accKey {
+			kept[c.cid] = cur
 			continue
 		}
 		tasks = append(tasks, brainScanTask{
-			cid: cid, tPath: tPath, bound: bound, mtimeMs: mtimeMs, size: size, rtSize: rtSize,
-			subCIDs:  readSubagentIDs(filepath.Join(bDir, cid)),
-			prevStep: stepSnap[cid],
+			cid: c.cid, tPath: c.tPath, bound: bound, mtimeMs: c.mtimeMs, size: c.size, rtSize: c.rtSize,
+			subCIDs:  c.subCIDs,
+			prevStep: stepSnap[c.cid],
 		})
 	}
 
@@ -260,6 +314,7 @@ func (s *Store) SyncBrain() (map[string]AccountMeta, map[string]string) {
 	s.mu.Lock()
 	s.scanned = kept
 	s.subagentIDs = subSet
+	s.parentOf = parentOf
 	s.brainDirMtime = dirMtime
 	s.lastBrainScan = time.Now()
 	if s.stepCache == nil {
@@ -315,10 +370,13 @@ func (s *Store) SyncSingleBrain(cascadeID string) (map[string]AccountMeta, map[s
 	if rSt, rErr := os.Stat(filepath.Join(bDir, cid, ".system_generated", "logs", "router_timings.jsonl")); rErr == nil {
 		rtSize = rSt.Size()
 	}
-	bound := bindings[cid]
-	if bound == "" {
-		bound = "unbound"
+	s.mu.Lock()
+	parentSnap := make(map[string]string, len(s.parentOf))
+	for k, v := range s.parentOf {
+		parentSnap[k] = v
 	}
+	s.mu.Unlock()
+	bound := resolveBoundAccount(cid, bindings, parentSnap)
 	accMeta := lookupAccountMeta(metaMap, bound)
 	accKey := strings.ToLower(bound) + ":" + accMeta.Provider
 	mtimeMs := tSt.ModTime().UnixMilli()

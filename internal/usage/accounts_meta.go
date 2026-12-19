@@ -210,6 +210,9 @@ func lookupAccountMeta(metaMap map[string]AccountMeta, email string) AccountMeta
 		}
 	}
 	prov := inferProvider(nil, em)
+	if strings.EqualFold(em, "unbound") {
+		return AccountMeta{Email: "unbound", DisplayEmail: "Unattributed (Legacy)", Provider: prov}
+	}
 	if em == "" {
 		em = "Primary (Native)"
 	}

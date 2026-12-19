@@ -28,6 +28,7 @@ type Store struct {
 	logFileSize      int64
 	scanned          map[string]*ScannedSession
 	subagentIDs      map[string]bool
+	parentOf         map[string]string
 	brainCacheLoaded bool
 	lastBrainScan    time.Time
 	brainDirMtime    int64
@@ -60,6 +61,7 @@ func NewStore() *Store {
 		logFilePath:    filepath.Join(paths.ConfigDir(), "logs", "usage_turns.jsonl"),
 		scanned:        map[string]*ScannedSession{},
 		subagentIDs:    map[string]bool{},
+		parentOf:       map[string]string{},
 		activeStreams:  map[string]*ActiveStreamState{},
 		cascadeStreams: map[string][]string{},
 		lastAbortMap:   map[string]string{},

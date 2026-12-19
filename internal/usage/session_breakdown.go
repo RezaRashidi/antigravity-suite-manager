@@ -62,7 +62,7 @@ type SessionBreakdownResult struct {
 func resolveSessionAccountMeta(metaMap map[string]AccountMeta, accEm string) (normEmail, displayEmail, provider string) {
 	trimmed := strings.TrimSpace(accEm)
 	if trimmed == "" || strings.EqualFold(trimmed, "unbound") {
-		return "unbound", "Unbound", "google_oauth"
+		return "unbound", "Unattributed (Legacy)", "google_oauth"
 	}
 	m := lookupAccountMeta(metaMap, trimmed)
 	disp := strings.TrimSpace(m.DisplayEmail)

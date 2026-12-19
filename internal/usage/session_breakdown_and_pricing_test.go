@@ -153,3 +153,39 @@ func TestPricingOverridesAndFallbackRoundTrip(t *testing.T) {
 		t.Fatalf("expected factory reset default rate, got %v", cfg.DefaultRate)
 	}
 }
+
+func TestResolveBoundAccountAndUnattributedLabel(t *testing.T) {
+	bindings := map[string]string{
+		"parent-1": "primary@example.com",
+		"child-2":  "secondary@example.com",
+		"parent-u": "unbound",
+	}
+	parentOf := map[string]string{
+		"child-1":      "parent-1",
+		"grandchild-1": "child-1",
+		"child-2":      "parent-1",
+		"child-u":      "parent-u",
+		"cycle-a":      "cycle-b",
+		"cycle-b":      "cycle-a",
+	}
+	cases := map[string]string{
+		"parent-1":     "primary@example.com",
+		"child-1":      "primary@example.com",
+		"grandchild-1": "primary@example.com",
+		"child-2":      "secondary@example.com",
+		"child-u":      "unbound",
+		"cycle-a":      "unbound",
+		"orphan":       "unbound",
+	}
+	for cid, want := range cases {
+		if got := resolveBoundAccount(cid, bindings, parentOf); got != want {
+			t.Fatalf("resolveBoundAccount(%q) = %q, want %q", cid, got, want)
+		}
+	}
+	if m := lookupAccountMeta(map[string]AccountMeta{}, "unbound"); m.DisplayEmail != "Unattributed (Legacy)" {
+		t.Fatalf("expected Unattributed (Legacy) display email, got %+v", m)
+	}
+	if norm, disp, _ := resolveSessionAccountMeta(map[string]AccountMeta{}, "unbound"); norm != "unbound" || disp != "Unattributed (Legacy)" {
+		t.Fatalf("unexpected resolveSessionAccountMeta(unbound): norm=%q disp=%q", norm, disp)
+	}
+}

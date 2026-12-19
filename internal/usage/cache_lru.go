@@ -91,12 +91,15 @@ func (s *Store) loadSessionTurns(cid string, scanned *ScannedSession, metaMap ma
 	if rSt, rErr := os.Stat(filepath.Join(filepath.Dir(tPath), "router_timings.jsonl")); rErr == nil {
 		rtSize = rSt.Size()
 	}
-	bound := bindings[cid]
-	if bound == "" && scanned != nil {
-		bound = scanned.AccountEmail
+	s.mu.Lock()
+	parentSnap := make(map[string]string, len(s.parentOf))
+	for k, v := range s.parentOf {
+		parentSnap[k] = v
 	}
-	if bound == "" {
-		bound = "unbound"
+	s.mu.Unlock()
+	bound := resolveBoundAccount(cid, bindings, parentSnap)
+	if bound == "unbound" && scanned != nil && scanned.AccountEmail != "" {
+		bound = scanned.AccountEmail
 	}
 
 	s.scanMu.Lock()
