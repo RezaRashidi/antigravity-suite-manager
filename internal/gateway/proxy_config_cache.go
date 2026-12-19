@@ -2,7 +2,11 @@ package gateway
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -115,4 +119,87 @@ func readActiveProxyURL() string {
 		return ""
 	}
 	return rawURL
+}
+
+func buildProxyURLFromMap(m map[string]any) string {
+	rawURL := strField(m, "url")
+	if rawURL != "" {
+		return rawURL
+	}
+	host := strField(m, "host")
+	if host == "" {
+		return ""
+	}
+	proto := strings.ToLower(strField(m, "protocol"))
+	if proto == "" {
+		proto = strings.ToLower(strField(m, "mode"))
+	}
+	if proto == "" || proto == "manual" || proto == "custom" {
+		proto = "socks5"
+	}
+	u := &url.URL{Scheme: proto, Host: host}
+	if p, ok := m["port"].(float64); ok && p > 0 {
+		u.Host = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(int(p)))
+	} else if pi, ok := m["port"].(int); ok && pi > 0 {
+		u.Host = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(pi))
+	} else if ps := strField(m, "port"); ps != "" {
+		if pn, err := strconv.Atoi(ps); err == nil && pn > 0 {
+			u.Host = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(pn))
+		}
+	}
+	if user := strField(m, "username"); user != "" {
+		u.User = url.UserPassword(user, strField(m, "password"))
+	}
+	return u.String()
+}
+
+func validateProxyTestURL(rawURL string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy URL")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("unsupported proxy protocol %q", scheme)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("invalid proxy URL")
+	}
+	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
+	if host == "" {
+		return nil, fmt.Errorf("invalid proxy host")
+	}
+	if host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" {
+		return nil, fmt.Errorf("refusing cloud metadata proxy host")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || strings.EqualFold(ip.String(), "fd00:ec2::254") {
+			return nil, fmt.Errorf("refusing cloud metadata or link-local proxy host")
+		}
+	}
+	return u, nil
+}
+
+func normalizedProxyHostPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
+	if host == "" {
+		return ""
+	}
+	port := strings.TrimSpace(u.Port())
+	if port == "" {
+		switch strings.ToLower(u.Scheme) {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		case "socks5", "socks5h":
+			port = "1080"
+		}
+	}
+	return net.JoinHostPort(host, port)
 }

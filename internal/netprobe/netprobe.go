@@ -49,13 +49,22 @@ var commonLocalPorts = []struct {
 }{
 	{10808, "socks5", "v2rayN / Nekoray SOCKS5 (10808)"},
 	{10809, "http", "v2rayN / Nekoray HTTP (10809)"},
+	{10800, "socks5", "Local SOCKS5 (10800)"},
+	{10801, "http", "Local HTTP Proxy (10801)"},
+	{10810, "socks5", "Xray / V2Ray SOCKS5 (10810)"},
+	{10811, "http", "Xray / V2Ray HTTP (10811)"},
 	{7890, "http", "Clash / Mihomo Mixed (7890)"},
+	{7891, "socks5", "Clash SOCKS5 (7891)"},
 	{7897, "http", "Clash Verge Mixed (7897)"},
 	{2080, "socks5", "Nekobox / Sing-box SOCKS5 (2080)"},
 	{2081, "http", "Nekobox / Sing-box HTTP (2081)"},
+	{2082, "socks5", "Nekobox / Sing-box Mixed (2082)"},
+	{2070, "http", "Mihomo / Clash Mixed (2070)"},
+	{2071, "http", "Mihomo / Clash HTTP (2071)"},
+	{1075, "socks5", "Throne / Mixed Proxy (1075)"},
+	{1076, "socks5", "Throne / Auth Proxy (1076)"},
 	{1080, "socks5", "Standard SOCKS5 (1080)"},
 	{1081, "http", "Local HTTP Proxy (1081)"},
-	{2070, "http", "Mihomo HTTP (2070)"},
 	{8080, "http", "HTTP Proxy (8080)"},
 	{9050, "socks5", "Tor SOCKS5 (9050)"},
 	{3128, "http", "Squid / Polipo HTTP (3128)"},
@@ -95,6 +104,31 @@ func detectTunInterfaces() (bool, []string) {
 	return len(names) > 0, names
 }
 
+func sniffLocalProxyProtocol(addr, defaultScheme string) (scheme string, needsAuth bool) {
+	scheme = defaultScheme
+	conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+	if err != nil {
+		return scheme, false
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(120 * time.Millisecond))
+	// Send minimal SOCKS5 greeting (version 5, 1 method, no-auth).
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
+		return scheme, false
+	}
+	var rep [2]byte
+	n, _ := conn.Read(rep[:])
+	if n >= 2 && rep[0] == 0x05 {
+		if rep[1] == 0x02 {
+			return "socks5", true
+		}
+		if rep[1] == 0x00 {
+			return "socks5", false
+		}
+	}
+	return scheme, false
+}
+
 func probeLocalPorts() []Candidate {
 	results := make([]*Candidate, len(commonLocalPorts))
 	var wg sync.WaitGroup
@@ -110,11 +144,16 @@ func probeLocalPorts() []Candidate {
 			conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
 			if err == nil {
 				_ = conn.Close()
+				scheme, needsAuth := sniffLocalProxyProtocol(addr, it.Scheme)
+				lbl := it.Label
+				if needsAuth && !strings.Contains(strings.ToLower(lbl), "auth") {
+					lbl += " [auth]"
+				}
 				results[idx] = &Candidate{
-					Label:   it.Label,
-					URL:     fmt.Sprintf("%s://127.0.0.1:%d", it.Scheme, it.Port),
+					Label:   lbl,
+					URL:     fmt.Sprintf("%s://127.0.0.1:%d", scheme, it.Port),
 					Port:    it.Port,
-					Scheme:  it.Scheme,
+					Scheme:  scheme,
 					Source:  "port-probe",
 					Running: true,
 				}

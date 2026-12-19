@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RezaRashidi/antigravity-suite-manager/internal/accounts"
@@ -245,58 +246,101 @@ func (d *DaemonServer) probeActiveConnectionAsync() {
 }
 
 func (d *DaemonServer) scanProxyCandidates(ctx context.Context, rep netprobe.Report, allowDirect, dryTest bool) ([]proxyCheckResult, *proxyCheckResult) {
-	var results []proxyCheckResult
-	var winning *proxyCheckResult
-
-	probeDirect := func() {
+	type scanTask struct {
+		url    string
+		source string
+		label  string
+		direct bool
+		run    bool
+	}
+	var tasks []scanTask
+	seen := map[string]bool{}
+	addDirect := func() {
 		src := "direct"
 		lbl := "Direct"
 		if rep.TunActive && len(rep.TunNames) > 0 {
 			src = "tun:" + rep.TunNames[0]
 			lbl = "TUN (" + rep.TunNames[0] + ")"
 		}
-		var rItem proxyCheckResult
-		if dryTest {
-			rItem = proxyCheckResult{
-				URL: "direct", RedactedProxy: "direct", Source: src, Label: lbl, OK: true, StatusCode: 200,
-			}
-		} else {
-			rItem = d.probeProxyTarget(ctx, egress.ClientOptions{
-				ProxyURL: "direct", Timeout: 4 * time.Second, AllowLoopback: true,
-			}, src, lbl)
-		}
-		results = append(results, rItem)
-		if winning == nil && rItem.OK {
-			cp := rItem
-			winning = &cp
-		}
+		tasks = append(tasks, scanTask{url: "direct", source: src, label: lbl, direct: true, run: true})
 	}
 
 	// When TUN (e.g. Mihomo / Throne / Kiri) is active, probe direct/TUN first even if local ports are open.
 	if rep.TunActive {
-		probeDirect()
+		addDirect()
+	}
+	// Also include the currently saved explicit proxy URL if not already in discovered candidates.
+	if savedURL := readActiveProxyURL(); savedURL != "" {
+		redSaved := redact.ProxyURL(savedURL)
+		seen[redSaved] = true
+		tasks = append(tasks, scanTask{url: savedURL, source: "saved", label: "Configured", run: true})
 	}
 	for _, c := range rep.Candidates {
 		redURL := redact.ProxyURL(c.URL)
-		var rItem proxyCheckResult
-		if dryTest {
-			rItem = proxyCheckResult{
-				URL: redURL, RedactedProxy: redURL, Source: c.Source, Label: c.Label,
-				OK: c.Running, StatusCode: 200,
-			}
-		} else {
-			rItem = d.probeProxyTarget(ctx, egress.ClientOptions{
-				ProxyURL: c.URL, Timeout: 4 * time.Second, AllowLoopback: true,
-			}, c.Source, c.Label)
+		if seen[redURL] {
+			continue
 		}
-		results = append(results, rItem)
-		if winning == nil && rItem.OK {
-			cp := rItem
+		seen[redURL] = true
+		tasks = append(tasks, scanTask{url: c.URL, source: c.Source, label: c.Label, run: c.Running})
+	}
+	if !rep.TunActive && len(tasks) == 0 {
+		addDirect()
+	}
+
+	results := make([]proxyCheckResult, len(tasks))
+	var wg sync.WaitGroup
+	for i, task := range tasks {
+		wg.Add(1)
+		go func(idx int, t scanTask) {
+			defer wg.Done()
+			if t.direct {
+				if dryTest {
+					results[idx] = proxyCheckResult{
+						URL: "direct", RedactedProxy: "direct", Source: t.source, Label: t.label, OK: true, StatusCode: 200,
+					}
+					return
+				}
+				results[idx] = d.probeProxyTarget(ctx, egress.ClientOptions{
+					ProxyURL: "direct", Timeout: 4 * time.Second, AllowLoopback: true,
+				}, t.source, t.label)
+				return
+			}
+			redURL := redact.ProxyURL(t.url)
+			if dryTest {
+				results[idx] = proxyCheckResult{
+					URL: redURL, RedactedProxy: redURL, Source: t.source, Label: t.label,
+					OK: t.run, StatusCode: 200,
+				}
+				return
+			}
+			results[idx] = d.probeProxyTarget(ctx, egress.ClientOptions{
+				ProxyURL: t.url, Timeout: 4 * time.Second, AllowLoopback: true,
+			}, t.source, t.label)
+		}(i, task)
+	}
+	wg.Wait()
+
+	var winning *proxyCheckResult
+	for i := range results {
+		if winning == nil && results[i].OK {
+			cp := results[i]
 			winning = &cp
 		}
 	}
-	if !rep.TunActive && (len(results) == 0 || (allowDirect && winning == nil)) {
-		probeDirect()
+	if !rep.TunActive && allowDirect && winning == nil {
+		var dRes proxyCheckResult
+		if dryTest {
+			dRes = proxyCheckResult{URL: "direct", RedactedProxy: "direct", Source: "direct", Label: "Direct", OK: true, StatusCode: 200}
+		} else {
+			dRes = d.probeProxyTarget(ctx, egress.ClientOptions{
+				ProxyURL: "direct", Timeout: 4 * time.Second, AllowLoopback: true,
+			}, "direct", "Direct")
+		}
+		results = append(results, dRes)
+		if dRes.OK {
+			cp := dRes
+			winning = &cp
+		}
 	}
 	return results, winning
 }

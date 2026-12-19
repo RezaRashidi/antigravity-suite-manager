@@ -1,6 +1,7 @@
 package netprobe
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -149,5 +150,38 @@ func TestIsTunInterfaceNameDetectsModernClients(t *testing.T) {
 		if isTunInterfaceName(wantFalse) {
 			t.Fatalf("expected isTunInterfaceName(%q)=false", wantFalse)
 		}
+	}
+}
+
+func TestCommonLocalPortsAndSOCKS5Sniff(t *testing.T) {
+	seen := map[int]bool{}
+	for _, item := range commonLocalPorts {
+		seen[item.Port] = true
+	}
+	for _, reqPort := range []int{1075, 1076, 2070, 2080, 7890, 10808} {
+		if !seen[reqPort] {
+			t.Fatalf("expected commonLocalPorts to include %d", reqPort)
+		}
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var buf [3]byte
+		if _, rErr := conn.Read(buf[:]); rErr == nil && buf[0] == 0x05 {
+			_, _ = conn.Write([]byte{0x05, 0x00})
+		}
+	}()
+	scheme, needsAuth := sniffLocalProxyProtocol(ln.Addr().String(), "http")
+	if scheme != "socks5" || needsAuth {
+		t.Fatalf("expected socks5/no-auth sniff, got scheme=%q auth=%v", scheme, needsAuth)
 	}
 }

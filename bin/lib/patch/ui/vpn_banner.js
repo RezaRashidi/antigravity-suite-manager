@@ -105,15 +105,16 @@
         }
     }
 
-    async function triggerProxyScan() {
+    async function triggerProxyScan(opts) {
         if (scanningNow) return null;
         scanningNow = true;
         renderBanner(lastStatus);
         try {
+            const switchToAuto = !(opts && opts.switchToAuto === false);
             const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-scan', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ allowDirect: true, switchToAuto: true }),
+                body: JSON.stringify({ allowDirect: true, switchToAuto }),
             });
             const out = await res.json();
             if (out?.status) {
@@ -344,20 +345,85 @@
         modeSel.addEventListener('change', syncVisibility);
         syncVisibility();
 
+        const parseSelectableProxyUrl = (raw) => {
+            const s = String(raw || '').trim();
+            const m = s.match(/^(socks5h?|socks5|https?):\/\/(?:\S+@)?(\[[^\]]+\]|[^:/\s]+):(\d{1,5})/i);
+            if (!m) return null;
+            const sc = m[1].toLowerCase().startsWith('socks') ? 'socks5' : 'http';
+            return { mode: sc, protocol: sc, host: m[2].replace(/^\[|\]$/g, ''), port: Number(m[3]) };
+        };
+
         const logBox = domEl('div', { className: 'agy-proxy-results', text: '' });
+        const applySavePayload = async (payload) => {
+            setBusy(true);
+            logBox.textContent = 'Saving and verifying connection...';
+            try {
+                const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                });
+                const out = await res.json();
+                if (!out.ok) {
+                    logBox.textContent = out.error || 'Failed to save proxy settings';
+                    return;
+                }
+                if (out.status) {
+                    lastStatus = out.status;
+                    updateStatusBox(lastStatus);
+                    renderBanner(lastStatus);
+                }
+                if (out.probeResult?.ok) {
+                    dismissedAtDisconnect = false;
+                    renderBanner(lastStatus);
+                    try { window.__antigravityRefreshModels?.(); } catch (_) {}
+                }
+                if (out.status?.checkedCandidates?.length) {
+                    renderScanResults(out.status.checkedCandidates);
+                } else if (out.probeResult) {
+                    renderScanResults([{ ...out.probeResult, url: out.probeResult.redactedProxy || modeSel.value, source: 'saved' }]);
+                }
+            } catch (err) {
+                logBox.textContent = `Error: ${err?.message || 'save failed'}`;
+            } finally {
+                setBusy(false);
+            }
+        };
+
         const renderScanResults = (list) => {
             if (!Array.isArray(list) || !list.length) {
                 logBox.textContent = '';
                 return;
             }
-            logBox.replaceChildren(...list.slice(0, 8).map((r) => {
+            logBox.replaceChildren(...list.slice(0, 16).map((r) => {
                 const targetLabel = (r.source && String(r.source).startsWith('tun:') && (!r.url || r.url === 'direct'))
                     ? `TUN (${String(r.source).slice(4)})`
-                    : `${r.url} (${r.source})`;
+                    : `${r.label ? r.label + ' · ' : ''}${r.url} (${r.source})`;
                 const line = r.ok
                     ? `✓ ${targetLabel} -> HTTP ${r.statusCode} (${r.latencyMs}ms)`
                     : `✗ ${targetLabel} -> ${r.blocked403 ? 'HTTP 403' : (r.error || 'failed')}`;
-                return domEl('div', { className: r.ok ? 'agy-res-ok' : 'agy-res-err', text: line, attrs: { dir: 'ltr' } });
+                const rowText = domEl('span', { className: `agy-res-row-text ${r.ok ? 'agy-res-ok' : 'agy-res-err'}`, text: line, attrs: { dir: 'ltr' } });
+                const canPick = r.source !== 'test' && r.source !== 'saved' && (r.url === 'direct' || Boolean(parseSelectableProxyUrl(r.url)));
+                if (!canPick) return domEl('div', { className: 'agy-res-row' }, [rowText]);
+                const useBtn = domEl('button', { type: 'button', className: 'agy-vpn-btn agy-res-use-btn', text: 'Use' });
+                useBtn.addEventListener('click', () => {
+                    if (r.url === 'direct') {
+                        modeSel.value = 'direct';
+                        syncVisibility();
+                        void applySavePayload({ mode: 'direct', protocol: 'http', host: '', port: 0, url: '' });
+                        return;
+                    }
+                    const parsed = parseSelectableProxyUrl(r.url);
+                    if (!parsed) return;
+                    modeSel.value = parsed.mode;
+                    hostIn.value = parsed.host;
+                    portIn.value = String(parsed.port);
+                    userIn.value = '';
+                    passIn.value = '';
+                    syncVisibility();
+                    void applySavePayload({ ...parsed, username: '' });
+                });
+                return domEl('div', { className: 'agy-res-row' }, [rowText, useBtn]);
             }));
         };
         if (lastStatus?.checkedCandidates?.length) renderScanResults(lastStatus.checkedCandidates);
@@ -416,7 +482,7 @@
             setBusy(true);
             logBox.textContent = 'Scanning active system ports...';
             try {
-                const out = await triggerProxyScan();
+                const out = await triggerProxyScan({ switchToAuto: false });
                 if (out?.status) {
                     lastStatus = out.status;
                     updateStatusBox(lastStatus);
@@ -424,7 +490,11 @@
                 renderScanResults(out?.results || []);
                 if (out?.ok) {
                     const scannedMode = out?.status?.config?.mode;
-                    modeSel.value = (scannedMode === 'tun' || (!scannedMode && out.viaTun)) ? 'direct' : (scannedMode || 'auto');
+                    if (scannedMode === 'tun' || scannedMode === 'direct' || (!scannedMode && out.viaTun)) {
+                        modeSel.value = 'direct';
+                    } else if (scannedMode) {
+                        modeSel.value = scannedMode;
+                    }
                 }
                 syncVisibility();
             } finally {
@@ -433,39 +503,7 @@
         });
 
         saveBtn.addEventListener('click', async () => {
-            setBusy(true);
-            logBox.textContent = 'Saving and verifying connection...';
-            try {
-                const res = await agyVpnFetch(apiH() + '/api/multi-account/proxy-config', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(buildPayload()),
-                });
-                const out = await res.json();
-                if (!out.ok) {
-                    logBox.textContent = out.error || 'Failed to save proxy settings';
-                    return;
-                }
-                if (out.status) {
-                    lastStatus = out.status;
-                    updateStatusBox(lastStatus);
-                    renderBanner(lastStatus);
-                }
-                if (out.probeResult?.ok) {
-                    dismissedAtDisconnect = false;
-                    renderBanner(lastStatus);
-                    try { window.__antigravityRefreshModels?.(); } catch (_) {}
-                }
-                if (out.status?.checkedCandidates?.length) {
-                    renderScanResults(out.status.checkedCandidates);
-                } else if (out.probeResult) {
-                    renderScanResults([{ ...out.probeResult, url: out.probeResult.redactedProxy || modeSel.value, source: 'saved' }]);
-                }
-            } catch (err) {
-                logBox.textContent = `Error: ${err?.message || 'save failed'}`;
-            } finally {
-                setBusy(false);
-            }
+            await applySavePayload(buildPayload());
         });
 
         backdrop.addEventListener('click', (ev) => {

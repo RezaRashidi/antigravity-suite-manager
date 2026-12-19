@@ -588,7 +588,8 @@ function renderNetworkTab(turboState, nodes) {
         const b = domEl('button', { className: isActive ? 'tb-btn' : 'tb-btn sec', type: 'button', text: label });
         b.addEventListener('click', async () => {
             proxyUrlDraft = null;
-            await postTurbo('proxy', { mode: m, url: urlIn.value.trim() });
+            const sendUrl = (m === 'auto' || m === 'direct') ? '' : urlIn.value.trim();
+            await postTurbo('proxy', { mode: m, url: sendUrl });
             showToast(`Proxy mode set to ${label}`, 'ok');
             await fetchCheck(false);
         });
@@ -612,7 +613,7 @@ function renderNetworkTab(turboState, nodes) {
     card.appendChild(modesRow);
     card.appendChild(domEl('div', { style: 'display:flex;gap:8px;flex-wrap:wrap;' }, [urlIn, saveBtn, scanBtn]));
     if (Array.isArray(net.candidates) && net.candidates.length > 0) {
-        for (const c of net.candidates.slice(0, 6)) {
+        for (const c of net.candidates.slice(0, 16)) {
             const useBtn = domEl('button', { className: 'tb-btn sec', type: 'button', text: 'Use' });
             useBtn.addEventListener('click', async () => {
                 await postTurbo('proxy', { mode: c.url.startsWith('socks') ? 'socks5' : 'http', url: c.url });

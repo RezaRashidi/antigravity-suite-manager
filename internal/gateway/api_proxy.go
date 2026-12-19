@@ -2,8 +2,6 @@ package gateway
 
 import (
 	"encoding/json"
-	"fmt"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +22,22 @@ func readSanitizedProxyMap() map[string]any {
 		_ = json.Unmarshal(raw, &cfg)
 	}
 	if u, _ := cfg["url"].(string); u != "" {
+		if parsed, err := url.Parse(strings.TrimSpace(u)); err == nil && parsed.Host != "" {
+			if sc := strings.ToLower(parsed.Scheme); sc == "http" || sc == "https" || sc == "socks5" || sc == "socks5h" {
+				if sc == "socks5h" {
+					sc = "socks5"
+				}
+				cfg["protocol"] = sc
+			}
+			if h := strings.Trim(parsed.Hostname(), "[]"); h != "" {
+				cfg["host"] = h
+			}
+			if ps := parsed.Port(); ps != "" {
+				if pn, err := strconv.Atoi(ps); err == nil && pn > 0 && pn <= 65535 {
+					cfg["port"] = pn
+				}
+			}
+		}
 		cfg["url"] = redact.ProxyURL(u)
 	}
 	if p, _ := cfg["password"].(string); p != "" {
@@ -200,87 +214,6 @@ func (d *DaemonServer) handleProxyTest(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func buildProxyURLFromMap(m map[string]any) string {
-	rawURL := strField(m, "url")
-	if rawURL != "" {
-		return rawURL
-	}
-	host := strField(m, "host")
-	if host == "" {
-		return ""
-	}
-	proto := strings.ToLower(strField(m, "protocol"))
-	if proto == "" {
-		proto = strings.ToLower(strField(m, "mode"))
-	}
-	if proto == "" || proto == "manual" || proto == "custom" {
-		proto = "socks5"
-	}
-	u := &url.URL{Scheme: proto, Host: host}
-	if p, ok := m["port"].(float64); ok && p > 0 {
-		u.Host = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(int(p)))
-	} else if ps := strField(m, "port"); ps != "" {
-		if pn, err := strconv.Atoi(ps); err == nil && pn > 0 {
-			u.Host = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(pn))
-		}
-	}
-	if user := strField(m, "username"); user != "" {
-		u.User = url.UserPassword(user, strField(m, "password"))
-	}
-	return u.String()
-}
-
-func validateProxyTestURL(rawURL string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return nil, fmt.Errorf("invalid proxy URL")
-	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	switch scheme {
-	case "http", "https", "socks5", "socks5h":
-	default:
-		return nil, fmt.Errorf("unsupported proxy protocol %q", scheme)
-	}
-	if u.Host == "" {
-		return nil, fmt.Errorf("invalid proxy URL")
-	}
-	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
-	if host == "" {
-		return nil, fmt.Errorf("invalid proxy host")
-	}
-	if host == "metadata.google.internal" || host == "metadata.goog" || host == "instance-data" {
-		return nil, fmt.Errorf("refusing cloud metadata proxy host")
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || strings.EqualFold(ip.String(), "fd00:ec2::254") {
-			return nil, fmt.Errorf("refusing cloud metadata or link-local proxy host")
-		}
-	}
-	return u, nil
-}
-
-func normalizedProxyHostPort(u *url.URL) string {
-	if u == nil {
-		return ""
-	}
-	host := strings.Trim(strings.ToLower(strings.TrimSpace(u.Hostname())), "[]")
-	if host == "" {
-		return ""
-	}
-	port := strings.TrimSpace(u.Port())
-	if port == "" {
-		switch strings.ToLower(u.Scheme) {
-		case "http":
-			port = "80"
-		case "https":
-			port = "443"
-		case "socks5", "socks5h":
-			port = "1080"
-		}
-	}
-	return net.JoinHostPort(host, port)
-}
-
 func mergeSavedProxyPasswordForTest(u *url.URL, m map[string]any) string {
 	if u == nil {
 		return ""
@@ -361,28 +294,87 @@ func (d *DaemonServer) handleProxyConfig(w http.ResponseWriter, r *http.Request)
 	if mode == "" {
 		mode = "auto"
 	}
-	nextURL := redact.PreserveMasked(strField(m, "url"), oldURL)
-	nextPass := redact.PreserveMasked(strField(m, "password"), oldPass)
-	if nextURL == "" && (mode == "manual" || mode == "custom" || mode == "socks5" || mode == "socks5h" || mode == "http" || mode == "https") {
-		tmp := map[string]any{"protocol": m["protocol"], "host": m["host"], "port": m["port"], "username": m["username"], "password": nextPass}
-		nextURL = buildProxyURLFromMap(tmp)
-	}
-	if mode == "direct" || mode == "tun" {
+	rawInURL := strField(m, "url")
+	inHost := strField(m, "host")
+	inProto := strings.ToLower(strField(m, "protocol"))
+	inUser := strField(m, "username")
+	inPass := strField(m, "password")
+	nextPass := ""
+	nextURL := ""
+	switch mode {
+	case "direct", "tun", "auto":
 		nextURL = ""
+		nextPass = redact.PreserveMasked(inPass, oldPass)
+	default:
+		if rawInURL != "" {
+			nextURL = redact.PreserveMasked(rawInURL, oldURL)
+			if parsed, err := url.Parse(nextURL); err == nil && parsed.Host != "" {
+				if inProto == "" {
+					inProto = strings.ToLower(parsed.Scheme)
+				}
+				if inHost == "" {
+					inHost = strings.Trim(parsed.Hostname(), "[]")
+				}
+				if m["port"] == nil {
+					if ps := parsed.Port(); ps != "" {
+						if pn, pErr := strconv.Atoi(ps); pErr == nil && pn > 0 && pn <= 65535 {
+							m["port"] = pn
+						}
+					}
+				}
+				if inUser == "" && parsed.User != nil {
+					inUser = parsed.User.Username()
+				}
+				if parsed.User != nil {
+					if pw, hasPW := parsed.User.Password(); hasPW && pw != "" {
+						nextPass = pw
+					}
+				}
+			}
+			if nextPass == "" {
+				nextPass = redact.PreserveMasked(inPass, oldPass)
+			}
+		} else if inHost != "" {
+			// Rebuild URL from structured host/port/protocol so changing port never stays stuck on oldURL.
+			tmp := map[string]any{"protocol": inProto, "mode": mode, "host": inHost, "port": m["port"], "username": inUser, "password": ""}
+			candBuilt := buildProxyURLFromMap(tmp)
+			if candParsed, err := url.Parse(candBuilt); err == nil && candParsed.Host != "" {
+				// Preserve saved password only when host:port matches the previous saved proxy (fail-closed).
+				oldParsed, oldErr := url.Parse(strings.TrimSpace(oldURL))
+				if oldErr == nil && oldParsed.Host != "" && normalizedProxyHostPort(candParsed) == normalizedProxyHostPort(oldParsed) {
+					nextPass = redact.PreserveMasked(inPass, oldPass)
+				} else {
+					nextPass = inPass
+				}
+				tmp["password"] = nextPass
+				nextURL = buildProxyURLFromMap(tmp)
+			} else {
+				writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid proxy host or port"})
+				return
+			}
+		} else {
+			nextURL = oldURL
+			nextPass = redact.PreserveMasked(inPass, oldPass)
+		}
 	}
 	if nextURL != "" {
-		if _, vErr := validateProxyTestURL(nextURL); vErr != nil {
+		if parsed, vErr := validateProxyTestURL(nextURL); vErr != nil {
 			writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": vErr.Error()})
 			return
+		} else if ps := parsed.Port(); ps != "" {
+			if pn, pErr := strconv.Atoi(ps); pErr != nil || pn < 1 || pn > 65535 {
+				writeJSONDaemon(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "proxy port must be between 1 and 65535"})
+				return
+			}
 		}
 	}
 	cfg := map[string]any{
 		"mode":     mode,
 		"enabled":  mode != "direct" && mode != "tun",
-		"protocol": strField(m, "protocol"),
-		"host":     strField(m, "host"),
+		"protocol": inProto,
+		"host":     inHost,
 		"port":     m["port"],
-		"username": strField(m, "username"),
+		"username": inUser,
 		"password": nextPass,
 		"url":      nextURL,
 	}

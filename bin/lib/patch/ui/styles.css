@@ -1136,8 +1136,8 @@ select.agy-proxy-input option {
 .agy-proxy-results {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    max-height: 120px;
+    gap: 4px;
+    max-height: 168px;
     overflow-y: auto;
     font-size: 11px;
     font-family: monospace;
@@ -1145,6 +1145,9 @@ select.agy-proxy-input option {
     color: var(--agy-dropdown-subtext, #6b7280);
 }
 .agy-proxy-results:empty { display: none; }
+.agy-res-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.agy-res-row-text { min-width: 0; overflow-wrap: anywhere; flex: 1; }
+.agy-res-use-btn { flex-shrink: 0; padding: 1px 7px; font-size: 10px; line-height: 16px; border-radius: 5px; }
 .agy-res-ok { color: var(--agy-status-ok-fg, #047857); }
 .agy-res-err { color: var(--agy-status-err-fg, #b91c1c); }
 .agy-proxy-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding-top: 4px; border-top: 1px solid var(--agy-dropdown-border, rgba(255, 255, 255, 0.1)); }
